@@ -14,6 +14,7 @@ latency into total-response latency, so the test asserts both properties.
 import pytest
 from fastapi.testclient import TestClient
 
+from llm_shield_proxy.api import guard_router as guard_module
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 
@@ -168,12 +169,20 @@ def test_texts_must_contain_only_strings(open_auth):
     assert response.status_code == 400
 
 
-def test_batch_size_is_bounded(open_auth):
+@pytest.fixture
+def default_bounds(monkeypatch):
+    """The bounds are operator settings bound at import. Pin the defaults these tests assert,
+    so a GUARD_MAX_* value in the developer's shell or .env does not decide the result."""
+    monkeypatch.setattr(guard_module, "MAX_TEXTS_PER_REQUEST", 256)
+    monkeypatch.setattr(guard_module, "MAX_TOTAL_TEXT_CHARS", 1_000_000)
+
+
+def test_batch_size_is_bounded(open_auth, default_bounds):
     response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": ["x"] * 257})
     assert response.status_code == 413
 
 
-def test_total_characters_are_bounded(open_auth):
+def test_total_characters_are_bounded(open_auth, default_bounds):
     response = client.post(
         "/v1/guard/redact", headers=SESSION, json={"texts": ["x" * 500_001] * 2}
     )

@@ -127,6 +127,21 @@ settings against each other rather than as an end-to-end latency figure.
 | `ENABLE_VAULT_SECRETS` | `False` | Enable HashiCorp Vault integration for dynamic secrets. |
 | `ENABLE_K8S_WEBHOOK` | `False` | Serve the Kubernetes mutating admission webhook at `/v1/k8s/mutate`. |
 
+### Guard API
+| Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
+| `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+
+Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
+conversation in one call, and only as far as your largest real request needs: every key that
+can call the guard API gets the new bound, and scan time grows with the characters sent.
+Neither value has an upper limit. The request body is still capped by
+`MAX_PAYLOAD_SIZE_BYTES` (10 MiB by default), so a character bound above that cap has no
+effect unless the cap is raised too. Both are read at startup, so a change needs a restart.
+An environment value of zero or less stops the proxy from starting. They cannot be set per
+role.
+
 ## TLS/HTTPS Deployment
 
 In production, run the proxy behind TLS. You can terminate TLS directly at the proxy using standard certificate files:

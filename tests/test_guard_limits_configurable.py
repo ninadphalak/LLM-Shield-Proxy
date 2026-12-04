@@ -7,12 +7,19 @@ rejection of nonsensical values, and unchanged 413 behaviour at the boundary.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from llm_shield_proxy.core.config import Settings
 
+ROOT = Path(__file__).resolve().parents[1]
 LIMIT_VARS = ("GUARD_MAX_TEXTS_PER_REQUEST", "GUARD_MAX_TOTAL_TEXT_CHARS")
+SESSION = {"X-Session-ID": "guard-limits-session", "Authorization": "Bearer dev-key"}
 
 
 @pytest.fixture(autouse=True)
@@ -40,21 +47,52 @@ def test_env_vars_override(monkeypatch):
     assert settings.GUARD_MAX_TOTAL_TEXT_CHARS == 8_000_000
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "not-a-number", ""])
-def test_invalid_values_are_rejected(monkeypatch, value):
-    monkeypatch.setenv("GUARD_MAX_TOTAL_TEXT_CHARS", value)
-    with pytest.raises((ValidationError, ValueError)):
+@pytest.mark.parametrize("name", LIMIT_VARS)
+@pytest.mark.parametrize("value", ["0", "-1", "not-a-number", "", "1.5"])
+def test_invalid_values_are_rejected(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
         make_settings()
 
 
 def test_guard_router_binds_the_settings():
-    """The router must use the settings, not private copies of the numbers."""
+    """The router must use the loaded settings, not private copies of the numbers.
+
+    Compared with the live settings object, not with fresh defaults: the bounds are
+    bound at import, so a value in the developer's shell is already in both.
+    """
     pytest.importorskip("fastapi")
     from llm_shield_proxy.api import guard_router as module
+    from llm_shield_proxy.core.config import settings as live
 
-    defaults = make_settings()
-    assert module.MAX_TEXTS_PER_REQUEST == defaults.GUARD_MAX_TEXTS_PER_REQUEST
-    assert module.MAX_TOTAL_TEXT_CHARS == defaults.GUARD_MAX_TOTAL_TEXT_CHARS
+    assert module.MAX_TEXTS_PER_REQUEST == live.GUARD_MAX_TEXTS_PER_REQUEST
+    assert module.MAX_TOTAL_TEXT_CHARS == live.GUARD_MAX_TOTAL_TEXT_CHARS
+
+
+def test_a_value_in_the_environment_reaches_the_router():
+    """The whole path an operator relies on, in a fresh interpreter: env var to router bound."""
+    pytest.importorskip("fastapi")
+    env = {**os.environ, "GUARD_MAX_TEXTS_PER_REQUEST": "7", "GUARD_MAX_TOTAL_TEXT_CHARS": "70"}
+    code = (
+        "from llm_shield_proxy.api import guard_router as m; "
+        "print('BOUNDS', m.MAX_TEXTS_PER_REQUEST, m.MAX_TOTAL_TEXT_CHARS)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=ROOT, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "BOUNDS 7 70" in result.stdout
+
+
+def test_an_invalid_value_stops_the_process_at_startup():
+    """Fail closed: a bound of 0 must not start a proxy with the check switched off."""
+    env = {**os.environ, "GUARD_MAX_TEXTS_PER_REQUEST": "0"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import llm_shield_proxy.core.config"],
+        env=env, cwd=ROOT, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    assert "GUARD_MAX_TEXTS_PER_REQUEST" in result.stderr
 
 
 def test_too_many_texts_is_still_a_413():
@@ -82,3 +120,52 @@ def test_within_bounds_passes():
     texts, error = module._extract_texts({"texts": ["hello" * 100]})
     assert error is None
     assert texts == ["hello" * 100]
+
+
+# --- The configured bound is the one every route enforces ------------------------
+
+
+@pytest.fixture
+def guard(monkeypatch):
+    """The real app with small bounds, so both sides of each boundary are cheap to hit."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from llm_shield_proxy.api import guard_router as module
+    from llm_shield_proxy.api.main import app
+    from llm_shield_proxy.core.config import settings as live
+
+    monkeypatch.setattr(live, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(module, "MAX_TEXTS_PER_REQUEST", 3)
+    monkeypatch.setattr(module, "MAX_TOTAL_TEXT_CHARS", 10)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
+def test_text_count_boundary_on_the_batch_routes(guard, route):
+    at_limit = guard.post(route, headers=SESSION, json={"texts": ["x"] * 3})
+    assert at_limit.status_code == 200, at_limit.text
+
+    over = guard.post(route, headers=SESSION, json={"texts": ["x"] * 4})
+    assert over.status_code == 413
+    assert over.json()["error"]["message"] == "'texts' exceeds 3 entries"
+
+
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
+def test_character_boundary_on_the_batch_routes(guard, route):
+    at_limit = guard.post(route, headers=SESSION, json={"texts": ["x" * 5, "y" * 5]})
+    assert at_limit.status_code == 200, at_limit.text
+
+    over = guard.post(route, headers=SESSION, json={"texts": ["x" * 5, "y" * 6]})
+    assert over.status_code == 413
+    assert over.json()["error"]["message"] == "'texts' exceeds 10 total characters"
+
+
+def test_character_boundary_on_the_streaming_route(guard):
+    route = "/v1/guard/rehydrate/stream"
+    at_limit = guard.post(route, headers=SESSION, json={"text": "x" * 10, "carry": "", "final": True})
+    assert at_limit.status_code == 200, at_limit.text
+
+    over = guard.post(route, headers=SESSION, json={"text": "x" * 11, "carry": "", "final": True})
+    assert over.status_code == 413
+    assert over.json()["error"]["message"] == "'text' exceeds 10 characters"
