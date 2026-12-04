@@ -127,6 +127,16 @@ mapping and that the naive single-call version really does reproduce that defect
 
 ## Known limits
 
+- **A request with more than 256 texts, or more than 1,000,000 characters, is blocked.** The
+  built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
+  one batch: every message, tool argument and tool result. System prompts and tool
+  definitions go in a second batch. A long agent session can pass 256 texts. The Shield
+  answers `HTTP 413` and the guardrail blocks the request with this message:
+  `LLM Shield Proxy returned 413; blocking the request.`
+  Raise `GUARD_MAX_TEXTS_PER_REQUEST` and `GUARD_MAX_TOTAL_TEXT_CHARS` on the Shield and
+  restart it. The Guard API table in [Deployment Configuration](/docs/deployment) describes
+  both. The generic guardrail shim keeps its own copy of the two limits in
+  `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON

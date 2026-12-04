@@ -389,9 +389,9 @@ class Settings(BaseSettings):
         default=256,
         gt=0,
         description=(
-            "Maximum number of texts accepted by one /v1/guard/redact, rehydrate or "
-            "rehydrate/stream call. Default is a per-call bound; raise it when the gateway "
-            "posts a whole conversation as one batch."
+            "Maximum number of texts accepted by one /v1/guard/redact or /v1/guard/rehydrate "
+            "call. Default is a per-call bound; raise it when the gateway posts a whole "
+            "conversation as one batch. Read at startup."
         ),
     )
     GUARD_MAX_TOTAL_TEXT_CHARS: int = Field(
@@ -400,7 +400,9 @@ class Settings(BaseSettings):
         description=(
             "Maximum total characters accepted by one /v1/guard call. Bounds the memory and "
             "scan time of a single call; raise it for whole-conversation gateways. Scan cost is "
-            "superlinear in match count, so a large raise trades latency for coverage."
+            "superlinear in match count, so a large raise trades latency for coverage. The body "
+            "is still capped by MAX_PAYLOAD_SIZE_BYTES, so a value above that cap has no effect. "
+            "Read at startup."
         ),
     )
     MAX_SSE_LINE_LENGTH: int = Field(
