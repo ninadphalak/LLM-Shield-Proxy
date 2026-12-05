@@ -122,7 +122,7 @@ EVERY_CONTEXT = set(CONTEXTS) - NO_BOUNDARY
 
 # format -> the other contexts where it still reaches the provider. See LIMITATIONS.md.
 KNOWN_LIMITS: dict[str, set[str]] = {
-    "anthropic key": EVERY_CONTEXT,
+    "anthropic key": {"underscore prefix"},
     "aws access key id": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "card amex 15 spaced": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "card diners 14 spaced": {"underscore prefix", "underscore suffix", "underscore-joined"},
@@ -136,14 +136,14 @@ KNOWN_LIMITS: dict[str, set[str]] = {
     "email upper case": {"dash-joined", "underscore suffix", "underscore-joined"},
     "github classic token": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "github fine-grained token": {"underscore prefix"},
-    "github oauth token": EVERY_CONTEXT,
+    "github oauth token": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "iban compact": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "iban spaced": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "ipv4": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "jwt": {"underscore prefix"},
     "mrn": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "openai legacy key": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "openai project key": EVERY_CONTEXT,
+    "openai project key": {"underscore prefix"},
     "phone de international": {"underscore prefix", "underscore-joined"},
     "phone fr international": {"underscore prefix", "underscore-joined"},
     "phone in international": {"underscore prefix", "underscore-joined"},

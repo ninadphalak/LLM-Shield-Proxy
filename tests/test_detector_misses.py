@@ -193,3 +193,37 @@ def test_short_signed_numbers_are_not_phone_numbers(httpx_mock):
     text = "diff +12 -3, score +5 points, C++ 17, x +1 2 3, offsets +0.25 0.5 0.75 and +1.5 2.0 3.25 4.75"
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- Provider keys and GitHub tokens with newer prefixes -----------------------------
+#
+# Tier 1 knew only the legacy "sk-" key and the classic "ghp_" GitHub token. OpenAI project
+# and service-account keys, Anthropic keys, and GitHub OAuth, app and refresh tokens reached
+# the provider unless the Tier 2 entropy check happened to flag them.
+
+TOKENS = {
+    "openai project key": "sk-proj-Ab3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3_rS5tU7vW9xY1zA3",
+    "openai service account key": "sk-svcacct-Ab3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3_rS5",
+    "anthropic key": "sk-ant-api03-Ab3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3-rS5tU7-AAAA",
+    "github oauth token": "gh" + "o_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+    "github server token": "gh" + "s_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+    "github user token": "gh" + "u_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+    "github refresh token": "gh" + "r_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+}
+
+
+@pytest.mark.parametrize("name", sorted(TOKENS))
+def test_a_provider_key_or_github_token_never_reaches_the_provider_with_tier1_alone(name, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    sent = _forwarded(f'export TOKEN="{TOKENS[name]}"', httpx_mock)
+
+    assert TOKENS[name] not in sent
+    assert re.fullmatch(r'export TOKEN="\[(AWS_API_KEY|GITHUB_PAT)_\d+\]"', sent), sent
+
+
+def test_words_with_the_same_prefixes_are_not_tokens(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    text = "see sk-proj-readme, sk-ant-docs, gho_short and the ghs_ prefix"
+
+    assert _forwarded(text, httpx_mock) == text

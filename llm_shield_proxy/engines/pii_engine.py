@@ -285,14 +285,19 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         "AWS_API_KEY",
         re.compile(
             _ASCII_LEFT_BOUNDARY
-            + r"(?:sk-[a-zA-Z0-9]{32,48}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})"
+            + r"(?:sk-[a-zA-Z0-9]{32,48}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}"
+            # OpenAI project, service-account and admin keys, and Anthropic keys, which
+            # carry a prefix and use "-" and "_" in the body.
+            + r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,})"
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
     (
         "GITHUB_PAT",
         re.compile(
-            _ASCII_LEFT_BOUNDARY + r"(?:ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
+            # Classic personal (ghp_), OAuth (gho_), user-to-server (ghu_), server-to-server
+            # (ghs_) and refresh (ghr_) tokens, and fine-grained personal tokens.
+            _ASCII_LEFT_BOUNDARY + r"(?:gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
         ),
     ),
     (
