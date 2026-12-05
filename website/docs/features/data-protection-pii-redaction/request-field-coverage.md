@@ -68,7 +68,7 @@ payload combined, so only its first and last 256 characters are inspected.
 
 The same rule applies to a run of base64 characters inside a longer text. Only a run that
 behaves like encoded binary has its interior skipped. A long list of values joined by
-dashes or slashes is text, and is scanned in full.
+dashes, slashes or underscores is text, and is scanned in full.
 
 Being made of base64 characters is not enough: digits, dashes and line breaks are base64
 characters too, so a column of card numbers, SSNs or phone numbers one per line would

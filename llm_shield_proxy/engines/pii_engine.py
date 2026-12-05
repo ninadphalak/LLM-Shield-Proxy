@@ -224,8 +224,11 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
-# Tier 1 Pre-Compiled Regex Patterns
-TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+_IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+
+# Tier 1 Pre-Compiled Regex Patterns, with an underscore read as part of a word. See
+# _UNDERSCORE_SEPARATED below for what TIER1_PATTERNS adds to them.
+_TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         # The repetition limits stop a denial of service.
         "EMAIL",
@@ -276,9 +279,7 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         "IP_ADDRESS",
         re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-            + _ASCII_RIGHT_BOUNDARY
+            _ASCII_LEFT_BOUNDARY + _IPV4 + _ASCII_RIGHT_BOUNDARY
         ),
     ),
     (
@@ -353,6 +354,57 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     # "be12 the best teams" is never rewritten. It starts before any card-shaped digit run
     # inside it, so the earliest-start rule gives the whole value to this span.
     ("IBAN", re.compile(_ASCII_LEFT_BOUNDARY + _iban_pattern() + _ASCII_RIGHT_BOUNDARY)),
+]
+
+# An underscore as a separator. The patterns above treat "_" as a letter, so a value in a
+# snake_case name or a file name ("w2_219-09-1000.pdf", "export_jane@example.com_2024.csv",
+# "phone_+14155552671") had no boundary and reached the provider. TIER1_PATTERNS reads "_"
+# as a separator for the personal-data patterns below; TIER1_UNDERSCORE_IS_SEPARATOR=false
+# selects the patterns above unchanged.
+#
+# Card and phone numbers get it only when written in groups or with a leading "+": a bare
+# digit run after an underscore is far more often a date, a timestamp or an id
+# ("report_20240115.csv", "app_1705312800.log") than a phone or card number, and stays
+# as it was. Secrets keep their boundaries: their patterns already contain "_".
+_UNDERSCORE_LEFT = r"(?<![A-Za-z0-9])"
+_UNDERSCORE_RIGHT = r"(?![A-Za-z0-9])"
+_UNDERSCORE_BOTH_SIDES = frozenset({"EMAIL", "SSN", "IP_ADDRESS", "MRN", "UK_NINO", "IBAN"})
+_GROUP_SEP = r"(?:[ .]|" + _DASH + r")"
+_CARD_SEP = r"(?:[ ]|" + _DASH + r")"
+_UNDERSCORE_GROUPED: Dict[str, str] = {
+    # 4-4-4-4 and 4-4-4-4-3, Amex 4-6-5, Diners 4-6-4.
+    "CREDIT_CARD": (
+        r"\d{4}(?:" + _CARD_SEP + r"\d{4}(?:" + _CARD_SEP + r"\d{4}){2}(?:" + _CARD_SEP + r"\d{3})?"
+        + r"|" + _CARD_SEP + r"\d{6}" + _CARD_SEP + r"\d{4,5})"
+    ),
+    # E.164 written whole, US 3-3-4 with separators, and the international form above.
+    "PHONE": (
+        r"(?:\+[1-9]\d{7,14}"
+        + r"|(?:\+?1" + _GROUP_SEP + r")?\(?\d{3}\)?" + _GROUP_SEP + r"?\d{3}" + _GROUP_SEP + r"\d{4}"
+        + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+        + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
+        + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+    ),
+}
+
+
+def _underscore_separated(name: str, pattern: re.Pattern[str]) -> re.Pattern[str]:
+    source = pattern.pattern
+    if name in _UNDERSCORE_BOTH_SIDES:
+        source = source.replace(_ASCII_LEFT_BOUNDARY, _UNDERSCORE_LEFT)
+        source = source.replace(_ASCII_RIGHT_BOUNDARY, _UNDERSCORE_RIGHT)
+    if name in _UNDERSCORE_GROUPED:
+        grouped = _UNDERSCORE_GROUPED[name]
+        # Only where an underscore touches the value, so ordinary text pays one cheap check.
+        source = (
+            f"(?:{source})|(?:(?<=_){grouped}{_UNDERSCORE_RIGHT})"
+            f"|(?:{_ASCII_LEFT_BOUNDARY}{grouped}(?=_))"
+        )
+    return pattern if source == pattern.pattern else re.compile(source, pattern.flags)
+
+
+TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (name, _underscore_separated(name, pattern)) for name, pattern in _TIER1_WORD_UNDERSCORE_PATTERNS
 ]
 
 # ---------------------------------------------------------------------------
@@ -933,7 +985,7 @@ def _is_encoded_binary(compact: str) -> bool:
 
     One base64 alphabet throughout, both letter cases, at most 30 percent digits, and
     sample windows that decode to bytes that are not mostly printable text. A list of
-    identifiers joined by dashes or slashes fails these checks.
+    identifiers joined by dashes, slashes or underscores fails these checks.
     """
     if _BASE64_STANDARD.fullmatch(compact):
         urlsafe = False
@@ -1104,7 +1156,9 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        all_tier1 = list(TIER1_PATTERNS)
+        all_tier1 = list(
+            TIER1_PATTERNS if settings.TIER1_UNDERSCORE_IS_SEPARATOR else _TIER1_WORD_UNDERSCORE_PATTERNS
+        )
         all_tier3 = set(TIER3_NER_ENTITIES)
 
         if settings.CUSTOM_REGEX_PATH and os.path.exists(settings.CUSTOM_REGEX_PATH):
@@ -1244,8 +1298,8 @@ class PIIEngine:
             start, end = match.span()
             if end - start > MAX_BASE64_INSPECTION_CHARS:
                 # Only an encoded attachment keeps its interior out of the text scan. A
-                # long run of identifiers joined by dashes or slashes is in the same
-                # alphabet but is text, and is scanned in full.
+                # long run of identifiers joined by dashes, slashes or underscores is in the
+                # same alphabet but is text, and is scanned in full.
                 interior_start = start + BASE64_BOUNDARY_SCAN_CHARS
                 interior_end = end - BASE64_BOUNDARY_SCAN_CHARS
                 if interior_start < interior_end and _is_encoded_binary(match.group(0)):

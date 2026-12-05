@@ -18,6 +18,8 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import PIIEngine
+from llm_shield_proxy.engines.vault import Vault
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -86,7 +88,7 @@ def _joined_list(separator: str, size: int = 100 * 1024) -> tuple[str, str]:
     return text, middle
 
 
-@pytest.mark.parametrize("separator", ["-", "/"], ids=["dash", "slash"])
+@pytest.mark.parametrize("separator", ["-", "/", "_"], ids=["dash", "slash", "underscore"])
 def test_a_value_inside_a_long_joined_list_never_reaches_the_provider(separator, httpx_mock):
     text, middle = _joined_list(separator)
 
@@ -300,3 +302,59 @@ def test_public_keys_and_certificates_are_forwarded_unchanged(httpx_mock, monkey
     )
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- Values glued to a word by an underscore --------------------------------------------
+#
+# The boundary check treated "_" as a letter, so a value in a snake_case name or a file name
+# had no boundary and reached the provider: "w2_536-22-8147.pdf", "phone_+14155552671".
+
+GLUED_BY_UNDERSCORE = {
+    "ssn in a file name": ("w2_536-22-8147.pdf", "536-22-8147"),
+    "email in a file name": ("export_marta.kowalczyk@example.org_2024.csv", "marta.kowalczyk@example.org"),
+    "e164 phone after a word": ("voicemail_+14155552671.wav", "+14155552671"),
+    "grouped phone between words": ("call_415-555-2671_notes", "415-555-2671"),
+    "international phone after a word": ("contact_+44 20 7946 0958", "+44 20 7946 0958"),
+    "grouped card after a word": ("card_4556-7375-8689-9855", "4556-7375-8689-9855"),
+    "ipv4 between words": ("host_203.0.113.47_up", "203.0.113.47"),
+    "nino after a word": ("ni_AB123456C", "AB123456C"),
+    "iban after a word": ("iban_GB82WEST12345698765432", "GB82WEST12345698765432"),
+    "mrn after a word": ("mrn_123-45-67A", "123-45-67A"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(GLUED_BY_UNDERSCORE))
+def test_a_value_glued_to_a_word_by_an_underscore_never_reaches_the_provider(name, httpx_mock):
+    text, value = GLUED_BY_UNDERSCORE[name]
+
+    sent = _forwarded(text, httpx_mock)
+
+    assert value not in sent
+    assert "[" in sent, sent
+
+
+def test_dates_timestamps_and_ids_in_snake_case_names_are_forwarded_unchanged(httpx_mock):
+    """A bare digit run after an underscore is kept as it was: it is usually a date or an id."""
+    text = (
+        "report_20240115.csv app_1705312800.log build_20240115_153000 test_issue_1234567 "
+        "user_123456789 order_4150170102362944 MAX_RETRIES_3 v_1_2_3 __init__"
+    )
+
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_the_1_7_3_underscore_rule_can_be_restored(monkeypatch):
+    """TIER1_UNDERSCORE_IS_SEPARATOR=false: an underscore is part of a word again."""
+    monkeypatch.setattr(settings, "TIER1_UNDERSCORE_IS_SEPARATOR", False)
+    engine = PIIEngine(enable_tier2=False, enable_tier3=False)
+    glued = [
+        "ssn in a file name",
+        "email in a file name",
+        "ipv4 between words",
+        "nino after a word",
+        "mrn after a word",
+    ]
+    text = " ".join(GLUED_BY_UNDERSCORE[name][0] for name in glued)
+
+    assert engine.redact_text(text, Vault(synthetic=False)) == text
+    assert engine.redact_text("ssn 536-22-8147", Vault(synthetic=False)) == "ssn [SSN_1]"
