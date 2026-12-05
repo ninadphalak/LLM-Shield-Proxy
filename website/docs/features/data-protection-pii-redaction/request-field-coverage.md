@@ -98,12 +98,35 @@ overridable per virtual key.
 ## Scan budget
 
 Scanning text in full is bounded per request by `PAYLOAD_MAX_SCAN_CHARS` (default
-10485760, the same as the default body limit, so no body the size limit admits is
-refused by it). A request with more text than that is rejected with `HTTP 413` and type
-`scan_budget_exceeded`. It is never forwarded with part of its text unscanned, and
-`SHIELD_FAILURE_MODE=FAIL_OPEN` does not change that. Lower it to bound the CPU time one
-request can cost: text costs roughly 0.3 to 0.7 s per MB to scan, depending on how dense
-the matches are.
+10485760, the same as the default body limit). It counts the characters of request text
+the request passes through the detectors, on every route that scans request text. They
+are counted as the detectors see them: after Unicode normalization, which some
+compatibility characters lengthen, and once per scan, so a value the walk checks before
+it redacts it (a single-case base64 value in a media field) counts twice. With the
+defaults, a body the size limit admits is refused only in those two cases. The routes
+are:
+
+- the provider routes, for `POST` and every other method, with a JSON body or, under
+  `FAIL_OPEN`, a plain-text one, including the stateless JSON-RPC branch;
+- `/v1/guard/redact`, which `GUARD_MAX_TOTAL_TEXT_CHARS` also bounds: the lower of the
+  two decides, and the guard's own limit is checked first;
+- `/v1/mcp`, where a batch is checked as a whole before its first call is forwarded;
+- the Envoy `ext_proc` listener, one request body at a time.
+
+A request with more text than that is rejected with `HTTP 413` and type
+`scan_budget_exceeded`, and nothing is forwarded. `SHIELD_FAILURE_MODE=FAIL_OPEN` does
+not change that. Its fallback pass scans the request's JSON again as one text, with a
+budget of its own of the same size, so a body whose JSON is longer than the budget is
+refused, not forwarded.
+
+Not counted, because it is not request text: what is scanned on the way back. That is
+the provider's reply (a streamed reply is bounded per line by `MAX_SSE_LINE_LENGTH`; a
+non-streamed one is as long as the provider makes it), the first 2048 characters of an
+upstream error message, and an upstream MCP server's result. The offline
+`llm-shield-proxy assess` command counts each record on its own.
+
+Lower it to bound the CPU time one request can cost: text costs roughly 0.3 to 0.7 s
+per MB to scan, depending on how dense the matches are.
 
 ## Cost
 

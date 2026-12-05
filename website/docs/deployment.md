@@ -73,7 +73,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `PAYLOAD_PROTECTED_KEYS` | `""` | Extra JSON keys deep redaction must never rewrite, comma separated, added to the built-in structural set (`model`, `type`, `enum`, `$ref`, and similar). Per-role equivalent: `payload_skip_keys`. |
 | `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Applies to blobs only, outside a field known to hold media: a base64 `data:` URI, or a string longer than this that behaves like encoded binary (one base64 alphabet throughout, both letter cases, at most 30 percent digits, the same length on every wrapped line, a valid base64 length, and sample windows that decode to bytes that are not mostly printable text). Only its first and last 256 characters are inspected. Everything else is text and is scanned in full whatever its length: message text in every provider shape, tool-call arguments, tool results, and lists of numbers or identifiers one per line. |
 | `UNMAPPED_BLOB_POLICY` | `warn` | What happens to such a blob. `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path (a blob whose edges carry PII is replaced, not forwarded), `block` rejects the request with `HTTP 413`. Media in known media fields (`image_url`, `input_audio`, `file`, a base64 `source`) is not a blob and goes out unchanged. |
-| `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of text one request may pass through the detectors. A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`), never forwarded with text unscanned. The default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits; lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). |
+| `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of request text one request may pass through the detectors, on every route that scans request text (the provider routes for any method and body type, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`). A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`) and nothing is forwarded, under `FAIL_OPEN` too. Text scanned on the way back (provider replies, upstream error messages, MCP tool results) is not counted. Characters are counted after Unicode normalization, once per scan; the default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits, except text that normalization lengthens or that is scanned twice. Lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). See [the scan budget](features/data-protection-pii-redaction/request-field-coverage.md#scan-budget). |
 
 #### Rolling out deep redaction
 
@@ -134,6 +134,9 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
 | `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+
+`PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
+`GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
 
 Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
 conversation in one call, and only as far as your largest real request needs: every key that
