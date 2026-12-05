@@ -112,6 +112,14 @@ def main() -> None:
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
 
+    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, url_setting_problems
+
+    problems = url_setting_problems(settings)
+    if problems:
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        sys.exit(EXIT_BAD_SETTING)
+
     uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
 
 

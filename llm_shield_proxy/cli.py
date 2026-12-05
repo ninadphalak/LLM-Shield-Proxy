@@ -625,6 +625,16 @@ def main() -> int:
         return operator_main(argv)
     try:
         from llm_shield_proxy.api.cli import main as serve_main
+    except ValueError as exc:
+        # A setting pydantic rejected while the settings loaded: one line per setting,
+        # never the value and never a traceback. (ValidationError is a ValueError.)
+        from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, validation_error_lines
+
+        if not hasattr(exc, "errors"):
+            raise
+        for line in validation_error_lines(exc):
+            print(line, file=sys.stderr)
+        return EXIT_BAD_SETTING
     except ImportError:
         # Explain rather than emit a traceback; `--help` still answers, which is what
         # a broken environment is most likely to be asked.

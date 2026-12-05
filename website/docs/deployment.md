@@ -38,6 +38,11 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
 with `uvicorn` directly ignores them.
 
+The `llm-shield-proxy` command checks the settings before it starts. A value it cannot use (a
+number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE_URL`,
+`FALLBACK_BASE_URL` or `REDIS_URL` without a scheme and host) stops it with one line per
+setting, naming the setting and the fix, and exit status 2. The value is not printed.
+
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
 | Environment Variable | Description |
