@@ -18,7 +18,14 @@ The `.github/workflows/docker-publish.yml` workflow runs on releases.
 * Uses GitHub OIDC and Sigstore for keyless image signing.
 * Attaches an SPDX SBOM as a signed in-toto attestation.
 
-### 3. Prompt-Template Linter
+### 3. PyPI Package
+The `.github/workflows/publish-pypi.yml` workflow runs when a proxy release `vX.Y.Z` is published.
+* Builds the wheel and the sdist from the release tag, installs the wheel in a clean virtual environment, and runs `pii-leak-benchmark selfcheck` against it.
+* Uploads to TestPyPI and then to PyPI with PyPI trusted publishing (GitHub OIDC). No PyPI token is stored in the repository.
+* After each upload, checks that the index serves the same SHA-256 for both files as the build, and that `pip download` returns the same wheel.
+* The upload action also publishes a PyPI attestation for each file, which ties the file to this repository and workflow.
+
+### 4. Prompt-Template Linter
 A reusable GitHub Action (`.github/actions/prompt-linter`) allows downstream consumers to run the proxy's regex and entropy checks against their prompt-template files in their own CI pipelines before deployment.
 
 ```mermaid
@@ -26,6 +33,8 @@ flowchart LR
     A[Push or release] --> B[benchmark.yml]
     B --> C[CONFORMANCE_LATEST.json]
     E[Release published] --> F[docker-publish.yml]
+    E --> K[publish-pypi.yml]
+    K --> L[TestPyPI, then PyPI]
     F --> G[Build and push to GHCR]
     G --> H[Keyless signature]
     G --> I[SPDX SBOM attestation]
@@ -53,4 +62,6 @@ These CI/CD controls provide transparency and cryptographic provenance for the p
 - `benchmarks/conformance.py`
 - `.github/workflows/benchmark.yml`
 - `.github/workflows/docker-publish.yml`
+- `.github/workflows/publish-pypi.yml`
+- `scripts/verify_pypi_release.py`
 - `.github/actions/prompt-linter`

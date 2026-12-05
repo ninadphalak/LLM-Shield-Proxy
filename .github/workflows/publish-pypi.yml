@@ -1,0 +1,296 @@
+name: Publish llm-shield-proxy to PyPI
+
+# Builds llm-shield-proxy from a proxy release tag `vX.Y.Z`, publishes it to TestPyPI and
+# then PyPI with PyPI trusted publishing (GitHub OIDC, no stored token), and checks that
+# each index serves exactly the files that were built.
+#
+# A separate workflow from release.yml on purpose:
+#   - A manual run (workflow_dispatch) for an existing tag runs only these jobs. It cannot
+#     start the GPG signing, Docker or mcp-ssrf-check jobs in release.yml.
+#   - A PyPI failure, for example before the trusted publisher is set up on pypi.org, turns
+#     this run red and leaves the release.yml run (signed assets) untouched.
+# Trusted publishing matches on this file name, `publish-pypi.yml`, and on the environment
+# names `testpypi` and `pypi`. Renaming either breaks publishing until pypi.org and
+# test.pypi.org are updated to match. The setup steps are in CONTRIBUTING.md, "Releasing".
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing proxy release tag to publish to TestPyPI and PyPI, for example v1.7.3"
+        required: true
+        type: string
+
+# Every job below asks for exactly what it needs.
+permissions: {}
+
+# One publish per tag at a time: a manual run and a release event for the same tag queue.
+concurrency:
+  group: publish-pypi-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-llm-shield-proxy:
+    name: Build and verify llm-shield-proxy
+    # The same tag gate as `build-release-artifacts` in release.yml: proxy tags start
+    # with `v`; evidence tags (`v2-evidence-round-N`) also start with `v` and are excluded.
+    # `mcp-check-v*`, `benchmark-v*`, `chunk-invariance-v*` and `pii-leak-benchmark-v*`
+    # do not start with `v`. The first step then requires the exact form `vX.Y.Z`.
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, 'evidence'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: The tag must be a published proxy release
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            # Manual runs must use the reviewed copy of this file on main. This check
+            # lives in the file itself, so the deployment rules on the `testpypi` and
+            # `pypi` environments are what stop an edited copy on another branch.
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Run this workflow from the main branch (Use workflow from: main)."
+              exit 1
+            fi
+            tag="$INPUT_TAG"
+          else
+            tag="$RELEASE_TAG"
+          fi
+          # Checked before the value is printed anywhere.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag must look like v1.2.3. Other tags are not published to PyPI by this workflow."
+            exit 1
+          fi
+          if ! gh api "repos/$REPO/git/ref/tags/$tag" --silent; then
+            echo "::error::Tag $tag does not exist in $REPO."
+            exit 1
+          fi
+          # This endpoint returns published releases only; drafts answer 404.
+          if ! draft=$(gh api "repos/$REPO/releases/tags/$tag" --jq '.draft'); then
+            echo "::error::Tag $tag has no published GitHub Release. Publish the release first."
+            exit 1
+          fi
+          if [ "$draft" != "false" ]; then
+            echo "::error::The GitHub Release for $tag is a draft. Publish it first."
+            exit 1
+          fi
+          echo "tag=$tag version=${tag#v}"
+          { echo "tag=$tag"; echo "version=${tag#v}"; } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: The tag must name the packaged version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          python -m pip install --upgrade pip build twine
+          name=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['name'])")
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "tag=$TAG commit=$(git rev-parse HEAD) name=$name pyproject=$version"
+          test "$name" = "llm-shield-proxy"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in pyproject.toml."
+            exit 1
+          fi
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m build --outdir dist .
+          python -m twine check --strict dist/*
+          # Exactly the two files of this package and version, nothing else.
+          built=$(cd dist && printf '%s\n' * | sort)
+          expected=$(printf '%s\n' "llm_shield_proxy-$VERSION-py3-none-any.whl" "llm_shield_proxy-$VERSION.tar.gz" | sort)
+          if [ "$built" != "$expected" ]; then
+            echo "::error::dist/ holds unexpected files:"
+            echo "$built"
+            exit 1
+          fi
+          echo "SHA-256 of the files to publish:"
+          sha256sum dist/*
+
+      - name: Run the built wheel, not the source tree
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install --disable-pip-version-check "dist/llm_shield_proxy-$VERSION-py3-none-any.whl"
+          checks="$PWD/tests/ootb/_import_every_module.py"
+          cd /tmp
+          # The installed distribution, from site-packages, with the tagged version.
+          /tmp/clean/bin/python -I -c "
+          import importlib.metadata, sys, llm_shield_proxy
+          from llm_shield_proxy.api.main import APP_VERSION
+          assert importlib.metadata.version('llm-shield-proxy') == sys.argv[1], importlib.metadata.version('llm-shield-proxy')
+          assert APP_VERSION == sys.argv[1], APP_VERSION
+          assert '/tmp/clean/' in llm_shield_proxy.__file__, llm_shield_proxy.__file__
+          print('installed', sys.argv[1], 'from', llm_shield_proxy.__file__)
+          " "$VERSION"
+          /tmp/clean/bin/python -I "$checks"
+          /tmp/clean/bin/llm-shield-proxy --help > /dev/null
+          # The documented first run: start the proxy and send synthetic personal data
+          # through it. `selfcheck` plays the provider and fails if a value gets through.
+          # ENABLE_EXT_PROC=false: the plain wheel has no Envoy listener libraries, and a
+          # host where /var/run/llm-shield exists would otherwise refuse to start.
+          ENABLE_EXT_PROC=false UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
+            /tmp/clean/bin/llm-shield-proxy --host 127.0.0.1 --port 4000 > /tmp/proxy.log 2>&1 &
+          proxy=$!
+          for _ in $(seq 1 150); do
+            if curl -sf http://127.0.0.1:4000/healthz > /dev/null; then break; fi
+            sleep 0.2
+          done
+          if ! curl -sf http://127.0.0.1:4000/healthz > /dev/null; then
+            echo "::error::The installed proxy did not answer /healthz within 30 seconds."
+            # Safe to print: selfcheck has not started, so no synthetic value exists yet and
+            # the proxy has received only the /healthz probes above. Startup lines only.
+            tail -n 40 /tmp/proxy.log
+            exit 1
+          fi
+          # selfcheck prints the synthetic values it generated when it finds a leak, and
+          # this job log is public. Its output goes to a file that is never printed or
+          # uploaded; the log gets only the exit status, mapped as documented in
+          # `pii-leak-benchmark selfcheck --help`. The proxy log is not printed after this
+          # point either, because the proxy has now received those values.
+          status=0
+          timeout 300 /tmp/clean/bin/pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo \
+            > /tmp/selfcheck.log 2>&1 || status=$?
+          case "$status" in
+            0) verdict="CLEAN" ;;
+            1) verdict="LEAK or CHECK FAILED" ;;
+            2) verdict="NOT MEASURED" ;;
+            124) verdict="TIMED OUT" ;;
+            *) verdict="ERROR" ;;
+          esac
+          echo "selfcheck exit=$status verdict=$verdict (output withheld from this public log)"
+          if [ "$status" != 0 ]; then
+            echo "::error::The installed wheel failed pii-leak-benchmark selfcheck ($verdict). Reproduce it locally to see the details."
+            exit 1
+          fi
+          kill "$proxy"
+
+      - name: Keep the distributions for the publish jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: llm-shield-proxy-dist
+          path: dist/
+          retention-days: 7
+
+  publish-llm-shield-proxy-testpypi:
+    name: Publish llm-shield-proxy to TestPyPI
+    needs: build-llm-shield-proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: llm-shield-proxy-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # A version already uploaded by hand is not an error here. The verify job
+          # below fails if the files on the index are not the files built above.
+          skip-existing: true
+
+  verify-llm-shield-proxy-testpypi:
+    name: Verify llm-shield-proxy on TestPyPI
+    needs: [build-llm-shield-proxy, publish-llm-shield-proxy-testpypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      # The checker comes from the commit that holds this workflow file, not from the
+      # release tag: an older tag may not contain it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/verify_pypi_release.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: llm-shield-proxy-dist
+          path: dist/
+      - name: TestPyPI serves the files that were built
+        env:
+          VERSION: ${{ needs.build-llm-shield-proxy.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -I scripts/verify_pypi_release.py --index testpypi --version "$VERSION" --dist dist
+
+  publish-llm-shield-proxy-pypi:
+    name: Publish llm-shield-proxy to PyPI
+    needs: [publish-llm-shield-proxy-testpypi, verify-llm-shield-proxy-testpypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: llm-shield-proxy-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  verify-llm-shield-proxy-pypi:
+    name: Verify llm-shield-proxy on PyPI
+    needs: [build-llm-shield-proxy, publish-llm-shield-proxy-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/verify_pypi_release.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: llm-shield-proxy-dist
+          path: dist/
+      - name: PyPI serves the files that were built
+        env:
+          VERSION: ${{ needs.build-llm-shield-proxy.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -I scripts/verify_pypi_release.py --index pypi --version "$VERSION" --dist dist
