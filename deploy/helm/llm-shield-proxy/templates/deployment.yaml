@@ -69,6 +69,10 @@ spec:
               value: {{ default (printf "%s:%s" .Values.image.repository .Values.image.tag) .Values.webhook.sidecarImage | quote }}
             - name: ENABLE_K8S_WEBHOOK
               value: {{ .Values.webhook.enabled | quote }}
+            # Set explicitly, so a listener that cannot start stops the pod instead of
+            # leaving an Envoy that points here without an answer.
+            - name: ENABLE_EXT_PROC
+              value: {{ .Values.extProc.enabled | quote }}
             {{- with .Values.webhook.sidecarSecretName }}
             - name: K8S_SIDECAR_SECRET_NAME
               value: {{ . | quote }}
@@ -104,15 +108,28 @@ spec:
               {{- end }}
             initialDelaySeconds: 15
             periodSeconds: 20
-          {{- if .Values.webhook.enabled }}
+          {{- if or .Values.webhook.enabled .Values.extProc.enabled }}
           volumeMounts:
+            {{- if .Values.webhook.enabled }}
             - name: webhook-tls
               mountPath: /var/run/llm-shield-webhook
               readOnly: true
+            {{- end }}
+            {{- if .Values.extProc.enabled }}
+            # The listener's socket directory, writable even with a read-only root filesystem.
+            - name: ext-proc-socket
+              mountPath: /var/run/llm-shield
+            {{- end }}
           {{- end }}
-      {{- if .Values.webhook.enabled }}
+      {{- if or .Values.webhook.enabled .Values.extProc.enabled }}
       volumes:
+        {{- if .Values.webhook.enabled }}
         - name: webhook-tls
           secret:
             secretName: {{ include "llm-shield-proxy.fullname" . }}-webhook-cert
+        {{- end }}
+        {{- if .Values.extProc.enabled }}
+        - name: ext-proc-socket
+          emptyDir: {}
+        {{- end }}
       {{- end }}

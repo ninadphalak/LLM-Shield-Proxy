@@ -233,7 +233,8 @@ def _ext_proc_refused(monkeypatch, *, explicit: bool):
     base = settings._base  # the proxy forwards attribute writes; fields-set lives on the model
     fields_set = set(base.model_fields_set)
     settings.ENABLE_EXT_PROC = True
-    marked = fields_set | {"ENABLE_EXT_PROC"} if explicit else fields_set - {"ENABLE_EXT_PROC"}
+    # EXT_PROC_SOCK_PATH set explicitly also counts as wanting the listener; conftest sets it.
+    marked = fields_set | {"ENABLE_EXT_PROC"} if explicit else fields_set - {"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"}
     object.__setattr__(base, "__pydantic_fields_set__", marked)
     return fields_set
 

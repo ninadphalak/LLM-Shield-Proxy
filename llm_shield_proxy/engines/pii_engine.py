@@ -9,6 +9,7 @@ Implements a high-throughput multi-tier detection cascade:
 from __future__ import annotations
 
 import base64
+import contextvars
 import html
 import logging
 import math
@@ -16,8 +17,9 @@ import os
 import re
 import unicodedata
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
@@ -752,6 +754,182 @@ class UnmappedBlobError(ValueError):
         super().__init__(f"Unmapped blob at {json_path} ({size_bytes} bytes)")
 
 
+# What an attachment looks like when it is not in a field known to hold one: a base64
+# `data:` URI, or base64 that encodes binary. Text detectors cannot match inside either,
+# which is why the blob ceiling exists. Being in the base64 alphabet is not enough: digits,
+# dashes and line breaks are in it, so a column of card numbers, SSNs or phone numbers one
+# per line would pass. Anything the checks in _encodes_binary are not sure of is text, and
+# is scanned in full; the per-request scan budget bounds what that costs.
+_BASE64_DATA_URI = re.compile(r"data:[^,;\s]{0,128}(?:;[^,;\s]{1,128}){0,8};base64,", re.IGNORECASE)
+_BASE64_STANDARD = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_BASE64_URLSAFE = re.compile(r"[A-Za-z0-9_-]+={0,2}")
+_HAS_UPPER = re.compile(r"[A-Z]")
+_HAS_LOWER = re.compile(r"[a-z]")
+_DIGIT_BYTES = b"0123456789"
+# Encoded random bytes are about 16 percent digits (10 of 64 symbols). Lists of numbers are
+# mostly digits.
+_MAX_BLOB_DIGIT_SHARE = 0.30
+# Wrapped base64 (MIME, PEM) uses one line length, a multiple of 4, normally 64 or 76.
+_MIN_BLOB_LINE_LENGTH = 40
+# Decoded windows: printable ASCII past this share means the base64 encodes text.
+_BLOB_SAMPLE_CHARS = 4096
+_MAX_BLOB_PRINTABLE_SHARE = 0.75
+_PRINTABLE_BYTES = frozenset(range(0x20, 0x7F)) | {0x09, 0x0A, 0x0D}
+
+
+def _is_base64_data_uri(value: str) -> bool:
+    return value[:5].lower() == "data:" and _BASE64_DATA_URI.match(value) is not None
+
+
+def _uniform_lines(value: str) -> bool:
+    """Wrapped base64 has one line length (a multiple of 4), except a shorter last line."""
+    lines = value.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) < 2:
+        return True
+    width = len(lines[0])
+    if width < _MIN_BLOB_LINE_LENGTH or width % 4:
+        return False
+    return all(len(line) == width for line in lines[:-1]) and 0 < len(lines[-1]) <= width
+
+
+def _encodes_binary(compact: str, urlsafe: bool) -> bool:
+    """Sample windows decode, and the bytes are not mostly printable text."""
+    padded = len(compact) % 4
+    if padded == 1:
+        return False  # no base64 string has this length
+    body = compact.rstrip("=")
+    starts = {0, (len(body) // 2) // 4 * 4, max(0, (len(body) - _BLOB_SAMPLE_CHARS) // 4 * 4)}
+    decoded = bytearray()
+    for start in sorted(starts):
+        window = body[start : start + _BLOB_SAMPLE_CHARS]
+        window = window[: len(window) // 4 * 4]
+        if not window:
+            continue
+        try:
+            decoded += base64.b64decode(window, altchars=b"-_" if urlsafe else None, validate=True)
+        except ValueError:
+            return False
+    if not decoded:
+        return False
+    printable = sum(1 for byte in decoded if byte in _PRINTABLE_BYTES)
+    return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
+
+
+def _is_blob(value: str, max_string_length: int) -> bool:
+    """True for a string the walk treats as an attachment rather than as text.
+
+    A base64 `data:` URI, at any length. Otherwise only a string past `max_string_length`
+    that behaves like encoded binary: one base64 alphabet throughout, both letter cases and
+    at most 30 percent digits, uniform line lengths if wrapped, a valid base64 length, and
+    sample windows that decode to bytes that are not mostly printable text.
+    """
+    if _is_base64_data_uri(value):
+        return True
+    if len(value) <= max_string_length:
+        return False
+    wrapped = "\n" in value or "\r" in value
+    if wrapped and not _uniform_lines(value):
+        return False
+    compact = value.replace("\r", "").replace("\n", "") if wrapped else value
+    if _BASE64_STANDARD.fullmatch(compact):
+        urlsafe = False
+    elif _BASE64_URLSAFE.fullmatch(compact):
+        urlsafe = True
+    else:
+        return False
+    if not (_HAS_UPPER.search(compact) and _HAS_LOWER.search(compact)):
+        return False
+    ascii_bytes = compact.encode("ascii")  # the alphabet check above guarantees ASCII
+    digits = len(ascii_bytes) - len(ascii_bytes.translate(None, _DIGIT_BYTES))
+    if digits > _MAX_BLOB_DIGIT_SHARE * len(compact):
+        return False
+    return _encodes_binary(compact, urlsafe)
+
+
+class ScanBudgetExceeded(ValueError):
+    """A request carries more text than PAYLOAD_MAX_SCAN_CHARS allows one request to scan.
+
+    The request is refused rather than forwarded with part of its text unscanned.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(f"Request text exceeds the scan budget of {limit} characters")
+
+
+class _ScanBudget:
+    """Characters one request may still pass through the detectors.
+
+    The limit is read at the first charge, not when the budget is opened: a budget is
+    opened where the request enters, before its virtual key is known, and a per-key
+    PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
+    """
+
+    __slots__ = ("_limit", "spent")
+
+    def __init__(self) -> None:
+        self._limit: Optional[int] = None
+        self.spent = 0
+
+    @property
+    def limit(self) -> int:
+        if self._limit is None:
+            self._limit = int(settings.PAYLOAD_MAX_SCAN_CHARS)
+        return self._limit
+
+    def charge(self, characters: int) -> None:
+        self.spent += characters
+        if self.spent > self.limit:
+            raise ScanBudgetExceeded(self.limit)
+
+
+_scan_budget: contextvars.ContextVar[Optional[_ScanBudget]] = contextvars.ContextVar("pii_scan_budget", default=None)
+
+
+@contextmanager
+def request_scan_budget(separate: bool = False) -> Iterator[None]:
+    """Bounds the detector work of one request to PAYLOAD_MAX_SCAN_CHARS characters.
+
+    Opened where a request enters (the HTTP middleware, the ext_proc body handler). Inside
+    an open budget this does nothing, so nested walks of the same request share it.
+    `separate` opens a new one regardless: the FAIL_OPEN fallback is a second pass over the
+    same request and is bounded on its own.
+
+    Every scan of request text is charged whether or not a budget is open: a scan with no
+    budget open is bounded by a budget of its own (see `PIIEngine.detect_spans`).
+    """
+    if _scan_budget.get() is not None and not separate:
+        yield
+        return
+    token = _scan_budget.set(_ScanBudget())
+    try:
+        yield
+    finally:
+        _scan_budget.reset(token)
+
+
+def check_scan_budget(characters: int) -> None:
+    """Raises ScanBudgetExceeded now if `characters` more would not fit the request's budget.
+
+    Charges nothing. For a caller that forwards in parts (a JSON-RPC batch, one call at a
+    time) and must refuse before the first part leaves, not when a later part is scanned.
+    """
+    budget = _scan_budget.get() or _ScanBudget()
+    if budget.spent + characters > budget.limit:
+        raise ScanBudgetExceeded(budget.limit)
+
+
+def scan_budget_error_message(limit: int) -> str:
+    """The client-facing text of a scan_budget_exceeded refusal, the same on every path."""
+    return (
+        f"The request carries more text than the proxy scans for one request "
+        f"(PAYLOAD_MAX_SCAN_CHARS={limit}). Send less text per request, or "
+        "raise PAYLOAD_MAX_SCAN_CHARS for this key."
+    )
+
+
 def _policy_skip_keys() -> frozenset[str]:
     """Keys the active virtual key's policy claims, so deep redaction leaves them alone."""
     policy = request_policy_ctx.get() or {}
@@ -917,7 +1095,7 @@ class PIIEngine:
         return self._global_strict_profile
 
     def detect_spans(
-        self, text: str, active_profile: Optional[CompiledProfile] = None
+        self, text: str, active_profile: Optional[CompiledProfile] = None, *, metered: bool = True
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -927,12 +1105,21 @@ class PIIEngine:
         Args:
             text: Input raw string to analyze.
             active_profile: The compiled policy profile for the current tenant.
+            metered: False only for text that is not request text (a provider reply),
+                which other limits bound. Request text is always charged: to the
+                request's budget when one is open, else to a budget for this call alone.
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
+
+        Raises:
+            ScanBudgetExceeded: metered text past PAYLOAD_MAX_SCAN_CHARS.
         """
         if not text:
             return []
+
+        if metered:
+            (_scan_budget.get() or _ScanBudget()).charge(len(text))
 
         raw_spans: List[Tuple[int, int, str, str]] = []
 
@@ -1196,6 +1383,8 @@ class PIIEngine:
         vault: Vault,
         active_profile: Optional[CompiledProfile] = None,
         restorable: bool = True,
+        *,
+        metered: bool = True,
     ) -> str:
         """Redacts PII spans in text and registers deterministic mappings in the Vault.
 
@@ -1209,29 +1398,56 @@ class PIIEngine:
             restorable: False for text whose values the reply must never get back. The
                 vault then mints a token no rehydration path restores. A vault that
                 cannot do that gets a fixed marker rather than a restorable token.
+            metered: see `detect_spans`. False only for text that is not request text.
 
         Returns:
             Redacted text containing placeholders or synthetic replacements.
+
+        Raises:
+            ScanBudgetExceeded: metered text past PAYLOAD_MAX_SCAN_CHARS.
+        """
+        return self.redact_text_counted(text, vault, active_profile, restorable, metered=metered)[0]
+
+    def redact_text_counted(
+        self,
+        text: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile] = None,
+        restorable: bool = True,
+        *,
+        metered: bool = True,
+    ) -> Tuple[str, int]:
+        """`redact_text`, also returning how many values were replaced.
+
+        For a caller that needs the count as well: detecting first and redacting after
+        would scan the text, and charge the request's scan budget, twice.
         """
         if not text:
-            return text
+            return text, 0
 
         # De-smuggle zero-width Unicode characters and normalize NFKC
         working_text = normalize_and_desmuggle(text)
 
-        spans = self.detect_spans(working_text, active_profile)
+        spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
-            return working_text
+            return working_text, 0
 
         mint = _token_minter(vault, restorable)
 
-        # Replace spans from right to left to preserve preceding string indices
-        result = list(working_text)
-        for start, end, entity_type, matched_text in reversed(spans):
-            token = mint(matched_text, entity_type)
-            result[start:end] = list(token)
-
-        return "".join(result)
+        # Tokens are minted right to left, as they always were, so numbering is unchanged.
+        # The text is then built from pieces in one pass: splicing each token into a list
+        # of characters was quadratic in the number of matches, and 1 MB of dense matches
+        # took tens of seconds.
+        tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
+        tokens.reverse()
+        pieces: List[str] = []
+        cursor = 0
+        for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
+            pieces.append(working_text[cursor:start])
+            pieces.append(token)
+            cursor = end
+        pieces.append(working_text[cursor:])
+        return "".join(pieces), len(spans)
 
     def redact_payload(
         self,
@@ -1252,7 +1468,22 @@ class PIIEngine:
 
         Returns:
             A deep-redacted copy of the request payload.
+
+        Raises:
+            ScanBudgetExceeded: the request carries more text than PAYLOAD_MAX_SCAN_CHARS.
         """
+        with request_scan_budget():
+            return self._redact_payload(payload, vault, active_profile, depth, max_depth)
+
+    def _redact_payload(
+        self,
+        payload: Dict[str, Any],
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+    ) -> Dict[str, Any]:
+        """The request walk behind redact_payload, inside the request's scan budget."""
         if depth > max_depth:
             raise ValueError("Maximum payload nesting depth exceeded")
 
@@ -1835,7 +2066,10 @@ class PIIEngine:
         """Redacts every string beneath `node`, skipping structure and opaque blobs.
 
         `max_string_length` None means the subtree is text with no blobs in it: every
-        string is scanned in full, whatever its length or prefix.
+        string is scanned in full, whatever its length or prefix. Otherwise a string
+        goes to the unmapped-blob policy only when _is_blob says it is an attachment (a
+        base64 `data:` URI, or a base64 run past `max_string_length`); text of any length
+        is scanned in full.
 
         `keys_are_names` marks a dict whose keys are property names (the value of a
         `_SCHEMA_NAME_MAPS` keyword) rather than keywords, so protected keys do not apply
@@ -1856,7 +2090,7 @@ class PIIEngine:
             raise ValueError("Maximum payload nesting depth exceeded")
 
         if isinstance(node, str):
-            if max_string_length is not None and (len(node) > max_string_length or node.startswith("data:")):
+            if max_string_length is not None and _is_blob(node, max_string_length):
                 return self._handle_unmapped_blob(node, json_path, active_profile)
             return self.redact_text(node, vault, active_profile, restorable=restorable)
 
@@ -1937,12 +2171,15 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
+        Only strings _is_blob accepts arrive here: a base64 `data:` URI, or a base64 run
+        longer than the ceiling. Text of any length is scanned in full instead.
+
         The blob's edges are inspected first to avoid skipping limits, which tells an
         attacker how much padding to add. Measured: a 12 KB base64 blob carrying an
         email at its head was caught before hitting the base64 character limit.
         The interior is not decoded; this bound avoids the cost of full inspection.
 
-        A `data:` URI is skipped. Rewriting declared media breaks vision models,
+        A base64 `data:` URI is skipped. Rewriting declared media breaks vision models,
         which is a worse failure than the risk it removes.
         """
         policy = settings.UNMAPPED_BLOB_POLICY
@@ -1950,7 +2187,7 @@ class PIIEngine:
             raise UnmappedBlobError(json_path or "<root>", len(blob))
 
         # `skip` is an explicit opt-out.
-        if policy == "skip" or blob.startswith("data:"):
+        if policy == "skip" or _is_base64_data_uri(blob):
             return blob
 
         # Align tail offset to the blob's 4-character framing (like oversized base64).

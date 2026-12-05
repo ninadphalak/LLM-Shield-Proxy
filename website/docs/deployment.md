@@ -71,8 +71,9 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `RELAY_UPSTREAM_ERROR_MESSAGES` | `True` | When the provider answers 4xx or 5xx, the client gets the provider's reason (`Upstream provider answered HTTP 401: Incorrect API key provided: [REDACTED] ...`) with every credential the proxy sent removed, the text scrubbed one-way by the PII engine and cut at 512 characters, plus the provider's `type` and `code` under `error.upstream`. Off, the client gets only the status and `Failed to communicate with upstream provider.` |
 | `ENABLE_DEEP_PAYLOAD_REDACTION` | `True` | Walk fields outside the known request shapes: `metadata`, `user`, `response_format`, and any field this proxy does not know by name. Turning it off lets those fields reach the provider unredacted. Tool definitions are redacted either way. |
 | `PAYLOAD_PROTECTED_KEYS` | `""` | Extra JSON keys deep redaction must never rewrite, comma separated, added to the built-in structural set (`model`, `type`, `enum`, `$ref`, and similar). Per-role equivalent: `payload_skip_keys`. |
-| `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Strings longer than this, and any `data:` URI, are forwarded without inspection. |
-| `UNMAPPED_BLOB_POLICY` | `warn` | What happens when a string past that ceiling appears in a field no policy claims. `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path, `block` rejects the request with `HTTP 413`. |
+| `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Applies to blobs only, outside a field known to hold media: a base64 `data:` URI, or a string longer than this that behaves like encoded binary (one base64 alphabet throughout, both letter cases, at most 30 percent digits, the same length on every wrapped line, a valid base64 length, and sample windows that decode to bytes that are not mostly printable text). Only its first and last 256 characters are inspected. Everything else is text and is scanned in full whatever its length: message text in every provider shape, tool-call arguments, tool results, and lists of numbers or identifiers one per line. |
+| `UNMAPPED_BLOB_POLICY` | `warn` | What happens to such a blob. `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path (a blob whose edges carry PII is replaced, not forwarded), `block` rejects the request with `HTTP 413`. Media in known media fields (`image_url`, `input_audio`, `file`, a base64 `source`) is not a blob and goes out unchanged. |
+| `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of request text one request may pass through the detectors, on every route that scans request text (the provider routes for any method and body type, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`). A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`) and nothing is forwarded, under `FAIL_OPEN` too. Text scanned on the way back (provider replies, upstream error messages, MCP tool results) is not counted. Characters are counted after Unicode normalization, once per scan; the default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits, except text that normalization lengthens or that is scanned twice. Lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). See [the scan budget](features/data-protection-pii-redaction/request-field-coverage.md#scan-budget). |
 
 #### Rolling out deep redaction
 
@@ -80,12 +81,13 @@ Deep redaction is on by default because a passthrough proxy forwards every field
 any field left unwalked is egressed. Two settings control what it costs.
 
 Start on `UNMAPPED_BLOB_POLICY=warn`. Every blob in an unclaimed field is forwarded
-and audited as `UNMAPPED_BLOB_FORWARDED` with its JSON path. Collect those paths, add
+and audited as `UNMAPPED_BLOB_FORWARDED` with its JSON path. Long text is not a blob:
+it is scanned in full and never reported here. Collect those paths, add
 them to the owning role's `payload_skip_keys`, then move to `block` once the audit
 trail is quiet.
 
-Both `UNMAPPED_BLOB_POLICY` and `PAYLOAD_MAX_REDACT_STRING_LENGTH` can be set per role
-in `policies.yaml`, so one tenant can run on `block` while another is still onboarding.
+`UNMAPPED_BLOB_POLICY`, `PAYLOAD_MAX_REDACT_STRING_LENGTH` and `PAYLOAD_MAX_SCAN_CHARS`
+can be set per role in `policies.yaml`, so one tenant can run on `block` while another is still onboarding.
 
 Raising `PAYLOAD_MAX_REDACT_STRING_LENGTH` past your largest attachment is the one
 change here that visibly slows the proxy, because the walk then scans base64 that no
@@ -121,7 +123,7 @@ settings against each other rather than as an end-to-end latency figure.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. |
-| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. If the listener cannot start (for example, no write access to the socket directory outside the container image), the proxy logs a warning and serves HTTP; set this explicitly to make that a startup error. |
+| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener: then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set, or when the default socket directory `/var/run/llm-shield` already exists. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
 | `EXT_PROC_SOCK_PATH` | `/var/run/llm-shield/ext_proc.sock`| Unix Domain Socket path for Envoy `ext_proc`. |
 | `TELEMETRY_ENABLED` | `False` | Enable OpenTelemetry (OTLP) tracing exports. |
 | `ENABLE_VAULT_SECRETS` | `False` | Enable HashiCorp Vault integration for dynamic secrets. |
@@ -132,6 +134,9 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
 | `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+
+`PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
+`GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
 
 Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
 conversation in one call, and only as far as your largest real request needs: every key that
@@ -189,8 +194,6 @@ services:
     volumes:
       - ./certs:/certs:ro
 ```
-
-Pick the image tag by how you want updates to arrive. An exact version such as `v1.7.3` never changes. `1.7` follows every 1.7 patch release, and `1` follows every 1.x release. `latest` is the newest release. The `1.7` and `1` style tags start with the next release; earlier releases only have their exact tag and `latest`.
 
 ## Kubernetes (Helm)
 

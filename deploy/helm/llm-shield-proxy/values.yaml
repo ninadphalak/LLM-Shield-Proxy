@@ -43,6 +43,15 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
+# Envoy ext_proc listener (gRPC over a Unix socket at /var/run/llm-shield/ext_proc.sock).
+# The chart sets ENABLE_EXT_PROC from this value explicitly, so a listener that cannot start
+# fails the pod rather than leaving Envoy without an answer. The image includes its gRPC
+# libraries. In the Envoy ext_proc filter keep `failure_mode_allow: false`: with true, Envoy
+# forwards requests unprocessed, PII included, whenever the listener is unreachable.
+# Set to false if no Envoy uses this proxy.
+extProc:
+  enabled: true
+
 service:
   type: ClusterIP
   httpPort: 8000

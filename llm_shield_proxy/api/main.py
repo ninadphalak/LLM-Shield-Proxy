@@ -6,6 +6,7 @@ Redacts protected values from requests and rehydrates them in responses.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import random
 import sys
@@ -17,6 +18,7 @@ if sys.platform == "win32":
 import datetime
 import hmac
 import logging
+import os
 import re
 import socket
 import time
@@ -25,7 +27,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple
+from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse
 
 import httpx
@@ -43,7 +45,13 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
-from llm_shield_proxy.engines.pii_engine import UnmappedBlobError, pii_engine
+from llm_shield_proxy.engines.pii_engine import (
+    ScanBudgetExceeded,
+    UnmappedBlobError,
+    pii_engine,
+    request_scan_budget,
+    scan_budget_error_message,
+)
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -76,6 +84,9 @@ from llm_shield_proxy.security.tool_rbac import (
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.streaming import (
+    _REASONING_DELTA_KEYS,
+    _REASONING_DETAIL_TEXT_KEYS,
+    _is_sealed_reasoning,
     json_escaped_vault,
     redact_model_originated_text,
     redact_model_originated_tree,
@@ -84,7 +95,7 @@ from llm_shield_proxy.streaming.streaming import (
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 
 
 class AppState:
@@ -196,6 +207,79 @@ def build_upstream_client() -> httpx.AsyncClient:
     )
 
 
+# The gRPC libraries the Envoy ext_proc listener needs. They are the `ext-proc` extra,
+# not base dependencies: betterproto 2 exists only as pre-releases, and uv never takes a
+# pre-release for a dependency of a dependency, so a plain `uv pip install
+# llm-shield-proxy` backtracked to an old release that did not need it.
+_EXT_PROC_MODULES = frozenset({"grpclib", "betterproto"})
+
+# What happened to the listener at startup: running, disabled, not_installed or not_started.
+# Reported by /healthz, /readyz and the llm_shield_ext_proc_listener metric.
+EXT_PROC_STATES = ("running", "disabled", "not_installed", "not_started")
+_ext_proc_state = {"state": "disabled"}
+
+
+def _set_ext_proc_state(state: str) -> None:
+    from llm_shield_proxy.observability.metrics import llm_shield_ext_proc_listener
+
+    _ext_proc_state["state"] = state
+    for name in EXT_PROC_STATES:
+        llm_shield_ext_proc_listener.labels(state=name).set(1 if name == state else 0)
+
+
+def ext_proc_state() -> str:
+    """The listener's state at startup, for the health endpoints."""
+    return _ext_proc_state["state"]
+
+
+# The socket path the image prepares (Dockerfile: mkdir /var/run/llm-shield).
+_DEFAULT_EXT_PROC_SOCK_PATH = "/var/run/llm-shield/ext_proc.sock"
+_EXT_PROC_FIX = (
+    "Install the listener's libraries with pip install 'llm-shield-proxy[ext-proc]' "
+    "(uv: also name \"betterproto>=2.0.0b6\"), or set ENABLE_EXT_PROC=false if no Envoy uses it."
+)
+
+
+def _ext_proc_explicitly_configured() -> bool:
+    """The operator set an ext_proc setting: ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH."""
+    return bool({"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"} & set(settings.model_fields_set))
+
+
+def _host_prepared_for_ext_proc() -> bool:
+    """The default socket's directory already exists, as in the container image."""
+    path = settings.EXT_PROC_SOCK_PATH
+    return path == _DEFAULT_EXT_PROC_SOCK_PATH and os.path.isdir(os.path.dirname(path))
+
+
+def _load_ext_proc() -> Any:
+    """The ext_proc server entry point, or None when its libraries are not installed.
+
+    Missing libraries are a startup error when anything says the listener is wanted: an
+    explicit ext_proc setting, or a host prepared for it. Otherwise ENABLE_EXT_PROC is only
+    on by default, nothing uses the listener, and a plain `pip install` must still start:
+    the state is then reported on /healthz, /readyz and the llm_shield_ext_proc_listener
+    metric, and logged once at WARNING.
+    """
+    try:
+        from llm_shield_proxy.api.grpc_service import serve_ext_proc
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
+            raise
+        if _ext_proc_explicitly_configured() or _host_prepared_for_ext_proc():
+            raise RuntimeError(
+                "The Envoy ext_proc listener is configured but its gRPC libraries are not "
+                f"installed. {_EXT_PROC_FIX}"
+            ) from exc
+        logger.warning(
+            "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
+            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s",
+            _EXT_PROC_FIX,
+        )
+        _set_ext_proc_state("not_installed")
+        return None
+    return serve_ext_proc
+
+
 async def _start_ext_proc(serve_ext_proc: Any, sock_path: str) -> Any:
     import os
 
@@ -243,9 +327,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
-    serve_ext_proc = None
-    if enable_ext_proc:
-        from llm_shield_proxy.api.grpc_service import serve_ext_proc
+    if not enable_ext_proc:
+        _set_ext_proc_state("disabled")
+    serve_ext_proc = _load_ext_proc() if enable_ext_proc else None
+    if serve_ext_proc is None:
+        enable_ext_proc = False
     from llm_shield_proxy.security.fips_kat import run_fips_kat_self_test
     from llm_shield_proxy.security.vault_client import vault_provider
 
@@ -344,20 +430,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     grpc_server = None
     sock_path = settings.EXT_PROC_SOCK_PATH
 
-    if enable_ext_proc:
-        if serve_ext_proc is None:
-            # Explode loudly if ext-proc is enabled but fails to import.
-            raise RuntimeError(
-                "ENABLE_EXT_PROC is set but the ext-proc service could not be imported"
-            )
+    if enable_ext_proc and serve_ext_proc is not None:
         try:
             grpc_server = await _start_ext_proc(serve_ext_proc, sock_path)
+            _set_ext_proc_state("running")
         except OSError as exc:
             # The default is on, and its socket lives in /var/run, which only the container
             # image creates. A plain `pip install` run as a normal user died here before
-            # serving a request. An operator who set ENABLE_EXT_PROC still gets the error.
-            if "ENABLE_EXT_PROC" in settings.model_fields_set:
+            # serving a request. An operator who set ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH
+            # still gets the error.
+            if _ext_proc_explicitly_configured():
                 raise
+            _set_ext_proc_state("not_started")
             logger.warning(
                 "Envoy ext_proc listener not started (%s at %s). The HTTP proxy is unaffected. "
                 "Set EXT_PROC_SOCK_PATH to a writable path to use it, or ENABLE_EXT_PROC=false "
@@ -465,7 +549,11 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         request_id = raw_id if (raw_id and _SAFE_REQUEST_ID_PATTERN.match(raw_id)) else str(uuid.uuid4())
         request.state.request_id = request_id
 
-        response: Response = await call_next(request)
+        # One scan budget for everything this request sends through the detectors,
+        # whichever route handles it. Work handed to a thread shares it when the
+        # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
+        with request_scan_budget():
+            response: Response = await call_next(request)
         return apply_security_headers(response, request_id)
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
@@ -574,7 +662,9 @@ async def _scrub_provider_text(text: str, sent_headers: Optional[Dict[str, Any]]
         cleaned = cleaned.replace(secret, "[REDACTED]")
     try:
         cleaned = await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False)  # type: ignore[arg-type]
+            # A provider's error text, not request text: capped above, not charged.
+            None,
+            functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False, metered=False),  # type: ignore[arg-type]
         )
     except Exception:  # noqa: BLE001  # the relay must never fail the error response itself
         return _UPSTREAM_ERROR_GENERIC
@@ -682,6 +772,16 @@ def _check_client_path(path: str) -> None:
             raise UnsafeUpstreamPath(path)
     if any(ch in unquote(path) for ch in "?#"):
         raise UnsafeUpstreamPath(path)
+
+
+def client_api_format(path: str) -> str:
+    """The API the client spoke, read from the path it called: "anthropic" or "openai".
+
+    A reply is shaped for the client that will parse it. The upstream's own format, or
+    the provider the request was routed to, does not decide it: an Anthropic SDK client
+    can reach any upstream through the proxy and still reads Anthropic events.
+    """
+    return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
 def build_target_url(upstream_base: str, path: str) -> str:
@@ -1016,14 +1116,71 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
 
     Run over the canonical serialisation, not the client's bytes, so `\\u0040`-style
     escapes cannot hide an identifier. None when the pass fails or breaks the JSON.
+
+    The pass has a scan budget of its own, as a second pass over the same request: the
+    failed walk may already have spent part of the request's. A serialisation past it
+    raises ScanBudgetExceeded, which the caller turns into a 413, never a forward.
     """
     try:
-        text = orjson.dumps(payload).decode("utf-8")
-        redacted = pii_engine.redact_text(text, vault)
+        with request_scan_budget(separate=True):
+            text = orjson.dumps(payload).decode("utf-8")
+            redacted = pii_engine.redact_text(text, vault)
         orjson.loads(redacted)
         return redacted.encode("utf-8")
+    except ScanBudgetExceeded:
+        raise
     except Exception:  # noqa: BLE001
         return None
+
+
+def _walk_value_error_response(
+    error: ValueError, virtual_key_id: str, request_id: Optional[str]
+) -> Optional[JSONResponse]:
+    """The refusal for a ValueError the request walk raises on purpose; None for any other."""
+    if isinstance(error, ScanBudgetExceeded):
+        return _scan_budget_response(error, virtual_key_id, request_id)
+    if str(error) == "Maximum payload nesting depth exceeded":
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
+                    "type": "invalid_request_error",
+                }
+            },
+        )
+    return None
+
+
+async def _fail_open_body(
+    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str]
+) -> Union[bytes, Response]:
+    """FAIL_OPEN's fallback, off the event loop: the body to send, or the refusal to return.
+
+    asyncio.to_thread carries the context, so the request's policy (and so a per-key scan
+    budget) stays in force.
+    """
+    try:
+        fallback = await asyncio.to_thread(_fail_open_text_redaction, payload, vault)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    return _dlp_failure_response() if fallback is None else fallback
+
+
+async def _redact_text_body(
+    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str]
+) -> Union[bytes, Response]:
+    """A non-JSON body after one text-level pass, or the refusal to return instead.
+
+    asyncio.to_thread carries the context, so the scan is charged to the request's budget.
+    """
+    try:
+        redacted = await asyncio.to_thread(pii_engine.redact_text, text, vault)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except Exception:  # noqa: BLE001
+        return _dlp_failure_response()
+    return redacted.encode("utf-8")
 
 
 def _unsafe_path_response() -> JSONResponse:
@@ -1499,7 +1656,6 @@ async def _proxy_catch_all_internal(
                         )
                     old_entities_count = sum(vault.type_counters.values())
 
-                    import contextvars
                     ctx = contextvars.copy_context()
 
                     try:
@@ -1534,6 +1690,11 @@ async def _proxy_catch_all_internal(
                                 }
                             },
                         )
+
+                    except ScanBudgetExceeded as budget_error:
+                        # Refused, never forwarded with part of its text unscanned. A
+                        # deliberate limit, so FAIL_OPEN does not apply.
+                        return _scan_budget_response(budget_error, virtual_key_id, request_id)
 
                     new_entities_count = sum(vault.type_counters.values())
                     entities_detected = new_entities_count - old_entities_count
@@ -1611,17 +1772,12 @@ async def _proxy_catch_all_internal(
                 else:
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
-                if str(ve) == "Maximum payload nesting depth exceeded":
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "error": {
-                                "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
-                                "type": "invalid_request_error",
-                            }
-                        },
-                    )
-                raise ve
+                # Includes ScanBudgetExceeded from any engine on this path (the stateless
+                # JSON-RPC branch too): a deliberate limit, so FAIL_OPEN does not apply.
+                refusal = _walk_value_error_response(ve, virtual_key_id, request_id)
+                if refusal is None:
+                    raise ve
+                return refusal
             except _CLIENT_SHAPE_ERRORS as e:
                 # A body whose structure the walk cannot handle (a list where a string
                 # belongs) is the client's error, not an engine failure: it is refused
@@ -1644,12 +1800,10 @@ async def _proxy_catch_all_internal(
                     logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
                     # FAIL_OPEN keeps traffic flowing, but never with the raw body: one
                     # text-level pass over the canonical JSON, or nothing is sent.
-                    fallback_bytes = await asyncio.get_running_loop().run_in_executor(
-                        None, _fail_open_text_redaction, payload, vault
-                    )
-                    if fallback_bytes is None:
-                        return _dlp_failure_response()
-                    redacted_bytes = fallback_bytes
+                    fallback = await _fail_open_body(payload, vault, virtual_key_id, request_id)
+                    if isinstance(fallback, Response):
+                        return fallback
+                    redacted_bytes = fallback
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -1877,6 +2031,7 @@ async def _proxy_catch_all_internal(
                                 watermark_text=watermark_text,  # type: ignore
                                 path=path,
                                 request_id=request_id,
+                                client_format=client_api_format(path),
                             ):
                                 yield b_chunk
                     except (GeneratorExit, asyncio.CancelledError):
@@ -2152,12 +2307,10 @@ async def _proxy_catch_all_internal(
                         }
                     },
                 )
-            try:
-                body_bytes = (
-                    await loop.run_in_executor(None, pii_engine.redact_text, text_body, vault)
-                ).encode("utf-8")
-            except Exception:  # noqa: BLE001
-                return _dlp_failure_response()
+            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id)
+            if isinstance(text_result, Response):
+                return text_result
+            body_bytes = text_result
         else:
             active_profile = pii_engine.get_profile(virtual_key_id)
             if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
@@ -2169,7 +2322,6 @@ async def _proxy_catch_all_internal(
                     tier3_ner_entities=set(),
                 )
             old_entities_count = sum(vault.type_counters.values())
-            import contextvars
 
             try:
                 redacted_body = await loop.run_in_executor(
@@ -2186,6 +2338,8 @@ async def _proxy_catch_all_internal(
                     status_code=413,
                     content={"error": {"message": f"Uninspectable payload at '{blob_error.json_path}'.", "type": "unmapped_blob"}},
                 )
+            except ScanBudgetExceeded as budget_error:
+                return _scan_budget_response(budget_error, virtual_key_id, request_id)
             except ValueError as ve:
                 if str(ve) == "Maximum payload nesting depth exceeded":
                     return JSONResponse(
@@ -2206,10 +2360,10 @@ async def _proxy_catch_all_internal(
                     logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
                     return _dlp_failure_response()
                 logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                fallback_bytes = await loop.run_in_executor(None, _fail_open_text_redaction, body_payload, vault)
-                if fallback_bytes is None:
-                    return _dlp_failure_response()
-                body_bytes = fallback_bytes
+                fallback = await _fail_open_body(body_payload, vault, virtual_key_id, request_id)
+                if isinstance(fallback, Response):
+                    return fallback
+                body_bytes = fallback
             else:
                 body_bytes = orjson.dumps(redacted_body)
                 entities_detected = sum(vault.type_counters.values()) - old_entities_count
@@ -2272,7 +2426,27 @@ def _redact_any_json_body(body: Any, vault: Any, active_profile: Any) -> Any:
     """Redacts a request body of any JSON type: objects by request shape, the rest by walk."""
     if isinstance(body, dict):
         return pii_engine.redact_payload(body, vault, active_profile)
-    return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
+    with request_scan_budget():
+        return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
+
+
+def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, request_id: Optional[str]) -> JSONResponse:
+    """413 for a request with more text than one request may scan. Sizes only, no content."""
+    logger.warning(
+        "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS=%d (virtual key %s, request %s)",
+        error.limit,
+        virtual_key_id,
+        request_id,
+    )
+    return JSONResponse(
+        status_code=413,
+        content={
+            "error": {
+                "message": scan_budget_error_message(error.limit),
+                "type": "scan_budget_exceeded",
+            }
+        },
+    )
 
 
 def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrate: bool) -> bytes:
@@ -2417,13 +2591,31 @@ def _rehydrate_decoded_leaves(node: Any, vault: Any, depth: int = 0, budget: Opt
     return node
 
 
+def _rehydrate_reasoning_fields(message: Dict[str, Any], vault: Any, budget: _RehydrateBudget) -> None:
+    """Restores, in place, the caller's values in a message's reasoning text."""
+    for key in _REASONING_DELTA_KEYS:
+        if isinstance(message.get(key), str):
+            message[key] = budget.rehydrate(vault, message[key])
+    details = message.get("reasoning_details")
+    if not isinstance(details, list):
+        return
+    for entry in details:
+        if not isinstance(entry, dict) or _is_sealed_reasoning(entry):
+            continue
+        for key in _REASONING_DETAIL_TEXT_KEYS:
+            if isinstance(entry.get(key), str):
+                entry[key] = budget.rehydrate(vault, entry[key])
+
+
 def _rehydrate_json_response(
     res_json: Dict[str, Any], vault: Any, budget: Optional[_RehydrateBudget] = None
 ) -> Dict[str, Any]:
     """Rehydrates tokens in the known OpenAI and Anthropic response shapes.
 
     This is shape-specific, not a general walk: anything outside the fields
-    enumerated below is returned unchanged. Every restored field draws on one
+    enumerated below is returned unchanged. That includes the model's reasoning
+    (`reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`,
+    Anthropic `thinking`), but never sealed reasoning or signatures. Every restored field draws on one
     `budget` (MAX_REHYDRATED_REPLY_BYTES); RehydratedOutputTooLarge past it.
     """
     if not isinstance(res_json, dict):
@@ -2448,6 +2640,9 @@ def _rehydrate_json_response(
                     if "content" in message and isinstance(message["content"], str):
                         message["content"] = budget.rehydrate(vault, message["content"])
 
+                    # The model's reasoning quotes the same values as its answer.
+                    _rehydrate_reasoning_fields(message, vault, budget)
+
                     # Rehydrate tool_calls function arguments if generated by LLM
                     if "tool_calls" in message and isinstance(message["tool_calls"], list):
                         for tc in message["tool_calls"]:
@@ -2465,6 +2660,8 @@ def _rehydrate_json_response(
                 delta = choice.get("delta", {})
                 if isinstance(delta, dict) and "content" in delta and isinstance(delta["content"], str):
                     delta["content"] = budget.rehydrate(vault, delta["content"])
+                if isinstance(delta, dict):
+                    _rehydrate_reasoning_fields(delta, vault, budget)
 
                 # Legacy /v1/completions carries the reply in `choice.text`.
                 if isinstance(choice.get("text"), str):
@@ -2477,6 +2674,10 @@ def _rehydrate_json_response(
                 continue
             if "text" in block and isinstance(block["text"], str):
                 block["text"] = budget.rehydrate(vault, block["text"])
+            elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+                # Only the thinking text. Its `signature`, and a `redacted_thinking`
+                # block's `data`, are sealed and go back exactly as the provider sent them.
+                block["thinking"] = budget.rehydrate(vault, block["thinking"])
             elif block.get("type") == "tool_use":
                 # A tool_use block has no `text`, so a walk keyed on that field skipped it
                 # entirely and handed the caller a placeholder as a tool argument. Its

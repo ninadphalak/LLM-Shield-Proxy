@@ -1,3 +1,9 @@
+# Run LLM-Shield-Proxy for this filter with ENABLE_EXT_PROC=true set explicitly. The
+# container image includes the listener's gRPC libraries; from PyPI install
+# llm-shield-proxy[ext-proc]. With the setting explicit, a listener that cannot start
+# stops the proxy instead of leaving Envoy without an answer.
+# Keep failure_mode_allow: false. With true, Envoy forwards requests unprocessed, PII
+# included, whenever the listener is unreachable.
 admin:
   access_log_path: /tmp/admin_access.log
   address:
@@ -26,7 +32,7 @@ static_resources:
                   - name: envoy.filters.http.ext_proc
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
-                      failure_mode_allow: false
+                      failure_mode_allow: false  # keep false: true forwards unprocessed bodies if the proxy is down
                       message_timeout: 120s
                       grpc_service:
                         envoy_grpc: {cluster_name: llm_shield_ext_proc}

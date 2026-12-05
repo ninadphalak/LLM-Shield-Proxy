@@ -54,9 +54,7 @@ until curl -sf http://127.0.0.1:4000/healthz >/dev/null; do sleep 0.2; done
 pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
-Needs Python 3.11 or later. With uv, install with
-`uv pip install --prerelease=allow llm-shield-proxy`: without the flag uv picks a release
-from before this check existed. On Windows PowerShell, use the
+Needs Python 3.11 or later. On Windows PowerShell, use the
 [PowerShell version](conformance/ci.mdx).
 
 ### What you should see

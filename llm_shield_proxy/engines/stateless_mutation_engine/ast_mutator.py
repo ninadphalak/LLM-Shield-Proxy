@@ -9,7 +9,6 @@ from llm_shield_proxy.engines.pii_engine import (
     NO_NUMBER_SCAN_KEYS,
     _is_structural_key,
     _token_minter,
-    normalize_and_desmuggle,
     pii_engine,
 )
 
@@ -26,20 +25,6 @@ class StatelessASTVisitor:
         self.max_depth = settings.AST_MAX_DEPTH
         self.bracket_multiplier = settings.AST_BRACKET_MULTIPLIER
 
-    def _count_pii(self, value: str) -> int:
-        """Spans the redact_text cascade would find in `value`.
-
-        Detection runs on the normalized text, exactly as redact_text does: on the raw
-        leaf a zero-width space or a fullwidth `@` inside an identifier hid it from the
-        regexes, and the value was forwarded in clear.
-        """
-        return len(pii_engine.detect_spans(normalize_and_desmuggle(value)))
-
-    def _detect_pii(self, value: str) -> bool:
-        # Unified 3-Tier detection cascade (Regex + Shannon Entropy + NER / ONNX), on
-        # normalized text; see _count_pii.
-        return self._count_pii(value) > 0
-
     @staticmethod
     def _number_text(value: Any) -> Optional[Tuple[str, str]]:
         """(decimal text, entity) for a validated identifier number, else None.
@@ -52,8 +37,11 @@ class StatelessASTVisitor:
     def _scan_leaf(self, value: Any, numbers: bool) -> Optional[Tuple[str, str, int]]:
         """(original text, faked text, span count) for a leaf carrying PII, else None."""
         if isinstance(value, str):
-            hits = self._count_pii(value)
-            return (value, self._fake(value), hits) if hits else None
+            # One pass: detection runs on the normalized text, as redact_text does (on the
+            # raw leaf a zero-width space or a fullwidth `@` hid an identifier), and the
+            # text is scanned, and charged to the request's scan budget, once.
+            faked, hits = pii_engine.redact_text_counted(value, self._ephemeral_vault())
+            return (value, faked, hits) if hits else None
         if not numbers:
             return None
         found = self._number_text(value)
@@ -67,10 +55,6 @@ class StatelessASTVisitor:
         from llm_shield_proxy.engines.vault import Vault
 
         return Vault(synthetic=settings.ENABLE_SYNTHETIC_SWAPPING)
-
-    @classmethod
-    def _fake(cls, text: str) -> str:
-        return pii_engine.redact_text(text, cls._ephemeral_vault())
 
     async def mutate(self, payload: bytes) -> bytes:
         """Sanitizes a JSON-RPC/MCP payload off the event loop.

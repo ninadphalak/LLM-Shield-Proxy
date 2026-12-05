@@ -33,9 +33,12 @@ async def liveness_probe() -> Dict[str, str]:
     NOT affect liveness: a proxy without a NER model is running correctly, it is just
     not redacting names, and an operator has to be able to see the difference.
     """
+    from llm_shield_proxy.api.main import ext_proc_state
+
     return {
         "status": "ok",
         "name_redaction": "ok" if pii_engine.name_redaction_active else "unavailable",
+        "ext_proc": ext_proc_state(),
     }
 
 
@@ -78,6 +81,12 @@ async def _check_redis() -> bool:
         return False
 
 
+def _ext_proc_state() -> str:
+    from llm_shield_proxy.api.main import ext_proc_state
+
+    return ext_proc_state()
+
+
 @health_router.get("/readyz")
 async def readiness_probe() -> JSONResponse:
     """Asynchronous Readiness check verifying internal sub-system health."""
@@ -110,6 +119,7 @@ async def readiness_probe() -> JSONResponse:
         "vault": "ok" if vault_healthy else "degraded",
         "redis": "ok" if redis_healthy else "degraded",
         "name_redaction": "ok" if ner_coverage["name_redaction_active"] else "unavailable",
+        "ext_proc": _ext_proc_state(),
     }
 
     warnings = []
@@ -122,6 +132,21 @@ async def readiness_probe() -> JSONResponse:
                     "PERSON spans are produced"
                 ),
                 "profiles_declaring_it": ner_coverage["unbacked_profiles"],
+            }
+        )
+
+    # Reported, not gating: a proxy without the listener serves HTTP correctly. An operator
+    # who configured the listener never gets here without it (startup fails instead).
+    if components["ext_proc"] in ("not_installed", "not_started"):
+        warnings.append(
+            {
+                "component": "ext_proc",
+                "detail": (
+                    "the Envoy ext_proc listener is on by default but not running "
+                    f"({components['ext_proc']}); an Envoy pointed at this proxy gets no answer. "
+                    "Install llm-shield-proxy[ext-proc] and set ENABLE_EXT_PROC=true, or set "
+                    "ENABLE_EXT_PROC=false."
+                ),
             }
         )
 

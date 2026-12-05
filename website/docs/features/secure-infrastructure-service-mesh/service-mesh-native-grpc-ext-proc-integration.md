@@ -12,6 +12,13 @@ Instead of routing traffic out of the service mesh to the proxy via standard HTT
 2. **Buffer Mutation:** The proxy receives the raw HTTP buffers, applies the PII masking cascades, and streams the mutated buffers back to Envoy.
 3. **Envoy Forwarding:** Envoy forwards the mutated payload to the upstream LLM. 
 
+## Setting it up safely
+
+- **Set `ENABLE_EXT_PROC=true` explicitly.** It is on by default, but only an explicit setting (or an explicit `EXT_PROC_SOCK_PATH`) makes a listener that cannot start a startup error. Left at the default, a listener that cannot start is skipped with a warning so that a plain HTTP install still runs. The Helm chart sets it from `extProc.enabled` (default `true`) and mounts the socket directory as a shared `emptyDir`.
+- **Install the gRPC libraries.** The container image includes them. From PyPI they are the `ext-proc` extra: `pip install "llm-shield-proxy[ext-proc]"`, or with uv `uv pip install "llm-shield-proxy[ext-proc]" "betterproto>=2.0.0b6"`.
+- **Keep `failure_mode_allow: false` in Envoy's `ext_proc` filter.** With `true`, Envoy forwards requests unprocessed, personal data included, whenever the listener is unreachable.
+- **Watch the listener's state.** `/healthz` and `/readyz` report `ext_proc` as `running`, `disabled`, `not_installed` or `not_started`, and the `llm_shield_ext_proc_listener{state=...}` metric is 1 for the current state. Alert on anything but `running` where Envoy uses the listener.
+
 ```mermaid
 flowchart LR
     A[App Container] --> B(Envoy Sidecar)
@@ -26,7 +33,7 @@ flowchart LR
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `ENABLE_EXT_PROC` | Enables the `ext_proc` gRPC listener alongside the HTTP application. | [View in deployment.md](/docs/deployment) |
+| `ENABLE_EXT_PROC` | Enables the `ext_proc` gRPC listener alongside the HTTP application. Set it to `true` explicitly when Envoy uses the listener. The container image includes its gRPC libraries. From PyPI they are the `ext-proc` extra: `pip install "llm-shield-proxy[ext-proc]"`, or with uv `uv pip install "llm-shield-proxy[ext-proc]" "betterproto>=2.0.0b6"` (betterproto 2 is published only as pre-releases, and uv accepts one only when you name it yourself). | [View in deployment.md](/docs/deployment) |
 | `EXT_PROC_SOCK_PATH` | The Unix Domain Socket path (default `/var/run/llm-shield/ext_proc.sock`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases

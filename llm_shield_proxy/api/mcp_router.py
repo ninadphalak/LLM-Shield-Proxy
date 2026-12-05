@@ -26,7 +26,9 @@ MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL) refuses every method, including tools/list an
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import fnmatch
+import functools
 import hmac
 import inspect
 import logging
@@ -41,7 +43,13 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from llm_shield_proxy.engines.masking import ScrubVault
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import (
+    ScanBudgetExceeded,
+    check_scan_budget,
+    normalize_and_desmuggle,
+    pii_engine,
+    scan_budget_error_message,
+)
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.egress_guard import (
@@ -345,23 +353,65 @@ def _is_tool_forbidden(tool_name: str, allowed: set, blocked: set) -> bool:
     return False
 
 
-def _sanitize_json(value: Any, vault: Any, profile: Any, depth: int = 0) -> Any:
-    """Recursively AST-walks arbitrary JSON-RPC params/results through the 3-Tier PII/secret cascade."""
+def _sanitize_json(value: Any, vault: Any, profile: Any, depth: int = 0, *, metered: bool = True) -> Any:
+    """Recursively AST-walks arbitrary JSON-RPC params/results through the 3-Tier PII/secret cascade.
+
+    `metered` is False only for what the upstream MCP server returned: that is not request
+    text, so it is not charged to the request's scan budget.
+    """
     if depth > MAX_SANITIZE_DEPTH:
         raise ValueError("Maximum payload nesting depth exceeded")
 
     if isinstance(value, str):
-        return pii_engine.redact_text(value, vault, profile)
+        return pii_engine.redact_text(value, vault, profile, metered=metered)
     if isinstance(value, dict):
-        return {k: _sanitize_json(v, vault, profile, depth + 1) for k, v in value.items()}
+        return {k: _sanitize_json(v, vault, profile, depth + 1, metered=metered) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitize_json(v, vault, profile, depth + 1) for v in value]
+        return [_sanitize_json(v, vault, profile, depth + 1, metered=metered) for v in value]
     return value
 
 
-async def _sanitize_async(value: Any, vault: Any, profile: Any) -> Any:
+async def _sanitize_async(value: Any, vault: Any, profile: Any, *, metered: bool = True) -> Any:
+    # The copied context carries the request's scan budget into the worker thread.
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _sanitize_json, value, vault, profile)
+    work = functools.partial(_sanitize_json, value, vault, profile, metered=metered)
+    return await loop.run_in_executor(None, contextvars.copy_context().run, work)
+
+
+def _inbound_scan_chars(req_data: Any) -> int:
+    """Characters inbound sanitization would charge for every call in `req_data`, at most.
+
+    Counts every string in each call's `params` after normalization, as redact_text
+    charges it: a superset of what is scanned, so the check below can only be stricter.
+    """
+    total = 0
+    stack: List[Any] = [
+        item.get("params") for item in (req_data if isinstance(req_data, list) else [req_data]) if isinstance(item, dict)
+    ]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            total += len(normalize_and_desmuggle(node)) if node else 0
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return total
+
+
+def _scan_budget_error_response(error: ScanBudgetExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {
+                "code": JSONRPC_INVALID_REQUEST,
+                "message": scan_budget_error_message(error.limit),
+                "data": {"type": "scan_budget_exceeded"},
+            },
+        },
+    )
 
 
 def _prune_tools(tools: List[Dict[str, Any]], allowed: set, blocked: set) -> List[Dict[str, Any]]:
@@ -527,6 +577,8 @@ async def _process_single_call(
             forward_params: Dict[str, Any] = {**params, "arguments": sanitized_arguments}
         else:
             forward_params = await _sanitize_async(params, inbound_vault, active_profile)
+    except ScanBudgetExceeded:
+        raise  # refused for the whole request by the gateway, not as this call's error
     except ValueError:
         return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Payload nesting depth exceeded") if has_id else None
 
@@ -625,7 +677,10 @@ async def _process_single_call(
         for member in list(upstream_json):
             if member in ("jsonrpc", "id") or upstream_json[member] is None:
                 continue
-            upstream_json[member] = await _sanitize_async(upstream_json[member], outbound_vault, active_profile)
+            # The upstream server's reply, not request text: not charged to the budget.
+            upstream_json[member] = await _sanitize_async(
+                upstream_json[member], outbound_vault, active_profile, metered=False
+            )
     except ValueError:
         return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Upstream payload nesting depth exceeded") if has_id else None
 
@@ -687,6 +742,14 @@ async def mcp_gateway(
     if not isinstance(req_data, (dict, list)):
         return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: malformed JSON-RPC 2.0 envelope")
 
+    # The whole request is checked against its scan budget before any call is forwarded:
+    # a batch goes upstream one call at a time, so a budget hit on a later call would
+    # come after earlier calls had already left.
+    try:
+        check_scan_budget(_inbound_scan_chars(req_data))
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_error_response(budget_error)
+
     upstream_url = _resolve_upstream_url(x_shield_upstream_url, authenticated=authenticated)
     allowed, blocked, egress_policy = await _resolve_role(policy_resolver, virtual_key)
 
@@ -740,16 +803,24 @@ async def mcp_gateway(
             )
 
         responses = []
-        for item in req_data:
-            resp = await _process_single_call(item, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
-            if resp is not None:
-                responses.append(resp)
+        try:
+            for item in req_data:
+                resp = await _process_single_call(item, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
+                if resp is not None:
+                    responses.append(resp)
+        except ScanBudgetExceeded as budget_error:
+            # Unreachable after the check above, which counts a superset; kept so the
+            # refusal never surfaces as a 500.
+            return _scan_budget_error_response(budget_error)
 
         if not responses:
             return Response(status_code=204)
         return JSONResponse(status_code=200, content=responses)
 
-    resp = await _process_single_call(req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
+    try:
+        resp = await _process_single_call(req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_error_response(budget_error)
     if resp is None:
         return Response(status_code=204)
     return JSONResponse(status_code=200, content=resp)

@@ -14,6 +14,16 @@ llm_shield_pii_redacted_total = Counter(
     ["entity_type"],
 )
 
+llm_shield_ext_proc_listener = Gauge(
+    "llm_shield_ext_proc_listener",
+    (
+        "State of the Envoy ext_proc listener since startup: 1 for the current state, 0 for "
+        "the others. not_installed and not_started mean an Envoy that points at this proxy "
+        "gets no answer from it; alert on them where Envoy uses ext_proc."
+    ),
+    ["state"],
+)
+
 llm_shield_sse_active_streams = Gauge(
     "llm_shield_sse_active_streams",
     "Number of active SSE streaming responses currently being rehydrated",

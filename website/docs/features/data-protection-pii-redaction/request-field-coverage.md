@@ -52,14 +52,38 @@ are still walked.
 
 ## Blobs
 
-Strings longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (default 8192), and any `data:`
-URI, are forwarded without inspection. A base64 image cannot be matched by a text
-detector, and scanning one costs more than the rest of the payload combined. Tool
-definitions are the exception: they are text however long they are, so every string in
-them is scanned in full.
+A blob is a base64 `data:` URI, or a string longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
+(default 8192) that behaves like encoded binary, in a field not known to hold media. A text
+detector cannot match inside one, and scanning one costs more than the rest of the
+payload combined, so only its first and last 256 characters are inspected.
 
-`UNMAPPED_BLOB_POLICY` decides what happens when such a string appears in a field no
-policy claims:
+Being made of base64 characters is not enough: digits, dashes and line breaks are base64
+characters too, so a column of card numbers, SSNs or phone numbers one per line would
+qualify. A long string is a blob only when all of these hold:
+
+- it uses one base64 alphabet (standard or URL-safe) throughout, padding only at the end;
+- it has both upper and lower case letters, and at most 30 percent digits (encoded random
+  bytes are about 16 percent digits);
+- if it is wrapped, every line but the last has the same length, at least 40 and a multiple
+  of 4 (MIME and PEM use 64 or 76);
+- its length is a valid base64 length, and windows from its start, middle and end decode,
+  to bytes of which at most 75 percent are printable text.
+
+Anything that fails one of these is text and is scanned in full. So base64 of plain text
+(a CSV encoded as base64) is scanned too; its own encoded runs then get the detector's
+bounded base64 decoding. Still treated as blobs: images, PDFs, archives and other binary
+files in base64, and any base64 `data:` URI.
+
+Text is never a blob. Message text in every provider shape, tool-call arguments (Anthropic
+`tool_use.input`, OpenAI `function.arguments`, Responses `function_call.arguments`, Gemini
+`functionCall.args`, Bedrock `toolUse.input`), tool results, reasoning and tool definitions
+are scanned in full whatever their length. A `data:` string that is not base64
+(`data:,some text`) is text too.
+
+Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
+`source`) goes out unchanged and is not a blob.
+
+`UNMAPPED_BLOB_POLICY` decides what happens to a blob:
 
 | Value | Behaviour |
 | :--- | :--- |
@@ -71,9 +95,43 @@ Roll out on `warn`, add the paths the audit trail reports to that role's
 `payload_skip_keys`, then move to `block`. Both this setting and the ceiling are
 overridable per virtual key.
 
+## Scan budget
+
+Scanning text in full is bounded per request by `PAYLOAD_MAX_SCAN_CHARS` (default
+10485760, the same as the default body limit). It counts the characters of request text
+the request passes through the detectors, on every route that scans request text. They
+are counted as the detectors see them: after Unicode normalization, which some
+compatibility characters lengthen, and once per scan, so a value the walk checks before
+it redacts it (a single-case base64 value in a media field) counts twice. With the
+defaults, a body the size limit admits is refused only in those two cases. The routes
+are:
+
+- the provider routes, for `POST` and every other method, with a JSON body or, under
+  `FAIL_OPEN`, a plain-text one, including the stateless JSON-RPC branch;
+- `/v1/guard/redact`, which `GUARD_MAX_TOTAL_TEXT_CHARS` also bounds: the lower of the
+  two decides, and the guard's own limit is checked first;
+- `/v1/mcp`, where a batch is checked as a whole before its first call is forwarded;
+- the Envoy `ext_proc` listener, one request body at a time.
+
+A request with more text than that is rejected with `HTTP 413` and type
+`scan_budget_exceeded`, and nothing is forwarded. `SHIELD_FAILURE_MODE=FAIL_OPEN` does
+not change that. Its fallback pass scans the request's JSON again as one text, with a
+budget of its own of the same size, so a body whose JSON is longer than the budget is
+refused, not forwarded.
+
+Not counted, because it is not request text: what is scanned on the way back. That is
+the provider's reply (a streamed reply is bounded per line by `MAX_SSE_LINE_LENGTH`; a
+non-streamed one is as long as the provider makes it), the first 2048 characters of an
+upstream error message, and an upstream MCP server's result. The offline
+`llm-shield-proxy assess` command counts each record on its own.
+
+Lower it to bound the CPU time one request can cost: text costs roughly 0.3 to 0.7 s
+per MB to scan, depending on how dense the matches are.
+
 ## Cost
 
-Walking text costs roughly 0.1 to 0.7 ms on a chat payload. Raising
+Walking text costs roughly 0.1 to 0.7 ms on a chat payload. A long tool argument costs
+what its length costs: about 3.4 ms for 12 KB and 0.27 s for 1 MB. Raising
 `PAYLOAD_MAX_REDACT_STRING_LENGTH` past your largest attachment is the change that
 matters: a 1 MB blob in an unclaimed field goes from 0.25 ms to 8.35 ms, because the
 walk then scans base64 that can never match.

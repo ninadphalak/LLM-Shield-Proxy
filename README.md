@@ -58,9 +58,8 @@ followed by one `contained` row for each of the six data types it sent.
 running it? [say where](ADOPTERS.md)
 
 Run the same check with nothing in the middle (`--target-base-url capture://self`) and every row
-reads `LEAK`. Stop the trial with `docker rm -f shield`, or `kill %1` for the pip one. With uv,
-install with `uv pip install --prerelease=allow llm-shield-proxy`. On Windows PowerShell, use the
-[PowerShell version](https://llmshieldproxy.com/docs/conformance/ci) of the pip commands.
+reads `LEAK`. Stop the trial with `docker rm -f shield`, or `kill %1` for the pip one. On Windows
+PowerShell, use the [PowerShell version](https://llmshieldproxy.com/docs/conformance/ci) of the pip commands.
 
 ## Use it with your application
 

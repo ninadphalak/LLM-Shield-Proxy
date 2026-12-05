@@ -31,7 +31,11 @@ from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
 EMAIL = "bob@example.com"
-FILLER = b"A" * 9000
+# Binary filler: bytes that are not text, so the base64 is taken for an attachment. Base64 of
+# "AAA..." is upper case only, which is text by the blob rule; this pattern encodes to a
+# repeating mixed-case group with low entropy, so the Tier 2 detector stays quiet on it.
+BINARY = b"\x80\x81\x82"
+FILLER = BINARY * 3000
 
 _PLACEHOLDER = re.compile(r"\[[A-Z0-9_]+_\d+\]")
 
@@ -89,7 +93,7 @@ def test_pii_buried_in_the_interior_is_still_forwarded(deep_redaction):
 
 def test_a_clean_oversized_blob_is_forwarded_byte_for_byte(deep_redaction):
     """Control. An ordinary attachment must be untouched."""
-    blob = _oversized(b"B" * 9000)
+    blob = _oversized(BINARY * 3000)
 
     assert _forward(blob) == blob
 
@@ -123,7 +127,7 @@ def test_block_still_rejects(deep_redaction, monkeypatch):
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block", raising=False)
 
     with pytest.raises(UnmappedBlobError):
-        _forward(_oversized(b"B" * 9000))
+        _forward(_oversized(BINARY * 3000))
 
 
 def test_the_audit_record_distinguishes_inspected_from_uninspected(deep_redaction):
@@ -138,7 +142,7 @@ def test_the_audit_record_distinguishes_inspected_from_uninspected(deep_redactio
     # Deliberately the SAME decoded length, so `size_bytes` is identical and cannot make
     # the records differ on its own. Without this the assertion passes on payload size
     # and proves nothing about whether the two events are distinguishable.
-    clean_payload = b"B" * len(carrying)
+    clean_payload = (BINARY * len(carrying))[: len(carrying)]
 
     with patch(
         "llm_shield_proxy.engines.pii_engine.AuditLogger.log_unmapped_blob"

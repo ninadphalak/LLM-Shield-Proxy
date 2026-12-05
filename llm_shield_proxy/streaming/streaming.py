@@ -11,7 +11,7 @@ import asyncio
 import codecs
 import logging
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, Optional
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
 
 import orjson as json
 
@@ -43,11 +43,39 @@ _BUFFERED_CHANNEL_KEYS = frozenset({"content", "text", "arguments"})
 # exactly like `content`, so each gets its own retention window: scanned only per event,
 # a value delivered one token per event left all but its last pieces with the client.
 # Not added to `_BUFFERED_CHANNEL_KEYS`, so the sibling sweep still scans them wherever
-# they appear in a shape this routing does not cover.
+# they appear in a shape this routing does not cover; where a window handled them, the
+# event's own text is set aside from that sweep, like content.
 _REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
+
+# The text fields of one streamed `reasoning_details` entry, and the fields that say which
+# entry it is. Each entry's text is an ordered channel with its own window.
+_REASONING_DETAIL_TEXT_KEYS = ("text", "summary")
+_REASONING_DETAIL_IDENTITY_KEYS = ("type", "index", "id", "format")
+
+
+def _container(root: Any, path: Tuple[Any, ...]) -> Any:
+    """The object that holds the last key of `path`, below `root`."""
+    for step in path[:-1]:
+        root = root[step]
+    return root
+
+
+def _is_sealed_reasoning(entry: dict) -> bool:
+    """Encrypted reasoning the provider verifies byte for byte. Never rewritten."""
+    kind = entry.get("type")
+    return isinstance(kind, str) and kind.endswith("encrypted")
 
 # How many retention windows one stream may open.
 MAX_STREAM_WINDOWS = 256
+
+# Field lines (`event:`, `id:`, `retry:`) held for one event until its `data:` line, by count
+# and by UTF-8 bytes. Past either, the held lines are written through in order. SSE allows any
+# number of field lines before the data, so without a bound an upstream could grow the hold
+# for ever. Comment lines are never held.
+MAX_HELD_FIELD_LINES = 64
+MAX_HELD_FIELD_BYTES = 16 * 1024
+# The container for that hold; a module name so a test can observe it.
+_new_field_hold = list
 
 # How many distinct sibling JSON paths one stream may keep a cross-event tail for.
 MAX_SIBLING_PATHS = 64
@@ -143,13 +171,17 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
 
 
 def redact_model_originated_text(text: str, vault: "Vault") -> str:
-    """Redact PII the model produced, leaving this vault's own tokens alone."""
+    """Redact PII the model produced, leaving this vault's own tokens alone.
+
+    Reply text is not request text, so it is not charged to the request's scan budget
+    (`metered=False`, here and in the other reply-side scans in this module).
+    """
     if not text:
         return text
     from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_engine
 
     try:
-        spans = pii_engine.detect_spans(text)
+        spans = pii_engine.detect_spans(text, metered=False)
     except Exception as exc:  # noqa: BLE001
         # Deliberately NOT fail-closed, unlike the request path. Failing closed here
         # means emitting nothing to the client, which breaks the response for a
@@ -182,7 +214,7 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     normalized = normalize_and_desmuggle(text)
     if normalized != text:
         try:
-            normalized_spans = pii_engine.detect_spans(normalized)
+            normalized_spans = pii_engine.detect_spans(normalized, metered=False)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
             return redacted
@@ -271,7 +303,7 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     join = len(head)
 
     try:
-        spans = pii_engine.detect_spans(probe)
+        spans = pii_engine.detect_spans(probe, metered=False)
     except Exception:  # noqa: BLE001
         # Same fail-open posture as `redact_model_originated_text`, and for the same
         # reason: a scanner error must not blank the client's response. Logged, not silent.
@@ -551,7 +583,7 @@ class SSERehydrationBuffer:
         from llm_shield_proxy.engines.pii_engine import pii_engine
 
         try:
-            spans = pii_engine.detect_spans(text)
+            spans = pii_engine.detect_spans(text, metered=False)
         except Exception:  # noqa: BLE001
             # The prefix scan that follows fails the same way and logs it; holding the
             # window here keeps this path no worse than that one.
@@ -712,8 +744,16 @@ async def rehydrate_sse_stream(
     watermark_text: Optional[str] = None,
     path: str = "v1/chat/completions",
     request_id: Optional[str] = None,
+    client_format: str = "openai",
 ) -> AsyncGenerator[bytes, None]:
-    """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks."""
+    """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
+
+    `client_format` is the API the CLIENT spoke. "openai" (the default) translates an
+    Anthropic event stream into OpenAI chunks, for an OpenAI client the proxy routed to
+    Anthropic. "anthropic" keeps Anthropic events as they are and restores values inside
+    them, for a client of the Anthropic Messages API, whatever upstream answers it.
+    """
+    native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
 
     session_id = getattr(vault, "session_id", "stateless-session")
@@ -738,6 +778,9 @@ async def rehydrate_sse_stream(
         sibling_tails = _SiblingPathTails()
         # One escaping view for the whole stream.
         json_vault: Optional[_JsonStringVaultView] = None
+        # reasoning_details windows -> (text field, the entry's identity fields), so a held
+        # tail is flushed as an entry of the same type and index.
+        reasoning_detail_shapes: Dict[_WindowKey, Tuple[str, Dict[str, Any]]] = {}
 
         def _channel_vault(key: _WindowKey) -> Any:
             """The vault a channel restores against: escaped for JSON, raw for prose."""
@@ -808,6 +851,13 @@ async def rehydrate_sse_stream(
                 if not remaining:
                     continue
                 choice_index, tool_index = key
+                if key in reasoning_detail_shapes:
+                    # The held end of one reasoning_details entry, in that entry's own shape.
+                    field, identity = reasoning_detail_shapes[key]
+                    entry = {**identity, field: remaining}
+                    flush_obj = {"choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
+                    yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
+                    continue
                 if isinstance(tool_index, str):
                     flush_obj = {"choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
@@ -887,6 +937,58 @@ async def rehydrate_sse_stream(
             }
             return f"data: {json.dumps(chunk).decode('utf-8')}"
 
+        # Anthropic-client streams: which block the text and thinking windows belong to,
+        # and how many blocks the upstream opened (the watermark block goes after them).
+        native_text_index = 0
+        native_thinking_index = 0
+        native_block_count = 0
+
+        def _native_frame(body: dict) -> Tuple[str, str]:
+            return (str(body["type"]), f"data: {json.dumps(body).decode('utf-8')}")
+
+        def _native_tails(block_index: Optional[int]) -> List[Tuple[str, str]]:
+            """The held text of one block (or of every block, for None) as its own deltas."""
+            frames: List[Tuple[str, str]] = []
+            if block_index is None or block_index == native_text_index:
+                tail = _flush_window((0, None))
+                if tail:
+                    frames.append(_native_frame({
+                        "type": "content_block_delta", "index": native_text_index,
+                        "delta": {"type": "text_delta", "text": tail},
+                    }))
+            if block_index is None or block_index == native_thinking_index:
+                tail = _flush_window((0, "thinking"))
+                if tail:
+                    frames.append(_native_frame({
+                        "type": "content_block_delta", "index": native_thinking_index,
+                        "delta": {"type": "thinking_delta", "thinking": tail},
+                    }))
+            for tool_block, ordinal in sorted(anthropic_tool_ordinals.items()):
+                if block_index is not None and tool_block != block_index:
+                    continue
+                tail = _flush_window((0, ordinal))
+                if tail:
+                    frames.append(_native_frame({
+                        "type": "content_block_delta", "index": tool_block,
+                        "delta": {"type": "input_json_delta", "partial_json": tail},
+                    }))
+            return frames
+
+        def _native_watermark_block() -> List[Tuple[str, str]]:
+            """The watermark as a text block of its own, once, after the model's blocks."""
+            nonlocal watermark_text, native_block_count
+            if not watermark_text:
+                return []
+            index = native_block_count
+            native_block_count += 1
+            frames = [
+                _native_frame({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}),
+                _native_frame({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": watermark_text}}),
+                _native_frame({"type": "content_block_stop", "index": index}),
+            ]
+            watermark_text = ""
+            return frames
+
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
         def _bounded_output(piece: bytes) -> bytes:
@@ -900,6 +1002,21 @@ async def rehydrate_sse_stream(
         cached_model = "unknown"
         is_anthropic_stream = False
         failed_open = False
+        # The field lines of the event being read (`event:`, `id:`, `retry:`), held until
+        # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
+        # is written first, with its own header, so each header stays with its own data.
+        # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
+        held_fields: List[str] = _new_field_hold()
+        held_bytes = 0
+        stream_has_event_headers = False
+
+        def _take_held_fields() -> str:
+            """The held field lines of the current event, ready to precede its data."""
+            nonlocal held_bytes
+            held = "".join(field + "\n" for field in held_fields)
+            held_fields.clear()
+            held_bytes = 0
+            return held
 
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
         canary_tail = ""
@@ -960,12 +1077,36 @@ async def rehydrate_sse_stream(
                         line = line_accumulator[line_offset:newline_at]
                         line_offset = newline_at + 1
                         stripped = line.strip()
-                        # Lines this event must emit BEFORE itself.
-                        pre_lines: list = []
+                        # Frames this event must emit BEFORE itself, as (event name or
+                        # None, data line). A name is written as the frame's own header when
+                        # the upstream stream uses headers.
+                        pre_lines: List[Tuple[Optional[str], str]] = []
 
-                        if stripped.startswith("event: "):
+                        if stripped.startswith(":"):
+                            # A comment pairs with nothing: written straight through.
                             for ready in _queue_output((line + "\n").encode("utf-8")):
                                 yield ready
+                            continue
+
+                        if stripped and not stripped.startswith("data:"):
+                            # A field of the event being read. Held, not written, so a frame
+                            # inserted before this event cannot be written under its header.
+                            if stripped.startswith("event:"):
+                                stream_has_event_headers = True
+                            size = len(line.encode("utf-8")) + 1
+                            if held_fields and (
+                                len(held_fields) >= MAX_HELD_FIELD_LINES
+                                or held_bytes + size > MAX_HELD_FIELD_BYTES
+                            ):
+                                # Past the bound: what is held goes out in order, unpaired.
+                                for ready in _queue_output(_take_held_fields().encode("utf-8")):
+                                    yield ready
+                            if size > MAX_HELD_FIELD_BYTES:
+                                for ready in _queue_output((line + "\n").encode("utf-8")):
+                                    yield ready
+                                continue
+                            held_fields.append(line)
+                            held_bytes += size
                             continue
 
                         # The space after `data:` is optional in the SSE spec.
@@ -1026,7 +1167,11 @@ async def rehydrate_sse_stream(
                                 if choices and isinstance(choices, list):
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
-                                    for choice in choices:
+                                    # Reasoning text this event already sent through its window:
+                                    # (choice position, path inside the delta, text). Set aside
+                                    # from the sibling sweep below, as content is.
+                                    windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
+                                    for choice_position, choice in enumerate(choices):
                                         if not isinstance(choice, dict):
                                             continue
                                         # Legacy /v1/completions: the text is the choice's own
@@ -1059,7 +1204,35 @@ async def rehydrate_sse_stream(
                                                 delta[reasoning_key] = reasoning_window.process_delta_text(
                                                     delta[reasoning_key]
                                                 )
+                                                windowed_reasoning.append(
+                                                    (choice_position, (reasoning_key,), delta[reasoning_key])
+                                                )
                                                 sibling_buffer = sibling_buffer or reasoning_window
+                                        # reasoning_details entries: each entry's text is its own
+                                        # ordered channel. Sealed entries are not touched.
+                                        details = delta.get("reasoning_details")
+                                        for detail_position, entry in enumerate(details if isinstance(details, list) else ()):
+                                            if not isinstance(entry, dict) or _is_sealed_reasoning(entry):
+                                                continue
+                                            for field in _REASONING_DETAIL_TEXT_KEYS:
+                                                if not isinstance(entry.get(field), str):
+                                                    continue
+                                                scanned_line = True
+                                                detail_key = (
+                                                    choice_index,
+                                                    f"reasoning_details:{_list_entry_identity(entry, detail_position)}:{field}",
+                                                )
+                                                detail_window = _buffer_for(detail_key)
+                                                reasoning_detail_shapes.setdefault(
+                                                    detail_key,
+                                                    (field, {k: entry[k] for k in _REASONING_DETAIL_IDENTITY_KEYS if k in entry}),
+                                                )
+                                                restored_detail = detail_window.process_delta_text(entry[field])
+                                                entry[field] = restored_detail
+                                                windowed_reasoning.append(
+                                                    (choice_position, ("reasoning_details", detail_position, field), restored_detail)
+                                                )
+                                                sibling_buffer = sibling_buffer or detail_window
                                         # Tool arguments are model-generated text on their own ordered channel.
                                         for tool_index, function in _tool_argument_fragments(delta):
                                             scanned_line = True
@@ -1087,15 +1260,33 @@ async def rehydrate_sse_stream(
                                                 )
                                     if sibling_buffer is not None:
                                         if settings.ENABLE_RESPONSE_PII_REDACTION:
-                                            # Sibling fields of the event.
+                                            # Sibling fields of the event. Text a window already
+                                            # scanned and restored is set aside, or the sweep would
+                                            # treat the caller's restored value as the model's.
+                                            for c_pos, field_path, _text in windowed_reasoning:
+                                                _container(choices[c_pos]["delta"], field_path).pop(field_path[-1], None)
                                             data_obj = _redact_sibling_strings(
                                                 data_obj, sibling_buffer, tails=sibling_tails
                                             )
+                                            for c_pos, field_path, text in windowed_reasoning:
+                                                _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                elif data_obj.get("type") in ("message_delta", "message_stop") and native_anthropic:
+                                    # A block the upstream never stopped still gets its held text,
+                                    # and the watermark is a text block of its own, before the end.
+                                    pre_lines.extend(_native_tails(None))
+                                    pre_lines.extend(_native_watermark_block())
                                 # 2. Anthropic Content Block Delta
                                 elif "delta" in data_obj and isinstance(data_obj["delta"], dict):
                                     delta = data_obj["delta"]
-                                    if "text" in delta and isinstance(delta["text"], str):
+                                    if "text" in delta and isinstance(delta["text"], str) and native_anthropic:
+                                        # The client reads Anthropic events: the value is restored
+                                        # in place and the event keeps its shape.
+                                        scanned_line = True
+                                        native_text_index = _entry_index(data_obj)
+                                        delta["text"] = _buffer_for((0, None)).process_delta_text(delta["text"])
+                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                    elif "text" in delta and isinstance(delta["text"], str):
                                         scanned_line = True
                                         raw_content = delta["text"]
                                         # One window for the whole Anthropic stream.
@@ -1120,12 +1311,17 @@ async def rehydrate_sse_stream(
                                         restored = _buffer_for((0, tool_ordinal)).process_delta_text(
                                             delta["partial_json"]
                                         )
-                                        line = _tool_call_line(tool_ordinal, restored)
+                                        if native_anthropic:
+                                            delta["partial_json"] = restored
+                                            line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        else:
+                                            line = _tool_call_line(tool_ordinal, restored)
                                     elif isinstance(delta.get("thinking"), str):
                                         # Streamed thinking is ordered prose: its own window, so a
                                         # value sent one token per event is scanned whole. The event
                                         # keeps its shape; the held tail leaves at the block's stop.
                                         scanned_line = True
+                                        native_thinking_index = _entry_index(data_obj)
                                         delta["thinking"] = _buffer_for((0, "thinking")).process_delta_text(
                                             delta["thinking"]
                                         )
@@ -1135,7 +1331,13 @@ async def rehydrate_sse_stream(
                                 # 3. Anthropic Content Block Start / Generic text delta
                                 elif "content_block" in data_obj and isinstance(data_obj["content_block"], dict):
                                     cb = data_obj["content_block"]
-                                    if "text" in cb and isinstance(cb["text"], str):
+                                    native_block_count = max(native_block_count, _entry_index(data_obj) + 1)
+                                    if "text" in cb and isinstance(cb["text"], str) and native_anthropic:
+                                        scanned_line = True
+                                        native_text_index = _entry_index(data_obj)
+                                        cb["text"] = _buffer_for((0, None)).process_delta_text(cb["text"])
+                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                    elif "text" in cb and isinstance(cb["text"], str):
                                         scanned_line = True
                                         raw_content = cb["text"]
                                         # Same single window as the delta branch above.
@@ -1153,6 +1355,9 @@ async def rehydrate_sse_stream(
                                             ],
                                         }
                                         line = f"data: {json.dumps(openai_chunk).decode('utf-8')}"
+                                    elif cb.get("type") == "tool_use" and native_anthropic:
+                                        # Registers the block's window; the event goes out as sent.
+                                        _anthropic_tool_ordinal(_entry_index(data_obj))
                                     elif cb.get("type") == "tool_use":
                                         # Opens the call so the client learns its id and name once.
                                         scanned_line = True
@@ -1160,6 +1365,9 @@ async def rehydrate_sse_stream(
                                         line = _tool_call_line(tool_ordinal, "", opener=cb)
                                     else:
                                         pass  # Skip start blocks carrying neither
+                                elif data_obj.get("type") == "content_block_stop" and native_anthropic:
+                                    # Everything held for this block leaves inside it, before its stop.
+                                    pre_lines.extend(_native_tails(_entry_index(data_obj)))
                                 elif data_obj.get("type") == "content_block_stop":
                                     # This block's arguments are complete here.
                                     stopped = anthropic_tool_ordinals.get(_entry_index(data_obj))
@@ -1170,11 +1378,14 @@ async def rehydrate_sse_stream(
                                             "index": data_obj.get("index", 0),
                                             "delta": {"type": "thinking_delta", "thinking": thinking_tail},
                                         }
-                                        pre_lines.append(f"data: {json.dumps(thinking_event).decode('utf-8')}")
+                                        pre_lines.append(
+                                            ("content_block_delta", f"data: {json.dumps(thinking_event).decode('utf-8')}")
+                                        )
                                     if stopped is not None:
                                         stopped_tail = _flush_window((0, stopped))
                                         if stopped_tail:
-                                            pre_lines.append(_tool_call_line(stopped, stopped_tail))
+                                            # OpenAI-shaped, so it takes no Anthropic header.
+                                            pre_lines.append((None, _tool_call_line(stopped, stopped_tail)))
                                 elif data_obj.get("type") in ("message_stop", "message_delta", "ping"):
                                     pass  # We let [DONE] be handled at stream end
 
@@ -1208,13 +1419,22 @@ async def rehydrate_sse_stream(
                             except (json.JSONDecodeError, TypeError, KeyError):
                                 pass
 
-                            for pre_line in pre_lines:
-                                # Terminated here, with its OWN blank line.
-                                for ready in _queue_output((pre_line + "\n\n").encode("utf-8")):
+                            for pre_event, pre_line in pre_lines:
+                                # A frame of its own: its own header, its own blank line.
+                                header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
+                                for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
-                        elif stripped == "data: [DONE]":
+                        elif sse_payload == "[DONE]":
+                            # With or without the optional space after `data:`. Held text
+                            # leaves before it: a client stops reading at [DONE].
+                            if native_anthropic:
+                                # Anthropic events, each with its own header, before the signal.
+                                for event_name, frame in _native_tails(None) + _native_watermark_block():
+                                    header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                                    for ready in _queue_output((header + frame + "\n\n").encode("utf-8")):
+                                        yield ready
                             # Flush every choice's window BEFORE yielding the [DONE] signal
                             for flush_piece in _flush_all_windows():
                                 for ready in _queue_output(flush_piece):
@@ -1251,10 +1471,11 @@ async def rehydrate_sse_stream(
                                     yield ready
                                 watermark_text = ""  # prevent double yield
 
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         else:
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            # A blank line ends the event; any other data line is its own.
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
 
                     line_accumulator = line_accumulator[line_offset:]
@@ -1328,8 +1549,10 @@ async def rehydrate_sse_stream(
                             "Streaming rehydration failed (FAIL_OPEN): %s", type(e).__name__
                         )
                         failed_open = True
-                        if line_accumulator:
-                            yield line_accumulator.encode("utf-8")
+                        # Fields already read from the accumulator go out ahead of it.
+                        held = _take_held_fields()
+                        if held or line_accumulator:
+                            yield (held + line_accumulator).encode("utf-8")
                         line_accumulator = ""
                         continue
 
@@ -1341,6 +1564,18 @@ async def rehydrate_sse_stream(
                 trailing_text = decoder.decode(b"", final=True)
                 if trailing_text:
                     line_accumulator += trailing_text
+
+                if held_fields:
+                    # Fields of an event whose data never came: closed with a blank line,
+                    # so nothing flushed below is written under them.
+                    yield (_take_held_fields() + "\n").encode("utf-8")
+
+                if native_anthropic:
+                    # An upstream that ended without message_stop: held text and the
+                    # watermark still leave as Anthropic events.
+                    for event_name, frame in _native_tails(None) + _native_watermark_block():
+                        header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                        yield (header + frame + "\n\n").encode("utf-8")
 
                 for flush_piece in _flush_all_windows():
                     yield flush_piece
