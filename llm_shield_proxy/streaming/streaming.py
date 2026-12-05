@@ -218,12 +218,18 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     known = getattr(vault, "token_to_original", None) or {}
 
     def _apply(source: str, found: list) -> str:
-        result = list(source)
-        for start, end, entity_type, matched_text in reversed(found):
+        # Built in one pass from the spans, which are sorted and do not overlap. Splicing
+        # each marker into a list of characters was quadratic in the number of matches.
+        pieces: List[str] = []
+        cursor = 0
+        for start, end, entity_type, matched_text in found:
             if matched_text in known:
                 continue
-            result[start:end] = list(f"[{entity_type}_REDACTED]")
-        return "".join(result)
+            pieces.append(source[cursor:start])
+            pieces.append(f"[{entity_type}_REDACTED]")
+            cursor = end
+        pieces.append(source[cursor:])
+        return "".join(pieces)
 
     redacted = _apply(text, spans)
 
