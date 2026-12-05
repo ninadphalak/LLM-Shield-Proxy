@@ -16,6 +16,7 @@ const sidebars: SidebarsConfig = {
     'features-overview',
     'architecture',
     'security',
+    'security-announcements',
     'limitations',
     {
       type: 'category',

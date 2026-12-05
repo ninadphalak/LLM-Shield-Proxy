@@ -225,6 +225,10 @@ const config: Config = {
               href: 'https://github.com/ninadphalak/LLM-Shield-Proxy/releases',
             },
             {
+              label: 'Security announcements',
+              to: '/docs/security-announcements',
+            },
+            {
               label: 'PyPI Package',
               href: 'https://pypi.org/project/llm-shield-proxy/',
             },

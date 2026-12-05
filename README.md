@@ -55,7 +55,8 @@ followed by one `contained` row for each of the six data types it sent.
 **Next:** [put it in front of your provider](#use-it-with-your-application) ·
 [turn it on in LiteLLM](#running-behind-litellm) ·
 [what it does not do](LIMITATIONS.md) · [docs](https://llmshieldproxy.com) ·
-running it? [say where](ADOPTERS.md)
+running it? [say where](ADOPTERS.md) ·
+[security announcements](https://llmshieldproxy.com/docs/security-announcements)
 
 Run the same check with nothing in the middle (`--target-base-url capture://self`) and every row
 reads `LEAK`. Stop the trial with `docker rm -f shield`, or `kill %1` for the pip one. On Windows
