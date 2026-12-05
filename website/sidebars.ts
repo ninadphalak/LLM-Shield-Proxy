@@ -16,6 +16,7 @@ const sidebars: SidebarsConfig = {
     'features-overview',
     'architecture',
     'security',
+    'security-announcements',
     'limitations',
     {
       type: 'category',
@@ -28,6 +29,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'operations',
         'troubleshooting',
+        'for-agents',
         'policies',
         'litellm-ollama-recipe',
         'openwebui-langchain-recipe',

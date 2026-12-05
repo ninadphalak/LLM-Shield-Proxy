@@ -19,6 +19,13 @@ turnaround. Reports are read and acknowledged; a fix timeline depends on severit
 the maintainer's availability. If that does not meet your disclosure requirements, say so
 in the report and coordinate a date rather than assuming one.
 
+## Hearing about fixes
+
+The proxy never checks for updates by itself. To hear about security fixes and releases that
+change behaviour, see
+[security announcements](https://llmshieldproxy.com/docs/security-announcements): a releases
+feed with no account, GitHub release notifications, and Dependabot alerts for pip installs.
+
 ## Supported versions
 
 | Distribution | Version | Supported |

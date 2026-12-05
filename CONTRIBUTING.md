@@ -112,3 +112,25 @@ SHA-256 values the index shows with your local files. `scripts/verify_pypi_relea
 comparison: `python scripts/verify_pypi_release.py --index pypi --version 1.7.3 --dist dist`.
 If you upload by hand first, the automatic run for that version skips the upload, and its check
 fails because the two builds are not byte-identical. That failure is expected and harmless.
+
+### Announcing a release
+
+A release that fixes a security problem, or changes how the proxy behaves, is announced on the
+routes listed on the [security announcements](https://llmshieldproxy.com/docs/security-announcements)
+page:
+
+- The GitHub Release itself reaches release watchers and the releases feed. Its notes say what
+  was wrong, the affected versions, what to do if a user cannot upgrade yet, and each behaviour
+  change with the setting that controls it.
+- For a security fix, publish the repository security advisory as well, so pip users with
+  Dependabot alerts get one.
+- If the email list is set up, send the same facts to it as plain text, with links written out.
+  Check that open and click tracking are still off before sending.
+
+The email signup is off until one URL is set, in two places that a test keeps equal:
+`SECURITY_LIST_FORM_URL` in `website/docusaurus.config.ts` (the form on the site) and
+`SECURITY_LIST_SIGNUP_URL` in `llm_shield_proxy/cli.py` (`llm-shield-proxy subscribe`). Use the
+list provider's form action URL, for example
+`https://buttondown.com/api/emails/embed-subscribe/<username>`. While both are `''`, the page
+shows only the routes that need no signup, and the command prints them. The site build refuses
+a value that is not an `https://` URL. The command takes effect from the next release.

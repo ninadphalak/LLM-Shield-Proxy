@@ -1,6 +1,25 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {readAdopters, securityListFormAction} from './scripts/site-fields.mjs';
+
+/**
+ * The security announcement list's signup form posts to this URL. Empty means the list is not
+ * set up yet: the security announcements page then shows only the routes that need no signup,
+ * and no form. To switch the form on, paste the provider's form action URL here, for example
+ * 'https://buttondown.com/api/emails/embed-subscribe/<username>'. Anything other than an
+ * https:// URL stops the build.
+ */
+const SECURITY_LIST_FORM_URL = '';
+
+/**
+ * The adopters list has one source, ADOPTERS.md at the repository root, which people edit by
+ * pull request. The site reads its table at build time, so the page and the file cannot drift.
+ * `deploy-docs.yml` rebuilds the site when that file changes.
+ */
+const adopters = readAdopters(readFileSync(join(__dirname, '..', 'ADOPTERS.md'), 'utf8'));
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -24,6 +43,11 @@ const config: Config = {
   projectName: 'LLM-Shield-Proxy', // Usually your repo name.
 
   onBrokenLinks: 'warn',
+
+  customFields: {
+    securityListFormUrl: securityListFormAction(SECURITY_LIST_FORM_URL),
+    adopters,
+  },
 
   /**
    * Traffic measurement, on the same terms this project asks of everyone else.
@@ -199,6 +223,10 @@ const config: Config = {
             {
               label: 'Releases',
               href: 'https://github.com/ninadphalak/LLM-Shield-Proxy/releases',
+            },
+            {
+              label: 'Security announcements',
+              to: '/docs/security-announcements',
             },
             {
               label: 'PyPI Package',
