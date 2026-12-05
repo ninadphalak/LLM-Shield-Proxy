@@ -833,7 +833,7 @@ class VaultStore:
             self._drop(vault_key)
 
 
-# Redis layout of a session vault since 1.7.4: one hash per (virtual key id, session id).
+# Redis layout of a session vault since 1.8.0: one hash per (virtual key id, session id).
 # Each new value adds one field, so it costs one or two small writes, never a rewrite of
 # the whole vault. Fields:
 #   t:<token>  -> "<r|w>:<entity type>:<value>". The claim, written with HSETNX, so
@@ -845,13 +845,13 @@ class VaultStore:
 # Everything else (value -> token, counts per type) is derived from the claims on load.
 # A value minted by two requests at once gets two tokens; both restore to that value.
 # 1.7.3 kept one JSON document under `<virtual key id>:<session id>`. It is still read
-# (and its TTL renewed), never written, so 1.7.3 and 1.7.4 replicas can share a Redis
+# (and its TTL renewed), never written, so 1.7.3 and 1.8.0 replicas can share a Redis
 # during a rolling upgrade.
 REDIS_VAULT_KEY_PREFIX = "vault:v2:"
 
 
 def _redis_vault_keys(session_id: str, virtual_key_id: str) -> Tuple[str, str]:
-    """(1.7.4 hash key, 1.7.3 document key) for one session."""
+    """(1.8.0 hash key, 1.7.3 document key) for one session."""
     legacy = f"{virtual_key_id}:{session_id}"
     return REDIS_VAULT_KEY_PREFIX + legacy, legacy
 
@@ -1066,7 +1066,7 @@ class RedisVaultStore:
         vault.load_state(state)
         vault._reserved_tokens = reserved
         vault.max_entries = _session_entry_cap()
-        # The first 1.7.4 load of a session starts the count at the entries already held,
+        # The first 1.8.0 load of a session starts the count at the entries already held,
         # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.
         held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values()))
         has_count = isinstance(fields, dict) and "n" in fields
