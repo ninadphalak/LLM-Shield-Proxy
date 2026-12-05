@@ -12,8 +12,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   text-sized candidates; large encoded bodies, arbitrary attachments, images, and unsupported
   provider fields can remain uninspected. Of base64 that encodes binary, longer than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
-  characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
-  `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
+  characters are inspected; a value base64-encoded inside such a binary file is not found. The
+  same rule holds for a run of base64 characters inside message text. A run counts as binary only
+  when its decoded bytes start with a known file signature or are close to random. Text is
+  scanned in full whatever its length, including a long list of values joined by dashes, slashes or underscores,
+  up to `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
 - Custom rules inherit the quality and scope of the supplied patterns.
 
 ## The privacy boundary is configured, not universal

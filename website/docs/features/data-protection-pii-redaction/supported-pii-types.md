@@ -11,18 +11,22 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 
 **Native Tier 1 Catalog:**
 1. **`CREDIT_CARD`**: 13-19 digits with optional spaces or hyphens. Every matching run is redacted. While Luhn checksums and issuer prefixes are evaluated, they are only used for internal confidence scoring-a typo in a real card could fail Luhn, so we redact the shape regardless to prevent leaks. Note: a redaction span is never allowed to stop mid-way through a run of digits; it grows to cover the whole identifier.
-2. **`SSN`**: US Social Security Number shapes (e.g., `XXX-XX-XXXX`).
+2. **`SSN`**: US Social Security Number shapes (e.g., `XXX-XX-XXXX`), and the same number written with single spaces (`XXX XX XXXX`) when it follows the SSA's structural rules: no area `000`, `666` or `900`-`999`, no group `00`, no serial `0000`. Nine digits with no separator are redacted as `PHONE`. SSNs written one after another, joined by a dash or a space, are each redacted as an SSN. Before 1.7.4 two of them were redacted together as one `CREDIT_CARD`.
 3. **`EMAIL`**: Standard email addresses. Domains are not validated against public-suffix lists, so non-routable domains will still match.
-4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes.
-5. **`IP_ADDRESS`**: Standard IPv4 network addresses.
-6. **`AWS_API_KEY`**: AWS `AKIA`/`ASIA` access-key shapes, and standard `sk-` API keys.
-7. **`GITHUB_PAT`**: GitHub Personal Access Tokens (e.g., `ghp_...`).
+4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes, and international numbers written with a leading `+`, a country code and groups of digits (e.g., `+44 20 7946 0958`, `+33 1 42 68 53 07`, `+49 30 901820`), 8 to 15 digits in all. Domestic numbers in other countries' groupings without the `+` (e.g., `01 42 68 53 07`) are not detected. An extension written after the number (`x204`, `ext. 204`, `extension 204`) is redacted with it.
+5. **`IP_ADDRESS`**: IPv4 addresses, and IPv6 addresses in full, compressed (`::`) and IPv4-mapped form (`::ffff:198.51.100.23`), with a zone id (`fe80::1%eth0`), or inside brackets with a port (`[2001:db8::1]:443`, where the address is redacted). To keep other colon-separated text out, an IPv6 address must contain a digit and a group of three or four hex digits: MAC addresses, times, colon-separated hashes, C++ scope such as `a::b`, and `::` or `::1` alone are not matched. An IPv6 address written directly after a colon (`addr:2001:db8::1`) is not matched. Before 1.7.4 IPv6 was not detected. In request headers, as with IPv4, an address is acted on only in client-IP headers such as `X-Forwarded-For` and `Forwarded`.
+6. **`AWS_API_KEY`**: AWS `AKIA`/`ASIA` access-key shapes, standard `sk-` API keys, OpenAI project, service-account and admin keys (`sk-proj-`, `sk-svcacct-`, `sk-admin-`), and Anthropic keys (`sk-ant-api03-...`).
+7. **`GITHUB_PAT`**: GitHub tokens: classic personal access tokens (`ghp_`), OAuth (`gho_`), user-to-server (`ghu_`), server-to-server (`ghs_`) and refresh (`ghr_`) tokens, and fine-grained personal access tokens (`github_pat_`).
 8. **`SLACK_TOKEN`**: Slack bot, user, app, refresh, and legacy tokens (e.g., `xoxb-...`).
-9. **`SSH_PRIVATE_KEY`**: Private-key PEM/OpenSSH header boundaries.
+9. **`SSH_PRIVATE_KEY`**: Private keys in PEM, OpenSSH and PGP armor, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line, including encrypted PEM headers and keys whose line breaks are written as `\n` inside JSON text. A block longer than 16 KiB, or one without its `END` line, is redacted from the `BEGIN` line through the lines after it that contain only base64 characters. Before 1.7.4 only the `BEGIN` line was redacted. Public keys and certificates are not redacted.
 10. **`JWT_TOKEN`**: Three-segment JWT-shaped strings (signatures/claims are not cryptographically validated).
 11. **`MRN`**: Project-specific Medical Record Number shapes (e.g., `NNN-NN-NNX`).
 12. **`UK_NINO`**: UK National Insurance numbers (e.g., `AB 12 34 56 C`), uppercase, with HMRC's excluded prefix letters and pairs rejected.
 13. **`IBAN`**: International Bank Account Numbers for every country in the IBAN registry, at that country's exact length, written without spaces or in groups of four (e.g., `DE89 3704 0044 0532 0130 00`). Uppercase only. The MOD-97 check digits only raise confidence: an IBAN with a typo is still redacted.
+
+**Dashes.** Card, SSN and phone numbers may use any of these as the dash: hyphen-minus, the Unicode hyphens and dashes U+2010 to U+2015, the minus sign U+2212, the modifier-letter minus U+02D7, the hyphen bullet U+2043, and the katakana prolonged sound mark U+30FC. The small and full-width hyphens are folded to `-` first.
+
+**Underscores.** An underscore next to a value is read as a separator, as a space is. An SSN, email, IP address, IBAN, National Insurance number or MRN, and a card or phone number written in groups or with a leading `+`, is redacted inside a snake_case name or a file name (`w2_219-09-1000.pdf`, `voicemail_+14155552671.wav`). A bare run of digits after an underscore (`report_20240115.csv`) is not, because it is far more often a date, a timestamp or an id. `TIER1_UNDERSCORE_IS_SEPARATOR=false` restores the 1.7.3 rule.
 
 ### Validation is a Signal, Not a Gate
 Tier 1 structural checks are confidence signals, not definitive gates. A ledger code formatted as `ddd-dd-dddd` will trigger the SSN redaction rule. A 16-digit order number will trigger the Credit Card rule. The pattern alone cannot safely distinguish them.

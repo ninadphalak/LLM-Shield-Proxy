@@ -66,6 +66,10 @@ A blob is a base64 `data:` URI whose payload encodes binary, or a string longer 
 detector cannot match inside one, and scanning one costs more than the rest of the
 payload combined, so only its first and last 256 characters are inspected.
 
+The same rule applies to a run of base64 characters inside a longer text. Only a run that
+behaves like encoded binary has its interior skipped. A long list of values joined by
+dashes, slashes or underscores is text, and is scanned in full.
+
 Being made of base64 characters is not enough: digits, dashes and line breaks are base64
 characters too, so a column of card numbers, SSNs or phone numbers one per line would
 qualify. A long string is a blob only when all of these hold:
@@ -76,11 +80,17 @@ qualify. A long string is a blob only when all of these hold:
 - if it is wrapped, every line but the last has the same length, at least 40 and a multiple
   of 4 (MIME and PEM use 64 or 76);
 - its length is a valid base64 length, and windows from its start, middle and end decode,
-  to bytes of which at most 75 percent are printable text.
+  to bytes of which at most 75 percent are printable text;
+- the decoded bytes are a file: they start with the signature of a known format (PNG, JPEG,
+  GIF, PDF, zip, gzip, RIFF, WOFF, TIFF, MP3, Ogg, FLAC, MP4 and others), or they are close
+  to random, as compressed or encrypted data is (at least 7.5 bits per byte).
 
 Anything that fails one of these is text and is scanned in full. So base64 of plain text
 (a CSV encoded as base64) is scanned too; its own encoded runs then get the detector's
-bounded base64 decoding. Still treated as blobs: images, PDFs, archives and other binary
+bounded base64 decoding. A list of identifiers that happens to decode, such as
+`Ab12cd-Ab12cd-...`, fails the last check and is scanned in full. Uncompressed binary with
+no known signature (a raw bitmap, for example) fails it too and is scanned as text, which
+costs time but forwards it unchanged. Still treated as blobs: images, PDFs, archives and other binary
 files in base64, and a base64 `data:` URI whose payload is strict base64 of binary data.
 
 A `data:` URI is not trusted by its prefix. Before 1.7.4 any string that began with

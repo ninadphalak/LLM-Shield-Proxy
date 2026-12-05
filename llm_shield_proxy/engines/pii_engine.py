@@ -106,8 +106,13 @@ INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
     r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
 )
 
+# Characters written as the dash in a number: hyphen-minus, the Unicode hyphens and dashes
+# U+2010 to U+2015, modifier-letter minus, hyphen bullet, minus sign, and the katakana
+# prolonged sound mark that Japanese input methods often produce for a dash. NFKC has
+# already folded the small and full-width hyphen forms to "-".
+_DASH = r"[-\u02D7\u2010-\u2015\u2043\u2212\u30FC]"
+
 # ASCII-only boundary assertions.
-_DASH = r"[-\u2010-\u2014\u2212]"
 
 _ASCII_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_])"
 _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
@@ -224,8 +229,42 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
-# Tier 1 Pre-Compiled Regex Patterns
-TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+_IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+
+# IPv6 in the RFC 4291 text forms: eight groups, "::" compression, an embedded IPv4 tail
+# ("::ffff:192.0.2.1"), and an optional zone id ("fe80::1%eth0"). Inside brackets with a
+# port ("[2001:db8::1]:443") the address itself is matched. Three lookaheads, each bounded
+# to the 45 characters an address can have, keep other colon-separated text out: a colon
+# within the first five characters (cheap rejection everywhere else), at least one digit,
+# and at least one group of three or four hex digits. MAC addresses (six two-digit
+# groups), times ("12:30:45"), colon-separated hashes, C++ scope ("a::b", "dead::beef"),
+# slices ("a[1::2]") and "::" or "::1" alone do not match.
+_H16 = r"[0-9A-Fa-f]{1,4}"
+_IPV6 = (
+    r"(?=[0-9A-Fa-f]{0,4}:)(?=[0-9A-Fa-f:.]{0,44}[0-9])(?=[0-9A-Fa-f:.]{0,41}[0-9A-Fa-f]{3})"
+    r"(?:"
+    + "|".join(
+        [
+            rf"(?:{_H16}:){{6}}{_IPV4}",
+            rf"::(?:[fF]{{4}}(?::0{{1,4}})?:)?{_IPV4}",
+            rf"(?:{_H16}:){{1,4}}:{_IPV4}",
+            rf"(?:{_H16}:){{7}}{_H16}",
+            rf"(?:{_H16}:){{1,7}}:",
+            rf"(?:{_H16}:){{1,6}}:{_H16}",
+            rf"(?:{_H16}:){{1,5}}(?::{_H16}){{1,2}}",
+            rf"(?:{_H16}:){{1,4}}(?::{_H16}){{1,3}}",
+            rf"(?:{_H16}:){{1,3}}(?::{_H16}){{1,4}}",
+            rf"(?:{_H16}:){{1,2}}(?::{_H16}){{1,5}}",
+            rf"{_H16}:(?::{_H16}){{1,6}}",
+            rf":(?::{_H16}){{1,7}}",
+        ]
+    )
+    + r")(?:%[0-9A-Za-z._~-]{1,32})?"
+)
+
+# Tier 1 Pre-Compiled Regex Patterns, with an underscore read as part of a word. See
+# _UNDERSCORE_SEPARATED below for what TIER1_PATTERNS adds to them.
+_TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         # The repetition limits stop a denial of service.
         "EMAIL",
@@ -235,19 +274,44 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
+    # Dashed, or with single spaces. The spaced form also matches tables of ordinary
+    # numbers, so it must pass the SSA's structural rules: no area 000, 666 or 900-999,
+    # no group 00, no serial 0000.
     ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY
+        + r"(?:\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}"
+        + r"|(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4})"
+        + _ASCII_RIGHT_BOUNDARY
     )),
     (
         "PHONE",
         re.compile(
             _ASCII_LEFT_BOUNDARY
+            + r"(?:"
             + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
+            # An extension is part of the number: "x204", "ext. 204", "extension 204".
+            + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+            # International format: "+", a country code, then groups of digits with one
+            # space or dash between groups, as other countries write them: "+44 20 7946 0958",
+            # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
+            # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No
+            # country code starts with 0, and a dot is not a separator here, so a list of
+            # signed decimals ("+0.25 0.5 0.75") is not a phone number. The separator
+            # between groups is mandatory, so a digit run has one parse and a failed match
+            # costs time linear in its length.
+            + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+            + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
+            + r")"
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
+    # A card never starts with an SSN followed by a dash or a space. Without this check,
+    # SSNs joined that way ("219-09-1000-219-09-1001") were taken in pairs as one card.
     ("CREDIT_CARD", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY
+        + r"(?!\d{3}(?:" + _DASH + r"\d{2}" + _DASH + r"| \d{2} )\d{4}(?:" + _DASH + r"| ))"
+        + r"(?:\d[ ]?" + _DASH + r"?){13,19}"
+        + _ASCII_RIGHT_BOUNDARY
     )),
     (
         # A digit run longer than any card.
@@ -257,23 +321,30 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         "IP_ADDRESS",
         re.compile(
+            # One shared boundary check and a digit check in front of IPv4 keep the IPv6
+            # alternative cheap on ordinary text.
             _ASCII_LEFT_BOUNDARY
-            + r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-            + _ASCII_RIGHT_BOUNDARY
+            + r"(?:(?=\d)" + _IPV4 + _ASCII_RIGHT_BOUNDARY
+            + r"|(?<!:)" + _IPV6 + _ASCII_RIGHT_BOUNDARY + r"(?!:|\.[0-9]))"
         ),
     ),
     (
         "AWS_API_KEY",
         re.compile(
             _ASCII_LEFT_BOUNDARY
-            + r"(?:sk-[a-zA-Z0-9]{32,48}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})"
+            + r"(?:sk-[a-zA-Z0-9]{32,48}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}"
+            # OpenAI project, service-account and admin keys, and Anthropic keys, which
+            # carry a prefix and use "-" and "_" in the body.
+            + r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,})"
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
     (
         "GITHUB_PAT",
         re.compile(
-            _ASCII_LEFT_BOUNDARY + r"(?:ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
+            # Classic personal (ghp_), OAuth (gho_), user-to-server (ghu_), server-to-server
+            # (ghs_) and refresh (ghr_) tokens, and fine-grained personal tokens.
+            _ASCII_LEFT_BOUNDARY + r"(?:gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
         ),
     ),
     (
@@ -285,8 +356,20 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
+        # The whole key, not just its first line. A complete block runs from BEGIN to the
+        # matching END line; the body may hold base64, the encrypted-PEM header lines,
+        # and literal "\\n" escapes from JSON text, and is capped at 16 KiB. Without an
+        # END line the span takes the BEGIN line and the lines after it that are pure
+        # base64, so a truncated key is covered and the prose after it is not.
         "SSH_PRIVATE_KEY",
-        re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL),
+        re.compile(
+            r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+            r"(?:"
+            r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
+            r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+            r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{1,128}(?=[ \t]*(?:\r?\n|\\r\\n|\\n|$)))*"
+            r")"
+        ),
     ),
     (
         "JWT_TOKEN",
@@ -317,6 +400,57 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     # "be12 the best teams" is never rewritten. It starts before any card-shaped digit run
     # inside it, so the earliest-start rule gives the whole value to this span.
     ("IBAN", re.compile(_ASCII_LEFT_BOUNDARY + _iban_pattern() + _ASCII_RIGHT_BOUNDARY)),
+]
+
+# An underscore as a separator. The patterns above treat "_" as a letter, so a value in a
+# snake_case name or a file name ("w2_219-09-1000.pdf", "export_jane@example.com_2024.csv",
+# "phone_+14155552671") had no boundary and reached the provider. TIER1_PATTERNS reads "_"
+# as a separator for the personal-data patterns below; TIER1_UNDERSCORE_IS_SEPARATOR=false
+# selects the patterns above unchanged.
+#
+# Card and phone numbers get it only when written in groups or with a leading "+": a bare
+# digit run after an underscore is far more often a date, a timestamp or an id
+# ("report_20240115.csv", "app_1705312800.log") than a phone or card number, and stays
+# as it was. Secrets keep their boundaries: their patterns already contain "_".
+_UNDERSCORE_LEFT = r"(?<![A-Za-z0-9])"
+_UNDERSCORE_RIGHT = r"(?![A-Za-z0-9])"
+_UNDERSCORE_BOTH_SIDES = frozenset({"EMAIL", "SSN", "IP_ADDRESS", "MRN", "UK_NINO", "IBAN"})
+_GROUP_SEP = r"(?:[ .]|" + _DASH + r")"
+_CARD_SEP = r"(?:[ ]|" + _DASH + r")"
+_UNDERSCORE_GROUPED: Dict[str, str] = {
+    # 4-4-4-4 and 4-4-4-4-3, Amex 4-6-5, Diners 4-6-4.
+    "CREDIT_CARD": (
+        r"\d{4}(?:" + _CARD_SEP + r"\d{4}(?:" + _CARD_SEP + r"\d{4}){2}(?:" + _CARD_SEP + r"\d{3})?"
+        + r"|" + _CARD_SEP + r"\d{6}" + _CARD_SEP + r"\d{4,5})"
+    ),
+    # E.164 written whole, US 3-3-4 with separators, and the international form above.
+    "PHONE": (
+        r"(?:\+[1-9]\d{7,14}"
+        + r"|(?:\+?1" + _GROUP_SEP + r")?\(?\d{3}\)?" + _GROUP_SEP + r"?\d{3}" + _GROUP_SEP + r"\d{4}"
+        + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+        + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
+        + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+    ),
+}
+
+
+def _underscore_separated(name: str, pattern: re.Pattern[str]) -> re.Pattern[str]:
+    source = pattern.pattern
+    if name in _UNDERSCORE_BOTH_SIDES:
+        source = source.replace(_ASCII_LEFT_BOUNDARY, _UNDERSCORE_LEFT)
+        source = source.replace(_ASCII_RIGHT_BOUNDARY, _UNDERSCORE_RIGHT)
+    if name in _UNDERSCORE_GROUPED:
+        grouped = _UNDERSCORE_GROUPED[name]
+        # Only where an underscore touches the value, so ordinary text pays one cheap check.
+        source = (
+            f"(?:{source})|(?:(?<=_){grouped}{_UNDERSCORE_RIGHT})"
+            f"|(?:{_ASCII_LEFT_BOUNDARY}{grouped}(?=_))"
+        )
+    return pattern if source == pattern.pattern else re.compile(source, pattern.flags)
+
+
+TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (name, _underscore_separated(name, pattern)) for name, pattern in _TIER1_WORD_UNDERSCORE_PATTERNS
 ]
 
 # ---------------------------------------------------------------------------
@@ -801,6 +935,32 @@ _MIN_BLOB_LINE_LENGTH = 40
 _BLOB_SAMPLE_CHARS = 4096
 _MAX_BLOB_PRINTABLE_SHARE = 0.75
 _PRINTABLE_BYTES = frozenset(range(0x20, 0x7F)) | {0x09, 0x0A, 0x0D}
+# Proof that decoded bytes are a binary file rather than a list of identifiers that
+# happens to decode: the file starts with a known format's signature, or the sampled bytes
+# are close to random, as compressed and encrypted data are (about 7.9 bits per byte; a
+# list of identifiers decodes to 4 to 7). Measured on real PNG, JPEG, PDF, zip, gzip and
+# WOFF2 files: every one starts with its signature. Two-byte signatures (BMP "BM", "MZ")
+# are left out: too easy for a text list to start with by chance.
+_BINARY_SIGNATURES = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"PK\x03\x04",
+    b"\x1f\x8b\x08", b"RIFF", b"wOFF", b"wOF2", b"II*\x00", b"MM\x00*", b"ID3", b"OggS",
+    b"fLaC", b"7z\xbc\xaf\x27\x1c", b"\x00\x00\x01\x00", b"\x1aE\xdf\xa3", b"\xfd7zXZ\x00",
+    b"\x28\xb5\x2f\xfd", b"BZh", b"\x7fELF", b"\x00asm",
+)
+_MIN_BLOB_BYTE_ENTROPY = 7.5
+
+
+def _is_binary_file_sample(decoded: bytes) -> bool:
+    """`decoded` starts with a file signature, or its bytes are close to random."""
+    if decoded.startswith(_BINARY_SIGNATURES) or decoded[4:8] == b"ftyp":
+        return True
+    total = len(decoded)
+    entropy = -sum(n / total * math.log2(n / total) for n in Counter(decoded).values())
+    # A short sample cannot reach 7.5 bits even when random (a small data: URI): compare it
+    # with what random bytes of its length reach.
+    if total < 2048:
+        return entropy >= min(_MIN_BLOB_BYTE_ENTROPY, 0.85 * math.log2(min(total, 256)))
+    return entropy >= _MIN_BLOB_BYTE_ENTROPY
 
 
 def _is_base64_data_uri(value: str) -> bool:
@@ -850,15 +1010,20 @@ def _uniform_lines(value: str) -> bool:
 
 
 def _encodes_binary(compact: str, urlsafe: bool) -> bool:
-    """Sample windows decode, and the bytes are not mostly printable text."""
+    """Sample windows decode, the bytes are not mostly printable text, and they are a file."""
     padded = len(compact) % 4
     if padded == 1:
         return False  # no base64 string has this length
     body = compact.rstrip("=")
     starts = {0, (len(body) // 2) // 4 * 4, max(0, (len(body) - _BLOB_SAMPLE_CHARS) // 4 * 4)}
     decoded = bytearray()
+    covered = 0
     for start in sorted(starts):
+        # Windows of a short string overlap; decode each character once, so the byte
+        # statistics below are not skewed by counting part of the sample twice.
+        start = max(start, covered)
         window = body[start : start + _BLOB_SAMPLE_CHARS]
+        covered = start + len(window)
         window = window[: len(window) // 4 * 4]
         if not window:
             continue
@@ -869,7 +1034,7 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
     if not decoded:
         return False
     printable = sum(1 for byte in decoded if byte in _PRINTABLE_BYTES)
-    return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
+    return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE and _is_binary_file_sample(bytes(decoded))
 
 
 def _is_blob(value: str, max_string_length: int) -> bool:
@@ -889,6 +1054,18 @@ def _is_blob(value: str, max_string_length: int) -> bool:
     if wrapped and not _uniform_lines(value):
         return False
     compact = value.replace("\r", "").replace("\n", "") if wrapped else value
+    return _is_encoded_binary(compact)
+
+
+def _is_encoded_binary(compact: str) -> bool:
+    """True for an unwrapped base64 run that encodes binary.
+
+    One base64 alphabet throughout, both letter cases, at most 30 percent digits, and
+    sample windows that decode to bytes that are not mostly printable text and that are a
+    file: a known format's signature at the start, or bytes close to random. A list of
+    identifiers joined by dashes, slashes or underscores fails these checks, even when it
+    happens to decode.
+    """
     if _BASE64_STANDARD.fullmatch(compact):
         urlsafe = False
     elif _BASE64_URLSAFE.fullmatch(compact):
@@ -1058,7 +1235,9 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        all_tier1 = list(TIER1_PATTERNS)
+        all_tier1 = list(
+            TIER1_PATTERNS if settings.TIER1_UNDERSCORE_IS_SEPARATOR else _TIER1_WORD_UNDERSCORE_PATTERNS
+        )
         all_tier3 = set(TIER3_NER_ENTITIES)
 
         if settings.CUSTOM_REGEX_PATH and os.path.exists(settings.CUSTOM_REGEX_PATH):
@@ -1197,9 +1376,12 @@ class PIIEngine:
         for match in BASE64_CANDIDATE_PATTERN.finditer(text):
             start, end = match.span()
             if end - start > MAX_BASE64_INSPECTION_CHARS:
+                # Only an encoded attachment keeps its interior out of the text scan. A
+                # long run of identifiers joined by dashes, slashes or underscores is in the
+                # same alphabet but is text, and is scanned in full.
                 interior_start = start + BASE64_BOUNDARY_SCAN_CHARS
                 interior_end = end - BASE64_BOUNDARY_SCAN_CHARS
-                if interior_start < interior_end:
+                if interior_start < interior_end and _is_encoded_binary(match.group(0)):
                     excluded_interiors.append((interior_start, interior_end))
 
                 # Decode each guard on its own.

@@ -724,8 +724,10 @@ def test_a_policy_can_claim_a_proprietary_field():
 
 
 # 20,000 base64 characters of binary (not text), so the walk takes it for an attachment.
-_BINARY_BLOB = base64.b64encode(b"\x80\x81\x82" * 5000).decode()
-_SMALL_BINARY_BLOB = base64.b64encode(b"\x80\x81\x82" * 50).decode()  # 200 characters
+# A PNG signature in front, over the same number of bytes: periodic bytes alone are not
+# proof of a file.
+_BINARY_BLOB = base64.b64encode(b"\x89PNG\r\n\x1a\n" + (b"\x80\x81\x82" * 5000)[8:]).decode()
+_SMALL_BINARY_BLOB = base64.b64encode(b"\x89PNG\r\n\x1a\n" + (b"\x80\x81\x82" * 50)[8:]).decode()  # 200 characters
 
 
 def test_unmapped_blob_policy_skip_forwards_silently():
