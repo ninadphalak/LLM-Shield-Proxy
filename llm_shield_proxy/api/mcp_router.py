@@ -33,6 +33,7 @@ import inspect
 import logging
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -264,10 +265,18 @@ async def _read_body_capped(request: Request, limit: int) -> bytes:
 
     body = bytearray()
     stream_iter = request.stream()
+    from llm_shield_proxy.core.config import settings
+
+    # Per-chunk deadline and a total one, as on the proxy path, so a trickled body cannot
+    # pin the worker. TimeoutError reaches the caller's 408.
+    total = settings.REQUEST_BODY_TIMEOUT_SECONDS
+    deadline = time.monotonic() + total if total and total > 0 else None
     while True:
+        wait = 5.0 if deadline is None else min(5.0, deadline - time.monotonic())
+        if wait <= 0:
+            raise TimeoutError()
         try:
-            # Per-chunk deadline, as on the proxy path, so a trickled body cannot pin the worker.
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(wait):
                 chunk = await anext(stream_iter)
         except StopAsyncIteration:
             break

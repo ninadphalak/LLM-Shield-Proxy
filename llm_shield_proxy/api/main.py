@@ -821,6 +821,11 @@ def build_target_url(upstream_base: str, path: str) -> str:
     return f"{base}/{p}"
 
 
+_BODY_DEADLINE_DETAIL = (
+    "Request Timeout: the request body did not arrive within REQUEST_BODY_TIMEOUT_SECONDS ({limit:g} s)"
+)
+
+
 async def read_body_with_limit(request: Request, limit: Optional[int] = None) -> bytes:
     """Read request body stream enforcing max memory payload limits."""
     max_limit = limit or settings.MAX_PAYLOAD_SIZE_BYTES
@@ -838,10 +843,19 @@ async def read_body_with_limit(request: Request, limit: Optional[int] = None) ->
     body_bytes = bytearray()
     cumulative_size = 0
 
+    # 5 s for each piece, and REQUEST_BODY_TIMEOUT_SECONDS for the whole body: a client
+    # that sends one byte every 4 s passes the first check for ever.
+    total = settings.REQUEST_BODY_TIMEOUT_SECONDS
+    deadline = time.monotonic() + total if total and total > 0 else None
     stream_iter = request.stream()
     while True:
+        wait = 5.0
+        if deadline is not None:
+            wait = min(wait, deadline - time.monotonic())
+            if wait <= 0:
+                raise HTTPException(status_code=408, detail=_BODY_DEADLINE_DETAIL.format(limit=total))
         try:
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(wait):
                 try:
                     chunk = await anext(stream_iter)
                 except StopAsyncIteration:
@@ -853,6 +867,8 @@ async def read_body_with_limit(request: Request, limit: Optional[int] = None) ->
             body_bytes.extend(chunk)
             cumulative_size += chunk_len
         except TimeoutError:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise HTTPException(status_code=408, detail=_BODY_DEADLINE_DETAIL.format(limit=total))
             raise HTTPException(status_code=408, detail="Request Timeout: Slowloris prevention")
 
     return bytes(body_bytes)

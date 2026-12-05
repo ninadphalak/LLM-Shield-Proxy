@@ -490,6 +490,14 @@ class Settings(BaseSettings):
     MAX_PAYLOAD_SIZE_BYTES: int = Field(
         default=10 * 1024 * 1024, description="Maximum allowed request payload size in bytes (10MB default)"
     )
+    REQUEST_BODY_TIMEOUT_SECONDS: float = Field(
+        default=120.0,
+        description=(
+            "Longest a client may take to send its whole request body, in seconds. Past it "
+            "the request is refused with HTTP 408. Each piece of the body must also arrive "
+            "within 5 s. 0 removes the total limit, as in 1.7.3."
+        ),
+    )
     # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement
     # about how large a conversation may be: a gateway that posts one text per
     # message for the WHOLE conversation (LiteLLM's llm_shield_proxy adapter and
