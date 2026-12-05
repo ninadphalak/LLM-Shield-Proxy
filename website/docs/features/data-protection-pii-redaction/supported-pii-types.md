@@ -24,6 +24,8 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 12. **`UK_NINO`**: UK National Insurance numbers (e.g., `AB 12 34 56 C`), uppercase, with HMRC's excluded prefix letters and pairs rejected.
 13. **`IBAN`**: International Bank Account Numbers for every country in the IBAN registry, at that country's exact length, written without spaces or in groups of four (e.g., `DE89 3704 0044 0532 0130 00`). Uppercase only. The MOD-97 check digits only raise confidence: an IBAN with a typo is still redacted.
 
+**Dashes.** Card, SSN and phone numbers may use any of these as the dash: hyphen-minus, the Unicode hyphens and dashes U+2010 to U+2015, the minus sign U+2212, the modifier-letter minus U+02D7, the hyphen bullet U+2043, and the katakana prolonged sound mark U+30FC. The small and full-width hyphens are folded to `-` first.
+
 **Underscores.** An underscore next to a value is read as a separator, as a space is. An SSN, email, IP address, IBAN, National Insurance number or MRN, and a card or phone number written in groups or with a leading `+`, is redacted inside a snake_case name or a file name (`w2_219-09-1000.pdf`, `voicemail_+14155552671.wav`). A bare run of digits after an underscore (`report_20240115.csv`) is not, because it is far more often a date, a timestamp or an id. `TIER1_UNDERSCORE_IS_SEPARATOR=false` restores the 1.7.3 rule.
 
 ### Validation is a Signal, Not a Gate

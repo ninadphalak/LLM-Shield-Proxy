@@ -218,6 +218,8 @@ LOOKALIKES = {
     "ssn, horizontal bars": ("ssn 536\u201522\u20158147", "536228147"),
     "ssn, small hyphen-minus": ("ssn 536\ufe6322\ufe638147", "536228147"),
     "ssn, hyphen bullets": ("ssn 536\u204322\u20438147", "536228147"),
+    "ssn, modifier minus signs": ("ssn 536\u02d722\u02d78147", "536228147"),
+    "phone, katakana prolonged sound marks": ("call 03\u30fc1234\u30fc5678", "0312345678"),
     "ssn, soft hyphen inside a group": ("ssn 536-22-81\u00ad47", "536228147"),
     "ssn, zero-width joiner inside a group": ("ssn 53\u200d6-22-8147", "536228147"),
     "ssn, word joiner before a dash": ("ssn 536\u2060-22-8147", "536228147"),
@@ -235,8 +237,6 @@ LOOKALIKES = {
 
 # name -> why it still reaches the provider. See LIMITATIONS.md.
 LOOKALIKE_LIMITS = {
-    "ssn, horizontal bars": "U+2015 is not one of the dashes the patterns accept",
-    "ssn, hyphen bullets": "U+2043 is not one of the dashes the patterns accept",
     "ssn, wrapped after a dash": "an SSN split by a line break is not an SSN shape",
 }
 

@@ -358,3 +358,24 @@ def test_the_1_7_3_underscore_rule_can_be_restored(monkeypatch):
 
     assert engine.redact_text(text, Vault(synthetic=False)) == text
     assert engine.redact_text("ssn 536-22-8147", Vault(synthetic=False)) == "ssn [SSN_1]"
+
+
+# --- More dash characters ---------------------------------------------------------------
+#
+# SSN, PHONE and CREDIT_CARD accepted "-", U+2010 to U+2014 and the minus sign. A number
+# written with a horizontal bar (U+2015), a hyphen bullet (U+2043), a modifier-letter minus
+# (U+02D7) or the katakana prolonged sound mark (U+30FC, which Japanese input methods often
+# produce for a dash) reached the provider.
+
+
+@pytest.mark.parametrize("dash", ["\u2015", "\u2043", "\u02d7", "\u30fc"])
+def test_an_ssn_written_with_another_dash_character_never_reaches_the_provider(dash, httpx_mock):
+    sent = _forwarded(f"ssn 536{dash}22{dash}8147", httpx_mock)
+
+    assert re.fullmatch(r"ssn \[SSN_\d+\]", sent), sent
+
+
+def test_japanese_text_with_the_prolonged_sound_mark_is_forwarded_unchanged(httpx_mock):
+    text = "\u30b3\u30fc\u30d2\u30fc\u3092 2 \u676f\u3001\u30c1\u30fc\u30e0 10 \u4eba"
+
+    assert _forwarded(text, httpx_mock) == text
