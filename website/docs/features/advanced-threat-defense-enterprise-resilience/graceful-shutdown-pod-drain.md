@@ -6,12 +6,14 @@
 The **Graceful Shutdown** feature allows active Server-Sent Events (SSE) streams a configured window of time to finish during an orderly process termination (e.g., a Kubernetes scale-down or deployment rollout). 
 
 ## How It Works
-When Kubernetes stops a pod, it sends a `SIGTERM` signal. The proxy intercepts this signal to facilitate a clean drain.
+When Kubernetes stops a pod, it sends a `SIGTERM` signal. The `llm-shield-proxy` command handles it like this:
 
-1. **Signal Interception:** The proxy catches the `SIGTERM` signal at the FastAPI lifecycle level.
-2. **Readiness Toggle:** The application immediately marks its readiness probe as failed, instructing Kubernetes to stop routing new traffic to the pod.
-3. **Drain Window:** The proxy waits until either the active-request count reaches zero, or the `DRAIN_TIMEOUT_SECONDS` limit expires. 
-4. **Resource Closure:** Once the drain completes, the lifecycle teardown safely closes HTTP connection pools, Vault clients, and cryptographic resources.
+1. **Not ready at once:** the listening socket is closed, so no new connection is accepted, and `/readyz` answers `503` (`"status": "draining"`) on any connection still open.
+2. **Drain window:** requests and streams already in progress continue.
+3. **Stop before the deadline:** 2 seconds before `DRAIN_TIMEOUT_SECONDS` ends, the proxy stops what is still open. A stream ends with one error event (code `proxy_shutting_down`) and then `data: [DONE]` (or an `event: error` frame on `/v1/messages`). Text already restored is sent first. A request still waiting for a non-streamed reply gets `HTTP 503` with `Retry-After: 1`.
+4. **Exit:** at `DRAIN_TIMEOUT_SECONDS` anything left is cancelled, the HTTP connection pools, Vault clients and keys are closed, and the process exits.
+
+Starting the app with `uvicorn` directly skips steps 3 and 4 unless you pass uvicorn's own `--timeout-graceful-shutdown`. Uvicorn releases older than 0.24 have no such option; with them the command waits for open streams without a limit.
 
 ```mermaid
 flowchart TD
@@ -30,7 +32,7 @@ flowchart TD
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `DRAIN_TIMEOUT_SECONDS` | Maximum time to wait for active streams before forcing a shutdown (default 25s). | [View in deployment.md](/docs/deployment) |
+| `DRAIN_TIMEOUT_SECONDS` | Longest the process waits for open requests and streams after `SIGTERM` (default 25 s). Open streams are ended with an error event 2 seconds before it. `0` waits without a limit, as 1.7.3 did. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Kubernetes Orchestration:** You must configure the Kubernetes `terminationGracePeriodSeconds` to be *longer* than `DRAIN_TIMEOUT_SECONDS` (e.g., 30s grace period for a 25s drain timeout). Otherwise, Kubernetes will forcefully kill the pod with `SIGKILL` before the proxy can finish draining.
@@ -39,7 +41,7 @@ flowchart TD
 ## FAQ
 
 **Q: Will users notice when a pod is draining?**
-A: Existing streams are allowed to finish up to the `DRAIN_TIMEOUT_SECONDS` deadline. However, they can still be interrupted by upstream provider failures, client disconnects, or if the platform forcefully kills the pod.
+A: Existing streams may finish until 2 seconds before `DRAIN_TIMEOUT_SECONDS`. A stream still open then ends with an error event the client can read, so the client can retry against another pod.
 
 **Q: Why does the proxy return a `429 Too Many Requests` when draining?**
 A: While draining, any new requests that slip past the ingress controller before routing tables converge are immediately rejected with a `429`. This allows upstream gateways to safely retry the request against a healthy pod.
@@ -48,4 +50,4 @@ A: While draining, any new requests that slip past the ingress controller before
 This feature prevents abrupt disconnection of active LLM streams during routine deployments and autoscaling events, provided the streams complete within the configured timeout window.
 
 ## Related Tests
-Tests: [`tests/test_enterprise_resiliency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_enterprise_resiliency.py).
+Tests: [`tests/test_enterprise_resiliency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_enterprise_resiliency.py), [`tests/test_process_lifecycle.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_process_lifecycle.py).

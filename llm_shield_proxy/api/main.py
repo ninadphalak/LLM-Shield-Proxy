@@ -108,6 +108,8 @@ APP_VERSION = "1.8.0"
 
 class AppState:
     is_draining: bool = False
+    # Set when SIGTERM or SIGINT arrives, before uvicorn starts its drain: /readyz answers 503.
+    shutdown_requested: bool = False
     active_requests: int = 0
     active_requests_lock: threading.Lock = threading.Lock()
     shutdown_event: Optional[asyncio.Event] = None
@@ -325,12 +327,63 @@ def warn_if_no_client_can_authenticate() -> None:
     )
 
 
+# Streams and requests still open this many seconds before DRAIN_TIMEOUT_SECONDS ends are
+# stopped by the proxy, so their clients get an error event or a 503 rather than a cut
+# connection when uvicorn cancels what is left.
+_DRAIN_STOP_MARGIN_SECONDS = 2.0
+
+
+def _begin_drain(loop: asyncio.AbstractEventLoop) -> None:
+    """SIGTERM or SIGINT arrived: report not ready, and plan the end of open exchanges."""
+    if app_state.shutdown_requested:
+        return
+    app_state.shutdown_requested = True
+    if settings.DRAIN_TIMEOUT_SECONDS <= 0:
+        return  # no drain limit: open exchanges run to their end
+    delay = max(0.0, settings.DRAIN_TIMEOUT_SECONDS - _DRAIN_STOP_MARGIN_SECONDS)
+
+    def stop_open_exchanges() -> None:
+        stopped = upstream_io.stop_all_exchanges()
+        if stopped:
+            logger.warning("Drain time is up: stopped %d open upstream exchange(s) with an error", stopped)
+
+    loop.call_soon_threadsafe(loop.call_later, delay, stop_open_exchanges)
+
+
+def _watch_for_shutdown_signals(loop: asyncio.AbstractEventLoop) -> None:
+    """Runs `_begin_drain` when SIGTERM or SIGINT arrives, then the server's own handler.
+
+    uvicorn installs Python-level handlers for both signals before the app starts and
+    restores the originals when it exits; this wraps them. Off the main thread, or when
+    the current handler is not a Python function, nothing is changed.
+    """
+    import signal
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous = signal.getsignal(signum)
+        except ValueError:
+            return
+        if not callable(previous):
+            continue
+
+        def on_signal(received: int, frame: Any, previous: Any = previous) -> None:
+            _begin_drain(loop)
+            previous(received, frame)
+
+        try:
+            signal.signal(signum, on_signal)
+        except ValueError:  # not the main thread
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage app lifecycle, HTTP pools, and background watchers."""
     import os
 
     app_state.is_draining = False
+    app_state.shutdown_requested = False
     app_state.shutdown_event = asyncio.Event()
 
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
@@ -463,6 +516,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 type(exc).__name__,
                 sock_path,
             )
+
+    _watch_for_shutdown_signals(asyncio.get_running_loop())
 
     yield
 
@@ -2235,6 +2290,8 @@ async def _proxy_catch_all_internal(
                         break
                     except upstream_io.ClientGone:
                         return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        return _exchange_stopped_response(client_api_format(path), stopped)
                     except upstream_io.UpstreamReplyTooLarge:
                         logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
                         return _upstream_reply_too_large_response(client_api_format(path))
@@ -2578,6 +2635,8 @@ async def _proxy_catch_all_internal(
         )
     except upstream_io.ClientGone:
         return _client_gone_response()
+    except upstream_io.UpstreamStreamStopped as stopped:
+        return _exchange_stopped_response(client_api_format(path), stopped)
     except upstream_io.UpstreamReplyTooLarge:
         logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
         return _upstream_reply_too_large_response(client_api_format(path))
@@ -2756,6 +2815,15 @@ def _client_gone_response() -> Response:
     """For a client that disconnected while the provider was answering; nobody reads it."""
     logger.info("Client disconnected before the reply; the provider request was stopped.")
     return Response(status_code=499)
+
+
+def _exchange_stopped_response(client_format: str, stopped: upstream_io.UpstreamStreamStopped) -> JSONResponse:
+    """A non-streamed request stopped by the proxy itself (it is shutting down)."""
+    return JSONResponse(
+        status_code=503,
+        content=upstream_io.error_body(client_format, stopped.message, "upstream_error", stopped.code),
+        headers={"Retry-After": "1"},
+    )
 
 
 def _upstream_reply_too_large_response(client_format: str) -> JSONResponse:

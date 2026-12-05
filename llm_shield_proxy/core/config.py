@@ -296,7 +296,13 @@ class Settings(BaseSettings):
     SHIELD_FAILURE_MODE: Literal["FAIL_CLOSED", "FAIL_OPEN"] = Field(
         default="FAIL_CLOSED", description="Default behavior upon engine failure"
     )
-    DRAIN_TIMEOUT_SECONDS: int = Field(default=25, description="Max seconds to wait for connection draining on SIGTERM")
+    DRAIN_TIMEOUT_SECONDS: int = Field(
+        default=25,
+        description=(
+            "Max seconds the llm-shield-proxy command waits for open requests and streams after "
+            "SIGTERM; open streams get an error event 2 s before it. 0 waits without a limit."
+        ),
+    )
     ENABLE_RETRY_FAILOVER: bool = Field(default=True, description="Enable upstream retry and explicit failover logic")
     MAX_RETRIES: int = Field(default=3, description="Maximum transient retry attempts")
     FALLBACK_BASE_URL: Optional[str] = Field(default=None, description="Global fallback provider URL")

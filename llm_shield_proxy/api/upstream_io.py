@@ -40,7 +40,7 @@ STREAM_DEADLINE = (
     "The stream was stopped after STREAM_MAX_DURATION_SECONDS ({limit:g} s). Raise "
     "STREAM_MAX_DURATION_SECONDS for longer streams."
 )
-STREAM_SHUTDOWN = "The proxy is shutting down and stopped this stream. Retry the request."
+STREAM_SHUTDOWN = "The proxy is shutting down and stopped this request. Retry it."
 
 
 def upstream_timeout_message() -> str:
@@ -145,16 +145,23 @@ async def send_bounded(
     that disconnects stops the exchange and `ClientGone` is raised. The connection to the
     provider is closed before this returns.
     """
-    if client_receive is None:
-        return await _send_bounded(client, request, error_body_limit)
     result: Optional[Tuple[httpx.Response, bytes]] = None
-    with anyio.CancelScope() as scope:
-        watcher = asyncio.ensure_future(_until_disconnect(client_receive, scope))
-        try:
-            result = await _send_bounded(client, request, error_body_limit)
-        finally:
-            watcher.cancel()
+    guard = _Guard()
+    _active.add(guard)
+    try:
+        with anyio.CancelScope() as scope:
+            guard.scope = scope
+            watcher = asyncio.ensure_future(_until_disconnect(client_receive, scope)) if client_receive else None
+            try:
+                result = await _send_bounded(client, request, error_body_limit)
+            finally:
+                if watcher is not None:
+                    watcher.cancel()
+    finally:
+        _active.discard(guard)
     if result is None:
+        if guard.stopped is not None:
+            raise guard.stopped
         raise ClientGone()
     return result
 
@@ -203,8 +210,8 @@ class UpstreamStreamStopped(Exception):
         self.code = code
 
 
-class _StreamGuard:
-    """One provider stream being read: the read in progress can be stopped from outside."""
+class _Guard:
+    """One provider exchange in progress: its current read can be stopped from outside."""
 
     def __init__(self) -> None:
         self.scope: Optional[anyio.CancelScope] = None
@@ -216,12 +223,16 @@ class _StreamGuard:
             self.scope.cancel()
 
 
-_active_streams: "weakref.WeakSet[_StreamGuard]" = weakref.WeakSet()
+_active: "weakref.WeakSet[_Guard]" = weakref.WeakSet()
 
 
-def stop_all_streams() -> int:
-    """Ends every provider stream being read, as the proxy shuts down. Returns how many."""
-    guards = list(_active_streams)
+def stop_all_exchanges() -> int:
+    """Stops every provider exchange in progress, as the proxy shuts down. Returns how many.
+
+    A stream ends with an error event (code `proxy_shutting_down`); a request still
+    waiting for a non-streamed reply is answered with HTTP 503.
+    """
+    guards = list(_active)
     for guard in guards:
         guard.stop(UpstreamStreamStopped(STREAM_SHUTDOWN, "proxy_shutting_down"))
     return len(guards)
@@ -231,14 +242,14 @@ async def guarded_stream(source: AsyncIterator[_Piece]) -> AsyncIterator[_Piece]
     """The provider's stream, stopped with `UpstreamStreamStopped` when it fails.
 
     Stops it when the provider errors or stalls past its read timeout, when it runs
-    longer than STREAM_MAX_DURATION_SECONDS, and when `stop_all_streams()` is called.
+    longer than STREAM_MAX_DURATION_SECONDS, and when `stop_all_exchanges()` is called.
     Each read runs in the caller's task under an anyio cancel scope, never across a
     `yield`, so a cancelled read still lets httpcore close the connection.
     """
     limit = settings.STREAM_MAX_DURATION_SECONDS
     deadline = anyio.current_time() + limit if limit and limit > 0 else math.inf
-    guard = _StreamGuard()
-    _active_streams.add(guard)
+    guard = _Guard()
+    _active.add(guard)
     iterator = source.__aiter__()
     try:
         while True:
@@ -264,7 +275,7 @@ async def guarded_stream(source: AsyncIterator[_Piece]) -> AsyncIterator[_Piece]
             if piece is not None:
                 yield piece
     finally:
-        _active_streams.discard(guard)
+        _active.discard(guard)
 
 
 def stream_error_frames(client_format: str, stopped: UpstreamStreamStopped) -> bytes:

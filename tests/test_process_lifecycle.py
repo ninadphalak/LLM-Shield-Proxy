@@ -1,22 +1,43 @@
-"""The proxy process: start-up with bad settings.
+"""The proxy process: start-up with bad settings, SIGTERM drain, and what health reports.
 
-A setting that cannot be used stops `llm-shield-proxy` with one line per problem naming
-the setting and the fix, exit status 2, no traceback, and never the value.
+* A setting that cannot be used stops `llm-shield-proxy` with one line per problem
+  naming the setting and the fix, exit status 2, no traceback, and never the value.
+* SIGTERM: the listener closes at once, open requests finish, a stream that would run
+  for ever ends with an error event before DRAIN_TIMEOUT_SECONDS, and the process exits.
+* /healthz says the process is alive; /readyz says whether it can serve: it reports a
+  session store or detector model that is not available.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Iterator, List
 
 import httpx
 import pytest
 
+import llm_shield_proxy.api.health as health_module
+import llm_shield_proxy.api.main as main_module
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import RedisVaultStore
 from tests.fault_harness import (
+    FakeRedis,
+    ProxyServer,
+    StubConnection,
+    StubProvider,
+    chat_chunk,
+    chat_reply,
     free_port,
+    sse_events,
     wait_until,
 )
 
@@ -95,3 +116,162 @@ def _get(port: int, path: str) -> int:
         return httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2).status_code
     except httpx.HTTPError:
         return 0
+
+
+# --- SIGTERM drain ------------------------------------------------------------------
+
+
+@pytest.fixture
+def stub() -> Iterator[StubProvider]:
+    server = StubProvider()
+    yield server
+    server.close()
+
+
+def test_sigterm_finishes_requests_ends_streams_and_exits(tmp_path, stub):
+    async def behave(conn: StubConnection) -> None:
+        text = f"Noted: {conn.json['messages'][-1]['content']}"
+        if conn.json.get("stream"):
+            await conn.sse_head()
+            await conn.chunk(chat_chunk(text))
+            while True:
+                await conn.chunk(chat_chunk(" more"))
+                await asyncio.sleep(0.2)
+        await asyncio.sleep(1.0)
+        await conn.json_reply(chat_reply(text))
+
+    stub.reset(behave)
+    port = free_port()
+    proc = _start(tmp_path, port, UPSTREAM_BASE_URL=stub.url, DRAIN_TIMEOUT_SECONDS=str(DRAIN))
+    try:
+        assert wait_until(lambda: _get(port, "/healthz") == 200, 60), proc.stderr.read() if proc.poll() else ""
+        results: Dict[str, object] = {}
+
+        def call(stream: bool) -> None:
+            body = {"model": "m", "stream": stream, "messages": [{"role": "user", "content": f"mail {EMAIL}"}]}
+            response = httpx.post(
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-proj-drain-test"},
+                json=body,
+                timeout=60,
+            )
+            results["stream" if stream else "json"] = (response.status_code, response.text, time.monotonic())
+
+        threads = [threading.Thread(target=call, args=(flag,)) for flag in (True, False)]
+        for thread in threads:
+            thread.start()
+        assert wait_until(lambda: len(stub.requests) == 2, 20)
+
+        sent = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+
+        # Not ready at once: the listener is closed (or /readyz says 503).
+        assert wait_until(lambda: _get(port, "/readyz") in (0, 503), 1.5)
+
+        for thread in threads:
+            thread.join(timeout=DRAIN + 10)
+        status, text, _ = results["json"]  # type: ignore[misc]
+        assert status == 200 and EMAIL in text
+
+        status, text, ended = results["stream"]  # type: ignore[misc]
+        assert status == 200
+        events = sse_events(text)
+        assert EMAIL in text
+        errors = [e for e in events if isinstance(e, dict) and "error" in e]
+        assert [e["error"]["code"] for e in errors] == ["proxy_shutting_down"], events[-3:]
+        assert events[-1] == "[DONE]"
+        assert ended - sent < DRAIN + 1.0
+
+        proc.wait(timeout=DRAIN + 10)
+        assert proc.returncode in (0, -signal.SIGTERM), proc.returncode
+        assert time.monotonic() - sent < DRAIN + 8
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate(timeout=30)
+
+
+# --- health and readiness -----------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def proxy() -> Iterator[ProxyServer]:
+    settings.ENABLE_EXT_PROC = False
+    server = ProxyServer(app)
+    yield server
+    server.stop()
+
+
+def test_store_down_is_not_ready_but_alive(proxy, monkeypatch):
+    fake = FakeRedis()
+    try:
+        store = RedisVaultStore(fake.url)
+        monkeypatch.setattr(health_module, "vault_store", store)
+        monkeypatch.setattr(main_module, "vault_store", store)
+        assert httpx.get(proxy.url + "/readyz", timeout=5).status_code == 200
+        health_module._readyz_cache.clear()
+        fake.stop_listening()
+        ready = httpx.get(proxy.url + "/readyz", timeout=5)
+        assert ready.status_code == 503
+        assert ready.json()["components"]["redis"] == "degraded"
+        assert httpx.get(proxy.url + "/healthz", timeout=5).status_code == 200
+    finally:
+        fake.close()
+
+
+def test_missing_detector_model_is_not_ready_but_alive(proxy, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER3_ONNX_NER", True)
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", "/nonexistent/model.onnx")
+    monkeypatch.setattr(pii_engine, "enable_tier3", True)
+    monkeypatch.setattr(pii_engine, "_onnx_session", None)
+    ready = httpx.get(proxy.url + "/readyz", timeout=5)
+    assert ready.status_code == 503
+    assert ready.json()["components"]["pii_engine"] == "degraded"
+    health = httpx.get(proxy.url + "/healthz", timeout=5)
+    assert health.status_code == 200
+    assert health.json()["name_redaction"] == "unavailable"
+
+
+def test_drain_timeout_zero_keeps_waiting_for_open_streams(tmp_path, stub):
+    """DRAIN_TIMEOUT_SECONDS=0 is the 1.7.3 behaviour: no limit, the stream is not stopped."""
+
+    async def forever(conn: StubConnection) -> None:
+        await conn.sse_head()
+        while True:
+            await conn.chunk(chat_chunk(" more"))
+            await asyncio.sleep(0.2)
+
+    stub.reset(forever)
+    port = free_port()
+    proc = _start(tmp_path, port, UPSTREAM_BASE_URL=stub.url, DRAIN_TIMEOUT_SECONDS="0")
+    try:
+        assert wait_until(lambda: _get(port, "/healthz") == 200, 60)
+        received: List[bytes] = []
+
+        def read() -> None:
+            try:
+                with httpx.stream(
+                    "POST",
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    headers={"Authorization": "Bearer sk-proj-drain-test"},
+                    json={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                    timeout=30,
+                ) as response:
+                    for piece in response.iter_bytes():
+                        received.append(piece)
+            except httpx.HTTPError:
+                pass
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        assert wait_until(lambda: len(received) > 0, 20)
+        proc.send_signal(signal.SIGTERM)
+        time.sleep(3.0)
+        before = len(received)
+        time.sleep(1.0)
+        assert proc.poll() is None
+        assert len(received) > before
+        assert b"proxy_shutting_down" not in b"".join(received)
+    finally:
+        proc.kill()
+        proc.communicate(timeout=30)
