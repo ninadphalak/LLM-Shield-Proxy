@@ -394,8 +394,22 @@ class Settings(BaseSettings):
     )
 
     # Agent Circuit Breaker Settings
-    ENABLE_AGENT_BREAKER: bool = Field(default=True, description="Enable Composite Agent Loop Circuit Breaker")
+    ENABLE_AGENT_BREAKER: bool = Field(
+        default=True,
+        description=(
+            "Answer 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a "
+            "row. Settable per role in policies.yaml. False keeps no breaker state at all."
+        ),
+    )
     AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="Consecutive duplicate turns before tripping")
+    AGENT_BREAKER_ALLOW_CLIENT_BYPASS: bool = Field(
+        default=False,
+        description=(
+            "Honour the client header X-Shield-Bypass-Breaker: true, as 1.7.3 did for every "
+            "caller. Off by default because a caller can then switch the breaker off for "
+            "itself. Settable per role in policies.yaml, to grant it to chosen keys only."
+        ),
+    )
 
     # Blast Radius Limits (Phase 2)
     ENABLE_BLAST_RADIUS_LIMITS: bool = Field(default=False, description="Enable Entity-Weighted Blast Radius Limits")

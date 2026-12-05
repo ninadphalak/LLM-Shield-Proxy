@@ -68,7 +68,11 @@ from llm_shield_proxy.observability.metrics import (
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
-from llm_shield_proxy.security.circuit_breaker import CircuitBreakerTrippedException, check_circuit_breaker
+from llm_shield_proxy.security.circuit_breaker import (
+    CircuitBreakerTrippedException,
+    breaker_applies,
+    check_circuit_breaker,
+)
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 # Re-exported: existing importers of these names from main keep working.
@@ -1596,9 +1600,9 @@ async def _proxy_catch_all_internal(
             )
 
         if isinstance(payload, dict):
-            if x_session_id and request.headers.get("x-shield-bypass-breaker", "").lower() != "true":
+            if x_session_id and breaker_applies(request.headers.get("x-shield-bypass-breaker")):
                 try:
-                    await check_circuit_breaker(x_session_id, payload)
+                    await check_circuit_breaker(x_session_id, payload, virtual_key_id)
                 except CircuitBreakerTrippedException as cb_exc:
                     AuditLogger.log_circuit_breaker_tripped(
                         session_id=x_session_id,

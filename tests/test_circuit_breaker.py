@@ -93,8 +93,12 @@ async def test_circuit_breaker_remains_closed_for_diverse_requests():
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_bypass_header():
-    """Assert X-Shield-Bypass-Breaker: true allows duplicate requests."""
+async def test_circuit_breaker_bypass_header(monkeypatch):
+    """X-Shield-Bypass-Breaker: true allows duplicate requests when the operator allows it.
+
+    Off by default since 1.7.4: AGENT_BREAKER_ALLOW_CLIENT_BYPASS turns it back on.
+    """
+    monkeypatch.setattr(settings, "AGENT_BREAKER_ALLOW_CLIENT_BYPASS", True)
     session_id = "test-session-789"
 
     payload = {"model": "gpt-4", "messages": [{"role": "user", "content": "Tell me a joke."}]}

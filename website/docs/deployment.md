@@ -56,6 +56,9 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `OVERRIDE_CLIENT_AUTH` | `False` | Strip the client's API key and replace it with the proxy's configured upstream API key. |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated list of allowed browser origins for CORS. Leave empty for strict isolation. |
 | `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | Security posture on unexpected errors (`FAIL_CLOSED` terminates, `FAIL_OPEN` bypasses). |
+| `ENABLE_AGENT_BREAKER` | `True` | Answer 429 when one session sends the same step `AGENT_BREAKER_THRESHOLD` times in a row. With `False` no breaker state is kept. Settable per role. See [the agent loop breaker](features/advanced-threat-defense-enterprise-resilience/composite-agent-loop-circuit-breaker.md). |
+| `AGENT_BREAKER_THRESHOLD` | `3` | Consecutive repeats that trip the breaker. |
+| `AGENT_BREAKER_ALLOW_CLIENT_BYPASS` | `False` | Honour the client header `X-Shield-Bypass-Breaker: true`. Before 1.7.4 every caller could send it. Settable per role, to grant it to chosen keys only. |
 
 ### PII Redaction Engines
 | Environment Variable | Default | Description |
