@@ -25,11 +25,20 @@ modules = sorted(
     }
 )
 
+# Modules that need an extra, and the libraries that extra provides. A wheel-only install
+# without the extra may lack exactly those libraries and nothing else.
+OPTIONAL = {
+    "llm_shield_proxy.api.grpc_service": {"grpclib", "betterproto"},
+    "llm_shield_proxy.api.ext_proc_pb": {"grpclib", "betterproto"},
+}
+
 missing: list[str] = []
 for name in modules:
     try:
         importlib.import_module(name)
     except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] in OPTIONAL.get(name, ()):
+            continue
         missing.append(f"{name}: {exc}")
 
 print(f"WALKED {len(modules)}")
