@@ -1258,7 +1258,7 @@ def _inject_canary(payload: Dict[str, Any], directive: str, anthropic_client: bo
         system = payload.get("system")
         if isinstance(system, list):
             system.append({"type": "text", "text": directive})
-        else:
+        elif isinstance(system, str) or system is None:
             payload["system"] = f"{system or ''}{directive}"
     elif isinstance(messages, list):
         first = messages[0] if messages else None
