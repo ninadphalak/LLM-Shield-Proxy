@@ -488,3 +488,100 @@ def test_spaced_numbers_outside_the_ssn_rules_are_forwarded_unchanged(httpx_mock
 
     assert _forwarded(text, httpx_mock) == text
 
+
+# --- Every path that redacts text uses the same detectors ------------------------------
+#
+# One value from each fix above, through each route that redacts text: the chat request in
+# placeholder, synthetic and stateless masking modes, the guard API, MCP tool arguments, and
+# model output with response redaction on, as JSON and as a stream.
+
+NEW_FORMATS = {
+    "ssn with spaces": "536 22 8147",
+    "ssn with a horizontal bar": "536―22―8149",
+    "international phone": "+33 1 42 68 53 07",
+    "phone with extension": "415-555-2671x204",
+    "ssn after an underscore": "219-09-1000",
+    "openai project key": TOKENS["openai project key"],
+    "github oauth token": TOKENS["github oauth token"],
+}
+NEW_FORMAT_TEXT = (
+    f"ssn {NEW_FORMATS['ssn with spaces']} and {NEW_FORMATS['ssn with a horizontal bar']}, "
+    f"call {NEW_FORMATS['international phone']} or {NEW_FORMATS['phone with extension']}, "
+    f"file w2_{NEW_FORMATS['ssn after an underscore']}.pdf, "
+    f"keys {NEW_FORMATS['openai project key']} {NEW_FORMATS['github oauth token']}"
+)
+MCP_URL = "http://93.184.216.34/mcp"
+
+
+def _through_chat(httpx_mock, monkeypatch, mode=None):
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    headers = {**BYOK, **({"X-Shield-Masking-Mode": mode} if mode else {})}
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": NEW_FORMAT_TEXT}]}
+    assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+    return httpx_mock.get_requests()[-1].content.decode()
+
+
+def _through_stateless(httpx_mock, monkeypatch):
+    monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
+    return _through_chat(httpx_mock, monkeypatch, "STATELESS_CRYPTO")
+
+
+def _through_mcp(httpx_mock, monkeypatch):
+    from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
+    from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
+
+    class _Allow(BasePolicyResolver):
+        async def resolve_policy(self, virtual_key: str) -> dict:
+            return {"allowed_tools": ["search"], "blocked_tools": []}
+
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"test-key"}))
+    monkeypatch.setitem(app.dependency_overrides, get_mcp_policy_resolver, lambda: _Allow())
+    httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+    client.post(
+        "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": "test-key", "X-Shield-Upstream-URL": MCP_URL},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "search", "arguments": {"q": NEW_FORMAT_TEXT}},
+        },
+    )
+    return httpx_mock.get_requests()[-1].content.decode()
+
+
+def _through_streamed_reply(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    chunk = json.dumps({"choices": [{"index": 0, "delta": {"content": NEW_FORMAT_TEXT}}]})
+    httpx_mock.add_response(
+        method="POST",
+        url=OPENAI_CHAT,
+        text=f"data: {chunk}\n\ndata: [DONE]\n\n",
+        headers={"content-type": "text/event-stream"},
+    )
+    body = {"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "list them"}]}
+    return client.post("/v1/chat/completions", headers=BYOK, json=body).text
+
+
+PATHS = {
+    "chat request, placeholders": lambda m, p: _through_chat(m, p),
+    "chat request, synthetic values": lambda m, p: (
+        p.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", True),
+        _through_chat(m, p),
+    )[1],
+    "chat request, stateless crypto": _through_stateless,
+    "guard api": lambda m, p: _guard_redacted(NEW_FORMAT_TEXT, p),
+    "mcp tool arguments": _through_mcp,
+    "model reply, json": lambda m, p: _reply_seen_by_client(NEW_FORMAT_TEXT, m, p),
+    "model reply, stream": _through_streamed_reply,
+}
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+def test_every_path_redacts_the_new_formats(path, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    seen = PATHS[path](httpx_mock, monkeypatch)
+
+    leaked = sorted(name for name, value in NEW_FORMATS.items() if value in seen)
+    assert not leaked, f"{path}: {leaked}"
