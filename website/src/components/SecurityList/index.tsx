@@ -8,8 +8,8 @@ import styles from './styles.module.css';
  * docusaurus.config.ts. While it is empty, nothing in `WhenListOn` is rendered, so the page
  * never shows a form that goes nowhere.
  *
- * The form is plain HTML. It loads no script, sets no cookie and posts straight to the list
- * provider. `no-referrer` keeps the browser from telling the provider which page the reader
+ * The form is plain HTML. It loads no script, sets no cookie and posts one field, the email
+ * address, straight to the list provider, the same body `llm-shield-proxy subscribe` sends. `no-referrer` keeps the browser from telling the provider which page the reader
  * came from.
  */
 function useFormUrl(): string {
@@ -41,8 +41,6 @@ export default function SecurityListForm(): ReactNode {
             required
             autoComplete="email"
           />
-          {/* Part of the provider's documented plain-HTML form. */}
-          <input type="hidden" name="embed" value="1" />
           <button className="button button--primary" type="submit">
             Subscribe
           </button>

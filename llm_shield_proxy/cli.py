@@ -8,9 +8,13 @@ assessment artifacts.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
+from urllib.parse import urlencode, urlsplit
 
 
 def build_compliance_report_parser() -> argparse.ArgumentParser:
@@ -387,6 +391,191 @@ def benchmark_main(argv: Optional[Sequence[str]] = None) -> int:
     return 0 if report["passed"] else 1
 
 
+# ---- Security announcements and the adopters list -------------------------------------
+#
+# The only commands in this package that can send anything to this project. They run
+# only when a person types them, send nothing but the email address that person typed,
+# and ask first. The proxy itself never contacts this project.
+
+# The list's signup URL. Keep it equal to SECURITY_LIST_FORM_URL in
+# website/docusaurus.config.ts: both are the one signup URL, and a test checks they match.
+# Empty means no list is set up, and `subscribe` prints the other routes instead.
+SECURITY_LIST_SIGNUP_URL = ""
+
+SECURITY_ANNOUNCEMENTS_PAGE = "https://llmshieldproxy.com/docs/security-announcements"
+RELEASES_FEED = "https://github.com/ninadphalak/LLM-Shield-Proxy/releases.atom"
+REPOSITORY_URL = "https://github.com/ninadphalak/LLM-Shield-Proxy"
+ADOPTERS_FILE_URL = "https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/ADOPTERS.md"
+ADOPTERS_FORM_URL = "https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=i-run-it.yml"
+
+_SUBSCRIBE_TIMEOUT_SECONDS = 15
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _no_signup_routes() -> str:
+    return (
+        f"Sign up in a browser, or see every route: {SECURITY_ANNOUNCEMENTS_PAGE}\n"
+        "\n"
+        "Without any account, add this feed to a feed reader:\n"
+        f"  {RELEASES_FEED}\n"
+        "\n"
+        "With a GitHub account:\n"
+        f"  1. Open {REPOSITORY_URL}\n"
+        "  2. Select Watch, then Custom.\n"
+        "  3. Tick Releases, then select Apply."
+    )
+
+
+def _air_gapped() -> bool:
+    """True when this install is set to make no outside calls, or when that cannot be told."""
+    if os.environ.get("AIR_GAPPED_MODE", "").strip().lower() in _TRUE_VALUES:
+        return True
+    try:
+        from llm_shield_proxy.core.config import settings
+    except Exception:  # noqa: BLE001 - an unreadable configuration must not lead to a network call
+        return True
+    return bool(settings.AIR_GAPPED_MODE)
+
+
+def _signup_url_is_usable(url: str) -> bool:
+    """An https URL, or plain http to this machine only (a local test list)."""
+    parsed = urlsplit(url)
+    if not parsed.hostname or parsed.username or parsed.password:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _looks_like_email(address: str) -> bool:
+    if not address or len(address) > 254 or address.count("@") != 1:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in address):
+        return False
+    local, _, domain = address.partition("@")
+    return bool(local) and "." in domain.strip(".") and not domain.startswith(".")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Treat a redirect as the answer: following it would make a second request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+def build_subscribe_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llm-shield-proxy subscribe",
+        description=(
+            "Sign up for LLM-Shield-Proxy security announcements. Sends only the email address "
+            "you give, after showing it and asking. The list sends a confirmation mail first."
+        ),
+    )
+    parser.add_argument("email", nargs="?", default=None, help="Your email address. Asked for if omitted.")
+    parser.add_argument("--yes", action="store_true", help="Send without asking for confirmation.")
+    return parser
+
+
+def subscribe_main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_subscribe_parser().parse_args(argv)
+    url = SECURITY_LIST_SIGNUP_URL.strip()
+
+    if _air_gapped():
+        print("AIR_GAPPED_MODE is on, so this command sends nothing.\n")
+        print(_no_signup_routes())
+        return 0
+    if not url:
+        print("This version has no email list to sign up to.\n")
+        print(_no_signup_routes())
+        return 0
+    if not _signup_url_is_usable(url):
+        print(f"The signup URL in this version is not an https URL: {url!r}. Nothing was sent.\n", file=sys.stderr)
+        print(_no_signup_routes(), file=sys.stderr)
+        return 2
+
+    interactive = sys.stdin.isatty()
+    address = args.email
+    if address is None:
+        if not interactive:
+            print("Give the address: llm-shield-proxy subscribe you@example.org", file=sys.stderr)
+            return 2
+        try:
+            address = input("Email address: ")
+        except EOFError:
+            address = ""
+    address = address.strip()
+    if not _looks_like_email(address):
+        print(f"That does not look like an email address: {address!r}. Nothing was sent.", file=sys.stderr)
+        return 2
+
+    body = urlencode({"email": address}).encode("ascii")
+    print("This will send:")
+    print(f"  to:   POST {url}")
+    print(f"  body: {body.decode('ascii')}")
+    print("Nothing else: no version, no install id, no configuration.")
+    print("The list provider sees your IP address, as with any web request.")
+
+    if not args.yes:
+        if not interactive:
+            print("Not sent. Run again with --yes to send without a prompt.", file=sys.stderr)
+            return 1
+        try:
+            answer = input("Send it? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Not sent.")
+            return 1
+
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        # A fixed User-Agent: the default one names the Python version.
+        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "llm-shield-proxy"},
+    )
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=_SUBSCRIBE_TIMEOUT_SECONDS) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"Could not reach the list: {exc.__class__.__name__}. Nothing was confirmed.\n", file=sys.stderr)
+        print(_no_signup_routes(), file=sys.stderr)
+        return 1
+
+    if 200 <= status < 400:
+        print("Sent. Check your inbox and confirm: nothing else is sent until you do.")
+        return 0
+    print(f"The list answered HTTP {status}. The signup may not have worked.\n", file=sys.stderr)
+    print(_no_signup_routes(), file=sys.stderr)
+    return 1
+
+
+def build_adopters_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llm-shield-proxy adopters",
+        description="Show how to add yourself to the public list of people who run LLM-Shield-Proxy.",
+    )
+    parser.add_argument("--open", action="store_true", help="Open the form in your web browser.")
+    return parser
+
+
+def adopters_main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_adopters_parser().parse_args(argv)
+    print("Add yourself to the list of people who run LLM-Shield-Proxy. One line, can be anonymous.")
+    print(f"  form:         {ADOPTERS_FORM_URL}")
+    print(f"  pull request: {ADOPTERS_FILE_URL}")
+    if args.open:
+        import webbrowser
+
+        if not webbrowser.open(ADOPTERS_FORM_URL):
+            print("Could not open a browser. Use the form link above.", file=sys.stderr)
+            return 1
+    return 0
+
+
 OPERATOR_COMMANDS = (
     "assess",
     "audit-verify",
@@ -394,6 +583,8 @@ OPERATOR_COMMANDS = (
     "audit-checkpoint-verify",
     "compliance-report",
     "benchmark",
+    "subscribe",
+    "adopters",
 )
 
 _OPERATOR_HELP = """llm-shield-proxy: streaming privacy gateway
@@ -405,6 +596,8 @@ Operator subcommands:
   audit-checkpoint          checkpoint and sign closed audit chains
   audit-checkpoint-verify   verify a signed checkpoint
   compliance-report         build a compliance evidence pack
+  subscribe [EMAIL]         sign up for security announcements (asks first)
+  adopters                  how to add yourself to the list of users
 
 Run `llm-shield-proxy <subcommand> --help` for a subcommand's options.
 Anything else is passed to the server entry point: `llm-shield-proxy --host 0.0.0.0
@@ -453,7 +646,7 @@ def operator_main(argv: Optional[Sequence[str]] = None) -> int:
     if not arguments:
         print(
             "Expected a subcommand: assess, audit-verify, audit-checkpoint, "
-            "audit-checkpoint-verify, benchmark, compliance-report",
+            "audit-checkpoint-verify, benchmark, compliance-report, subscribe, adopters",
             file=sys.stderr,
         )
         return 2
@@ -470,6 +663,10 @@ def operator_main(argv: Optional[Sequence[str]] = None) -> int:
         return compliance_report_main(command_args)
     if command == "benchmark":
         return benchmark_main(command_args)
+    if command == "subscribe":
+        return subscribe_main(command_args)
+    if command == "adopters":
+        return adopters_main(command_args)
     print(f"Unknown operator subcommand: {command}", file=sys.stderr)
     return 2
 

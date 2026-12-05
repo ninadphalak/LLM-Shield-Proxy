@@ -27,6 +27,16 @@ That is a few announcements a year. Nothing else is sent.
 
 <SecurityListForm />
 
+From a terminal where the proxy is installed:
+
+```bash
+llm-shield-proxy subscribe you@example.org
+```
+
+It prints the address and the URL it will send it to, and asks before sending. It sends the
+address and nothing else: no version, no install id. Under `AIR_GAPPED_MODE` it sends nothing
+and prints the routes below.
+
 **What is stored.** Your email address. The list runs on Buttondown, which keeps it on servers
 in the United States. Buttondown also records the IP address the signup came from. This project
 uses only the address, and only to send these announcements. The maintainer can see the list

@@ -28,6 +28,9 @@ It takes a minute:
 - fill in the [I run it](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=i-run-it.yml)
   form, and the maintainer adds the row as you wrote it.
 
+`llm-shield-proxy adopters` prints both links; `llm-shield-proxy adopters --open` opens the form
+in your browser.
+
 Anonymous entries are welcome. "A team in fintech" is a complete name.
 
 ## Why add yourself
