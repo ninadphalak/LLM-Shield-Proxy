@@ -172,8 +172,9 @@ class Settings(BaseSettings):
     UNMAPPED_BLOB_POLICY: Literal["skip", "warn", "block"] = Field(
         default="warn",
         description=(
-            "What to do when a string past PAYLOAD_MAX_REDACT_STRING_LENGTH is found in a field "
-            "no policy claims. 'skip' forwards it silently. 'warn' forwards it and writes a "
+            "What to do with a blob the walk does not inspect: base64 that encodes binary and is "
+            "longer than PAYLOAD_MAX_REDACT_STRING_LENGTH, or a base64 data: URI, in a field not "
+            "known to hold media. Text is never a blob; it is scanned in full. 'skip' forwards it silently. 'warn' forwards it and writes a "
             "signed audit record naming the JSON path, so the security team learns which custom "
             "paths to add to payload_skip_keys. 'block' rejects the request with 413. Roll out on "
             "warn, tune payload_skip_keys from the audit trail, then move to block. This and the "
@@ -184,10 +185,23 @@ class Settings(BaseSettings):
         default=8192,
         ge=0,
         description=(
-            "Strings longer than this, and any data: URI, are forwarded without inspection. "
-            "Scanning one base64 image costs more than the rest of a payload combined; raising "
-            "this slows every request that carries a blob. Measure the cost on your own traffic "
-            "with benchmarks/payload_walk_latency.py before changing it."
+            "Base64 that encodes binary and is longer than this, or a base64 data: URI, "
+            "outside a known media field is treated as an attachment: its first and last 256 characters are "
+            "inspected and UNMAPPED_BLOB_POLICY decides the rest. Text of any length (message "
+            "text, tool-call arguments, tool results) is scanned in full. Scanning one base64 "
+            "image costs more than the rest of a payload combined; raising this slows every "
+            "request that carries a blob. Measure the cost on your own traffic with "
+            "benchmarks/payload_walk_latency.py before changing it."
+        ),
+    )
+    PAYLOAD_MAX_SCAN_CHARS: int = Field(
+        default=10 * 1024 * 1024,
+        gt=0,
+        description=(
+            "Most characters of request text one request may pass through the detectors. A "
+            "request past it is refused with 413 (type scan_budget_exceeded), never forwarded "
+            "with text unscanned. The default admits any body MAX_PAYLOAD_SIZE_BYTES admits; "
+            "lower it to bound the CPU time one request can cost. Overridable per virtual key."
         ),
     )
     CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")

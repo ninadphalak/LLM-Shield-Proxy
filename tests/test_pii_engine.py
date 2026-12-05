@@ -723,13 +723,18 @@ def test_a_policy_can_claim_a_proprietary_field():
         request_policy_ctx.reset(token)
 
 
+# 20,000 base64 characters of binary (not text), so the walk takes it for an attachment.
+_BINARY_BLOB = base64.b64encode(b"\x80\x81\x82" * 5000).decode()
+_SMALL_BINARY_BLOB = base64.b64encode(b"\x80\x81\x82" * 50).decode()  # 200 characters
+
+
 def test_unmapped_blob_policy_skip_forwards_silently():
     engine = PIIEngine()
     original = settings.UNMAPPED_BLOB_POLICY
     try:
         settings.UNMAPPED_BLOB_POLICY = "skip"
-        redacted = engine.redact_payload({"blob": "B" * 20_000}, Vault())
-        assert redacted["blob"] == "B" * 20_000
+        redacted = engine.redact_payload({"blob": _BINARY_BLOB}, Vault())
+        assert redacted["blob"] == _BINARY_BLOB
     finally:
         settings.UNMAPPED_BLOB_POLICY = original
 
@@ -745,7 +750,7 @@ def test_unmapped_blob_policy_block_rejects_with_the_path():
     try:
         settings.UNMAPPED_BLOB_POLICY = "block"
         with pytest.raises(UnmappedBlobError) as excinfo:
-            engine.redact_payload({"attachments": [{"data": "B" * 20_000}]}, Vault())
+            engine.redact_payload({"attachments": [{"data": _BINARY_BLOB}]}, Vault())
 
         assert excinfo.value.json_path == "attachments[0].data"
         assert excinfo.value.size_bytes == 20_000
@@ -779,13 +784,13 @@ def test_the_ceiling_and_policy_are_per_virtual_key():
     )
     try:
         with pytest.raises(UnmappedBlobError) as excinfo:
-            engine.redact_payload({"blob": "B" * 200}, Vault())
+            engine.redact_payload({"blob": _SMALL_BINARY_BLOB}, Vault())
         assert excinfo.value.size_bytes == 200
     finally:
         request_policy_ctx.reset(token)
 
     # The same payload is fine under the global defaults.
-    assert engine.redact_payload({"blob": "B" * 200}, Vault())["blob"] == "B" * 200
+    assert engine.redact_payload({"blob": _SMALL_BINARY_BLOB}, Vault())["blob"] == _SMALL_BINARY_BLOB
 
 
 def test_anthropic_tool_result_content_is_redacted():

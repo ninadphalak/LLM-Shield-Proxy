@@ -43,7 +43,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
-from llm_shield_proxy.engines.pii_engine import UnmappedBlobError, pii_engine
+from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, UnmappedBlobError, pii_engine, request_scan_budget
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -1535,6 +1535,11 @@ async def _proxy_catch_all_internal(
                             },
                         )
 
+                    except ScanBudgetExceeded as budget_error:
+                        # Refused, never forwarded with part of its text unscanned. A
+                        # deliberate limit, so FAIL_OPEN does not apply.
+                        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+
                     new_entities_count = sum(vault.type_counters.values())
                     entities_detected = new_entities_count - old_entities_count
 
@@ -2186,6 +2191,8 @@ async def _proxy_catch_all_internal(
                     status_code=413,
                     content={"error": {"message": f"Uninspectable payload at '{blob_error.json_path}'.", "type": "unmapped_blob"}},
                 )
+            except ScanBudgetExceeded as budget_error:
+                return _scan_budget_response(budget_error, virtual_key_id, request_id)
             except ValueError as ve:
                 if str(ve) == "Maximum payload nesting depth exceeded":
                     return JSONResponse(
@@ -2272,7 +2279,31 @@ def _redact_any_json_body(body: Any, vault: Any, active_profile: Any) -> Any:
     """Redacts a request body of any JSON type: objects by request shape, the rest by walk."""
     if isinstance(body, dict):
         return pii_engine.redact_payload(body, vault, active_profile)
-    return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
+    with request_scan_budget():
+        return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
+
+
+def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, request_id: str) -> JSONResponse:
+    """413 for a request with more text than one request may scan. Sizes only, no content."""
+    logger.warning(
+        "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS=%d (virtual key %s, request %s)",
+        error.limit,
+        virtual_key_id,
+        request_id,
+    )
+    return JSONResponse(
+        status_code=413,
+        content={
+            "error": {
+                "message": (
+                    f"The request carries more text than the proxy scans for one request "
+                    f"(PAYLOAD_MAX_SCAN_CHARS={error.limit}). Send less text per request, or "
+                    "raise PAYLOAD_MAX_SCAN_CHARS for this key."
+                ),
+                "type": "scan_budget_exceeded",
+            }
+        },
+    )
 
 
 def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrate: bool) -> bytes:
