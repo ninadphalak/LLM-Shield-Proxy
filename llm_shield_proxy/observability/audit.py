@@ -482,10 +482,12 @@ class AuditLogger:
         Names the header and the entity types, never the value. `action` is REDACTED (the
         value was replaced), BLOCKED (the request was refused) or DROPPED (the header was
         removed: its name carried the data, or the scan failed under FAIL_OPEN).
+        POSSIBLE_CARD writes a REQUEST_HEADER_POSSIBLE_CARD record instead: the whole value was
+        a bare number shaped like a card number, outside a payment header, forwarded unchanged.
         """
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event": "REQUEST_HEADER_PII",
+            "event": "REQUEST_HEADER_POSSIBLE_CARD" if action == "POSSIBLE_CARD" else "REQUEST_HEADER_PII",
             "service": "LLM-Shield",
             "instance_id": AuditLogger._instance_id,
             "process_id": os.getpid(),

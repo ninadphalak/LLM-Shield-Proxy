@@ -232,6 +232,16 @@ class Settings(BaseSettings):
             "byte for byte. Overridable per virtual key."
         ),
     )
+    REQUEST_HEADER_PAYMENT_NAMES: str = Field(
+        default="",
+        description=(
+            "Comma-separated request header names to treat as payment headers, added to the names "
+            "with a card, cc, pan, payment or credit segment. Case-insensitive; a trailing * matches "
+            "a prefix. A card number written as bare digits is redacted (or blocked) only in a "
+            "payment header; elsewhere a whole-value one is forwarded and reported with a "
+            "REQUEST_HEADER_POSSIBLE_CARD audit record. Overridable per virtual key."
+        ),
+    )
     FORWARD_SESSION_ID_HEADER: bool = Field(
         default=False,
         description=(

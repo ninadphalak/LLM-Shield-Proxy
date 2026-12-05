@@ -234,12 +234,20 @@ How header values are scanned:
   hashes and trace ids are what headers carry, and the entropy detector would flag each one.
   A name in a header is therefore not found.
 - To avoid rewriting ids, a phone number must be written with a separator or a `+`, a card
-  number must have a card prefix and a valid check digit, and a card number written as bare
-  digits must also have a length its card network uses and be the whole header value (or sit
-  in a header whose name says card, payment, pan or cc). Digits inside a UUID and other bare
-  digit runs are ignored, and an IP address is acted on only in a client IP header
+  number must have a card prefix and a valid check digit, digits inside a UUID and bare
+  digit runs other than card numbers are ignored, and an IP address is acted on only in a client IP header
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
   similar). Elsewhere an IP-shaped value is usually a version number.
+- A card number written with spaces or dashes is redacted in any scanned header. A card
+  number written as bare digits is acted on only in a payment header: one whose name has a
+  `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,
+  `cc-token-hint`), or one listed in `REQUEST_HEADER_PAYMENT_NAMES` (a trailing `*` matches a
+  prefix). There it also needs a length its card network uses and a valid check digit.
+  Elsewhere a bare number is an id: on random 16 to 19 digit ids, between 0.4 and 3 percent
+  have a card prefix, a card length and a valid check digit, and rewriting them would break
+  the same users on every request. When the whole value of an ordinary header is such a
+  number, it is forwarded unchanged and reported: a `REQUEST_HEADER_POSSIBLE_CARD` audit
+  record names the header (not the value), and a WARNING says how to make the proxy act on it.
 - `baggage`, `tracestate` and `Forwarded` are lists. Each piece between `,`, `;` and `=` is
   scanned on its own, so the header keeps its syntax.
 - Header names are scanned too. A header whose name carries personal data is not

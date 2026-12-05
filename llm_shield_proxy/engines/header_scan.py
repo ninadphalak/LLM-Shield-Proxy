@@ -198,14 +198,23 @@ MAX_WARNED_NAMES = 256
 
 
 def _warn_once(finding: "HeaderFinding") -> None:
-    """One WARNING per header name per process. Never the value."""
+    """One WARNING per header name and outcome per process. Never the value."""
+    key = f"{finding.action}:{finding.header}"
     with _WARNED_LOCK:
-        if finding.header in _WARNED_NAMES or len(_WARNED_NAMES) > MAX_WARNED_NAMES:
+        if key in _WARNED_NAMES or len(_WARNED_NAMES) > MAX_WARNED_NAMES:
             return
-        _WARNED_NAMES.add(finding.header)
+        _WARNED_NAMES.add(key)
         if len(_WARNED_NAMES) > MAX_WARNED_NAMES:
-            logger.warning("More request header names changed than are logged; see REQUEST_HEADER_PII audit records")
+            logger.warning("More request header names changed than are logged; see the REQUEST_HEADER_* audit records")
             return
+    if finding.action == "POSSIBLE_CARD":
+        logger.warning(
+            "Request header %s holds a bare number shaped like a card number. It was forwarded "
+            "unchanged: bare digits are only redacted in payment headers. If this header carries "
+            "card numbers, list it in REQUEST_HEADER_PAYMENT_NAMES. Logged once per header name.",
+            finding.header,
+        )
+        return
     logger.warning(
         "Request header %s %s before forwarding (%s); see REQUEST_HEADER_PII_POLICY and "
         "REQUEST_HEADER_SCAN_EXEMPT. Logged once per header name.",
@@ -217,12 +226,20 @@ def _warn_once(finding: "HeaderFinding") -> None:
     )
 
 
-def _bare_card_counts(digits: str, whole_value: bool, payment_name: bool) -> bool:
-    if not (whole_value or payment_name) or not _luhn_ok(digits):
-        return False
-    if not _is_payment_iin(digits):
+def _card_shaped(digits: str) -> bool:
+    """A card prefix, a length that card network uses, and a valid Luhn check digit."""
+    if not _luhn_ok(digits) or not _is_payment_iin(digits):
         return False
     return any(digits.startswith(prefixes) and len(digits) in lengths for prefixes, lengths in _CARD_LENGTHS)
+
+
+def is_payment_header(name: str) -> bool:
+    """A header whose name says it carries payment data, or one REQUEST_HEADER_PAYMENT_NAMES lists."""
+    lowered = name.lower()
+    if _PAYMENT_NAME.search(lowered):
+        return True
+    exact, prefixes = _exempt_names(settings.REQUEST_HEADER_PAYMENT_NAMES)
+    return lowered in exact or (bool(prefixes) and lowered.startswith(prefixes))
 
 
 def marker(entity_type: str) -> str:
@@ -240,7 +257,7 @@ class HeaderFinding:
 
     header: str
     entity_types: List[str]
-    action: str  # REDACTED, BLOCKED or DROPPED
+    action: str  # REDACTED, BLOCKED, DROPPED, or POSSIBLE_CARD (forwarded unchanged, reported)
 
 
 @dataclass
@@ -330,26 +347,37 @@ def _keep(
         return not matched.isdigit()  # a formatted number, not a bare id or timestamp
     if entity_type == "CREDIT_CARD":
         if matched.isdigit():
-            return _bare_card_counts(matched, matched == whole, payment_name)
+            # Bare digits are acted on only in a payment header. Elsewhere a numeric id with
+            # a card prefix, length and check digit (0.4 to 3 percent of random ids) would be
+            # rewritten for the same user on every request. A whole-value one is reported.
+            return payment_name and _card_shaped(matched)
         return classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
     return True
 
 
 def _scan_piece(
     text: str, profile: Optional[CompiledProfile], client_ip: bool, payment_name: bool = False
-) -> Tuple[str, List[str]]:
-    """(text with detections replaced, entity types); `text` itself when nothing is found."""
+) -> Tuple[str, List[str], bool]:
+    """(text with detections replaced, entity types, possible card); `text` itself when nothing is found.
+
+    "Possible card": the whole value is a bare digit run shaped like a card number, in a header
+    that is not a payment header. It is forwarded unchanged and reported, never rewritten.
+    """
     if not text.strip():
-        return text, []
+        return text, [], False
     working = normalize_and_desmuggle(text)
     spans = pii_engine.detect_spans(working, profile, tier1_only=True)
     if not spans:
-        return text, []
+        return text, [], False
     uuids = [match.span() for match in _UUID.finditer(working)]
     whole = working.strip()
     kept = [span for span in spans if _keep(span, uuids, client_ip, whole, payment_name)]
+    possible = not payment_name and any(
+        span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
+        for span in spans
+    )
     if not kept:
-        return text, []
+        return text, [], possible
     pieces: List[str] = []
     cursor = 0
     for start, end, entity_type, _matched in kept:
@@ -357,21 +385,23 @@ def _scan_piece(
         pieces.append(marker(entity_type))
         cursor = end
     pieces.append(working[cursor:])
-    return "".join(pieces), [span[2] for span in kept]
+    return "".join(pieces), [span[2] for span in kept], possible
 
 
-def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str]]:
+def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str], bool]:
     lowered = name.lower()
     client_ip = lowered in CLIENT_IP_HEADERS
-    payment_name = _PAYMENT_NAME.search(lowered) is not None
+    payment_name = is_payment_header(lowered)
     if lowered not in _LIST_HEADERS:
         return _scan_piece(value, profile, client_ip, payment_name)
     parts = _LIST_DELIMITERS.split(value)
     found: List[str] = []
+    possible = False
     for index in range(0, len(parts), 2):  # even indexes are text, odd ones delimiters
-        parts[index], types = _scan_piece(parts[index], profile, client_ip, payment_name)
+        parts[index], types, piece_possible = _scan_piece(parts[index], profile, client_ip, payment_name)
         found.extend(types)
-    return ("".join(parts), found) if found else (value, [])
+        possible = possible or piece_possible
+    return ("".join(parts), found, possible) if found else (value, [], possible)
 
 
 def _name_has_pii(name: str, profile: Optional[CompiledProfile]) -> List[str]:
@@ -437,7 +467,10 @@ def scan_request_headers(
             _record(result, finding)
             continue
 
-        new_value, types = _scan_value(name, value, profile)
+        new_value, types, possible_card = _scan_value(name, value, profile)
+        if possible_card and not types:
+            # Forwarded unchanged; reported so an operator can make the proxy act on it.
+            _record(result, HeaderFinding(header=name, entity_types=["CREDIT_CARD"], action="POSSIBLE_CARD"))
         if not types:
             result.headers[name] = value
             continue

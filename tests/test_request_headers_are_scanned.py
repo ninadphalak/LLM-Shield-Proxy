@@ -775,22 +775,82 @@ def test_trace_platform_and_sdk_headers_are_forwarded_unscanned(httpx_mock, vk, 
 @pytest.mark.parametrize(
     ("name", "value", "expected"),
     [
-        ("x-order-ref", "4111111111111111", "[REDACTED_CREDIT_CARD]"),  # bare card, whole value
-        ("x-order-ref", "4111 1111 1111 1111", "[REDACTED_CREDIT_CARD]"),
+        ("x-order-ref", "4111 1111 1111 1111", "[REDACTED_CREDIT_CARD]"),  # formatted: anywhere
         ("x-order-ref", "4111-1111-1111-1111", "[REDACTED_CREDIT_CARD]"),
-        ("x-order-ref", "ref 4111111111111111 v2", "ref 4111111111111111 v2"),  # bare run inside text: an id
-        ("x-payment-card", "ref 4111111111111111 v2", "ref [REDACTED_CREDIT_CARD] v2"),  # payment header
-        ("x-order-ref", "41111111111111111", "41111111111111111"),  # 17 digits: not a Visa length
+        ("x-order-ref", "ref 4111 1111 1111 1111 v2", "ref [REDACTED_CREDIT_CARD] v2"),
+        ("x-order-ref", "4111111111111111", "4111111111111111"),  # bare, ordinary header: reported only
+        ("x-order-ref", "ref 4111111111111111 v2", "ref 4111111111111111 v2"),
+        ("x-payment-card", "4111111111111111", "[REDACTED_CREDIT_CARD]"),  # bare, payment header
+        ("x-payment-card", "ref 4111111111111111 v2", "ref [REDACTED_CREDIT_CARD] v2"),
+        ("x-cc-number", "5555555555554444", "[REDACTED_CREDIT_CARD]"),
+        ("x-payment-card", "41111111111111111", "41111111111111111"),  # 17 digits: not a Visa length
         ("x-order-ref", "1733390000123", "1733390000123"),  # epoch milliseconds
         ("x-order-ref", "1859371287469453312", "1859371287469453312"),  # snowflake id
     ],
 )
-def test_bare_digit_runs_count_as_cards_only_when_they_can_be(httpx_mock, vk, name, value, expected):
+def test_bare_digit_runs_count_as_cards_only_in_payment_headers(httpx_mock, vk, name, value, expected):
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
 
     client.post("/v1/chat/completions", headers={**vk, name: value}, json=CHAT)
 
     assert _sent(httpx_mock)[name] == expected
+
+
+def test_a_header_listed_as_a_payment_header_gets_bare_cards_redacted(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "REQUEST_HEADER_PAYMENT_NAMES", "x-order-ref, x-wallet-*")
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
+
+    client.post(
+        "/v1/chat/completions",
+        headers={**vk, "X-Order-Ref": "4111111111111111", "X-Wallet-Pan": "ref 378282246310005", "X-Other": "4111111111111111"},
+        json=CHAT,
+    )
+
+    sent = _sent(httpx_mock)
+    assert sent["x-order-ref"] == "[REDACTED_CREDIT_CARD]"
+    assert sent["x-wallet-pan"] == "ref [REDACTED_CREDIT_CARD]"
+    assert sent["x-other"] == "4111111111111111"
+
+
+def test_block_never_refuses_on_a_bare_number_in_an_ordinary_header(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "REQUEST_HEADER_PII_POLICY", "block")
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
+
+    response = client.post("/v1/chat/completions", headers={**vk, "X-Order-Ref": "4111111111111111"}, json=CHAT)
+    refused = client.post("/v1/chat/completions", headers={**vk, "X-Card-Number": "4111111111111111"}, json=CHAT)
+
+    assert response.status_code == 200
+    assert refused.status_code == 400
+
+
+def test_a_possible_card_is_reported_without_its_digits(httpx_mock, vk, audit, caplog, monkeypatch):
+    monkeypatch.setattr(header_scan, "_WARNED_NAMES", set())
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
+
+    with caplog.at_level("WARNING", logger="llm_shield_proxy.engines.header_scan"):
+        for _ in range(2):
+            client.post("/v1/chat/completions", headers={**vk, "X-Order-Ref": "5555555555554444"}, json=CHAT)
+
+    assert _sent(httpx_mock, 1)["x-order-ref"] == "5555555555554444"
+    events = [event for event in audit if event.get("event") == "REQUEST_HEADER_POSSIBLE_CARD"]
+    assert len(events) == 2 and events[0]["header"] == "x-order-ref"
+    lines = [r.getMessage() for r in caplog.records if r.name == "llm_shield_proxy.engines.header_scan"]
+    assert len(lines) == 1 and "REQUEST_HEADER_PAYMENT_NAMES" in lines[0]
+    for text in (json.dumps(audit), caplog.text):
+        assert not [run for run in ("5555", "4444", "555555") if run in text]
+    assert _header_events(audit) == []
+
+
+def test_numeric_ids_are_never_rewritten_in_an_ordinary_header(httpx_mock, vk, audit):
+    """Every id below passes the card prefix, length and Luhn checks."""
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
+    ids = {"x-user-id": "4000000000000002", "x-span": "id=5105105105105100;v=2", "x-snowflake": "6011000990139424"}
+
+    client.post("/v1/chat/completions", headers={**vk, **ids}, json=CHAT)
+
+    sent = _sent(httpx_mock)
+    for name, value in ids.items():
+        assert sent[name] == value
 
 
 def test_a_changed_header_is_logged_once_per_name_without_its_value(httpx_mock, vk, caplog, monkeypatch):
