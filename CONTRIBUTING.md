@@ -43,3 +43,70 @@ To protect the bounded streaming path, pull requests must preserve the published
 2. Commit your changes with clear, descriptive commit messages.
 3. Submit a Pull Request targeting the `main` branch.
 4. Wait for code review and latency benchmark verification by Ninad Phalak.
+
+## Releasing
+
+This section is for maintainers. A proxy release is a GitHub Release on a tag `vX.Y.Z`, where
+`X.Y.Z` is the `version` in the root `pyproject.toml`.
+
+### What happens when the release is published
+
+Publishing the GitHub Release starts these workflows, among others:
+
+- `release.yml` builds the source zip and the container tar, and attaches them to the release
+  with a GPG-signed `checksums.txt`.
+- `docker-publish.yml` pushes the signed container image.
+- `publish-pypi.yml` publishes `llm-shield-proxy` to PyPI. It checks out the tag, checks that the
+  tag equals `v` plus the version in `pyproject.toml`, builds the wheel and the sdist, runs
+  `twine check --strict`, installs the wheel in a clean virtual environment and runs
+  `pii-leak-benchmark selfcheck` against it. It then uploads to TestPyPI, checks that TestPyPI
+  serves the same SHA-256 for both files and that `pip download` returns the same wheel, and
+  does the same for PyPI. The upload uses PyPI trusted publishing, so no PyPI token is stored
+  in the repository.
+
+Only tags of the form `vX.Y.Z` are published to PyPI. Evidence tags (`v2-evidence-round-N`) and
+the tags of the other packages in this repository (`mcp-check-v*`, `benchmark-v*`,
+`pii-leak-benchmark-v*`, `chunk-invariance-v*`) are not. A release marked as a pre-release on
+GitHub is still published to PyPI as a normal version, because PyPI decides that from the
+version string, not from GitHub.
+
+A failure in `publish-pypi.yml` does not change the other two workflows. The release assets and
+the container image are published either way.
+
+### One-time setup on PyPI and TestPyPI
+
+Trusted publishing works only after both indexes know this workflow. On
+[pypi.org](https://pypi.org/manage/project/llm-shield-proxy/settings/publishing/), open
+`llm-shield-proxy`, then Publishing, and add a GitHub publisher:
+
+| Field | Value |
+| :--- | :--- |
+| Owner | `ninadphalak` |
+| Repository name | `LLM-Shield-Proxy` |
+| Workflow name | `publish-pypi.yml` |
+| Environment name | `pypi` |
+
+On [test.pypi.org](https://test.pypi.org/manage/project/llm-shield-proxy/settings/publishing/),
+add the same publisher with the environment name `testpypi`.
+
+Until this is done, the job "Publish llm-shield-proxy to TestPyPI" fails with
+`invalid-publisher: valid token, but no corresponding publisher`, and nothing reaches PyPI.
+
+### Publishing a release that already exists
+
+For a tag that was released before this workflow existed, or after a failed run, open Actions,
+choose "Publish llm-shield-proxy to PyPI", then "Run workflow". Keep "Use workflow from" on
+`main` and enter the tag, for example `v1.7.3`. The run refuses a tag that is not `vX.Y.Z`, a
+tag that does not exist, and a tag without a published, non-draft GitHub Release. It runs only
+the PyPI jobs: no signing, container or `mcp-ssrf-check` job. A version that is already on an
+index is skipped there, and the check then fails if the files on the index differ from the
+files this run built.
+
+### Uploading by hand
+
+Uploading with `twine` from a local build still works as a fallback. Build from the tagged
+commit, run `python -m twine check --strict dist/*`, upload to TestPyPI first, and compare the
+SHA-256 values the index shows with your local files. `scripts/verify_pypi_release.py` does that
+comparison: `python scripts/verify_pypi_release.py --index pypi --version 1.7.3 --dist dist`.
+If you upload by hand first, the automatic run for that version skips the upload, and its check
+fails because the two builds are not byte-identical. That failure is expected and harmless.
