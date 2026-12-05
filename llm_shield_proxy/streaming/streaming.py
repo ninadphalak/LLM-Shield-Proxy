@@ -11,7 +11,7 @@ import asyncio
 import codecs
 import logging
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, Optional
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
 
 import orjson as json
 
@@ -900,6 +900,17 @@ async def rehydrate_sse_stream(
         cached_model = "unknown"
         is_anthropic_stream = False
         failed_open = False
+        # The field lines of the event being read (`event:`, `id:`, comments), held until
+        # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
+        # is written first, with its own header, so each header stays with its own data.
+        held_fields: List[str] = []
+        stream_has_event_headers = False
+
+        def _take_held_fields() -> str:
+            """The held field lines of the current event, ready to precede its data."""
+            held = "".join(field + "\n" for field in held_fields)
+            held_fields.clear()
+            return held
 
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
         canary_tail = ""
@@ -960,12 +971,17 @@ async def rehydrate_sse_stream(
                         line = line_accumulator[line_offset:newline_at]
                         line_offset = newline_at + 1
                         stripped = line.strip()
-                        # Lines this event must emit BEFORE itself.
-                        pre_lines: list = []
+                        # Frames this event must emit BEFORE itself, as (event name or
+                        # None, data line). A name is written as the frame's own header when
+                        # the upstream stream uses headers.
+                        pre_lines: List[Tuple[Optional[str], str]] = []
 
-                        if stripped.startswith("event: "):
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
-                                yield ready
+                        if stripped and not stripped.startswith("data:"):
+                            # A field of the event being read. Held, not written, so a frame
+                            # inserted before this event cannot be written under its header.
+                            if stripped.startswith("event:"):
+                                stream_has_event_headers = True
+                            held_fields.append(line)
                             continue
 
                         # The space after `data:` is optional in the SSE spec.
@@ -1170,11 +1186,14 @@ async def rehydrate_sse_stream(
                                             "index": data_obj.get("index", 0),
                                             "delta": {"type": "thinking_delta", "thinking": thinking_tail},
                                         }
-                                        pre_lines.append(f"data: {json.dumps(thinking_event).decode('utf-8')}")
+                                        pre_lines.append(
+                                            ("content_block_delta", f"data: {json.dumps(thinking_event).decode('utf-8')}")
+                                        )
                                     if stopped is not None:
                                         stopped_tail = _flush_window((0, stopped))
                                         if stopped_tail:
-                                            pre_lines.append(_tool_call_line(stopped, stopped_tail))
+                                            # OpenAI-shaped, so it takes no Anthropic header.
+                                            pre_lines.append((None, _tool_call_line(stopped, stopped_tail)))
                                 elif data_obj.get("type") in ("message_stop", "message_delta", "ping"):
                                     pass  # We let [DONE] be handled at stream end
 
@@ -1208,11 +1227,12 @@ async def rehydrate_sse_stream(
                             except (json.JSONDecodeError, TypeError, KeyError):
                                 pass
 
-                            for pre_line in pre_lines:
-                                # Terminated here, with its OWN blank line.
-                                for ready in _queue_output((pre_line + "\n\n").encode("utf-8")):
+                            for pre_event, pre_line in pre_lines:
+                                # A frame of its own: its own header, its own blank line.
+                                header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
+                                for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         elif stripped == "data: [DONE]":
                             # Flush every choice's window BEFORE yielding the [DONE] signal
@@ -1251,10 +1271,11 @@ async def rehydrate_sse_stream(
                                     yield ready
                                 watermark_text = ""  # prevent double yield
 
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         else:
-                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                            # A blank line ends the event; any other data line is its own.
+                            for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
 
                     line_accumulator = line_accumulator[line_offset:]
@@ -1328,8 +1349,10 @@ async def rehydrate_sse_stream(
                             "Streaming rehydration failed (FAIL_OPEN): %s", type(e).__name__
                         )
                         failed_open = True
-                        if line_accumulator:
-                            yield line_accumulator.encode("utf-8")
+                        # Fields already read from the accumulator go out ahead of it.
+                        held = _take_held_fields()
+                        if held or line_accumulator:
+                            yield (held + line_accumulator).encode("utf-8")
                         line_accumulator = ""
                         continue
 
@@ -1341,6 +1364,11 @@ async def rehydrate_sse_stream(
                 trailing_text = decoder.decode(b"", final=True)
                 if trailing_text:
                     line_accumulator += trailing_text
+
+                if held_fields:
+                    # Fields of an event whose data never came: closed with a blank line,
+                    # so nothing flushed below is written under them.
+                    yield (_take_held_fields() + "\n").encode("utf-8")
 
                 for flush_piece in _flush_all_windows():
                     yield flush_piece
