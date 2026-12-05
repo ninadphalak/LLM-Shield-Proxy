@@ -921,6 +921,10 @@ def _is_binary_file_sample(decoded: bytes) -> bool:
         return True
     total = len(decoded)
     entropy = -sum(n / total * math.log2(n / total) for n in Counter(decoded).values())
+    # A short sample cannot reach 7.5 bits even when random (a small data: URI): compare it
+    # with what random bytes of its length reach.
+    if total < 2048:
+        return entropy >= min(_MIN_BLOB_BYTE_ENTROPY, 0.85 * math.log2(min(total, 256)))
     return entropy >= _MIN_BLOB_BYTE_ENTROPY
 
 
@@ -978,8 +982,13 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
     body = compact.rstrip("=")
     starts = {0, (len(body) // 2) // 4 * 4, max(0, (len(body) - _BLOB_SAMPLE_CHARS) // 4 * 4)}
     decoded = bytearray()
+    covered = 0
     for start in sorted(starts):
+        # Windows of a short string overlap; decode each character once, so the byte
+        # statistics below are not skewed by counting part of the sample twice.
+        start = max(start, covered)
         window = body[start : start + _BLOB_SAMPLE_CHARS]
+        covered = start + len(window)
         window = window[: len(window) // 4 * 4]
         if not window:
             continue

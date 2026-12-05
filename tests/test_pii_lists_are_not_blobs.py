@@ -189,3 +189,17 @@ def test_a_base64_data_uri_is_a_blob_in_any_letter_case(prefix, engine):
     assert _is_blob(uri, CEILING)
     payload = _with_text(SHAPES["anthropic tool_use.input"], uri)
     assert uri in json.dumps(engine.redact_payload(payload, Vault(synthetic=False)))
+
+
+@pytest.mark.parametrize("size", [24, 64, 150, 600, 1500])
+def test_a_small_binary_data_uri_without_a_file_signature_is_still_a_blob(size):
+    """Random bytes this short cannot reach 7.5 bits per byte; the bar scales with the sample."""
+    payload = base64.b64encode(random.Random(size).randbytes(size)).decode()
+
+    assert _is_blob("data:application/octet-stream;base64," + payload, CEILING)
+
+
+def test_a_data_uri_holding_a_list_of_identifiers_is_not_a_blob():
+    payload = "-".join(["Ab12cd"] * 40)[:236]
+
+    assert not _is_blob("data:application/octet-stream;base64," + payload, CEILING)

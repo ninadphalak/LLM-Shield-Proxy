@@ -106,7 +106,7 @@ def test_a_data_uri_in_an_unclaimed_field_gets_the_edge_scan(deep_redaction):
     It used to: any base64 `data:` URI here was forwarded before the edge scan and before
     the audit record. Media in media fields is unaffected (see _is_media_field).
     """
-    uri = "data:image/png;base64," + base64.b64encode(EMAIL.encode() + FILLER).decode()
+    uri = "data:image/png;base64," + base64.b64encode(PNG_SIGNATURE + EMAIL.encode() + FILLER).decode()
 
     assert _forward(uri) == "[UNMAPPED_BLOB_PII_REDACTED]"
 
