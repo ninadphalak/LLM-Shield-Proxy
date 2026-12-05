@@ -153,7 +153,7 @@ KNOWN_LIMITS: dict[str, set[str]] = {
     "phone us dotted": {"underscore suffix", "underscore-joined"},
     "phone us e164": {"underscore suffix", "underscore-joined"},
     "phone us national": {"underscore suffix", "underscore-joined"},
-    "phone us with x extension": EVERY_CONTEXT,
+    "phone us with x extension": {"underscore suffix", "underscore-joined"},
     "slack bot token": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "ssn dashed": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "ssn digits only": {"underscore prefix", "underscore suffix", "underscore-joined"},
