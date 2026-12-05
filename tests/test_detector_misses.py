@@ -12,6 +12,7 @@ import base64
 import json
 import random
 import re
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +122,92 @@ def test_the_interior_of_a_binary_attachment_is_forwarded_unchanged(httpx_mock):
     sent = _forwarded(f"attachment {blob} end", httpx_mock)
 
     assert interior in sent
+
+
+# A run of identifiers that happens to be valid base64 (both letter cases, few digits, and
+# it decodes) was still taken for an attachment, so only its edges were scanned. Only a run
+# whose decoded bytes are a file (a known format's signature, or bytes close to random) keeps
+# its interior out of the text scan.
+
+_FILLER_CELL = "Ab12cd"
+LONG_RUN_VALUES = {"ssn": "219-09-9999", "card": "4111-1111-1111-1111"}
+
+
+def _identifier_run(value: str, offset: int | None = None, cells: int = 2000) -> str:
+    """About 28 KB of dash-joined cells with `value` starting at `offset` (default: middle)."""
+    run = "-".join([_FILLER_CELL] * (2 * cells))
+    offset = len(run) // 2 if offset is None else offset
+    offset -= offset % (len(_FILLER_CELL) + 1)  # start on a cell boundary
+    return run[:offset] + value + "-" + run[offset:]
+
+
+def _as_tool_argument(text: str) -> dict:
+    call = {"id": "c", "type": "function", "function": {"name": "save", "arguments": json.dumps({"ids": text})}}
+    return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
+def _as_tool_result(text: str) -> dict:
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": text}]}
+
+
+@pytest.mark.parametrize("place", ["message text", "tool argument", "tool result"])
+@pytest.mark.parametrize("kind", sorted(LONG_RUN_VALUES))
+def test_a_value_inside_a_long_run_of_identifiers_never_reaches_the_provider(kind, place, httpx_mock):
+    value = LONG_RUN_VALUES[kind]
+    text = _identifier_run(value)
+    message = {
+        "message text": {"role": "user", "content": text},
+        "tool argument": _as_tool_argument(text),
+        "tool result": _as_tool_result(text),
+    }[place]
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+
+    response = client.post("/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", "messages": [message]})
+
+    assert response.status_code == 200, response.text
+    assert value not in httpx_mock.get_requests()[0].content.decode()
+
+
+@pytest.mark.parametrize("where", ["start", "255", "256", "257", "middle", "end-257", "end-256", "end-255", "end"])
+def test_a_value_at_any_offset_of_a_long_run_never_reaches_the_provider(where, httpx_mock):
+    value = LONG_RUN_VALUES["ssn"]
+    length = len(_identifier_run(value)) - len(value) - 1
+    offset = {"start": 0, "middle": None, "end": length}.get(where)
+    if where.isdigit():
+        offset = int(where)
+    elif where.startswith("end-"):
+        offset = length - int(where[4:])
+
+    sent = _forwarded(_identifier_run(value, offset), httpx_mock)
+
+    assert value not in sent
+
+
+def test_fail_open_does_not_reopen_the_long_run(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+
+    sent = _forwarded(_identifier_run(LONG_RUN_VALUES["card"]), httpx_mock)
+
+    assert LONG_RUN_VALUES["card"] not in sent
+
+
+@pytest.mark.parametrize("kind", ["png", "pdf"])
+def test_a_base64_image_or_pdf_in_message_text_is_forwarded_unchanged_and_fast(kind, httpx_mock, monkeypatch):
+    """Encoded files keep their treatment: the interior is not scanned, and costs little."""
+    from tests.test_pii_lists_are_not_blobs import _pdf, _png
+
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    data = {"png": _png, "pdf": _pdf}[kind](750_000, random.Random(11))
+    blob = base64.b64encode(data).decode()
+    text = f"attachment {blob} end"
+
+    started = time.perf_counter()
+    sent = _forwarded(text, httpx_mock)
+    elapsed = time.perf_counter() - started
+
+    assert sent == text
+    # Measured at about 0.1 s here; a text scan of the same megabyte takes several times that.
+    assert elapsed < 2.0, f"{elapsed:.2f} s"
 
 
 # --- SSNs joined by a dash or a space -------------------------------------------------
@@ -400,3 +487,4 @@ def test_spaced_numbers_outside_the_ssn_rules_are_forwarded_unchanged(httpx_mock
     text = "rows: 900 12 3456, 666 12 3456, 000 12 3456, 123 00 4567, 123 45 0000"
 
     assert _forwarded(text, httpx_mock) == text
+

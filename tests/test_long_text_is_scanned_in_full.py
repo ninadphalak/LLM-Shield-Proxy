@@ -210,7 +210,7 @@ def test_a_long_base64_blob_keeps_the_edge_scan_and_its_audit_record(engine, mon
     monkeypatch.setattr(
         "llm_shield_proxy.engines.pii_engine.AuditLogger.log_unmapped_blob", lambda **kw: records.append(kw)
     )
-    blob = base64.b64encode(b"\x80\x81\x82" * 4000).decode()
+    blob = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x80\x81\x82" * 4000).decode()
 
     assert blob in _sent(engine, _with_text(ANTHROPIC_TOOL_USE, blob))
     assert [r["json_path"] for r in records] == ["tool_use.input.content"]
@@ -219,7 +219,7 @@ def test_a_long_base64_blob_keeps_the_edge_scan_and_its_audit_record(engine, mon
 
 def test_a_long_base64_blob_is_still_refused_under_the_block_policy(engine, monkeypatch):
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
-    blob = base64.b64encode(b"\x80\x81\x82" * 4000).decode()
+    blob = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x80\x81\x82" * 4000).decode()
 
     with pytest.raises(UnmappedBlobError) as raised:
         _sent(engine, _with_text(ANTHROPIC_TOOL_USE, blob))

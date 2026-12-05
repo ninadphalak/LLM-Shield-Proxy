@@ -900,6 +900,28 @@ _MIN_BLOB_LINE_LENGTH = 40
 _BLOB_SAMPLE_CHARS = 4096
 _MAX_BLOB_PRINTABLE_SHARE = 0.75
 _PRINTABLE_BYTES = frozenset(range(0x20, 0x7F)) | {0x09, 0x0A, 0x0D}
+# Proof that decoded bytes are a binary file rather than a list of identifiers that
+# happens to decode: the file starts with a known format's signature, or the sampled bytes
+# are close to random, as compressed and encrypted data are (about 7.9 bits per byte; a
+# list of identifiers decodes to 4 to 7). Measured on real PNG, JPEG, PDF, zip, gzip and
+# WOFF2 files: every one starts with its signature. Two-byte signatures (BMP "BM", "MZ")
+# are left out: too easy for a text list to start with by chance.
+_BINARY_SIGNATURES = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"PK\x03\x04",
+    b"\x1f\x8b\x08", b"RIFF", b"wOFF", b"wOF2", b"II*\x00", b"MM\x00*", b"ID3", b"OggS",
+    b"fLaC", b"7z\xbc\xaf\x27\x1c", b"\x00\x00\x01\x00", b"\x1aE\xdf\xa3", b"\xfd7zXZ\x00",
+    b"\x28\xb5\x2f\xfd", b"BZh", b"\x7fELF", b"\x00asm",
+)
+_MIN_BLOB_BYTE_ENTROPY = 7.5
+
+
+def _is_binary_file_sample(decoded: bytes) -> bool:
+    """`decoded` starts with a file signature, or its bytes are close to random."""
+    if decoded.startswith(_BINARY_SIGNATURES) or decoded[4:8] == b"ftyp":
+        return True
+    total = len(decoded)
+    entropy = -sum(n / total * math.log2(n / total) for n in Counter(decoded).values())
+    return entropy >= _MIN_BLOB_BYTE_ENTROPY
 
 
 def _is_base64_data_uri(value: str) -> bool:
@@ -949,7 +971,7 @@ def _uniform_lines(value: str) -> bool:
 
 
 def _encodes_binary(compact: str, urlsafe: bool) -> bool:
-    """Sample windows decode, and the bytes are not mostly printable text."""
+    """Sample windows decode, the bytes are not mostly printable text, and they are a file."""
     padded = len(compact) % 4
     if padded == 1:
         return False  # no base64 string has this length
@@ -968,7 +990,7 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
     if not decoded:
         return False
     printable = sum(1 for byte in decoded if byte in _PRINTABLE_BYTES)
-    return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
+    return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE and _is_binary_file_sample(bytes(decoded))
 
 
 def _is_blob(value: str, max_string_length: int) -> bool:
@@ -995,8 +1017,10 @@ def _is_encoded_binary(compact: str) -> bool:
     """True for an unwrapped base64 run that encodes binary.
 
     One base64 alphabet throughout, both letter cases, at most 30 percent digits, and
-    sample windows that decode to bytes that are not mostly printable text. A list of
-    identifiers joined by dashes, slashes or underscores fails these checks.
+    sample windows that decode to bytes that are not mostly printable text and that are a
+    file: a known format's signature at the start, or bytes close to random. A list of
+    identifiers joined by dashes, slashes or underscores fails these checks, even when it
+    happens to decode.
     """
     if _BASE64_STANDARD.fullmatch(compact):
         urlsafe = False

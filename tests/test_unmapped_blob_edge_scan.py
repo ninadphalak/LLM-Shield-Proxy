@@ -34,8 +34,10 @@ EMAIL = "bob@example.com"
 # Binary filler: bytes that are not text, so the base64 is taken for an attachment. Base64 of
 # "AAA..." is upper case only, which is text by the blob rule; this pattern encodes to a
 # repeating mixed-case group with low entropy, so the Tier 2 detector stays quiet on it.
+# A file signature in front makes it a file: periodic bytes alone are not proof of one.
 BINARY = b"\x80\x81\x82"
-FILLER = BINARY * 3000
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+FILLER = PNG_SIGNATURE + BINARY * 3000
 
 _PLACEHOLDER = re.compile(r"\[[A-Z0-9_]+_\d+\]")
 
@@ -68,7 +70,7 @@ def _forward(blob: str) -> str:
 def test_pii_at_the_head_of_an_unclaimed_blob_is_not_forwarded(deep_redaction):
     """Measured before the fix: forwarded verbatim, while the same blob via the engine
     was caught as BASE64_OBFUSCATED_PII."""
-    blob = _oversized(EMAIL.encode() + b" " + FILLER)
+    blob = _oversized(PNG_SIGNATURE + EMAIL.encode() + b" " + FILLER)
 
     assert _forward(blob) != blob, "the blob was forwarded verbatim"
 
@@ -93,7 +95,7 @@ def test_pii_buried_in_the_interior_is_still_forwarded(deep_redaction):
 
 def test_a_clean_oversized_blob_is_forwarded_byte_for_byte(deep_redaction):
     """Control. An ordinary attachment must be untouched."""
-    blob = _oversized(BINARY * 3000)
+    blob = _oversized(PNG_SIGNATURE + BINARY * 3000)
 
     assert _forward(blob) == blob
 
@@ -114,7 +116,7 @@ def test_skip_still_forwards_silently(deep_redaction, monkeypatch):
     from llm_shield_proxy.core.config import settings
 
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "skip", raising=False)
-    blob = _oversized(EMAIL.encode() + b" " + FILLER)
+    blob = _oversized(PNG_SIGNATURE + EMAIL.encode() + b" " + FILLER)
 
     assert _forward(blob) == blob
 
@@ -127,7 +129,7 @@ def test_block_still_rejects(deep_redaction, monkeypatch):
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block", raising=False)
 
     with pytest.raises(UnmappedBlobError):
-        _forward(_oversized(BINARY * 3000))
+        _forward(_oversized(PNG_SIGNATURE + BINARY * 3000))
 
 
 def test_the_audit_record_distinguishes_inspected_from_uninspected(deep_redaction):
@@ -138,11 +140,11 @@ def test_the_audit_record_distinguishes_inspected_from_uninspected(deep_redactio
     """
     from unittest.mock import patch
 
-    carrying = EMAIL.encode() + b" " + FILLER
+    carrying = PNG_SIGNATURE + EMAIL.encode() + b" " + FILLER
     # Deliberately the SAME decoded length, so `size_bytes` is identical and cannot make
     # the records differ on its own. Without this the assertion passes on payload size
     # and proves nothing about whether the two events are distinguishable.
-    clean_payload = (BINARY * len(carrying))[: len(carrying)]
+    clean_payload = (PNG_SIGNATURE + BINARY * len(carrying))[: len(carrying)]
 
     with patch(
         "llm_shield_proxy.engines.pii_engine.AuditLogger.log_unmapped_blob"
@@ -186,7 +188,7 @@ def test_a_matched_blob_is_not_retained_in_the_vault(deep_redaction):
     including the interior this scan never looked at, which is the opposite of what a
     bounded probe is for.
     """
-    blob = _oversized(EMAIL.encode() + b" " + FILLER)
+    blob = _oversized(PNG_SIGNATURE + EMAIL.encode() + b" " + FILLER)
     vault = Vault(synthetic=False)
 
     out = pii_engine.redact_payload({"model": "gpt-4", "vendor_extra": blob}, vault)
@@ -209,7 +211,7 @@ def test_a_failed_edge_scan_is_not_recorded_as_clean(deep_redaction, monkeypatch
         raise RuntimeError("detector unavailable")
 
     monkeypatch.setattr(pii_engine, "detect_spans", _boom)
-    blob = _oversized(EMAIL.encode() + b" " + FILLER)
+    blob = _oversized(PNG_SIGNATURE + EMAIL.encode() + b" " + FILLER)
 
     with patch(
         "llm_shield_proxy.engines.pii_engine.AuditLogger.log_unmapped_blob"
