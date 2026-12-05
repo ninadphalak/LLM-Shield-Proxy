@@ -98,15 +98,15 @@ def test_a_clean_oversized_blob_is_forwarded_byte_for_byte(deep_redaction):
     assert _forward(blob) == blob
 
 
-def test_a_data_uri_is_still_skipped(deep_redaction):
-    """A `data:` URI is declared media with a known shape, not an unknown field.
+def test_a_data_uri_in_an_unclaimed_field_gets_the_edge_scan(deep_redaction):
+    """A `data:` prefix does not exempt a string from inspection outside a media field.
 
-    Blocking or rewriting it would break vision models, which is a worse failure than the
-    risk it removes.
+    It used to: any base64 `data:` URI here was forwarded before the edge scan and before
+    the audit record. Media in media fields is unaffected (see _is_media_field).
     """
     uri = "data:image/png;base64," + base64.b64encode(EMAIL.encode() + FILLER).decode()
 
-    assert _forward(uri) == uri
+    assert _forward(uri) == "[UNMAPPED_BLOB_PII_REDACTED]"
 
 
 def test_skip_still_forwards_silently(deep_redaction, monkeypatch):

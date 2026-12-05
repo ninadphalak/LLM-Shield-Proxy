@@ -807,6 +807,35 @@ def _is_base64_data_uri(value: str) -> bool:
     return value[:5].lower() == "data:" and _BASE64_DATA_URI.match(value) is not None
 
 
+def _base64_alphabet(compact: str) -> Optional[bool]:
+    """False for standard base64, True for URL-safe, None for neither."""
+    if _BASE64_STANDARD.fullmatch(compact):
+        return False
+    if _BASE64_URLSAFE.fullmatch(compact):
+        return True
+    return None
+
+
+def _data_uri_payload(value: str) -> Optional[Tuple[str, str]]:
+    """(prefix through the comma, payload with line breaks removed) of a base64 data: URI."""
+    if not _is_base64_data_uri(value):
+        return None
+    comma = value.index(",")
+    return value[: comma + 1], value[comma + 1 :].replace("\r", "").replace("\n", "")
+
+
+def _is_binary_data_uri(value: str) -> bool:
+    """A base64 data: URI whose payload is strict base64 that encodes binary (an image, a PDF).
+
+    Only that is an attachment. A data: prefix in front of text, or base64 of text, is text.
+    """
+    parts = _data_uri_payload(value)
+    if parts is None or not parts[1]:
+        return False
+    urlsafe = _base64_alphabet(parts[1])
+    return urlsafe is not None and _encodes_binary(parts[1], urlsafe)
+
+
 def _uniform_lines(value: str) -> bool:
     """Wrapped base64 has one line length (a multiple of 4), except a shorter last line."""
     lines = value.replace("\r\n", "\n").split("\n")
@@ -846,13 +875,14 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
 def _is_blob(value: str, max_string_length: int) -> bool:
     """True for a string the walk treats as an attachment rather than as text.
 
-    A base64 `data:` URI, at any length. Otherwise only a string past `max_string_length`
+    A base64 `data:` URI whose payload encodes binary, at any length. A `data:` prefix in
+    front of anything else does not make a blob. Otherwise only a string past `max_string_length`
     that behaves like encoded binary: one base64 alphabet throughout, both letter cases and
     at most 30 percent digits, uniform line lengths if wrapped, a valid base64 length, and
     sample windows that decode to bytes that are not mostly printable text.
     """
     if _is_base64_data_uri(value):
-        return True
+        return _is_binary_data_uri(value)
     if len(value) <= max_string_length:
         return False
     wrapped = "\n" in value or "\r" in value
@@ -2133,6 +2163,10 @@ class PIIEngine:
         if isinstance(node, str):
             if max_string_length is not None and _is_blob(node, max_string_length):
                 return self._handle_unmapped_blob(node, json_path, active_profile)
+            if _is_base64_data_uri(node) and not _is_binary_data_uri(node):
+                return self._redact_text_data_uri(
+                    node, vault, active_profile, restorable, json_path, unclaimed=max_string_length is not None
+                )
             return self.redact_text(node, vault, active_profile, restorable=restorable)
 
         if isinstance(node, dict):
@@ -2209,6 +2243,42 @@ class PIIEngine:
 
         return node
 
+    def _redact_text_data_uri(
+        self,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool,
+        json_path: str,
+        unclaimed: bool = True,
+    ) -> str:
+        """A base64 data: URI that is not binary: its decoded text is scanned in full.
+
+        Scanned as it stands, base64 hides its text from the detectors past the decoder's
+        edge window. When the payload decodes, the decoded text is scanned, and if anything
+        is found the URI is rebuilt around the redacted text. Unchanged when nothing is
+        found. Under UNMAPPED_BLOB_POLICY=block an encoded payload in an `unclaimed` field
+        (one with blob handling) is refused, as an attachment there is. A payload that is not base64 is plain text.
+        """
+        prefix, payload = _data_uri_payload(value) or ("", "")
+        urlsafe = _base64_alphabet(payload)
+        try:
+            decoded = base64.b64decode(
+                payload + "=" * (-len(payload) % 4), altchars=b"-_" if urlsafe else None, validate=True
+            ).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            decoded = None
+        if urlsafe is None or decoded is None:
+            return self.redact_text(value, vault, active_profile, restorable=restorable)
+        if unclaimed and settings.UNMAPPED_BLOB_POLICY == "block":
+            raise UnmappedBlobError(json_path or "<root>", len(value))
+        redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
+        redacted_text, found = self.redact_text_counted(decoded, vault, active_profile, restorable)
+        if not found:
+            return value if redacted_prefix == normalize_and_desmuggle(prefix) else redacted_prefix + payload
+        encoded = base64.b64encode(redacted_text.encode("utf-8"), altchars=b"-_" if urlsafe else None)
+        return redacted_prefix + encoded.decode("ascii")
+
     def _handle_unmapped_blob(
         self,
         blob: str,
@@ -2217,31 +2287,35 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
-        Only strings _is_blob accepts arrive here: a base64 `data:` URI, or a base64 run
-        longer than the ceiling. Text of any length is scanned in full instead.
+        Only strings _is_blob accepts arrive here: a base64 `data:` URI that encodes binary,
+        or a base64 run longer than the ceiling. Text of any length is scanned in full instead.
 
         The blob's edges are inspected first to avoid skipping limits, which tells an
         attacker how much padding to add. Measured: a 12 KB base64 blob carrying an
         email at its head was caught before hitting the base64 character limit.
         The interior is not decoded; this bound avoids the cost of full inspection.
 
-        A base64 `data:` URI is skipped. Rewriting declared media breaks vision models,
-        which is a worse failure than the risk it removes.
+        A base64 `data:` URI goes through the same policy, edge probe and audit record.
+        Media in a known media field never arrives here (see _is_media_field).
         """
         policy = settings.UNMAPPED_BLOB_POLICY
         if policy == "block":
             raise UnmappedBlobError(json_path or "<root>", len(blob))
 
         # `skip` is an explicit opt-out.
-        if policy == "skip" or _is_base64_data_uri(blob):
+        if policy == "skip":
             return blob
 
+        # A data: URI is probed on its payload, so the probe is aligned to base64 framing,
+        # and on its prefix, which is text.
+        parts = _data_uri_payload(blob)
+        prefix, body = parts if parts is not None else ("", blob)
         # Align tail offset to the blob's 4-character framing (like oversized base64).
         # An unaligned slice decodes to a shifted smear, causing tail PII to be missed.
-        tail_offset = len(blob) - BLOB_BOUNDARY_SCAN_CHARS
+        tail_offset = max(0, len(body) - BLOB_BOUNDARY_SCAN_CHARS)
         tail_offset -= tail_offset % 4
         # Joined with a newline so a match cannot straddle the seam.
-        probe = blob[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + blob[tail_offset:]
+        probe = prefix + "\n" + body[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + body[tail_offset:]
 
         # Tier 1 and the decoders only. The entropy tier fires on random base64 every time,
         # so with it a real image or PDF was always replaced by the marker below; the name

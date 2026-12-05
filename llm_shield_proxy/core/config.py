@@ -176,7 +176,7 @@ class Settings(BaseSettings):
         default="warn",
         description=(
             "What to do with a blob the walk does not inspect: base64 that encodes binary and is "
-            "longer than PAYLOAD_MAX_REDACT_STRING_LENGTH, or a base64 data: URI, in a field not "
+            "longer than PAYLOAD_MAX_REDACT_STRING_LENGTH, or a base64 data: URI of binary data, in a field not "
             "known to hold media. Text is never a blob; it is scanned in full. 'skip' forwards it silently. 'warn' forwards it and writes a "
             "signed audit record naming the JSON path, so the security team learns which custom "
             "paths to add to payload_skip_keys. 'block' rejects the request with 413. Roll out on "

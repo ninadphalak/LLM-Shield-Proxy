@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import time
 
 import pytest
@@ -196,7 +197,9 @@ def test_short_text_that_starts_like_a_data_uri_is_scanned(engine):
 
 @pytest.mark.parametrize("size", [64, 20_000], ids=["short", "long"])
 def test_a_base64_data_uri_in_a_tool_argument_is_forwarded_unchanged(engine, size):
-    uri = "data:image/png;base64," + base64.b64encode(bytes(range(256)) * (size // 256)).decode()
+    # Random bytes, as an encoded image is: a byte ramp spells "0123456789", which the edge
+    # probe now applied to data: URIs rightly reads as a digit run.
+    uri = "data:image/png;base64," + base64.b64encode(random.Random(size).randbytes(size)).decode()
 
     assert uri in _sent(engine, _with_text(ANTHROPIC_TOOL_USE, uri))
 

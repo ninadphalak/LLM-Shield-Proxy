@@ -185,7 +185,10 @@ def test_a_base64_data_uri_is_still_a_blob_whatever_its_length():
 @pytest.mark.parametrize("prefix", ["data:", "DATA:", "Data:", "dAtA:", "DaTa:", "datA:"])
 def test_a_base64_data_uri_is_a_blob_in_any_letter_case(prefix, engine):
     """The URI scheme is case-insensitive (RFC 3986), so `dAtA:` is still declared media."""
-    uri = prefix + "image/png;base64," + base64.b64encode(b"\x89PNG\r\n" + bytes(range(256)) * 8).decode()
+    # Random bytes, as an encoded image is: a byte ramp spells "0123456789", which the edge
+    # probe (now applied to data: URIs too) rightly reads as a digit run.
+    image = b"\x89PNG\r\n" + random.Random(5).randbytes(2048)
+    uri = prefix + "image/png;base64," + base64.b64encode(image).decode()
 
     assert _is_blob(uri, CEILING)
     payload = _with_text(SHAPES["anthropic tool_use.input"], uri)
