@@ -36,6 +36,30 @@ _SSE_STRUCTURAL_KEYS = frozenset(
     {"id", "object", "model", "role", "type", "finish_reason", "index", "created"}
 )
 
+# Sealed values: the provider verifies them byte for byte when the client replays the turn,
+# and they are opaque (encrypted or signed), not text the model wrote. Response redaction
+# leaves them alone. By name where the name is unambiguous; by the object's `type` where it
+# is not, so a tool argument the model calls `signature` or `data` is still scanned.
+_SEALED_KEYS = frozenset({"encrypted_content", "thoughtSignature", "thought_signature"})
+_SEALED_KEYS_BY_TYPE = {
+    "thinking": frozenset({"signature"}),
+    "signature_delta": frozenset({"signature"}),
+    "reasoning.text": frozenset({"signature"}),
+    "redacted_thinking": frozenset({"data"}),
+    "reasoning.encrypted": frozenset({"data"}),
+}
+
+
+def sealed_keys(node: Dict[str, Any]) -> frozenset:
+    """The keys of `node` whose string values are sealed (see _SEALED_KEYS)."""
+    kind = node.get("type")
+    return _SEALED_KEYS | _SEALED_KEYS_BY_TYPE.get(kind, frozenset()) if isinstance(kind, str) else _SEALED_KEYS
+
+
+def _is_sealed(key: str, value: Any, sealed: frozenset) -> bool:
+    return key in sealed and isinstance(value, str)
+
+
 # The ordered channels the retention buffer owns.
 _BUFFERED_CHANNEL_KEYS = frozenset({"content", "text", "arguments"})
 
@@ -258,10 +282,11 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
     buffer, so content must be scanned here or not at all.
     """
     if isinstance(node, dict):
+        sealed = sealed_keys(node)
         return {
             key: (
                 value
-                if key in _SSE_STRUCTURAL_KEYS or key in skip_keys
+                if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
                 else redact_model_originated_tree(value, vault, skip_keys)
             )
             for key, value in node.items()
@@ -434,10 +459,13 @@ def _redact_sibling_strings(
     non-streaming callers want: they have no stream to join across.
     """
     if isinstance(node, dict):
+        sealed = sealed_keys(node)
         return {
             key: (
                 value
-                if key in _SSE_STRUCTURAL_KEYS or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
+                if key in _SSE_STRUCTURAL_KEYS
+                or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
+                or _is_sealed(key, value, sealed)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.

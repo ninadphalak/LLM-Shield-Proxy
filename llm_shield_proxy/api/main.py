@@ -92,6 +92,7 @@ from llm_shield_proxy.streaming.streaming import (
     redact_model_originated_text,
     redact_model_originated_tree,
     rehydrate_sse_stream,
+    sealed_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -2790,9 +2791,12 @@ def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, ciph
     if isinstance(node, dict):
         out: Dict[str, Any] = {}
         authentic_pair = _v3_pair_is_authentic(node, cipher)
+        sealed = sealed_keys(node)
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
+            elif key in sealed and isinstance(value, str):
+                out[key] = value  # a signature or encrypted reasoning the provider verifies
             elif key == "_shield_val" and authentic_pair:
                 out[key] = value
             elif isinstance(value, (dict, list)):
