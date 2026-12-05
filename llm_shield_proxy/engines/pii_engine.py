@@ -231,6 +231,37 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
 
 _IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
 
+# IPv6 in the RFC 4291 text forms: eight groups, "::" compression, an embedded IPv4 tail
+# ("::ffff:192.0.2.1"), and an optional zone id ("fe80::1%eth0"). Inside brackets with a
+# port ("[2001:db8::1]:443") the address itself is matched. Three lookaheads, each bounded
+# to the 45 characters an address can have, keep other colon-separated text out: a colon
+# within the first five characters (cheap rejection everywhere else), at least one digit,
+# and at least one group of three or four hex digits. MAC addresses (six two-digit
+# groups), times ("12:30:45"), colon-separated hashes, C++ scope ("a::b", "dead::beef"),
+# slices ("a[1::2]") and "::" or "::1" alone do not match.
+_H16 = r"[0-9A-Fa-f]{1,4}"
+_IPV6 = (
+    r"(?=[0-9A-Fa-f]{0,4}:)(?=[0-9A-Fa-f:.]{0,44}[0-9])(?=[0-9A-Fa-f:.]{0,41}[0-9A-Fa-f]{3})"
+    r"(?:"
+    + "|".join(
+        [
+            rf"(?:{_H16}:){{6}}{_IPV4}",
+            rf"::(?:[fF]{{4}}(?::0{{1,4}})?:)?{_IPV4}",
+            rf"(?:{_H16}:){{1,4}}:{_IPV4}",
+            rf"(?:{_H16}:){{7}}{_H16}",
+            rf"(?:{_H16}:){{1,7}}:",
+            rf"(?:{_H16}:){{1,6}}:{_H16}",
+            rf"(?:{_H16}:){{1,5}}(?::{_H16}){{1,2}}",
+            rf"(?:{_H16}:){{1,4}}(?::{_H16}){{1,3}}",
+            rf"(?:{_H16}:){{1,3}}(?::{_H16}){{1,4}}",
+            rf"(?:{_H16}:){{1,2}}(?::{_H16}){{1,5}}",
+            rf"{_H16}:(?::{_H16}){{1,6}}",
+            rf":(?::{_H16}){{1,7}}",
+        ]
+    )
+    + r")(?:%[0-9A-Za-z._~-]{1,32})?"
+)
+
 # Tier 1 Pre-Compiled Regex Patterns, with an underscore read as part of a word. See
 # _UNDERSCORE_SEPARATED below for what TIER1_PATTERNS adds to them.
 _TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
@@ -290,7 +321,11 @@ _TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         "IP_ADDRESS",
         re.compile(
-            _ASCII_LEFT_BOUNDARY + _IPV4 + _ASCII_RIGHT_BOUNDARY
+            # One shared boundary check and a digit check in front of IPv4 keep the IPv6
+            # alternative cheap on ordinary text.
+            _ASCII_LEFT_BOUNDARY
+            + r"(?:(?=\d)" + _IPV4 + _ASCII_RIGHT_BOUNDARY
+            + r"|(?<!:)" + _IPV6 + _ASCII_RIGHT_BOUNDARY + r"(?!:|\.[0-9]))"
         ),
     ),
     (

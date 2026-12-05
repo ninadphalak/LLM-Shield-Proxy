@@ -585,3 +585,60 @@ def test_every_path_redacts_the_new_formats(path, httpx_mock, monkeypatch):
 
     leaked = sorted(name for name, value in NEW_FORMATS.items() if value in seen)
     assert not leaked, f"{path}: {leaked}"
+
+
+# --- IPv6 addresses ---------------------------------------------------------------------
+#
+# IP_ADDRESS matched IPv4 only. An IPv6 address reached the provider in every form.
+
+
+@pytest.mark.parametrize(
+    "text, address",
+    [
+        ("from 2001:0db8:85a3:0000:0000:8a2e:0370:7334 today", "2001:0db8:85a3:0000:0000:8a2e:0370:7334"),
+        ("from 2001:db8:85a3::8a2e:370:7334 today", "2001:db8:85a3::8a2e:370:7334"),
+        ("from 2001:DB8:0:0:8:800:200C:417A today", "2001:DB8:0:0:8:800:200C:417A"),
+        ("link fe80::1ff:fe23:4567:890a%eth0 up", "fe80::1ff:fe23:4567:890a%eth0"),
+        ("url http://[2001:db8:cafe::17]:8443/health", "2001:db8:cafe::17"),
+        ("mapped ::ffff:198.51.100.23 here", "::ffff:198.51.100.23"),
+        ("nat64 64:ff9b::198.51.100.23 here", "64:ff9b::198.51.100.23"),
+        ("log host_2a00:1450:4001:82b::200e_x", "2a00:1450:4001:82b::200e"),
+    ],
+)
+def test_an_ipv6_address_never_reaches_the_provider(text, address, httpx_mock):
+    sent = _forwarded(text, httpx_mock)
+
+    assert address not in sent
+    assert "[IP_ADDRESS_" in sent, sent
+
+
+def test_colon_separated_text_that_is_not_an_ipv6_address_is_forwarded_unchanged(httpx_mock):
+    text = (
+        "mac 00:1A:2B:3C:4D:5E at 12:30:45.123, fingerprint MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48, "
+        "id de:ad:be:ef:00:11:22:33, std::vector<int> a::b dead::beef, x[1::2], ratio 1:2:3:4:5:6:7:8, "
+        "ports 8080:80, loopback ::1 and ::, John 3:16"
+    )
+
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_an_ipv6_address_is_redacted_in_a_client_ip_header_only(httpx_mock):
+    """The header rule for IPv4 holds for IPv6: acted on only in client-IP headers."""
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    headers = {
+        **BYOK,
+        "X-Forwarded-For": "2001:db8::1, 198.51.100.2",
+        "Forwarded": 'for="[2001:db8:cafe::17]:4711";proto=https',
+        "X-Debug-Node": "node 2001:db8::99",
+    }
+
+    client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    sent = httpx_mock.get_requests()[0].headers
+    assert sent["x-forwarded-for"] == "[REDACTED_IP_ADDRESS], [REDACTED_IP_ADDRESS]"
+    assert "2001:db8:cafe::17" not in sent["forwarded"]
+    assert sent["x-debug-node"] == "node 2001:db8::99"
