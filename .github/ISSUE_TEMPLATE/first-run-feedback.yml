@@ -1,0 +1,31 @@
+name: First-run feedback
+description: Did the first run work? If not, say where it stopped. Every field is optional.
+title: "First run: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Three short questions, all optional. One line each is plenty. "It worked first time" is
+        worth sending too.
+
+        This issue is public. Leave out real keys, hostnames and personal data.
+  - type: dropdown
+    id: path
+    attributes:
+      label: Which path
+      options:
+        - Docker (docker run, then the check)
+        - pip (pip install, then the check)
+        - LiteLLM guardrail
+        - Something else
+  - type: input
+    id: stopped
+    attributes:
+      label: Where it stopped
+      description: The step or the command, and the message if there was one.
+      placeholder: "Step 3: the check printed NOT MEASURED"
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Or what was missing from the page.
