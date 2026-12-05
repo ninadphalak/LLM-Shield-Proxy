@@ -363,3 +363,37 @@ def test_the_anthropic_sdk_reads_the_json_reply_and_the_stream(httpx_mock):
         assert final.content[1].text == f"Sending to {SECOND} now; {EMAIL} already has it."
         assert final.content[2].input == {"to": SECOND}
         assert final.stop_reason == "tool_use"
+
+
+def test_a_thinking_block_sent_back_in_the_same_session_reaches_anthropic_as_the_model_wrote_it(httpx_mock):
+    """Anthropic checks a thinking block against its signature. Within one session the caller's
+    restored value is redacted back to the same placeholder, so the block arrives unchanged."""
+    headers = {**HEADERS, "X-Session-ID": "agent-session-1"}
+    written = []
+
+    def first_turn(request: httpx.Request) -> httpx.Response:
+        token = tokens_in(request.content.decode())[0]
+        written.append(f"Mail {token} first.")
+        reply = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1},
+                 "content": [{"type": "thinking", "thinking": written[0], "signature": "c2lnLTE="}, {"type": "text", "text": "OK"}]}
+        return httpx.Response(200, json=reply)
+
+    httpx_mock.add_callback(first_turn, method="POST", url=f"{UPSTREAM}/v1/messages")
+    user_turn = {"role": "user", "content": f"Email {EMAIL}"}
+    first = client.post("/v1/messages", headers=headers, json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [user_turn]}).json()
+    assert first["content"][0]["thinking"] == f"Mail {EMAIL} first."
+
+    sent_back = []
+
+    def second_turn(request: httpx.Request) -> httpx.Response:
+        sent_back.append(json.loads(request.content)["messages"][1]["content"][0])
+        return httpx.Response(200, json=_reply_message("[EMAIL_1]", "[EMAIL_1]"))
+
+    httpx_mock.add_callback(second_turn, method="POST", url=f"{UPSTREAM}/v1/messages")
+    client.post(
+        "/v1/messages",
+        headers=headers,
+        json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [user_turn, {"role": "assistant", "content": first["content"]}, {"role": "user", "content": "Go on."}]},
+    )
+
+    assert sent_back == [{"type": "thinking", "thinking": written[0], "signature": "c2lnLTE="}]

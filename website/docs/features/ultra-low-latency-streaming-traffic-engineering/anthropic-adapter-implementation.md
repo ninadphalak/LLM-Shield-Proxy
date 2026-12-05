@@ -37,6 +37,12 @@ run the adapter:
 - The reply comes back in Anthropic's shape, JSON and streamed, with the caller's values
   restored (see [Reply Field Coverage](/docs/features/data-protection-pii-redaction/reply-field-coverage)).
 - With the canary tripwire on, the canary is added to `system`, never as a message.
+- Anthropic checks a `thinking` block sent back in a later turn against its signature. The
+  client holds the restored text, and the proxy redacts it again on the way out. Send one
+  `X-Session-ID` per conversation: a value then gets the same placeholder in every turn, and
+  the block reaches Anthropic exactly as the model wrote it. Without a session, the
+  placeholders of a later turn can be numbered differently, and Anthropic can refuse the
+  block.
 
 The adapter below applies only to OpenAI-format clients routed to Anthropic.
 
