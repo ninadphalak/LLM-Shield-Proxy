@@ -68,6 +68,15 @@ def _is_sealed_reasoning(entry: dict) -> bool:
 # How many retention windows one stream may open.
 MAX_STREAM_WINDOWS = 256
 
+# Field lines (`event:`, `id:`, `retry:`) held for one event until its `data:` line, by count
+# and by UTF-8 bytes. Past either, the held lines are written through in order. SSE allows any
+# number of field lines before the data, so without a bound an upstream could grow the hold
+# for ever. Comment lines are never held.
+MAX_HELD_FIELD_LINES = 64
+MAX_HELD_FIELD_BYTES = 16 * 1024
+# The container for that hold; a module name so a test can observe it.
+_new_field_hold = list
+
 # How many distinct sibling JSON paths one stream may keep a cross-event tail for.
 MAX_SIBLING_PATHS = 64
 
@@ -989,16 +998,20 @@ async def rehydrate_sse_stream(
         cached_model = "unknown"
         is_anthropic_stream = False
         failed_open = False
-        # The field lines of the event being read (`event:`, `id:`, comments), held until
+        # The field lines of the event being read (`event:`, `id:`, `retry:`), held until
         # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
         # is written first, with its own header, so each header stays with its own data.
-        held_fields: List[str] = []
+        # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
+        held_fields: List[str] = _new_field_hold()
+        held_bytes = 0
         stream_has_event_headers = False
 
         def _take_held_fields() -> str:
             """The held field lines of the current event, ready to precede its data."""
+            nonlocal held_bytes
             held = "".join(field + "\n" for field in held_fields)
             held_fields.clear()
+            held_bytes = 0
             return held
 
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
@@ -1065,12 +1078,31 @@ async def rehydrate_sse_stream(
                         # the upstream stream uses headers.
                         pre_lines: List[Tuple[Optional[str], str]] = []
 
+                        if stripped.startswith(":"):
+                            # A comment pairs with nothing: written straight through.
+                            for ready in _queue_output((line + "\n").encode("utf-8")):
+                                yield ready
+                            continue
+
                         if stripped and not stripped.startswith("data:"):
                             # A field of the event being read. Held, not written, so a frame
                             # inserted before this event cannot be written under its header.
                             if stripped.startswith("event:"):
                                 stream_has_event_headers = True
+                            size = len(line.encode("utf-8")) + 1
+                            if held_fields and (
+                                len(held_fields) >= MAX_HELD_FIELD_LINES
+                                or held_bytes + size > MAX_HELD_FIELD_BYTES
+                            ):
+                                # Past the bound: what is held goes out in order, unpaired.
+                                for ready in _queue_output(_take_held_fields().encode("utf-8")):
+                                    yield ready
+                            if size > MAX_HELD_FIELD_BYTES:
+                                for ready in _queue_output((line + "\n").encode("utf-8")):
+                                    yield ready
+                                continue
                             held_fields.append(line)
+                            held_bytes += size
                             continue
 
                         # The space after `data:` is optional in the SSE spec.
