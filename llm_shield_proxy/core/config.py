@@ -156,9 +156,12 @@ class Settings(BaseSettings):
     ENABLE_DEEP_PAYLOAD_REDACTION: bool = Field(
         default=True,
         description=(
-            "Redact strings in request fields outside the known request shapes: metadata, user, "
+            "Redact strings in request fields outside the known request shapes: metadata, "
             "response_format, and any provider-specific or unrecognised field. Turning this off "
-            "lets those fields reach the provider unredacted. Tool definitions are redacted either way."
+            "lets those fields reach the provider unredacted. Message text of every routed "
+            "provider shape (OpenAI, Anthropic, Gemini contents and systemInstruction, Cohere "
+            "message, chat_history, preamble and documents, Bedrock inputText), tool definitions "
+            "and user are redacted either way."
         ),
     )
     PAYLOAD_PROTECTED_KEYS: str = Field(

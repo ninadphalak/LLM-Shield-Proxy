@@ -443,6 +443,24 @@ _TARGETED_PAYLOAD_KEYS: frozenset[str] = frozenset(
     {"messages", "prompt", "system", "input", "instructions", "tools", "functions"}
 )
 
+# Message text of the other provider shapes the proxy routes: Gemini (`contents`,
+# `systemInstruction`, embedding `content` and `requests`), Cohere v1 (`message`,
+# `chat_history`, `preamble`, `documents`, embed `texts`, rerank `query`) and Bedrock's
+# native Titan body (`inputText`). Walked whatever ENABLE_DEEP_PAYLOAD_REDACTION says: that
+# setting governs fields no shape claims, and these are messages. They are walked where and
+# how the deep walk walked them, so with the setting on nothing changes but one-way-ness.
+_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
+    {
+        "contents", "systemInstruction", "system_instruction", "content", "requests",
+        "message", "chat_history", "preamble", "documents", "texts", "query",
+        "inputText",
+    }
+)
+
+# The application's own instructions in those shapes, one-way like `system` and
+# `instructions`: a model that echoes a placeholder from them gets the placeholder back.
+_ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
+
 # Turns the application writes, not the caller. Their values are redacted one-way, like a
 # tool description: a caller who gets the model to echo the placeholder must receive the
 # placeholder, not the application's value.
@@ -590,7 +608,13 @@ _MEDIA_SHAPES: Dict[str, frozenset[str]] = {
     "input_audio": frozenset({"data", "format"}),
     "file": frozenset({"file_data", "file_id", "filename"}),
     "source": frozenset({"type", "media_type", "data", "url", "file_id"}),
+    "inlineData": frozenset({"mimeType", "data"}),
+    "inline_data": frozenset({"mime_type", "data"}),
 }
+
+# Gemini's inline media part. Unlike the other shapes it sits inside `contents`, which the
+# deep walk handles, so the deep walk recognises it too (see _deep_redact).
+_INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
 
 # Anthropic source types that hold media or a reference, and the field each must carry. A
 # `text` or `content` source is a document's text, handled by _redact_document_block.
@@ -635,6 +659,8 @@ _NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "format": re.compile(r"[A-Za-z0-9]{1,10}"),
     "media_type": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
+    "mimeType": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
+    "mime_type": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
     "detail": re.compile(r"auto|low|high"),
     "file_id": re.compile(r"[A-Za-z0-9_-]{1,100}"),
     "type": re.compile(r"base64|url|file"),
@@ -670,7 +696,7 @@ def _is_media_field(key: str, value: Any, has_pii: Optional[Callable[[str], bool
         # A source declares its kind and carries what that kind needs.
         needs = _MEDIA_SOURCE_NEEDS.get(value.get("type", ""))
         return needs is not None and needs in value
-    if key == "input_audio":
+    if key in ("input_audio", "inlineData", "inline_data"):
         return "data" in value
     return "file_data" in value or "file_id" in value
 
@@ -1706,19 +1732,25 @@ class PIIEngine:
                 new_payload["extra_body"], vault, active_profile, depth=depth + 1, max_depth=max_depth
             )
 
-        # Everything else still reaches the provider verbatim. Walk those too.
-        if settings.ENABLE_DEEP_PAYLOAD_REDACTION:
-            for key in list(new_payload):
-                if key in _TARGETED_PAYLOAD_KEYS or key in protected or key == "extra_body":
-                    continue
-                if key in _END_USER_ID_KEYS:
-                    continue
-                if _is_numeric_setting(key, new_payload[key]):
-                    continue
-                new_payload[key] = self._deep_redact(
-                    new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
-                    scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
-                )
+        # Everything else still reaches the provider verbatim. Walk those too: the other
+        # providers' message text always, everything else unless the deep walk is off. One
+        # loop in payload order, so token numbering is what it was with the deep walk on.
+        deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        for key in list(new_payload):
+            if key in _TARGETED_PAYLOAD_KEYS or key in protected or key == "extra_body":
+                continue
+            if key in _END_USER_ID_KEYS:
+                continue
+            if not deep and key not in _PROVIDER_TEXT_KEYS:
+                continue
+            if _is_numeric_setting(key, new_payload[key]):
+                continue
+            new_payload[key] = self._deep_redact(
+                new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
+                restorable=key not in _ONE_WAY_PROVIDER_TEXT_KEYS,
+                scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
+            )
+        if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.
             new_payload = self._rename_pii_keys(
                 new_payload, _TARGETED_PAYLOAD_KEYS | protected, vault, active_profile
@@ -2111,6 +2143,11 @@ class PIIEngine:
                     structural
                     or (key in reference_keys and isinstance(value, str))
                     or (not keys_are_names and (key in _TOKEN_ID_KEYS or _is_numeric_setting(key, value)))
+                    or (
+                        not keys_are_names
+                        and key in _INLINE_MEDIA_KEYS
+                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile)))
+                    )
                 ):
                     new_value = value
                 else:

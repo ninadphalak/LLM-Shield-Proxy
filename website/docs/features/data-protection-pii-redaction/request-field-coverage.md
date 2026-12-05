@@ -15,8 +15,17 @@ Two groups are handled differently:
   `system` (string or content blocks), `input` (string, string array, or Responses
   API items including `function_call` arguments and `function_call_output` output),
   `instructions`, and the tool definitions in `tools` and legacy `functions`.
+- **Other providers' message text**, walked generically but always: Gemini `contents`,
+  `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
+  `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
+  `inputText`. Gemini `inlineData` parts are media and go out unchanged.
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
+
+Values redacted out of `system`, `instructions`, a system or developer turn, Gemini
+`systemInstruction` and Cohere `preamble` are **not restored** into the reply: they are the
+application's text, not the caller's. Before 1.7.4 values from `systemInstruction` and
+`preamble` were restored.
 
 ## Tool Definitions
 
@@ -218,8 +227,8 @@ Envoy which headers to remove and which values to replace, or answers the client
 
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
-  restores the older behaviour and lets unrecognised fields reach the provider
-  unredacted.
+  lets unrecognised fields reach the provider unredacted. Message text of every shape
+  listed above, tool definitions and `user` are still redacted.
 - A protected or skipped key is not inspected at all. Declaring a field that does
   carry personal data will send that data to the provider.
 
