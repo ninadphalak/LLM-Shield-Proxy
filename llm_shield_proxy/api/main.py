@@ -2111,36 +2111,53 @@ async def _proxy_catch_all_internal(
                     if upstream_res is None:
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
+                    client_format = client_api_format(path)
                     try:
                         if is_v3 and v3_cipher:
                             from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
                                 StatelessStreamingLexer,
                             )
                             lexer = StatelessStreamingLexer(v3_cipher)
-                            async for chunk in upstream_res.aiter_text():
-                                safe_chunk = lexer.feed_chunk(chunk)
-                                if safe_chunk:
-                                    yield safe_chunk.encode("utf-8")
+                            try:
+                                async for chunk in upstream_io.guarded_stream(upstream_res.aiter_text()):
+                                    safe_chunk = lexer.feed_chunk(chunk)
+                                    if safe_chunk:
+                                        yield safe_chunk.encode("utf-8")
+                            except upstream_io.UpstreamStreamStopped:
+                                # Held text goes out on a failure too, as at a normal end,
+                                # and before the error event: nothing restored follows it.
+                                final_chunk = lexer.flush()
+                                if final_chunk:
+                                    yield final_chunk.encode("utf-8")
+                                raise
                             final_chunk = lexer.flush()
                             if final_chunk:
                                 yield final_chunk.encode("utf-8")
                         else:
                             async for b_chunk in rehydrate_sse_stream(
-                                upstream_res.aiter_bytes(),
+                                upstream_io.guarded_stream(upstream_res.aiter_bytes()),
                                 vault,
                                 watermark_text=watermark_text,  # type: ignore
                                 path=path,
                                 request_id=request_id,
-                                client_format=client_api_format(path),
+                                client_format=client_format,
                             ):
                                 yield b_chunk
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        # The provider failed or the stream ran out of time. The client gets
+                        # one error event and the end of the stream, not a cut connection.
+                        logger.warning("Upstream stream stopped early (%s)", stopped.code)
+                        yield upstream_io.stream_error_frames(client_format, stopped)
                     except (GeneratorExit, asyncio.CancelledError):
                         logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
                         if x_session_id:
-                            if hasattr(vault_store, "clear_session_async"):
-                                await vault_store.clear_session_async(x_session_id, virtual_key_id)
-                            else:
-                                vault_store.clear_session(x_session_id, virtual_key_id)
+                            try:
+                                if hasattr(vault_store, "clear_session_async"):
+                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
+                                else:
+                                    vault_store.clear_session(x_session_id, virtual_key_id)
+                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
+                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
                         return
                     finally:
                         llm_shield_sse_active_streams.dec()

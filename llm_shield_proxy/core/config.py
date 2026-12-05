@@ -451,6 +451,13 @@ class Settings(BaseSettings):
             "closed. 0 reads replies of any size, as 1.7.3 did. Streams are not affected."
         ),
     )
+    STREAM_MAX_DURATION_SECONDS: float = Field(
+        default=3600.0,
+        description=(
+            "Longest a streamed reply may run, in seconds (one hour default). Past it the "
+            "client gets an error event and the stream ends. 0 removes the limit, as in 1.7.3."
+        ),
+    )
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(
         default=10.0, description="HTTP connection establishment timeout in seconds"
     )

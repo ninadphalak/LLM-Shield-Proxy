@@ -131,13 +131,17 @@ settings against each other rather than as an end-to-end latency figure.
 ### Time and size limits
 These settings bound how long a request can wait and how much the proxy reads. When one is
 reached, the client gets an error in the API shape it called: an OpenAI error body, or on
-`/v1/messages` an Anthropic one (`"type": "error"`).
+`/v1/messages` an Anthropic one (`"type": "error"`). A stream that fails after it started
+ends with one error event (`data: {"error": ...}` then `data: [DONE]`, or `event: error` on
+`/v1/messages`). Restored text received before the failure is sent first. Nothing is sent
+after the error event.
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `HTTP_TIMEOUT_SECONDS` | `120` | Time limit for the provider. One attempt at a non-streamed reply takes at most this long, from sending to the last byte of the reply. A stream gets this long for its response headers, then this long between two pieces. Past it the client gets `HTTP 503` with `The upstream provider did not answer within HTTP_TIMEOUT_SECONDS`. Retries (`MAX_RETRIES`) each get the full time. Raise it for slow downloads of large files through the proxy. |
+| `HTTP_TIMEOUT_SECONDS` | `120` | Time limit for the provider. One attempt at a non-streamed reply takes at most this long, from sending to the last byte of the reply. A stream gets this long for its response headers, then this long between two pieces. Past it the client gets `HTTP 503` with `The upstream provider did not answer within HTTP_TIMEOUT_SECONDS`, or on a stream an error event with code `upstream_timeout`. Retries (`MAX_RETRIES`) each get the full time. Raise it for slow downloads of large files through the proxy. |
 | `HTTP_CONNECT_TIMEOUT_SECONDS` | `10` | Time limit for opening a connection to the provider. |
 | `MAX_UPSTREAM_RESPONSE_BYTES` | `268435456` | Largest successful non-streamed reply the proxy reads, in bytes (256 MiB). A larger reply is refused with `HTTP 502`, code `upstream_reply_too_large`, and the connection to the provider is closed. The default is above the largest reply a documented provider limit allows today (2,048 embeddings of 3,072 numbers, about 180 MiB as JSON). `0` reads replies of any size. Streams are not affected. Provider error bodies are always cut at 64 KiB. |
+| `STREAM_MAX_DURATION_SECONDS` | `3600` | Longest a streamed reply may run. Past it the client gets an error event with code `stream_deadline` and the stream ends. `0` removes the limit. |
 
 ### Advanced Integrations
 | Environment Variable | Default | Description |

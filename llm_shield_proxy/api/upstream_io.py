@@ -15,12 +15,16 @@ message or any part of the request.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypeVar
 
 import httpx
 
 from llm_shield_proxy.core.config import settings
+
+_Piece = TypeVar("_Piece", bytes, str)
 
 # Fixed client-facing messages, one per way the provider can fail.
 UPSTREAM_UNREACHABLE = "Could not connect to the upstream provider."
@@ -29,6 +33,11 @@ UPSTREAM_REPLY_TOO_LARGE = (
     "The upstream provider's reply is larger than MAX_UPSTREAM_RESPONSE_BYTES ({limit} bytes). "
     "Raise MAX_UPSTREAM_RESPONSE_BYTES to accept it."
 )
+STREAM_DEADLINE = (
+    "The stream was stopped after STREAM_MAX_DURATION_SECONDS ({limit:g} s). Raise "
+    "STREAM_MAX_DURATION_SECONDS for longer streams."
+)
+STREAM_SHUTDOWN = "The proxy is shutting down and stopped this stream. Retry the request."
 
 
 def upstream_timeout_message() -> str:
@@ -145,3 +154,66 @@ async def send_stream_bounded(client: httpx.AsyncClient, request: httpx.Request)
     """
     async with _attempt_deadline(request):
         return await client.send(request, stream=True)
+
+
+class UpstreamStreamStopped(Exception):
+    """A stream from the provider ended early; `message` is the client's text."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(code)
+        self.message = message
+        self.code = code
+
+
+async def guarded_stream(source: AsyncIterator[_Piece], is_shutting_down: Any = None) -> AsyncIterator[_Piece]:
+    """The provider's stream, stopped with `UpstreamStreamStopped` when it fails.
+
+    Stops it when the provider errors or stalls past its read timeout, when it runs
+    longer than STREAM_MAX_DURATION_SECONDS, and when `is_shutting_down()` turns true
+    (checked between pieces and once a second while waiting).
+    """
+    limit = settings.STREAM_MAX_DURATION_SECONDS
+    deadline = time.monotonic() + limit if limit and limit > 0 else None
+    iterator = source.__aiter__()
+    pending: Optional[asyncio.Future] = None
+    try:
+        while True:
+            if is_shutting_down is not None and is_shutting_down():
+                raise UpstreamStreamStopped(STREAM_SHUTDOWN, "proxy_shutting_down")
+            if pending is None:
+                pending = asyncio.ensure_future(iterator.__anext__())
+            wait = 1.0 if is_shutting_down is not None else None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise UpstreamStreamStopped(STREAM_DEADLINE.format(limit=limit), "stream_deadline")
+                wait = remaining if wait is None else min(wait, remaining)
+            done, _ = await asyncio.wait({pending}, timeout=wait)
+            if not done:
+                continue
+            future, pending = pending, None
+            try:
+                piece = future.result()
+            except StopAsyncIteration:
+                return
+            except httpx.TimeoutException as exc:
+                raise UpstreamStreamStopped(upstream_timeout_message(), "upstream_timeout") from exc
+            except httpx.HTTPError as exc:
+                raise UpstreamStreamStopped(UPSTREAM_DISCONNECTED, "upstream_disconnected") from exc
+            yield piece
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            try:
+                await pending
+            except BaseException:  # noqa: BLE001  # the read is being abandoned
+                pass
+
+
+def stream_error_frames(client_format: str, stopped: UpstreamStreamStopped) -> bytes:
+    """The frames that end a stream that failed, in the client's API shape."""
+    body = error_body(client_format, stopped.message, "upstream_error", stopped.code)
+    data = json.dumps(body, separators=(",", ":"))
+    if client_format == "anthropic":
+        return f"event: error\ndata: {data}\n\n".encode()
+    return f"data: {data}\n\ndata: [DONE]\n\n".encode()

@@ -24,8 +24,10 @@ from tests.fault_harness import (
     ProxyServer,
     StubConnection,
     StubProvider,
+    chat_chunk,
     chat_reply,
     free_port,
+    sse_events,
     wait_until,
 )
 
@@ -254,3 +256,107 @@ def test_reply_under_the_cap_is_unchanged(proxy, stub, monkeypatch):
     response = _chat(proxy, stream=False)
     assert response.status_code == 200
     assert EMAIL in response.json()["choices"][0]["message"]["content"]
+
+
+# --- streams ------------------------------------------------------------------------
+
+
+def _split_stream(conn: StubConnection) -> list:
+    """The echoed text in two events, split inside the stand-in, so the restore buffer
+    holds a tail when the second event arrives."""
+    text = f"Sure, {_echoed(conn)}"
+    cut = text.index("@") if "@" in text else len(text) // 2
+    return [chat_chunk(text[:cut]), chat_chunk(text[cut:])]
+
+
+def _assert_stream_ended_with_one_error(text: str) -> None:
+    events = sse_events(text)
+    errors = [i for i, e in enumerate(events) if isinstance(e, dict) and "error" in e]
+    assert len(errors) == 1, events
+    # After the error: only the terminator.
+    assert events[errors[0] + 1 :] == ["[DONE]"], events
+
+
+@pytest.mark.parametrize("failure", ["hang", "reset"])
+def test_stream_failure_after_some_events_ends_with_an_error_event(proxy, stub, failure):
+    async def behave(conn: StubConnection) -> None:
+        await conn.sse_head()
+        for event in _split_stream(conn):
+            await conn.chunk(event)
+        if failure == "hang":
+            await asyncio.sleep(60)
+        else:
+            await asyncio.sleep(0.1)
+            conn.reset()
+
+    stub.reset(behave)
+    started = time.monotonic()
+    response = _chat(proxy, stream=True)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    assert response.status_code == 200
+    # What was received before the failure is restored and delivered.
+    content = "".join(
+        e["choices"][0]["delta"].get("content", "")
+        for e in sse_events(response.text)
+        if isinstance(e, dict) and e.get("choices")
+    )
+    assert EMAIL in content
+    _assert_stream_ended_with_one_error(response.text)
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_stream_failure_on_messages_ends_with_an_anthropic_error_event(proxy, stub):
+    async def behave(conn: StubConnection) -> None:
+        await conn.sse_head()
+        start = {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                                                       "content": [], "model": "claude-test"}}
+        await conn.chunk(f"event: message_start\ndata: {json.dumps(start)}\n\n".encode())
+        delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}
+        await conn.chunk(f"event: content_block_delta\ndata: {json.dumps(delta)}\n\n".encode())
+        await asyncio.sleep(0.1)
+        conn.reset()
+
+    stub.reset(behave)
+    response = _chat(proxy, stream=True, path="/v1/messages")
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    error = [e for e in sse_events(response.text) if isinstance(e, dict) and e.get("type") == "error"]
+    assert len(error) == 1 and error[0]["error"]["message"]
+    assert "[DONE]" not in response.text
+
+
+def test_stream_that_never_ends_is_stopped_at_the_stream_deadline(proxy, stub, monkeypatch):
+    monkeypatch.setattr(settings, "STREAM_MAX_DURATION_SECONDS", 2.0, raising=False)
+
+    async def forever(conn: StubConnection) -> None:
+        await conn.sse_head()
+        while True:
+            await conn.chunk(chat_chunk("more "))
+            await asyncio.sleep(0.1)
+
+    stub.reset(forever)
+    started = time.monotonic()
+    response = _chat(proxy, stream=True)
+    elapsed = time.monotonic() - started
+    assert 1.5 < elapsed < 2.0 + SLACK, elapsed
+    _assert_stream_ended_with_one_error(response.text)
+    assert "STREAM_MAX_DURATION_SECONDS" in json.dumps(sse_events(response.text))
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_a_complete_stream_carries_no_error_event(proxy, stub):
+    """Control: the error event is never manufactured on the normal path."""
+
+    async def behave(conn: StubConnection) -> None:
+        await conn.sse_head()
+        for event in _split_stream(conn):
+            await conn.chunk(event)
+        await conn.chunk(b"data: [DONE]\n\n")
+        await conn.end_chunks()
+
+    stub.reset(behave)
+    response = _chat(proxy, stream=True)
+    events = sse_events(response.text)
+    assert not [e for e in events if isinstance(e, dict) and "error" in e]
+    assert events[-1] == "[DONE]"
+    assert EMAIL in response.text
