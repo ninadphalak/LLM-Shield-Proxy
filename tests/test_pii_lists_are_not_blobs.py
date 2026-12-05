@@ -98,10 +98,6 @@ PLAIN_MESSAGE = {"messages": [{"role": "user", "content": "TEXT"}]}
 @pytest.mark.parametrize("kind", sorted(LIST_KINDS))
 @pytest.mark.parametrize("shape", sorted(SHAPES) + ["plain message text"])
 def test_a_value_in_the_middle_of_a_long_identifier_list_never_reaches_the_provider(engine, shape, kind, size):
-    if kind == "SSNs dash-joined":
-        # Classified as text and scanned, but the SSN pattern does not find values inside a
-        # long dash-joined run even in plain message text. A detector gap, not a blob one.
-        pytest.xfail("the SSN detector misses values inside a long dash-joined run")
     text, known = _value_list(kind, size)
     payload = _with_text(PLAIN_MESSAGE if shape == "plain message text" else SHAPES[shape], text)
 

@@ -889,6 +889,16 @@ def _is_blob(value: str, max_string_length: int) -> bool:
     if wrapped and not _uniform_lines(value):
         return False
     compact = value.replace("\r", "").replace("\n", "") if wrapped else value
+    return _is_encoded_binary(compact)
+
+
+def _is_encoded_binary(compact: str) -> bool:
+    """True for an unwrapped base64 run that encodes binary.
+
+    One base64 alphabet throughout, both letter cases, at most 30 percent digits, and
+    sample windows that decode to bytes that are not mostly printable text. A list of
+    identifiers joined by dashes or slashes fails these checks.
+    """
     if _BASE64_STANDARD.fullmatch(compact):
         urlsafe = False
     elif _BASE64_URLSAFE.fullmatch(compact):
@@ -1197,9 +1207,12 @@ class PIIEngine:
         for match in BASE64_CANDIDATE_PATTERN.finditer(text):
             start, end = match.span()
             if end - start > MAX_BASE64_INSPECTION_CHARS:
+                # Only an encoded attachment keeps its interior out of the text scan. A
+                # long run of identifiers joined by dashes or slashes is in the same
+                # alphabet but is text, and is scanned in full.
                 interior_start = start + BASE64_BOUNDARY_SCAN_CHARS
                 interior_end = end - BASE64_BOUNDARY_SCAN_CHARS
-                if interior_start < interior_end:
+                if interior_start < interior_end and _is_encoded_binary(match.group(0)):
                     excluded_interiors.append((interior_start, interior_end))
 
                 # Decode each guard on its own.
