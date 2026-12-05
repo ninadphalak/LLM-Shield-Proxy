@@ -58,6 +58,20 @@ It tests a filter you can call in your own code. To test a running gateway, wher
 the network and the SSE parser decide the chunks, use the
 [leak benchmark](conformance/index.md).
 
+## Say that you use it
+
+If your test suite calls `assert_chunk_invariant` or `assertChunkInvariant`, you can show it
+in your README:
+
+```markdown
+[![tested with chunk-invariance](https://img.shields.io/badge/tested%20with-chunk--invariance-blue)](https://llmshieldproxy.com/docs/chunk-invariance)
+```
+
+The badge is a plain statement by your project. It means your tests run this assertion on
+the inputs and splits you chose. It is not a certificate, nobody reviews it, and it says
+nothing about inputs you did not test. To be listed as a user, add one line to
+[Who runs it](adopters.md).
+
 The full API, async support and Hypothesis strategies are in the
 [Python README](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/chunk-invariance) and
 the [TypeScript README](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/chunk-invariance-js).
