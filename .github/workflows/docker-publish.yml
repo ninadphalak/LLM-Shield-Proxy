@@ -51,6 +51,36 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Floating tags (`1.7`, `1`) and `latest` move only for a stable proxy release
+      # `vMAJOR.MINOR.PATCH`, and only when it is the newest stable release on that line.
+      # metadata-action cannot see other releases, so a patch for an older line (v1.6.12
+      # after v1.7.3) would otherwise move `1` and `latest` backwards. Pre-releases, a
+      # release marked pre-release, and companion package tags get no floating tag.
+      - name: Compute floating image tags
+        id: floating
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRERELEASE: ${{ github.event.release.prerelease || false }}
+        run: |
+          set -euo pipefail
+          tag=""
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="${GITHUB_REF#refs/tags/}"; fi
+          minor=false major=false latest=false
+          if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ && "$PRERELEASE" != "true" ]]; then
+            line_major="v${BASH_REMATCH[1]}."
+            line_minor="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}."
+            stable=$({ gh api --paginate "repos/$REPO/releases" \
+                         --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+                       echo "$tag"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV)
+            newest() { awk -v prefix="$1" 'index($0, prefix) == 1' <<<"$stable" | tail -n1; }
+            [[ "$(newest "$line_minor")" == "$tag" ]] && minor=true
+            [[ "$(newest "$line_major")" == "$tag" ]] && major=true
+            [[ "$(tail -n1 <<<"$stable")" == "$tag" ]] && latest=true
+          fi
+          echo "tag=${tag:-none} minor=$minor major=$major latest=$latest"
+          { echo "minor=$minor"; echo "major=$major"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+
       - name: Extract Docker Metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
@@ -58,8 +88,16 @@ jobs:
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/llm-shield-proxy
+          # `latest` is set only by the two raw entries below, never implied by a tag.
+          flavor: |
+            latest=false
+          # The semver entries rank below the exact tag so `vX.Y.Z` stays the image
+          # version label. Every tag points at the one digest that is signed and attested.
           tags: |
             type=ref,event=tag
+            type=semver,pattern={{major}}.{{minor}},priority=590,enable=${{ steps.floating.outputs.minor == 'true' }}
+            type=semver,pattern={{major}},priority=580,enable=${{ steps.floating.outputs.major == 'true' }}
+            type=raw,value=latest,enable=${{ steps.floating.outputs.latest == 'true' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build & Push Image
