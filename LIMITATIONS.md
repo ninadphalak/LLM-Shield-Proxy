@@ -10,7 +10,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   labeled, representative corpus and a pinned configuration.
 - The standard detector does not inspect pixels. Base64 inspection is bounded to documented
   text-sized candidates; large encoded bodies, arbitrary attachments, images, and unsupported
-  provider fields can remain uninspected.
+  provider fields can remain uninspected. Of a base64 run longer than
+  `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
+  characters are inspected. Text is scanned in full whatever its length, up to
+  `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
 - Custom rules inherit the quality and scope of the supplied patterns.
 
 ## The privacy boundary is configured, not universal

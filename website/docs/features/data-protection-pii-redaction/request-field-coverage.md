@@ -52,14 +52,21 @@ are still walked.
 
 ## Blobs
 
-Strings longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (default 8192), and any `data:`
-URI, are forwarded without inspection. A base64 image cannot be matched by a text
-detector, and scanning one costs more than the rest of the payload combined. Tool
-definitions are the exception: they are text however long they are, so every string in
-them is scanned in full.
+A blob is a run of base64 characters longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
+(default 8192), or a base64 `data:` URI, in a field not known to hold media. A text
+detector cannot match inside one, and scanning one costs more than the rest of the
+payload combined, so only its first and last 256 characters are inspected.
 
-`UNMAPPED_BLOB_POLICY` decides what happens when such a string appears in a field no
-policy claims:
+Text is never a blob. Message text in every provider shape, tool-call arguments (Anthropic
+`tool_use.input`, OpenAI `function.arguments`, Responses `function_call.arguments`, Gemini
+`functionCall.args`, Bedrock `toolUse.input`), tool results, reasoning and tool definitions
+are scanned in full whatever their length. A `data:` string that is not base64
+(`data:,some text`) is text too.
+
+Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
+`source`) goes out unchanged and is not a blob.
+
+`UNMAPPED_BLOB_POLICY` decides what happens to a blob:
 
 | Value | Behaviour |
 | :--- | :--- |
@@ -71,9 +78,20 @@ Roll out on `warn`, add the paths the audit trail reports to that role's
 `payload_skip_keys`, then move to `block`. Both this setting and the ceiling are
 overridable per virtual key.
 
+## Scan budget
+
+Scanning text in full is bounded per request by `PAYLOAD_MAX_SCAN_CHARS` (default
+10485760, the same as the default body limit, so no body the size limit admits is
+refused by it). A request with more text than that is rejected with `HTTP 413` and type
+`scan_budget_exceeded`. It is never forwarded with part of its text unscanned, and
+`SHIELD_FAILURE_MODE=FAIL_OPEN` does not change that. Lower it to bound the CPU time one
+request can cost: text costs roughly 0.3 to 0.7 s per MB to scan, depending on how dense
+the matches are.
+
 ## Cost
 
-Walking text costs roughly 0.1 to 0.7 ms on a chat payload. Raising
+Walking text costs roughly 0.1 to 0.7 ms on a chat payload. A long tool argument costs
+what its length costs: about 3.4 ms for 12 KB and 0.27 s for 1 MB. Raising
 `PAYLOAD_MAX_REDACT_STRING_LENGTH` past your largest attachment is the change that
 matters: a 1 MB blob in an unclaimed field goes from 0.25 ms to 8.35 ms, because the
 walk then scans base64 that can never match.
