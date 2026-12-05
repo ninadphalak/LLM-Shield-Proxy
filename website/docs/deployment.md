@@ -144,9 +144,10 @@ role.
 
 ## Staying up to date
 
-- **Container:** each proxy release publishes two version tags to
-  `ghcr.io/ninadphalak/llm-shield-proxy`: `vX.Y.Z` (for example `v1.7.2`) and `latest`.
-  There are no other version tags. Pin `vX.Y.Z` where the image must not change under you.
+- **Container:** each proxy release publishes the exact version tag `vX.Y.Z` (for example
+  `v1.7.2`) and `latest` to `ghcr.io/ninadphalak/llm-shield-proxy`. Releases after `v1.7.2`
+  also publish a minor-line tag and a major-line tag (`1.7` and `1` style) that follow the
+  newest release on that line. Pin `vX.Y.Z` where the image must not change under you.
 - **pip:** `pip install --upgrade llm-shield-proxy`.
 - **The proxy does not check for updates.** It makes no call to PyPI, GitHub or this site.
   To hear about a release, on GitHub choose **Watch**, then **Custom**, then **Releases**, or
