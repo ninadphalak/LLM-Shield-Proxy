@@ -10,7 +10,7 @@ Anthropic's Messages API and OpenAI's Chat API use different JSON structures. Th
 
 1. **System Messages:** The adapter moves OpenAI-style `system` role messages to Anthropic's top-level `system` field.
 2. **Role Sequencing:** Anthropic strictly requires alternating `user` and `assistant` roles. The adapter merges consecutive messages of the same role using newline separators to satisfy this constraint.
-3. **Streaming Events:** The adapter converts Anthropic's SSE stream formats (like `content_block_delta`) back into OpenAI-compatible `choices[0].delta.content` chunks before returning them to the client.
+3. **Streaming Events:** For a client of the OpenAI API, the adapter converts Anthropic's SSE stream formats (like `content_block_delta`) back into OpenAI-compatible `choices[0].delta.content` chunks before returning them to the client. A client of the Anthropic Messages API (one that calls `/v1/messages`, such as an Anthropic SDK) gets Anthropic events back unchanged in shape, with its values restored inside them, whichever upstream answered. Each event keeps its own `event:` line.
 
 ```mermaid
 flowchart TD

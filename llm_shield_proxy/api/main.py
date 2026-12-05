@@ -687,6 +687,16 @@ def _check_client_path(path: str) -> None:
         raise UnsafeUpstreamPath(path)
 
 
+def client_api_format(path: str) -> str:
+    """The API the client spoke, read from the path it called: "anthropic" or "openai".
+
+    A reply is shaped for the client that will parse it. The upstream's own format, or
+    the provider the request was routed to, does not decide it: an Anthropic SDK client
+    can reach any upstream through the proxy and still reads Anthropic events.
+    """
+    return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
+
+
 def build_target_url(upstream_base: str, path: str) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
@@ -1885,6 +1895,7 @@ async def _proxy_catch_all_internal(
                                 watermark_text=watermark_text,  # type: ignore
                                 path=path,
                                 request_id=request_id,
+                                client_format=client_api_format(path),
                             ):
                                 yield b_chunk
                     except (GeneratorExit, asyncio.CancelledError):
