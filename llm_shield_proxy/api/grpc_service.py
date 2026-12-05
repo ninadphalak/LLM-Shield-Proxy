@@ -8,6 +8,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import betterproto
 import grpclib
 import grpclib.server
 
@@ -21,14 +22,24 @@ from llm_shield_proxy.api.ext_proc_pb import (
     HeadersResponse,
     HeaderValue,
     HeaderValueOption,
+    HeaderValueOptionHeaderAppendAction,
+    HttpHeaders,
     HttpStatus,
     ImmediateResponse,
     ProcessingRequest,
     ProcessingResponse,
 )
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
-from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
+from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
+from llm_shield_proxy.engines.pii_engine import (
+    ScanBudgetExceeded,
+    pii_engine,
+    request_scan_budget,
+    scan_budget_error_message,
+)
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
@@ -63,7 +74,17 @@ class ExtProcService(ExternalProcessorBase):
                 if request is None:
                     break
 
-                if request.request_body.body:
+                if betterproto.which_one_of(request, "request")[0] == "request_headers":
+                    # Envoy forwards the client's headers itself: the reply says which to
+                    # remove and which to rewrite, or answers the client and forwards nothing.
+                    headers_res = await asyncio.get_running_loop().run_in_executor(
+                        thread_pool, _request_headers_response, request.request_headers
+                    )
+                    await stream.send_message(headers_res)
+                    if betterproto.which_one_of(headers_res, "response")[0] == "immediate_response":
+                        break
+
+                elif request.request_body.body:
                     # Request Body Phase (Prompt)
                     # Offload the 3-Tier cascade to threadpool
                     try:
@@ -155,6 +176,78 @@ class ExtProcService(ExternalProcessorBase):
             logger.error(f"Failed to redact request payload: {e}")
             # Failsafe drop
             return b'{"error": "Internal Shield Processing Error"}'
+
+
+def _immediate_json(status: int, error_type: str, message: str) -> ProcessingResponse:
+    body = json.dumps({"error": {"message": message, "type": error_type}}).encode("utf-8")
+    content_type = HeaderValueOption(header=HeaderValue(key="content-type", value="application/json"))
+    immediate = ImmediateResponse(
+        status=HttpStatus(code=status),
+        headers=HeaderMutation(set_headers=[content_type]),
+        body=body,
+        details=error_type,
+    )
+    return ProcessingResponse(immediate_response=immediate)
+
+
+def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
+    """The headers-phase reply: the same header rules as the proxy routes (engines/header_scan.py).
+
+    Runs in the thread pool. Pseudo-headers (`:path`, `:authority`) are Envoy's and are left
+    alone. A header sent more than once is combined with ", " for the scan and, if a value in
+    it changes, written back combined. The headers phase is its own message, so it is charged
+    to a scan budget of its own; Envoy bounds the header block (60 KiB by default).
+    """
+    raw_values = {}
+    names: dict = {}
+    for entry in http_headers.headers.headers:
+        if not entry.key or entry.key.startswith(":"):
+            continue
+        value = entry.raw_value.decode("utf-8", "replace") if entry.raw_value else entry.value
+        raw_values.setdefault(entry.key.lower(), bool(entry.raw_value))
+        names.setdefault(entry.key.lower(), []).append(value)
+    headers = {name: ", ".join(values) for name, values in names.items()}
+
+    try:
+        with request_scan_budget(separate=True):
+            result = scan_request_headers(headers, drop_hop_by_hop=False)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_immediate_response(budget_error)
+    except Exception as exc:  # noqa: BLE001
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            logger.error("ext_proc header scan failed (FAIL_CLOSED): %s", type(exc).__name__)
+            return _immediate_json(
+                503, "dlp_failure", "DLP Inspection Failure: Request blocked by security policy"
+            )
+        logger.error("ext_proc header scan failed (FAIL_OPEN), unscanned headers removed: %s", type(exc).__name__)
+        result = scan_request_headers(headers, scan_failed_drops=True, drop_hop_by_hop=False)
+
+    for finding in result.findings:
+        AuditLogger.log_request_header_pii(
+            header=finding.header, entity_types=finding.entity_types, action=finding.action
+        )
+    if result.refusal is not None:
+        return _immediate_json(400, "request_header_pii", refusal_message(result))
+
+    mutation = HeaderMutation(
+        set_headers=[
+            HeaderValueOption(
+                header=(
+                    HeaderValue(key=name, raw_value=value.encode("utf-8"))
+                    if raw_values.get(name)
+                    else HeaderValue(key=name, value=value)
+                ),
+                append_action=HeaderValueOptionHeaderAppendAction.OVERWRITE_IF_EXISTS_OR_ADD,
+            )
+            for name, value in result.headers.items()
+            if value != headers[name]
+        ],
+        remove_headers=[name for name in headers if name not in result.headers],
+    )
+    common = CommonResponse(status=CommonResponseStatus.CONTINUE)
+    if mutation.set_headers or mutation.remove_headers:
+        common.header_mutation = mutation
+    return ProcessingResponse(request_headers=HeadersResponse(response=common))
 
 
 def _scan_budget_immediate_response(error: ScanBudgetExceeded) -> ProcessingResponse:

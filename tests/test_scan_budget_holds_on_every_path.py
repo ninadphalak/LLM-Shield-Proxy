@@ -394,6 +394,9 @@ CALLERS = {
     ("api/guard_router.py", "guard_redact", "redact_text"): "charged: /v1/guard/redact batch",
     ("api/mcp_router.py", "_sanitize_json", "redact_text"): "charged: MCP params; exempt: upstream result",
     ("api/grpc_service.py", "ExtProcService._process_request_body", "redact_payload"): "charged: ext_proc body",
+    ("engines/header_scan.py", "_scan_piece", "detect_spans"): (
+        "charged: request header values and names; ext_proc headers phase, own budget"
+    ),
     ("engines/stateless_mutation_engine/ast_mutator.py", "StatelessASTVisitor._scan_leaf", "redact_text_counted"): (
         "charged: stateless JSON-RPC branch"
     ),

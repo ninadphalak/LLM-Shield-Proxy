@@ -45,6 +45,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
     UnmappedBlobError,
@@ -91,6 +92,7 @@ from llm_shield_proxy.streaming.streaming import (
     redact_model_originated_text,
     redact_model_originated_tree,
     rehydrate_sse_stream,
+    sealed_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -1111,6 +1113,56 @@ def _dlp_failure_response() -> JSONResponse:
     )
 
 
+async def _scan_forwarded_headers(
+    headers: Dict[str, Any],
+    virtual_key_id: str,
+    request_id: Optional[str],
+    resolved_role: Optional[Dict[str, Any]],
+) -> Optional[Response]:
+    """Applies the request-header rules to `headers` in place; a Response when refused.
+
+    Control headers are removed and the rest are scanned (see engines/header_scan.py). Every
+    branch below forwards a copy of `headers`, so this one call covers them all. The scan is
+    charged to the request's scan budget and runs in the executor, like the body walk.
+    """
+    profile = pii_engine.get_profile(virtual_key_id)
+    if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
+        from llm_shield_proxy.engines.pii_engine import CompiledProfile
+
+        profile = CompiledProfile(name=profile.name, tier1_patterns=profile.tier1_patterns, tier3_ner_entities=set())
+    try:
+        context = contextvars.copy_context()  # the request's scan budget and key policy
+        result = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: context.run(scan_request_headers, headers, profile)
+        )
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except Exception as exc:  # noqa: BLE001
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            logger.error("Request header scan failed (FAIL_CLOSED): %s", type(exc).__name__)
+            return _dlp_failure_response()
+        # FAIL_OPEN keeps the request flowing, but never with an unscanned header value:
+        # every header that would have been scanned is removed. No detector runs here.
+        logger.error("Request header scan failed (FAIL_OPEN), unscanned headers removed: %s", type(exc).__name__)
+        result = scan_request_headers(headers, profile, scan_failed_drops=True)
+    for finding in result.findings:
+        AuditLogger.log_request_header_pii(
+            header=finding.header,
+            entity_types=finding.entity_types,
+            action=finding.action,
+            virtual_key_id=virtual_key_id,
+            request_id=request_id,
+        )
+    if result.refusal is not None:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": refusal_message(result), "type": "request_header_pii"}},
+        )
+    headers.clear()
+    headers.update(result.headers)
+    return None
+
+
 def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
     """FAIL_OPEN's degraded mode: one text-level redaction pass, never the raw body.
 
@@ -1474,6 +1526,12 @@ async def _proxy_catch_all_internal(
 
     headers.pop("x-virtual-key-id", None)
 
+    # Proxy control headers removed, every other client header scanned, before any branch
+    # below copies `headers` into an upstream request.
+    header_refusal = await _scan_forwarded_headers(headers, virtual_key_id, request_id, resolved_role)
+    if header_refusal is not None:
+        return header_refusal
+
     enable_canary_tripwire = settings.ENABLE_CANARY_TRIPWIRE
     enable_blast_radius_limits = settings.ENABLE_BLAST_RADIUS_LIMITS
     enable_finops_metering = settings.ENABLE_FINOPS_METERING
@@ -1538,7 +1596,7 @@ async def _proxy_catch_all_internal(
             )
 
         if isinstance(payload, dict):
-            if x_session_id and headers.get("x-shield-bypass-breaker", "").lower() != "true":
+            if x_session_id and request.headers.get("x-shield-bypass-breaker", "").lower() != "true":
                 try:
                     await check_circuit_breaker(x_session_id, payload)
                 except CircuitBreakerTrippedException as cb_exc:
@@ -2733,9 +2791,12 @@ def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, ciph
     if isinstance(node, dict):
         out: Dict[str, Any] = {}
         authentic_pair = _v3_pair_is_authentic(node, cipher)
+        sealed = sealed_keys(node)
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
+            elif key in sealed and isinstance(value, str):
+                out[key] = value  # a signature or encrypted reasoning the provider verifies
             elif key == "_shield_val" and authentic_pair:
                 out[key] = value
             elif isinstance(value, (dict, list)):

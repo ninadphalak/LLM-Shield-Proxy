@@ -443,6 +443,24 @@ _TARGETED_PAYLOAD_KEYS: frozenset[str] = frozenset(
     {"messages", "prompt", "system", "input", "instructions", "tools", "functions"}
 )
 
+# Message text of the other provider shapes the proxy routes: Gemini (`contents`,
+# `systemInstruction`, embedding `content` and `requests`), Cohere v1 (`message`,
+# `chat_history`, `preamble`, `documents`, embed `texts`, rerank `query`) and Bedrock's
+# native Titan body (`inputText`). Walked whatever ENABLE_DEEP_PAYLOAD_REDACTION says: that
+# setting governs fields no shape claims, and these are messages. They are walked where and
+# how the deep walk walked them, so with the setting on nothing changes but one-way-ness.
+_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
+    {
+        "contents", "systemInstruction", "system_instruction", "content", "requests",
+        "message", "chat_history", "preamble", "documents", "texts", "query",
+        "inputText",
+    }
+)
+
+# The application's own instructions in those shapes, one-way like `system` and
+# `instructions`: a model that echoes a placeholder from them gets the placeholder back.
+_ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
+
 # Turns the application writes, not the caller. Their values are redacted one-way, like a
 # tool description: a caller who gets the model to echo the placeholder must receive the
 # placeholder, not the application's value.
@@ -590,7 +608,13 @@ _MEDIA_SHAPES: Dict[str, frozenset[str]] = {
     "input_audio": frozenset({"data", "format"}),
     "file": frozenset({"file_data", "file_id", "filename"}),
     "source": frozenset({"type", "media_type", "data", "url", "file_id"}),
+    "inlineData": frozenset({"mimeType", "data"}),
+    "inline_data": frozenset({"mime_type", "data"}),
 }
+
+# Gemini's inline media part. Unlike the other shapes it sits inside `contents`, which the
+# deep walk handles, so the deep walk recognises it too (see _deep_redact).
+_INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
 
 # Anthropic source types that hold media or a reference, and the field each must carry. A
 # `text` or `content` source is a document's text, handled by _redact_document_block.
@@ -635,6 +659,8 @@ _NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "format": re.compile(r"[A-Za-z0-9]{1,10}"),
     "media_type": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
+    "mimeType": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
+    "mime_type": re.compile(r"[A-Za-z0-9.+-]{1,40}/[A-Za-z0-9.+-]{1,60}"),
     "detail": re.compile(r"auto|low|high"),
     "file_id": re.compile(r"[A-Za-z0-9_-]{1,100}"),
     "type": re.compile(r"base64|url|file"),
@@ -670,7 +696,7 @@ def _is_media_field(key: str, value: Any, has_pii: Optional[Callable[[str], bool
         # A source declares its kind and carries what that kind needs.
         needs = _MEDIA_SOURCE_NEEDS.get(value.get("type", ""))
         return needs is not None and needs in value
-    if key == "input_audio":
+    if key in ("input_audio", "inlineData", "inline_data"):
         return "data" in value
     return "file_data" in value or "file_id" in value
 
@@ -781,6 +807,35 @@ def _is_base64_data_uri(value: str) -> bool:
     return value[:5].lower() == "data:" and _BASE64_DATA_URI.match(value) is not None
 
 
+def _base64_alphabet(compact: str) -> Optional[bool]:
+    """False for standard base64, True for URL-safe, None for neither."""
+    if _BASE64_STANDARD.fullmatch(compact):
+        return False
+    if _BASE64_URLSAFE.fullmatch(compact):
+        return True
+    return None
+
+
+def _data_uri_payload(value: str) -> Optional[Tuple[str, str]]:
+    """(prefix through the comma, payload with line breaks removed) of a base64 data: URI."""
+    if not _is_base64_data_uri(value):
+        return None
+    comma = value.index(",")
+    return value[: comma + 1], value[comma + 1 :].replace("\r", "").replace("\n", "")
+
+
+def _is_binary_data_uri(value: str) -> bool:
+    """A base64 data: URI whose payload is strict base64 that encodes binary (an image, a PDF).
+
+    Only that is an attachment. A data: prefix in front of text, or base64 of text, is text.
+    """
+    parts = _data_uri_payload(value)
+    if parts is None or not parts[1]:
+        return False
+    urlsafe = _base64_alphabet(parts[1])
+    return urlsafe is not None and _encodes_binary(parts[1], urlsafe)
+
+
 def _uniform_lines(value: str) -> bool:
     """Wrapped base64 has one line length (a multiple of 4), except a shorter last line."""
     lines = value.replace("\r\n", "\n").split("\n")
@@ -820,13 +875,14 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
 def _is_blob(value: str, max_string_length: int) -> bool:
     """True for a string the walk treats as an attachment rather than as text.
 
-    A base64 `data:` URI, at any length. Otherwise only a string past `max_string_length`
+    A base64 `data:` URI whose payload encodes binary, at any length. A `data:` prefix in
+    front of anything else does not make a blob. Otherwise only a string past `max_string_length`
     that behaves like encoded binary: one base64 alphabet throughout, both letter cases and
     at most 30 percent digits, uniform line lengths if wrapped, a valid base64 length, and
     sample windows that decode to bytes that are not mostly printable text.
     """
     if _is_base64_data_uri(value):
-        return True
+        return _is_binary_data_uri(value)
     if len(value) <= max_string_length:
         return False
     wrapped = "\n" in value or "\r" in value
@@ -1095,7 +1151,12 @@ class PIIEngine:
         return self._global_strict_profile
 
     def detect_spans(
-        self, text: str, active_profile: Optional[CompiledProfile] = None, *, metered: bool = True
+        self,
+        text: str,
+        active_profile: Optional[CompiledProfile] = None,
+        *,
+        metered: bool = True,
+        tier1_only: bool = False,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1108,6 +1169,10 @@ class PIIEngine:
             metered: False only for text that is not request text (a provider reply),
                 which other limits bound. Request text is always charged: to the
                 request's budget when one is open, else to a budget for this call alone.
+            tier1_only: True runs Tier 1 and the base64, percent and HTML-entity decoders
+                only, not the entropy tier or NER. For text where those two fire on what
+                is not personal data: request headers (ids, hashes) and the edges of an
+                encoded attachment (random base64).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -1188,7 +1253,7 @@ class PIIEngine:
                             raw_spans.append((start, end, entity_type, text[start:end]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
-        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
+        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
             for offset, segment in scan_segments:
                 for match in CANDIDATE_SECRET_PATTERN.finditer(segment):
                     token = match.group(0)
@@ -1305,7 +1370,7 @@ class PIIEngine:
         # Model-backed only. With no session loaded this block does nothing and no PERSON
         # span is produced; see the comment block above TIER3_NER_ENTITIES for why there
         # is no regex fallback, and describe_ner_coverage() for how the gap is surfaced.
-        if self.enable_tier3 and self._onnx_session and self._tokenizer:
+        if self.enable_tier3 and self._onnx_session and self._tokenizer and not tier1_only:
             with tracer.start_as_current_span("onnx_tier"):
                 try:
                     import numpy as np  # type: ignore
@@ -1697,19 +1762,25 @@ class PIIEngine:
                 new_payload["extra_body"], vault, active_profile, depth=depth + 1, max_depth=max_depth
             )
 
-        # Everything else still reaches the provider verbatim. Walk those too.
-        if settings.ENABLE_DEEP_PAYLOAD_REDACTION:
-            for key in list(new_payload):
-                if key in _TARGETED_PAYLOAD_KEYS or key in protected or key == "extra_body":
-                    continue
-                if key in _END_USER_ID_KEYS:
-                    continue
-                if _is_numeric_setting(key, new_payload[key]):
-                    continue
-                new_payload[key] = self._deep_redact(
-                    new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
-                    scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
-                )
+        # Everything else still reaches the provider verbatim. Walk those too: the other
+        # providers' message text always, everything else unless the deep walk is off. One
+        # loop in payload order, so token numbering is what it was with the deep walk on.
+        deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        for key in list(new_payload):
+            if key in _TARGETED_PAYLOAD_KEYS or key in protected or key == "extra_body":
+                continue
+            if key in _END_USER_ID_KEYS:
+                continue
+            if not deep and key not in _PROVIDER_TEXT_KEYS:
+                continue
+            if _is_numeric_setting(key, new_payload[key]):
+                continue
+            new_payload[key] = self._deep_redact(
+                new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
+                restorable=key not in _ONE_WAY_PROVIDER_TEXT_KEYS,
+                scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
+            )
+        if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.
             new_payload = self._rename_pii_keys(
                 new_payload, _TARGETED_PAYLOAD_KEYS | protected, vault, active_profile
@@ -2092,6 +2163,10 @@ class PIIEngine:
         if isinstance(node, str):
             if max_string_length is not None and _is_blob(node, max_string_length):
                 return self._handle_unmapped_blob(node, json_path, active_profile)
+            if _is_base64_data_uri(node) and not _is_binary_data_uri(node):
+                return self._redact_text_data_uri(
+                    node, vault, active_profile, restorable, json_path, unclaimed=max_string_length is not None
+                )
             return self.redact_text(node, vault, active_profile, restorable=restorable)
 
         if isinstance(node, dict):
@@ -2102,6 +2177,11 @@ class PIIEngine:
                     structural
                     or (key in reference_keys and isinstance(value, str))
                     or (not keys_are_names and (key in _TOKEN_ID_KEYS or _is_numeric_setting(key, value)))
+                    or (
+                        not keys_are_names
+                        and key in _INLINE_MEDIA_KEYS
+                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile)))
+                    )
                 ):
                     new_value = value
                 else:
@@ -2163,6 +2243,42 @@ class PIIEngine:
 
         return node
 
+    def _redact_text_data_uri(
+        self,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool,
+        json_path: str,
+        unclaimed: bool = True,
+    ) -> str:
+        """A base64 data: URI that is not binary: its decoded text is scanned in full.
+
+        Scanned as it stands, base64 hides its text from the detectors past the decoder's
+        edge window. When the payload decodes, the decoded text is scanned, and if anything
+        is found the URI is rebuilt around the redacted text. Unchanged when nothing is
+        found. Under UNMAPPED_BLOB_POLICY=block an encoded payload in an `unclaimed` field
+        (one with blob handling) is refused, as an attachment there is. A payload that is not base64 is plain text.
+        """
+        prefix, payload = _data_uri_payload(value) or ("", "")
+        urlsafe = _base64_alphabet(payload)
+        try:
+            decoded = base64.b64decode(
+                payload + "=" * (-len(payload) % 4), altchars=b"-_" if urlsafe else None, validate=True
+            ).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            decoded = None
+        if urlsafe is None or decoded is None:
+            return self.redact_text(value, vault, active_profile, restorable=restorable)
+        if unclaimed and settings.UNMAPPED_BLOB_POLICY == "block":
+            raise UnmappedBlobError(json_path or "<root>", len(value))
+        redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
+        redacted_text, found = self.redact_text_counted(decoded, vault, active_profile, restorable)
+        if not found:
+            return value if redacted_prefix == normalize_and_desmuggle(prefix) else redacted_prefix + payload
+        encoded = base64.b64encode(redacted_text.encode("utf-8"), altchars=b"-_" if urlsafe else None)
+        return redacted_prefix + encoded.decode("ascii")
+
     def _handle_unmapped_blob(
         self,
         blob: str,
@@ -2171,34 +2287,43 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
-        Only strings _is_blob accepts arrive here: a base64 `data:` URI, or a base64 run
-        longer than the ceiling. Text of any length is scanned in full instead.
+        Only strings _is_blob accepts arrive here: a base64 `data:` URI that encodes binary,
+        or a base64 run longer than the ceiling. Text of any length is scanned in full instead.
 
         The blob's edges are inspected first to avoid skipping limits, which tells an
         attacker how much padding to add. Measured: a 12 KB base64 blob carrying an
         email at its head was caught before hitting the base64 character limit.
         The interior is not decoded; this bound avoids the cost of full inspection.
 
-        A base64 `data:` URI is skipped. Rewriting declared media breaks vision models,
-        which is a worse failure than the risk it removes.
+        A base64 `data:` URI goes through the same policy, edge probe and audit record.
+        Media in a known media field never arrives here (see _is_media_field).
         """
         policy = settings.UNMAPPED_BLOB_POLICY
         if policy == "block":
             raise UnmappedBlobError(json_path or "<root>", len(blob))
 
         # `skip` is an explicit opt-out.
-        if policy == "skip" or _is_base64_data_uri(blob):
+        if policy == "skip":
             return blob
 
+        # A data: URI is probed on its payload, so the probe is aligned to base64 framing,
+        # and on its prefix, which is text.
+        parts = _data_uri_payload(blob)
+        prefix, body = parts if parts is not None else ("", blob)
         # Align tail offset to the blob's 4-character framing (like oversized base64).
         # An unaligned slice decodes to a shifted smear, causing tail PII to be missed.
-        tail_offset = len(blob) - BLOB_BOUNDARY_SCAN_CHARS
+        tail_offset = max(0, len(body) - BLOB_BOUNDARY_SCAN_CHARS)
         tail_offset -= tail_offset % 4
         # Joined with a newline so a match cannot straddle the seam.
-        probe = blob[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + blob[tail_offset:]
+        probe = prefix + "\n" + body[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + body[tail_offset:]
 
+        # Tier 1 and the decoders only. The entropy tier fires on random base64 every time,
+        # so with it a real image or PDF was always replaced by the marker below; the name
+        # model is trained on prose, not on base64.
         try:
-            edge_scan = "pii_found" if self.detect_spans(probe, active_profile) else "clean"
+            edge_scan = "pii_found" if self.detect_spans(probe, active_profile, tier1_only=True) else "clean"
+        except ScanBudgetExceeded:
+            raise  # a deliberate limit: the request is refused, not forwarded past it
         except Exception:  # noqa: BLE001  # nosec B110
             # A probe failure must not take down the request.
             # No path in the log: object keys along it can carry the very data being scanned.

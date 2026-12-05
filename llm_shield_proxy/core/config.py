@@ -156,9 +156,12 @@ class Settings(BaseSettings):
     ENABLE_DEEP_PAYLOAD_REDACTION: bool = Field(
         default=True,
         description=(
-            "Redact strings in request fields outside the known request shapes: metadata, user, "
+            "Redact strings in request fields outside the known request shapes: metadata, "
             "response_format, and any provider-specific or unrecognised field. Turning this off "
-            "lets those fields reach the provider unredacted. Tool definitions are redacted either way."
+            "lets those fields reach the provider unredacted. Message text of every routed "
+            "provider shape (OpenAI, Anthropic, Gemini contents and systemInstruction, Cohere "
+            "message, chat_history, preamble and documents, Bedrock inputText), tool definitions "
+            "and user are redacted either way."
         ),
     )
     PAYLOAD_PROTECTED_KEYS: str = Field(
@@ -173,7 +176,7 @@ class Settings(BaseSettings):
         default="warn",
         description=(
             "What to do with a blob the walk does not inspect: base64 that encodes binary and is "
-            "longer than PAYLOAD_MAX_REDACT_STRING_LENGTH, or a base64 data: URI, in a field not "
+            "longer than PAYLOAD_MAX_REDACT_STRING_LENGTH, or a base64 data: URI of binary data, in a field not "
             "known to hold media. Text is never a blob; it is scanned in full. 'skip' forwards it silently. 'warn' forwards it and writes a "
             "signed audit record naming the JSON path, so the security team learns which custom "
             "paths to add to payload_skip_keys. 'block' rejects the request with 413. Roll out on "
@@ -206,6 +209,45 @@ class Settings(BaseSettings):
             "MAX_PAYLOAD_SIZE_BYTES admits, except text that normalization lengthens or that "
             "is scanned twice. "
             "Lower it to bound the CPU time one request can cost. Overridable per virtual key."
+        ),
+    )
+    REQUEST_HEADER_PII_POLICY: Literal["redact", "block", "pass"] = Field(
+        default="redact",
+        description=(
+            "What happens to personal data in a request header the proxy forwards to the provider. "
+            "'redact' replaces each detected value with a fixed marker such as [REDACTED_EMAIL], "
+            "never restored, and writes a REQUEST_HEADER_PII audit record naming the header and "
+            "entity type. 'block' rejects the request with 400 (type request_header_pii) and "
+            "forwards nothing. 'pass' forwards header values unscanned, as 1.7.3 did. Credential "
+            "headers, protocol headers and REQUEST_HEADER_SCAN_EXEMPT are never scanned. "
+            "Overridable per virtual key."
+        ),
+    )
+    REQUEST_HEADER_SCAN_EXEMPT: str = Field(
+        default="",
+        description=(
+            "Comma-separated request header names forwarded without a scan, added to the built-in "
+            "credential and protocol headers. Case-insensitive; a trailing * matches a prefix "
+            "(x-my-gateway-*). Use it for a header that carries an id the provider must receive "
+            "byte for byte. Overridable per virtual key."
+        ),
+    )
+    REQUEST_HEADER_PAYMENT_NAMES: str = Field(
+        default="",
+        description=(
+            "Comma-separated request header names to treat as payment headers, added to the names "
+            "with a card, cc, pan, payment or credit segment. Case-insensitive; a trailing * matches "
+            "a prefix. A card number written as bare digits is redacted (or blocked) only in a "
+            "payment header; elsewhere a whole-value one is forwarded and reported with a "
+            "REQUEST_HEADER_POSSIBLE_CARD audit record. Overridable per virtual key."
+        ),
+    )
+    FORWARD_SESSION_ID_HEADER: bool = Field(
+        default=False,
+        description=(
+            "Forward the client's X-Session-ID header to the provider. Off by default: it is the "
+            "proxy's own session key and the provider does not need it. Turn it on when a gateway "
+            "or Envoy route behind the proxy reads it. It is then scanned like any other header."
         ),
     )
     CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")

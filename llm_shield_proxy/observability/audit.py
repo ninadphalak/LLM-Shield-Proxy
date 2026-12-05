@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -468,6 +468,37 @@ class AuditLogger:
         AuditLogger._enqueue_log(
             "CRITICAL" if edge_scan == "pii_found" else "WARNING", log_entry
         )
+
+    @staticmethod
+    def log_request_header_pii(
+        header: str,
+        entity_types: List[str],
+        action: str,
+        virtual_key_id: str = "BYOK",
+        request_id: Optional[str] = None,
+    ) -> None:
+        """Records personal data found in a request header bound for the provider.
+
+        Names the header and the entity types, never the value. `action` is REDACTED (the
+        value was replaced), BLOCKED (the request was refused) or DROPPED (the header was
+        removed: its name carried the data, or the scan failed under FAIL_OPEN).
+        POSSIBLE_CARD writes a REQUEST_HEADER_POSSIBLE_CARD record instead: the whole value was
+        a bare number shaped like a card number, outside a payment header, forwarded unchanged.
+        """
+        log_entry: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "REQUEST_HEADER_POSSIBLE_CARD" if action == "POSSIBLE_CARD" else "REQUEST_HEADER_PII",
+            "service": "LLM-Shield",
+            "instance_id": AuditLogger._instance_id,
+            "process_id": os.getpid(),
+            "request_id": request_id or "n/a",
+            "virtual_key_id": virtual_key_id,
+            "header": header,
+            "entity_types": sorted(set(entity_types)),
+            "severity": "WARNING",
+            "action": action,
+        }
+        AuditLogger._enqueue_log("WARNING", log_entry)
 
     @staticmethod
     def log_tripwire_event(

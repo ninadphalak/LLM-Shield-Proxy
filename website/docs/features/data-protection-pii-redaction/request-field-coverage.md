@@ -15,8 +15,17 @@ Two groups are handled differently:
   `system` (string or content blocks), `input` (string, string array, or Responses
   API items including `function_call` arguments and `function_call_output` output),
   `instructions`, and the tool definitions in `tools` and legacy `functions`.
+- **Other providers' message text**, walked generically but always: Gemini `contents`,
+  `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
+  `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
+  `inputText`. Gemini `inlineData` parts are media and go out unchanged.
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
+
+Values redacted out of `system`, `instructions`, a system or developer turn, Gemini
+`systemInstruction` and Cohere `preamble` are **not restored** into the reply: they are the
+application's text, not the caller's. Before 1.7.4 values from `systemInstruction` and
+`preamble` were restored.
 
 ## Tool Definitions
 
@@ -52,7 +61,7 @@ are still walked.
 
 ## Blobs
 
-A blob is a base64 `data:` URI, or a string longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
+A blob is a base64 `data:` URI whose payload encodes binary, or a string longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
 (default 8192) that behaves like encoded binary, in a field not known to hold media. A text
 detector cannot match inside one, and scanning one costs more than the rest of the
 payload combined, so only its first and last 256 characters are inspected.
@@ -72,7 +81,22 @@ qualify. A long string is a blob only when all of these hold:
 Anything that fails one of these is text and is scanned in full. So base64 of plain text
 (a CSV encoded as base64) is scanned too; its own encoded runs then get the detector's
 bounded base64 decoding. Still treated as blobs: images, PDFs, archives and other binary
-files in base64, and any base64 `data:` URI.
+files in base64, and a base64 `data:` URI whose payload is strict base64 of binary data.
+
+A `data:` URI is not trusted by its prefix. Before 1.7.4 any string that began with
+`data:<type>;base64,` was a blob and was forwarded without a scan or an audit record,
+whatever followed the comma. Now:
+
+- a payload that is not strict base64 (`data:text/plain;base64, call me at ...`) is text and
+  is scanned in full;
+- a payload that is base64 of text (a `text/csv` or JSON file) is decoded and the text is
+  scanned in full. If anything is found, the URI is rebuilt around the redacted text; if not,
+  it goes out unchanged. Under `UNMAPPED_BLOB_POLICY=block` such a URI in an unclaimed field
+  is refused with `HTTP 413`;
+- a payload of binary data is a blob: `UNMAPPED_BLOB_POLICY`, the edge inspection and the
+  audit record apply to it like any other blob.
+
+Media in known media fields is not affected.
 
 Text is never a blob. Message text in every provider shape, tool-call arguments (Anthropic
 `tool_use.input`, OpenAI `function.arguments`, Responses `function_call.arguments`, Gemini
@@ -82,6 +106,14 @@ are scanned in full whatever their length. A `data:` string that is not base64
 
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
 `source`) goes out unchanged and is not a blob.
+
+The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
+and their base64, percent and HTML-entity decoding. It does not run the entropy detector or
+the name model: random base64 always looks like a secret to the entropy detector, so before
+1.7.4 every real image or PDF in an unclaimed field was replaced, with the defaults, by
+`[UNMAPPED_BLOB_PII_REDACTED]`. A value encoded at either edge is still found. On 20,000
+random 1 KiB binary payloads the edge inspection flagged 12 (0.06 percent); with the entropy
+detector it flagged all of them.
 
 `UNMAPPED_BLOB_POLICY` decides what happens to a blob:
 
@@ -111,7 +143,8 @@ are:
 - `/v1/guard/redact`, which `GUARD_MAX_TOTAL_TEXT_CHARS` also bounds: the lower of the
   two decides, and the guard's own limit is checked first;
 - `/v1/mcp`, where a batch is checked as a whole before its first call is forwarded;
-- the Envoy `ext_proc` listener, one request body at a time.
+- the Envoy `ext_proc` listener, one request body at a time;
+- request headers on every route that forwards them (see [Request headers](#request-headers)).
 
 A request with more text than that is rejected with `HTTP 413` and type
 `scan_budget_exceeded`, and nothing is forwarded. `SHIELD_FAILURE_MODE=FAIL_OPEN` does
@@ -146,12 +179,100 @@ The `blob cost` column is what raising the ceiling would cost. These are local
 microbenchmarks. They exclude network, TLS and model time, so use them to compare
 settings against each other rather than as an end-to-end latency figure.
 
+## Request headers
+
+The proxy copies the client's request headers into the request it sends to the provider.
+A header can carry personal data: an end user's email in a custom header, an email used as
+a session id, or the end user's IP address in `X-Forwarded-For`. Since 1.7.4 headers are
+handled in five groups:
+
+- **The proxy's own headers are not forwarded:** every `X-Shield-*` header,
+  `X-Upstream-Base-Url`, and `X-Session-ID`. Set `FORWARD_SESSION_ID_HEADER=true` when a
+  gateway or Envoy route behind the proxy reads `X-Session-ID`; it is then scanned like any
+  other header. In 1.7.3 all of them were forwarded as sent.
+- **Hop-by-hop headers are not forwarded:** `Connection` and every header it names,
+  `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`,
+  `Proxy-Authorization`, `Proxy-Authenticate`, and `Expect`. They describe the client's
+  connection to the proxy. The proxy frames the body it sends itself, so exactly one framing
+  header reaches the provider; in 1.7.3 a client's `Transfer-Encoding: chunked` went upstream
+  next to the proxy's `Content-Length`. Under Envoy `ext_proc`, Envoy handles these itself.
+- **Credentials are forwarded unscanned** and never logged: `Authorization`, `x-api-key`,
+  `api-key`, `x-goog-api-key`, `Cookie`, `ocp-apim-subscription-key`,
+  `x-functions-key`, `x-portkey-virtual-key`, and any header whose name ends in `api-key`,
+  `apikey`, `-token`, `-secret`, `-auth`, `-authorization`, `-password`, `-credential`,
+  `-credentials`, `-signature` or `-jwt` (for example `Helicone-Auth`, `x-portkey-api-key`,
+  `cf-aig-authorization`, `x-amz-security-token`). What the proxy does with the provider
+  credential itself is unchanged.
+- **Protocol, SDK, platform and tracing headers are forwarded unscanned:** `Content-Type`,
+  `Accept`, `Accept-Language` and the other content negotiation headers; every header starting
+  with `openai-`, `anthropic-`, `x-goog-`, `x-amz-`, `x-ms-`, `x-stainless-`, `x-datadog-`,
+  `x-b3-` or `x-envoy-`; and `api-version`, `Idempotency-Key`, `X-Request-ID`, `Request-Id`,
+  `X-Correlation-ID`, `x-ms-client-request-id`, `traceparent`, `b3`, `grpc-trace-bin`,
+  `sentry-trace`, `x-amzn-trace-id`, `x-amz-cf-id`, `x-cloud-trace-context`, `cf-ray`,
+  `x-vercel-id` and `fly-request-id`. They carry versions, ids, dates and trace context
+  written by an SDK or a platform, and a rewritten id is a failure nobody can debug.
+- **Every other header is scanned**, including `User-Agent`, `OpenAI-Organization`,
+  `x-goog-user-project`, gateway metadata such as `x-litellm-*`, `Helicone-*` properties
+  and `cf-aig-*`, `tracestate`, `baggage`, and any custom header.
+
+`REQUEST_HEADER_PII_POLICY` decides what happens when a scanned header carries personal data:
+
+| Value | Behaviour |
+| :--- | :--- |
+| `redact` (default) | The detected value is replaced by a fixed marker such as `[REDACTED_EMAIL]` and the rest of the header is kept. The value is not stored and never restored. A `REQUEST_HEADER_PII` audit record names the header and entity type, never the value. |
+| `block` | The request is rejected with `HTTP 400`, type `request_header_pii`. The error names the header and entity type. Nothing is forwarded. |
+| `pass` | Header values are forwarded unscanned, as in 1.7.3. The proxy's own headers are still removed. |
+
+Add header names to `REQUEST_HEADER_SCAN_EXEMPT` to forward them unscanned; a trailing `*`
+matches a prefix. Both settings are overridable per virtual key.
+
+How header values are scanned:
+
+- Only the structured detectors run (email, card, SSN, IBAN, phone, national insurance
+  number, cloud and API keys, JWT, IP address) with their base64, percent and HTML-entity
+  decoding. The entropy detector and the name model do not run: request ids, idempotency keys,
+  hashes and trace ids are what headers carry, and the entropy detector would flag each one.
+  A name in a header is therefore not found.
+- To avoid rewriting ids, a phone number must be written with a separator or a `+`, a card
+  number must have a card prefix and a valid check digit, digits inside a UUID and bare
+  digit runs other than card numbers are ignored, and an IP address is acted on only in a client IP header
+  (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
+  similar). Elsewhere an IP-shaped value is usually a version number.
+- A card number written with spaces or dashes is redacted in any scanned header. A card
+  number written as bare digits is acted on only in a payment header: one whose name has a
+  `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,
+  `cc-token-hint`), or one listed in `REQUEST_HEADER_PAYMENT_NAMES` (a trailing `*` matches a
+  prefix). There it also needs a length its card network uses and a valid check digit.
+  Elsewhere a bare number is an id: on random 16 to 19 digit ids, between 0.4 and 3 percent
+  have a card prefix, a card length and a valid check digit, and rewriting them would break
+  the same users on every request. When the whole value of an ordinary header is such a
+  number, it is forwarded unchanged and reported: a `REQUEST_HEADER_POSSIBLE_CARD` audit
+  record names the header (not the value), and a WARNING says how to make the proxy act on it.
+- `baggage`, `tracestate` and `Forwarded` are lists. Each piece between `,`, `;` and `=` is
+  scanned on its own, so the header keeps its syntax.
+- Header names are scanned too. A header whose name carries personal data is not
+  forwarded, and the audit record does not repeat the name.
+- AWS SigV4 signs the headers listed in its `Authorization` header. A signed header that
+  carries personal data cannot be changed without breaking the signature, so the request is
+  rejected with `HTTP 400` in `redact` mode too.
+- The first time a header name is changed or removed, the proxy logs one WARNING naming the
+  header and the entity type, never the value; the audit record is written every time.
+- Header characters count toward `PAYLOAD_MAX_SCAN_CHARS`. The server already limits the
+  size of a request's headers, so they add little.
+- If a detector fails while scanning headers, `FAIL_CLOSED` rejects the request with
+  `HTTP 503`. `FAIL_OPEN` removes every header that would have been scanned and forwards the
+  rest. An unscanned value is never forwarded.
+
+The Envoy `ext_proc` listener applies the same rules in the request headers phase: it tells
+Envoy which headers to remove and which values to replace, or answers the client itself in
+`block` mode.
+
 ## Limitations
 
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
-  restores the older behaviour and lets unrecognised fields reach the provider
-  unredacted.
+  lets unrecognised fields reach the provider unredacted. Message text of every shape
+  listed above, tool definitions and `user` are still redacted.
 - A protected or skipped key is not inspected at all. Declaring a field that does
   carry personal data will send that data to the provider.
 
