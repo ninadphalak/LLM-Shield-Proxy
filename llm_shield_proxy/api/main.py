@@ -199,6 +199,38 @@ def build_upstream_client() -> httpx.AsyncClient:
     )
 
 
+# The gRPC libraries the Envoy ext_proc listener needs. They are the `ext-proc` extra,
+# not base dependencies: betterproto 2 exists only as pre-releases, and uv never takes a
+# pre-release for a dependency of a dependency, so a plain `uv pip install
+# llm-shield-proxy` backtracked to an old release that did not need it.
+_EXT_PROC_MODULES = frozenset({"grpclib", "betterproto"})
+
+
+def _load_ext_proc() -> Any:
+    """The ext_proc server entry point, or None when its libraries are not installed.
+
+    Missing libraries are a startup error when the operator set ENABLE_EXT_PROC, and a
+    warning when it is only the default: the HTTP proxy does not need them.
+    """
+    try:
+        from llm_shield_proxy.api.grpc_service import serve_ext_proc
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
+            raise
+        if "ENABLE_EXT_PROC" in settings.model_fields_set:
+            raise RuntimeError(
+                "ENABLE_EXT_PROC=true needs the ext-proc extra: "
+                "pip install 'llm-shield-proxy[ext-proc]'"
+            ) from exc
+        logger.warning(
+            "Envoy ext_proc listener not started: its gRPC libraries are not installed. The "
+            "HTTP proxy is unaffected. Install 'llm-shield-proxy[ext-proc]' to use it, or set "
+            "ENABLE_EXT_PROC=false to silence this."
+        )
+        return None
+    return serve_ext_proc
+
+
 async def _start_ext_proc(serve_ext_proc: Any, sock_path: str) -> Any:
     import os
 
@@ -246,9 +278,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
-    serve_ext_proc = None
-    if enable_ext_proc:
-        from llm_shield_proxy.api.grpc_service import serve_ext_proc
+    serve_ext_proc = _load_ext_proc() if enable_ext_proc else None
+    if serve_ext_proc is None:
+        enable_ext_proc = False
     from llm_shield_proxy.security.fips_kat import run_fips_kat_self_test
     from llm_shield_proxy.security.vault_client import vault_provider
 
@@ -347,12 +379,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     grpc_server = None
     sock_path = settings.EXT_PROC_SOCK_PATH
 
-    if enable_ext_proc:
-        if serve_ext_proc is None:
-            # Explode loudly if ext-proc is enabled but fails to import.
-            raise RuntimeError(
-                "ENABLE_EXT_PROC is set but the ext-proc service could not be imported"
-            )
+    if enable_ext_proc and serve_ext_proc is not None:
         try:
             grpc_server = await _start_ext_proc(serve_ext_proc, sock_path)
         except OSError as exc:

@@ -26,7 +26,7 @@ flowchart LR
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `ENABLE_EXT_PROC` | Enables the `ext_proc` gRPC listener alongside the HTTP application. | [View in deployment.md](/docs/deployment) |
+| `ENABLE_EXT_PROC` | Enables the `ext_proc` gRPC listener alongside the HTTP application. The container image includes its gRPC libraries. From PyPI they are the `ext-proc` extra: `pip install "llm-shield-proxy[ext-proc]"`, or with uv `uv pip install "llm-shield-proxy[ext-proc]" "betterproto>=2.0.0b6"` (betterproto 2 is published only as pre-releases, and uv accepts one only when you name it yourself). | [View in deployment.md](/docs/deployment) |
 | `EXT_PROC_SOCK_PATH` | The Unix Domain Socket path (default `/var/run/llm-shield/ext_proc.sock`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
