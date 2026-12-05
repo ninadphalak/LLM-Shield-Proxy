@@ -171,13 +171,17 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
 
 
 def redact_model_originated_text(text: str, vault: "Vault") -> str:
-    """Redact PII the model produced, leaving this vault's own tokens alone."""
+    """Redact PII the model produced, leaving this vault's own tokens alone.
+
+    Reply text is not request text, so it is not charged to the request's scan budget
+    (`metered=False`, here and in the other reply-side scans in this module).
+    """
     if not text:
         return text
     from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_engine
 
     try:
-        spans = pii_engine.detect_spans(text)
+        spans = pii_engine.detect_spans(text, metered=False)
     except Exception as exc:  # noqa: BLE001
         # Deliberately NOT fail-closed, unlike the request path. Failing closed here
         # means emitting nothing to the client, which breaks the response for a
@@ -210,7 +214,7 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     normalized = normalize_and_desmuggle(text)
     if normalized != text:
         try:
-            normalized_spans = pii_engine.detect_spans(normalized)
+            normalized_spans = pii_engine.detect_spans(normalized, metered=False)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
             return redacted
@@ -299,7 +303,7 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     join = len(head)
 
     try:
-        spans = pii_engine.detect_spans(probe)
+        spans = pii_engine.detect_spans(probe, metered=False)
     except Exception:  # noqa: BLE001
         # Same fail-open posture as `redact_model_originated_text`, and for the same
         # reason: a scanner error must not blank the client's response. Logged, not silent.
@@ -579,7 +583,7 @@ class SSERehydrationBuffer:
         from llm_shield_proxy.engines.pii_engine import pii_engine
 
         try:
-            spans = pii_engine.detect_spans(text)
+            spans = pii_engine.detect_spans(text, metered=False)
         except Exception:  # noqa: BLE001
             # The prefix scan that follows fails the same way and logs it; holding the
             # window here keeps this path no worse than that one.

@@ -45,7 +45,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault, vault_store
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
@@ -62,7 +62,9 @@ guard_router = APIRouter()
 # them on ordinary traffic, and its adapter turns the resulting 413 into a refused
 # request rather than a skipped guard. Operators raise GUARD_MAX_TEXTS_PER_REQUEST
 # and GUARD_MAX_TOTAL_TEXT_CHARS for that integration; a restart is required
-# because these are bound at import.
+# because these are bound at import. PAYLOAD_MAX_SCAN_CHARS applies to the same
+# batch as well (the request's scan budget, counted after Unicode normalization), so
+# raising GUARD_MAX_TOTAL_TEXT_CHARS past it moves the refusal, not the bound.
 MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
@@ -314,7 +316,11 @@ async def guard_redact(
     profile = pii_engine.get_profile(virtual_key_id)
 
     try:
+        # Charged to the request's scan budget, opened by the HTTP middleware: the batch
+        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above.
         redacted = [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
+    except ScanBudgetExceeded as budget_error:
+        return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except Exception:
         # Fail closed (invariant 3). Returning the input unchanged on a redaction
         # error would hand the caller raw PII to forward upstream, which is the

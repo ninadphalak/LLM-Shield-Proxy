@@ -6,6 +6,7 @@ Redacts protected values from requests and rehydrates them in responses.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import random
 import sys
@@ -26,7 +27,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple
+from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse
 
 import httpx
@@ -44,7 +45,13 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
-from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, UnmappedBlobError, pii_engine, request_scan_budget
+from llm_shield_proxy.engines.pii_engine import (
+    ScanBudgetExceeded,
+    UnmappedBlobError,
+    pii_engine,
+    request_scan_budget,
+    scan_budget_error_message,
+)
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -542,7 +549,11 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         request_id = raw_id if (raw_id and _SAFE_REQUEST_ID_PATTERN.match(raw_id)) else str(uuid.uuid4())
         request.state.request_id = request_id
 
-        response: Response = await call_next(request)
+        # One scan budget for everything this request sends through the detectors,
+        # whichever route handles it. Work handed to a thread shares it when the
+        # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
+        with request_scan_budget():
+            response: Response = await call_next(request)
         return apply_security_headers(response, request_id)
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
@@ -651,7 +662,9 @@ async def _scrub_provider_text(text: str, sent_headers: Optional[Dict[str, Any]]
         cleaned = cleaned.replace(secret, "[REDACTED]")
     try:
         cleaned = await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False)  # type: ignore[arg-type]
+            # A provider's error text, not request text: capped above, not charged.
+            None,
+            functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False, metered=False),  # type: ignore[arg-type]
         )
     except Exception:  # noqa: BLE001  # the relay must never fail the error response itself
         return _UPSTREAM_ERROR_GENERIC
@@ -1103,14 +1116,71 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
 
     Run over the canonical serialisation, not the client's bytes, so `\\u0040`-style
     escapes cannot hide an identifier. None when the pass fails or breaks the JSON.
+
+    The pass has a scan budget of its own, as a second pass over the same request: the
+    failed walk may already have spent part of the request's. A serialisation past it
+    raises ScanBudgetExceeded, which the caller turns into a 413, never a forward.
     """
     try:
-        text = orjson.dumps(payload).decode("utf-8")
-        redacted = pii_engine.redact_text(text, vault)
+        with request_scan_budget(separate=True):
+            text = orjson.dumps(payload).decode("utf-8")
+            redacted = pii_engine.redact_text(text, vault)
         orjson.loads(redacted)
         return redacted.encode("utf-8")
+    except ScanBudgetExceeded:
+        raise
     except Exception:  # noqa: BLE001
         return None
+
+
+def _walk_value_error_response(
+    error: ValueError, virtual_key_id: str, request_id: Optional[str]
+) -> Optional[JSONResponse]:
+    """The refusal for a ValueError the request walk raises on purpose; None for any other."""
+    if isinstance(error, ScanBudgetExceeded):
+        return _scan_budget_response(error, virtual_key_id, request_id)
+    if str(error) == "Maximum payload nesting depth exceeded":
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
+                    "type": "invalid_request_error",
+                }
+            },
+        )
+    return None
+
+
+async def _fail_open_body(
+    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str]
+) -> Union[bytes, Response]:
+    """FAIL_OPEN's fallback, off the event loop: the body to send, or the refusal to return.
+
+    asyncio.to_thread carries the context, so the request's policy (and so a per-key scan
+    budget) stays in force.
+    """
+    try:
+        fallback = await asyncio.to_thread(_fail_open_text_redaction, payload, vault)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    return _dlp_failure_response() if fallback is None else fallback
+
+
+async def _redact_text_body(
+    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str]
+) -> Union[bytes, Response]:
+    """A non-JSON body after one text-level pass, or the refusal to return instead.
+
+    asyncio.to_thread carries the context, so the scan is charged to the request's budget.
+    """
+    try:
+        redacted = await asyncio.to_thread(pii_engine.redact_text, text, vault)
+    except ScanBudgetExceeded as budget_error:
+        return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except Exception:  # noqa: BLE001
+        return _dlp_failure_response()
+    return redacted.encode("utf-8")
 
 
 def _unsafe_path_response() -> JSONResponse:
@@ -1586,7 +1656,6 @@ async def _proxy_catch_all_internal(
                         )
                     old_entities_count = sum(vault.type_counters.values())
 
-                    import contextvars
                     ctx = contextvars.copy_context()
 
                     try:
@@ -1703,17 +1772,12 @@ async def _proxy_catch_all_internal(
                 else:
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
-                if str(ve) == "Maximum payload nesting depth exceeded":
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "error": {
-                                "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
-                                "type": "invalid_request_error",
-                            }
-                        },
-                    )
-                raise ve
+                # Includes ScanBudgetExceeded from any engine on this path (the stateless
+                # JSON-RPC branch too): a deliberate limit, so FAIL_OPEN does not apply.
+                refusal = _walk_value_error_response(ve, virtual_key_id, request_id)
+                if refusal is None:
+                    raise ve
+                return refusal
             except _CLIENT_SHAPE_ERRORS as e:
                 # A body whose structure the walk cannot handle (a list where a string
                 # belongs) is the client's error, not an engine failure: it is refused
@@ -1736,12 +1800,10 @@ async def _proxy_catch_all_internal(
                     logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
                     # FAIL_OPEN keeps traffic flowing, but never with the raw body: one
                     # text-level pass over the canonical JSON, or nothing is sent.
-                    fallback_bytes = await asyncio.get_running_loop().run_in_executor(
-                        None, _fail_open_text_redaction, payload, vault
-                    )
-                    if fallback_bytes is None:
-                        return _dlp_failure_response()
-                    redacted_bytes = fallback_bytes
+                    fallback = await _fail_open_body(payload, vault, virtual_key_id, request_id)
+                    if isinstance(fallback, Response):
+                        return fallback
+                    redacted_bytes = fallback
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -2245,12 +2307,10 @@ async def _proxy_catch_all_internal(
                         }
                     },
                 )
-            try:
-                body_bytes = (
-                    await loop.run_in_executor(None, pii_engine.redact_text, text_body, vault)
-                ).encode("utf-8")
-            except Exception:  # noqa: BLE001
-                return _dlp_failure_response()
+            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id)
+            if isinstance(text_result, Response):
+                return text_result
+            body_bytes = text_result
         else:
             active_profile = pii_engine.get_profile(virtual_key_id)
             if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
@@ -2262,7 +2322,6 @@ async def _proxy_catch_all_internal(
                     tier3_ner_entities=set(),
                 )
             old_entities_count = sum(vault.type_counters.values())
-            import contextvars
 
             try:
                 redacted_body = await loop.run_in_executor(
@@ -2301,10 +2360,10 @@ async def _proxy_catch_all_internal(
                     logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
                     return _dlp_failure_response()
                 logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                fallback_bytes = await loop.run_in_executor(None, _fail_open_text_redaction, body_payload, vault)
-                if fallback_bytes is None:
-                    return _dlp_failure_response()
-                body_bytes = fallback_bytes
+                fallback = await _fail_open_body(body_payload, vault, virtual_key_id, request_id)
+                if isinstance(fallback, Response):
+                    return fallback
+                body_bytes = fallback
             else:
                 body_bytes = orjson.dumps(redacted_body)
                 entities_detected = sum(vault.type_counters.values()) - old_entities_count
@@ -2371,7 +2430,7 @@ def _redact_any_json_body(body: Any, vault: Any, active_profile: Any) -> Any:
         return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
 
 
-def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, request_id: str) -> JSONResponse:
+def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, request_id: Optional[str]) -> JSONResponse:
     """413 for a request with more text than one request may scan. Sizes only, no content."""
     logger.warning(
         "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS=%d (virtual key %s, request %s)",
@@ -2383,11 +2442,7 @@ def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, reques
         status_code=413,
         content={
             "error": {
-                "message": (
-                    f"The request carries more text than the proxy scans for one request "
-                    f"(PAYLOAD_MAX_SCAN_CHARS={error.limit}). Send less text per request, or "
-                    "raise PAYLOAD_MAX_SCAN_CHARS for this key."
-                ),
+                "message": scan_budget_error_message(error.limit),
                 "type": "scan_budget_exceeded",
             }
         },

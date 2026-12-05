@@ -198,10 +198,14 @@ class Settings(BaseSettings):
         default=10 * 1024 * 1024,
         gt=0,
         description=(
-            "Most characters of request text one request may pass through the detectors. A "
-            "request past it is refused with 413 (type scan_budget_exceeded), never forwarded "
-            "with text unscanned. The default admits any body MAX_PAYLOAD_SIZE_BYTES admits; "
-            "lower it to bound the CPU time one request can cost. Overridable per virtual key."
+            "Most characters of request text one request may pass through the detectors, on "
+            "every route that scans request text (provider routes, /v1/guard/redact, /v1/mcp, "
+            "ext_proc). A request past it is refused with 413 (type scan_budget_exceeded) and "
+            "nothing is forwarded, under FAIL_OPEN too. Reply text is not counted. Characters are "
+            "counted after Unicode normalization, once per scan; the default admits any body "
+            "MAX_PAYLOAD_SIZE_BYTES admits, except text that normalization lengthens or that "
+            "is scanned twice. "
+            "Lower it to bound the CPU time one request can cost. Overridable per virtual key."
         ),
     )
     CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")

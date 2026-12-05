@@ -860,17 +860,28 @@ class ScanBudgetExceeded(ValueError):
 
 
 class _ScanBudget:
-    """Characters one request may still pass through the detectors."""
+    """Characters one request may still pass through the detectors.
 
-    __slots__ = ("limit", "remaining")
+    The limit is read at the first charge, not when the budget is opened: a budget is
+    opened where the request enters, before its virtual key is known, and a per-key
+    PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
+    """
 
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.remaining = limit
+    __slots__ = ("_limit", "spent")
+
+    def __init__(self) -> None:
+        self._limit: Optional[int] = None
+        self.spent = 0
+
+    @property
+    def limit(self) -> int:
+        if self._limit is None:
+            self._limit = int(settings.PAYLOAD_MAX_SCAN_CHARS)
+        return self._limit
 
     def charge(self, characters: int) -> None:
-        self.remaining -= characters
-        if self.remaining < 0:
+        self.spent += characters
+        if self.spent > self.limit:
             raise ScanBudgetExceeded(self.limit)
 
 
@@ -878,19 +889,45 @@ _scan_budget: contextvars.ContextVar[Optional[_ScanBudget]] = contextvars.Contex
 
 
 @contextmanager
-def request_scan_budget() -> Iterator[None]:
-    """Bounds the detector work of one request walk to PAYLOAD_MAX_SCAN_CHARS characters.
+def request_scan_budget(separate: bool = False) -> Iterator[None]:
+    """Bounds the detector work of one request to PAYLOAD_MAX_SCAN_CHARS characters.
 
-    Nested walks of the same request (`extra_body`, a nested `messages`) share the budget.
+    Opened where a request enters (the HTTP middleware, the ext_proc body handler). Inside
+    an open budget this does nothing, so nested walks of the same request share it.
+    `separate` opens a new one regardless: the FAIL_OPEN fallback is a second pass over the
+    same request and is bounded on its own.
+
+    Every scan of request text is charged whether or not a budget is open: a scan with no
+    budget open is bounded by a budget of its own (see `PIIEngine.detect_spans`).
     """
-    if _scan_budget.get() is not None:
+    if _scan_budget.get() is not None and not separate:
         yield
         return
-    token = _scan_budget.set(_ScanBudget(int(settings.PAYLOAD_MAX_SCAN_CHARS)))
+    token = _scan_budget.set(_ScanBudget())
     try:
         yield
     finally:
         _scan_budget.reset(token)
+
+
+def check_scan_budget(characters: int) -> None:
+    """Raises ScanBudgetExceeded now if `characters` more would not fit the request's budget.
+
+    Charges nothing. For a caller that forwards in parts (a JSON-RPC batch, one call at a
+    time) and must refuse before the first part leaves, not when a later part is scanned.
+    """
+    budget = _scan_budget.get() or _ScanBudget()
+    if budget.spent + characters > budget.limit:
+        raise ScanBudgetExceeded(budget.limit)
+
+
+def scan_budget_error_message(limit: int) -> str:
+    """The client-facing text of a scan_budget_exceeded refusal, the same on every path."""
+    return (
+        f"The request carries more text than the proxy scans for one request "
+        f"(PAYLOAD_MAX_SCAN_CHARS={limit}). Send less text per request, or "
+        "raise PAYLOAD_MAX_SCAN_CHARS for this key."
+    )
 
 
 def _policy_skip_keys() -> frozenset[str]:
@@ -1058,7 +1095,7 @@ class PIIEngine:
         return self._global_strict_profile
 
     def detect_spans(
-        self, text: str, active_profile: Optional[CompiledProfile] = None
+        self, text: str, active_profile: Optional[CompiledProfile] = None, *, metered: bool = True
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1068,16 +1105,21 @@ class PIIEngine:
         Args:
             text: Input raw string to analyze.
             active_profile: The compiled policy profile for the current tenant.
+            metered: False only for text that is not request text (a provider reply),
+                which other limits bound. Request text is always charged: to the
+                request's budget when one is open, else to a budget for this call alone.
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
+
+        Raises:
+            ScanBudgetExceeded: metered text past PAYLOAD_MAX_SCAN_CHARS.
         """
         if not text:
             return []
 
-        budget = _scan_budget.get()
-        if budget is not None:
-            budget.charge(len(text))
+        if metered:
+            (_scan_budget.get() or _ScanBudget()).charge(len(text))
 
         raw_spans: List[Tuple[int, int, str, str]] = []
 
@@ -1341,6 +1383,8 @@ class PIIEngine:
         vault: Vault,
         active_profile: Optional[CompiledProfile] = None,
         restorable: bool = True,
+        *,
+        metered: bool = True,
     ) -> str:
         """Redacts PII spans in text and registers deterministic mappings in the Vault.
 
@@ -1354,19 +1398,39 @@ class PIIEngine:
             restorable: False for text whose values the reply must never get back. The
                 vault then mints a token no rehydration path restores. A vault that
                 cannot do that gets a fixed marker rather than a restorable token.
+            metered: see `detect_spans`. False only for text that is not request text.
 
         Returns:
             Redacted text containing placeholders or synthetic replacements.
+
+        Raises:
+            ScanBudgetExceeded: metered text past PAYLOAD_MAX_SCAN_CHARS.
+        """
+        return self.redact_text_counted(text, vault, active_profile, restorable, metered=metered)[0]
+
+    def redact_text_counted(
+        self,
+        text: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile] = None,
+        restorable: bool = True,
+        *,
+        metered: bool = True,
+    ) -> Tuple[str, int]:
+        """`redact_text`, also returning how many values were replaced.
+
+        For a caller that needs the count as well: detecting first and redacting after
+        would scan the text, and charge the request's scan budget, twice.
         """
         if not text:
-            return text
+            return text, 0
 
         # De-smuggle zero-width Unicode characters and normalize NFKC
         working_text = normalize_and_desmuggle(text)
 
-        spans = self.detect_spans(working_text, active_profile)
+        spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
-            return working_text
+            return working_text, 0
 
         mint = _token_minter(vault, restorable)
 
@@ -1383,7 +1447,7 @@ class PIIEngine:
             pieces.append(token)
             cursor = end
         pieces.append(working_text[cursor:])
-        return "".join(pieces)
+        return "".join(pieces), len(spans)
 
     def redact_payload(
         self,

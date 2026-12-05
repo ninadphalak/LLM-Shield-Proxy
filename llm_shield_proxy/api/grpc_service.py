@@ -17,12 +17,17 @@ from llm_shield_proxy.api.ext_proc_pb import (
     CommonResponse,
     CommonResponseStatus,
     ExternalProcessorBase,
+    HeaderMutation,
     HeadersResponse,
+    HeaderValue,
+    HeaderValueOption,
+    HttpStatus,
+    ImmediateResponse,
     ProcessingRequest,
     ProcessingResponse,
 )
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
@@ -61,12 +66,17 @@ class ExtProcService(ExternalProcessorBase):
                 if request.request_body.body:
                     # Request Body Phase (Prompt)
                     # Offload the 3-Tier cascade to threadpool
-                    redacted_body = await asyncio.get_running_loop().run_in_executor(
-                        thread_pool,
-                        self._process_request_body,
-                        request.request_body.body,
-                        vault,  # type: ignore
-                    )
+                    try:
+                        redacted_body = await asyncio.get_running_loop().run_in_executor(
+                            thread_pool,
+                            self._process_request_body,
+                            request.request_body.body,
+                            vault,  # type: ignore
+                        )
+                    except ScanBudgetExceeded as budget_error:
+                        # Envoy answers the client itself; nothing goes upstream.
+                        await stream.send_message(_scan_budget_immediate_response(budget_error))
+                        break
 
                     body_mutation = BodyMutation()
                     body_mutation.body = redacted_body
@@ -132,8 +142,11 @@ class ExtProcService(ExternalProcessorBase):
         """Executes the 3-Tier cascade on the request body (Runs in threadpool)."""
         try:
             payload = json.loads(raw_body.decode("utf-8"))
+            # redact_payload opens the scan budget for this body: one body per request.
             redacted_payload = pii_engine.redact_payload(payload, vault)  # type: ignore
             return json.dumps(redacted_payload).encode("utf-8")
+        except ScanBudgetExceeded:
+            raise
         except json.JSONDecodeError as e:
             logger.error(f"Malformed JSON payload blocked: {e}")
             # CRITICAL: Do not fail open! Return safe sanitized error to prevent smuggling.
@@ -142,6 +155,21 @@ class ExtProcService(ExternalProcessorBase):
             logger.error(f"Failed to redact request payload: {e}")
             # Failsafe drop
             return b'{"error": "Internal Shield Processing Error"}'
+
+
+def _scan_budget_immediate_response(error: ScanBudgetExceeded) -> ProcessingResponse:
+    """413 scan_budget_exceeded sent to the client by Envoy, the same body as the proxy's."""
+    body = json.dumps(
+        {"error": {"message": scan_budget_error_message(error.limit), "type": "scan_budget_exceeded"}}
+    ).encode("utf-8")
+    content_type = HeaderValueOption(header=HeaderValue(key="content-type", value="application/json"))
+    immediate = ImmediateResponse(
+        status=HttpStatus(code=413),
+        headers=HeaderMutation(set_headers=[content_type]),
+        body=body,
+        details="scan_budget_exceeded",
+    )
+    return ProcessingResponse(immediate_response=immediate)
 
 
 async def serve_ext_proc(sock_path: str = "/var/run/llm-shield/ext_proc.sock") -> grpclib.server.Server:

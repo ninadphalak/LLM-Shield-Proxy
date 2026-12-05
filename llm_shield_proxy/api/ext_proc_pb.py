@@ -110,8 +110,14 @@ class TrailersResponse(betterproto.Message):
 
 
 @dataclass(eq=False, repr=False)
+class HttpStatus(betterproto.Message):
+    # envoy.type.v3.HttpStatus: the StatusCode enum's values are the HTTP status numbers.
+    code: int = betterproto.enum_field(1)
+
+
+@dataclass(eq=False, repr=False)
 class ImmediateResponse(betterproto.Message):
-    status: betterproto.Message = betterproto.message_field(1)  # HttpStatus
+    status: HttpStatus = betterproto.message_field(1)
     headers: HeaderMutation = betterproto.message_field(2)
     body: bytes = betterproto.bytes_field(3)
     grpc_status: betterproto.Message = betterproto.message_field(4)  # GrpcStatus
