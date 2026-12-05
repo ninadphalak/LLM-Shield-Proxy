@@ -101,7 +101,7 @@ from llm_shield_proxy.streaming.streaming import (
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.8.0"
 
 
 class AppState:

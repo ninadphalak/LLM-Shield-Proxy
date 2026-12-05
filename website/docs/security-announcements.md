@@ -91,5 +91,6 @@ routes above.
 
 ## After an announcement
 
-Upgrading is described in [Staying up to date](deployment.md#staying-up-to-date). To report a
+Each release's full notes, with the affected versions and migration notes, are under
+[Release notes](releases/index.md). Upgrading is described in [Staying up to date](deployment.md#staying-up-to-date). To report a
 vulnerability, see the [security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md).

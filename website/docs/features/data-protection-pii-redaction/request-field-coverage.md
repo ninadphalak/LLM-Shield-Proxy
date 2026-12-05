@@ -24,7 +24,7 @@ Two groups are handled differently:
 
 Values redacted out of `system`, `instructions`, a system or developer turn, Gemini
 `systemInstruction` and Cohere `preamble` are **not restored** into the reply: they are the
-application's text, not the caller's. Before 1.7.4 values from `systemInstruction` and
+application's text, not the caller's. Before 1.8.0 values from `systemInstruction` and
 `preamble` were restored.
 
 ## Tool Definitions
@@ -83,7 +83,7 @@ Anything that fails one of these is text and is scanned in full. So base64 of pl
 bounded base64 decoding. Still treated as blobs: images, PDFs, archives and other binary
 files in base64, and a base64 `data:` URI whose payload is strict base64 of binary data.
 
-A `data:` URI is not trusted by its prefix. Before 1.7.4 any string that began with
+A `data:` URI is not trusted by its prefix. Before 1.8.0 any string that began with
 `data:<type>;base64,` was a blob and was forwarded without a scan or an audit record,
 whatever followed the comma. Now:
 
@@ -110,7 +110,7 @@ Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, 
 The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
 and their base64, percent and HTML-entity decoding. It does not run the entropy detector or
 the name model: random base64 always looks like a secret to the entropy detector, so before
-1.7.4 every real image or PDF in an unclaimed field was replaced, with the defaults, by
+1.8.0 every real image or PDF in an unclaimed field was replaced, with the defaults, by
 `[UNMAPPED_BLOB_PII_REDACTED]`. A value encoded at either edge is still found. On 20,000
 random 1 KiB binary payloads the edge inspection flagged 12 (0.06 percent); with the entropy
 detector it flagged all of them.
@@ -183,7 +183,7 @@ settings against each other rather than as an end-to-end latency figure.
 
 The proxy copies the client's request headers into the request it sends to the provider.
 A header can carry personal data: an end user's email in a custom header, an email used as
-a session id, or the end user's IP address in `X-Forwarded-For`. Since 1.7.4 headers are
+a session id, or the end user's IP address in `X-Forwarded-For`. Since 1.8.0 headers are
 handled in five groups:
 
 - **The proxy's own headers are not forwarded:** every `X-Shield-*` header,

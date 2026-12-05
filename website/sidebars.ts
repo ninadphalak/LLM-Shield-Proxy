@@ -17,6 +17,12 @@ const sidebars: SidebarsConfig = {
     'architecture',
     'security',
     'security-announcements',
+    {
+      type: 'category',
+      label: 'Release notes',
+      link: {type: 'doc', id: 'releases/index'},
+      items: ['releases/1.8.0'],
+    },
     'limitations',
     {
       type: 'category',

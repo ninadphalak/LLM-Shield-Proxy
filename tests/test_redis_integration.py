@@ -83,7 +83,7 @@ def store(raw_redis: "aioredis.Redis") -> RedisVaultStore:
 
 
 def _vault_key(tenant: str, session: str) -> str:
-    """Where 1.7.4 keeps one session's vault: a hash, one field per entry."""
+    """Where 1.8.0 keeps one session's vault: a hash, one field per entry."""
     return f"vault:v2:{tenant}:{session}"
 
 

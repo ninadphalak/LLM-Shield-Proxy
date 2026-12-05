@@ -113,15 +113,24 @@ comparison: `python scripts/verify_pypi_release.py --index pypi --version 1.7.3 
 If you upload by hand first, the automatic run for that version skips the upload, and its check
 fails because the two builds are not byte-identical. That failure is expected and harmless.
 
+### Release notes
+
+Each proxy release adds its full notes as a docs page, `website/docs/releases/X.Y.Z.md`, in the
+release commit: who must act, each security fix with affected versions and a workaround, the
+behaviour changes with their settings and, for a minor release, the migration notes. Add the
+page to the "Release notes" group in `website/sidebars.ts` and to the list in
+`website/docs/releases/index.md`. The GitHub Release body is a short summary that links to that
+page.
+
 ### Announcing a release
 
 A release that fixes a security problem, or changes how the proxy behaves, is announced on the
 routes listed on the [security announcements](https://llmshieldproxy.com/docs/security-announcements)
 page:
 
-- The GitHub Release itself reaches release watchers and the releases feed. Its notes say what
-  was wrong, the affected versions, what to do if a user cannot upgrade yet, and each behaviour
-  change with the setting that controls it.
+- The GitHub Release itself reaches release watchers and the releases feed. Its summary and the
+  notes page it links to say what was wrong, the affected versions, what to do if a user
+  cannot upgrade yet, and each behaviour change with the setting that controls it.
 - For a security fix, publish the repository security advisory as well, so pip users with
   Dependabot alerts get one.
 - If the email list is set up, send the same facts to it as plain text, with links written out.

@@ -37,8 +37,8 @@ flowchart TD
 ## Implementation Details & Edge Cases
 * **Payload Comparison:** Tool calls are compared as their exact name and arguments. Bodies are compared byte for byte. Semantically identical payloads with different JSON formatting or slight variations do not count as repeats.
 * **Intervention Limits:** The proxy simply returns a 429 error; it does not attempt to inject a synthetic system message to "coach" the agent out of the loop. It is up to the client application to handle the 429 appropriately.
-* **Client bypass header:** Up to 1.7.3 any caller could switch the breaker off for its own request with `X-Shield-Bypass-Breaker: true`. Since 1.7.4 the header is ignored unless `AGENT_BREAKER_ALLOW_CLIENT_BYPASS` is on, globally or for the caller's role.
-* **Changes in 1.7.4:** 1.7.3 compared only the first 4 KiB of each request with a similarity measure. A conversation whose first 4 KiB did not change, such as one with a long system prompt, answered 429 from its third turn. It also kept those 4 KiB of raw request text per session, in memory and in Redis. Neither happens now. Records 1.7.3 wrote to Redis (`circuit_breaker:<session id>`) are never read and expire within 10 minutes. To remove them sooner: `redis-cli --scan --pattern 'circuit_breaker:*' | xargs redis-cli del`.
+* **Client bypass header:** Up to 1.7.3 any caller could switch the breaker off for its own request with `X-Shield-Bypass-Breaker: true`. Since 1.8.0 the header is ignored unless `AGENT_BREAKER_ALLOW_CLIENT_BYPASS` is on, globally or for the caller's role.
+* **Changes in 1.8.0:** 1.7.3 compared only the first 4 KiB of each request with a similarity measure. A conversation whose first 4 KiB did not change, such as one with a long system prompt, answered 429 from its third turn. It also kept those 4 KiB of raw request text per session, in memory and in Redis. Neither happens now. Records 1.7.3 wrote to Redis (`circuit_breaker:<session id>`) are never read and expire within 10 minutes. To remove them sooner: `redis-cli --scan --pattern 'circuit_breaker:*' | xargs redis-cli del`.
 
 ## FAQ
 
