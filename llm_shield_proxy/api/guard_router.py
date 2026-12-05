@@ -36,7 +36,6 @@ FAIL_CLOSED 403, agent identity, rate limit), and bodies are read under
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -47,6 +46,7 @@ from fastapi.responses import JSONResponse, Response
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault, VaultEntryLimitExceeded, vault_entry_limit_message, vault_store
+from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
@@ -134,12 +134,11 @@ def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optio
 
     valid_keys = settings.valid_virtual_keys_set
 
-    if valid_keys and client_auth:
-        for vk in valid_keys:
-            if hmac.compare_digest(client_auth, vk):
-                from llm_shield_proxy.api.main import get_virtual_key_id
+    matched = match_configured_key(client_auth, valid_keys) if valid_keys else None
+    if matched is not None:
+        from llm_shield_proxy.api.main import get_virtual_key_id
 
-                return get_virtual_key_id(vk), vk, None
+        return get_virtual_key_id(matched), matched, None
 
     # Local evaluation escape hatch, same flag the compose examples set. It is an
     # explicit operator decision, unlike a key-shape heuristic.

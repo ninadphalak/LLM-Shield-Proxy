@@ -16,7 +16,6 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
 
 import datetime
-import hmac
 import logging
 import os
 import re
@@ -73,6 +72,7 @@ from llm_shield_proxy.security.circuit_breaker import (
     breaker_applies,
     check_circuit_breaker,
 )
+from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 # Re-exported: existing importers of these names from main keep working.
@@ -859,7 +859,7 @@ async def metrics_endpoint(request: Request) -> Response:
     if settings.METRICS_BEARER_TOKEN:
         auth_header = request.headers.get("authorization", "")
         token = auth_header.replace("Bearer ", "").strip()
-        if token != settings.METRICS_BEARER_TOKEN:
+        if not secrets_equal(token, settings.METRICS_BEARER_TOKEN):
             return JSONResponse(status_code=401, content={"error": "Unauthorized"})
 
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
@@ -1422,12 +1422,7 @@ async def _proxy_catch_all_internal(
     is_virtual_key = False
     virtual_key_id = "BYOK"
 
-    matched_key = None
-    if valid_keys:
-        for vk in valid_keys:
-            if hmac.compare_digest(client_auth, vk):
-                matched_key = vk
-                break
+    matched_key = match_configured_key(client_auth, valid_keys) if valid_keys else None
 
     if matched_key:
         is_virtual_key = True
