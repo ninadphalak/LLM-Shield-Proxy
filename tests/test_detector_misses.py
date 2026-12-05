@@ -158,3 +158,38 @@ def test_screen_sizes_are_not_phone_numbers(httpx_mock):
     text = "a 1920x1080 or 3840x2160 display, 1024x768 fallback"
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- International phone numbers -------------------------------------------------------
+#
+# The PHONE pattern knew only the 3-3-4 grouping. A number written the way most countries
+# write it reached the provider whole ("+33 1 42 68 53 07", "+49 30 901820",
+# "+91 98765 43210") or with its country and area code left in ("+44 20" of
+# "+44 20 7946 0958").
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+44 20 7946 0958",
+        "+44 (0)20 7946 0958",
+        "+33 1 42 68 53 07",
+        "+49 30 901820",
+        "+91 98765 43210",
+        "+61 4 1234 5678",
+        "+81 3-1234-5678",
+        "+55 11 91234-5678",
+        "+86 138 0013 8000",
+        "+7 495 123-45-67",
+    ],
+)
+def test_an_international_phone_number_is_redacted_whole(number, httpx_mock):
+    sent = _forwarded(f"call {number} today", httpx_mock)
+
+    assert re.fullmatch(r"call \[PHONE_\d+\] today", sent), sent
+
+
+def test_short_signed_numbers_are_not_phone_numbers(httpx_mock):
+    text = "diff +12 -3, score +5 points, C++ 17, x +1 2 3, offsets +0.25 0.5 0.75 and +1.5 2.0 3.25 4.75"
+
+    assert _forwarded(text, httpx_mock) == text

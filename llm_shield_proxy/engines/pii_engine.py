@@ -242,9 +242,21 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         "PHONE",
         re.compile(
             _ASCII_LEFT_BOUNDARY
+            + r"(?:"
             + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
             # An extension is part of the number: "x204", "ext. 204", "extension 204".
             + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+            # International format: "+", a country code, then groups of digits with one
+            # space or dash between groups, as other countries write them: "+44 20 7946 0958",
+            # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
+            # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No
+            # country code starts with 0, and a dot is not a separator here, so a list of
+            # signed decimals ("+0.25 0.5 0.75") is not a phone number. The separator
+            # between groups is mandatory, so a digit run has one parse and a failed match
+            # costs time linear in its length.
+            + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+            + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
+            + r")"
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),

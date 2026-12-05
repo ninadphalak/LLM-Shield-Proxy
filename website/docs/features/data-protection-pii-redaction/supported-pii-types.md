@@ -13,7 +13,7 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 1. **`CREDIT_CARD`**: 13-19 digits with optional spaces or hyphens. Every matching run is redacted. While Luhn checksums and issuer prefixes are evaluated, they are only used for internal confidence scoring-a typo in a real card could fail Luhn, so we redact the shape regardless to prevent leaks. Note: a redaction span is never allowed to stop mid-way through a run of digits; it grows to cover the whole identifier.
 2. **`SSN`**: US Social Security Number shapes (e.g., `XXX-XX-XXXX`). SSNs written one after another, joined by a dash or a space, are each redacted as an SSN. Before 1.7.4 two of them were redacted together as one `CREDIT_CARD`.
 3. **`EMAIL`**: Standard email addresses. Domains are not validated against public-suffix lists, so non-routable domains will still match.
-4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes. An extension written after the number (`x204`, `ext. 204`, `extension 204`) is redacted with it.
+4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes, and international numbers written with a leading `+`, a country code and groups of digits (e.g., `+44 20 7946 0958`, `+33 1 42 68 53 07`, `+49 30 901820`), 8 to 15 digits in all. Domestic numbers in other countries' groupings without the `+` (e.g., `01 42 68 53 07`) are not detected. An extension written after the number (`x204`, `ext. 204`, `extension 204`) is redacted with it.
 5. **`IP_ADDRESS`**: Standard IPv4 network addresses.
 6. **`AWS_API_KEY`**: AWS `AKIA`/`ASIA` access-key shapes, and standard `sk-` API keys.
 7. **`GITHUB_PAT`**: GitHub Personal Access Tokens (e.g., `ghp_...`).
