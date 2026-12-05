@@ -360,3 +360,12 @@ def test_a_complete_stream_carries_no_error_event(proxy, stub):
     assert not [e for e in events if isinstance(e, dict) and "error" in e]
     assert events[-1] == "[DONE]"
     assert EMAIL in response.text
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_unreachable_provider_on_other_methods_is_a_clear_error(proxy, monkeypatch, method):
+    """The route for methods other than POST had no error handling: a bare 500."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", _refused_url())
+    response = httpx.request(method, proxy.url + "/v1/models", headers={"Authorization": f"Bearer {KEY}"}, timeout=30)
+    assert response.status_code == 503
+    assert "Could not connect" in _assert_openai_error(response)["error"]["message"]
