@@ -454,14 +454,14 @@ class Settings(BaseSettings):
         description=(
             "Largest successful non-streamed reply the proxy reads from the provider, in bytes "
             "(256 MiB default). A larger reply is refused with HTTP 502 and the connection is "
-            "closed. 0 reads replies of any size, as 1.7.3 did. Streams are not affected."
+            "closed. 0 reads replies of any size, as 1.8.0 did. Streams are not affected."
         ),
     )
     STREAM_MAX_DURATION_SECONDS: float = Field(
         default=3600.0,
         description=(
             "Longest a streamed reply may run, in seconds (one hour default). Past it the "
-            "client gets an error event and the stream ends. 0 removes the limit, as in 1.7.3."
+            "client gets an error event and the stream ends. 0 removes the limit, as in 1.8.0."
         ),
     )
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(
@@ -501,7 +501,7 @@ class Settings(BaseSettings):
         description=(
             "Longest a client may take to send its whole request body, in seconds. Past it "
             "the request is refused with HTTP 408. Each piece of the body must also arrive "
-            "within 5 s. 0 removes the total limit, as in 1.7.3."
+            "within 5 s. 0 removes the total limit, as in 1.8.0."
         ),
     )
     # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement

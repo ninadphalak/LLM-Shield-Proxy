@@ -32,7 +32,7 @@ flowchart TD
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `DRAIN_TIMEOUT_SECONDS` | Longest the process waits for open requests and streams after `SIGTERM` (default 25 s). Open streams are ended with an error event 2 seconds before it. `0` waits without a limit, as 1.7.3 did. | [View in deployment.md](/docs/deployment) |
+| `DRAIN_TIMEOUT_SECONDS` | Longest the process waits for open requests and streams after `SIGTERM` (default 25 s). Open streams are ended with an error event 2 seconds before it. `0` waits without a limit, as 1.8.0 did. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Kubernetes Orchestration:** You must configure the Kubernetes `terminationGracePeriodSeconds` to be *longer* than `DRAIN_TIMEOUT_SECONDS` (e.g., 30s grace period for a 25s drain timeout). Otherwise, Kubernetes will forcefully kill the pod with `SIGKILL` before the proxy can finish draining.
