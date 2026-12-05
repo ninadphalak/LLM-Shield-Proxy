@@ -1259,13 +1259,13 @@ async def rehydrate_sse_stream(
                                             # Sibling fields of the event. Text a window already
                                             # scanned and restored is set aside, or the sweep would
                                             # treat the caller's restored value as the model's.
-                                            for c_pos, path, _text in windowed_reasoning:
-                                                _container(choices[c_pos]["delta"], path).pop(path[-1], None)
+                                            for c_pos, field_path, _text in windowed_reasoning:
+                                                _container(choices[c_pos]["delta"], field_path).pop(field_path[-1], None)
                                             data_obj = _redact_sibling_strings(
                                                 data_obj, sibling_buffer, tails=sibling_tails
                                             )
-                                            for c_pos, path, text in windowed_reasoning:
-                                                _container(data_obj["choices"][c_pos]["delta"], path)[path[-1]] = text
+                                            for c_pos, field_path, text in windowed_reasoning:
+                                                _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                 elif data_obj.get("type") in ("message_delta", "message_stop") and native_anthropic:
                                     # A block the upstream never stopped still gets its held text,
