@@ -1376,7 +1376,9 @@ async def rehydrate_sse_stream(
                                     yield ready
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
-                        elif stripped == "data: [DONE]":
+                        elif sse_payload == "[DONE]":
+                            # With or without the optional space after `data:`. Held text
+                            # leaves before it: a client stops reading at [DONE].
                             if native_anthropic:
                                 # Anthropic events, each with its own header, before the signal.
                                 for event_name, frame in _native_tails(None) + _native_watermark_block():
