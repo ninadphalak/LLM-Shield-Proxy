@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import functools
 import random
 import sys
@@ -88,6 +89,8 @@ from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
+    GeminiChunkRestorer,
+    SSERehydrationBuffer,
     _is_sealed_reasoning,
     json_escaped_vault,
     redact_model_originated_text,
@@ -787,6 +790,11 @@ def client_api_format(path: str) -> str:
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
+def gemini_sse_requested(path: str, query_params: Any) -> bool:
+    """True for a Gemini `streamGenerateContent` call that asks for SSE with `alt=sse`."""
+    return path.rstrip("/").endswith(":streamGenerateContent") and query_params.get("alt") == "sse"
+
+
 def build_target_url(upstream_base: str, path: str) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
@@ -1373,6 +1381,11 @@ async def _proxy_catch_all_internal(
 
     try:
         target_url = build_target_url(upstream_base, path)
+        # Gemini streams as SSE only when asked with `alt=sse`, and that is the one query
+        # parameter forwarded: any other (a `key` carrying a credential, or a value that
+        # would reach the provider unscanned) is dropped as before.
+        forwarded_query = "?alt=sse" if gemini_sse_requested(path, request.query_params) else ""
+        target_url += forwarded_query
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -1631,10 +1644,11 @@ async def _proxy_catch_all_internal(
                         session_id=x_session_id or "unknown_session",
                     )
 
-            is_streaming = bool(payload.get("stream", False))
+            is_streaming = bool(payload.get("stream", False)) or bool(forwarded_query)
 
-            # Inject stream_options for FinOps usage extraction
-            if is_streaming and enable_finops_metering:
+            # Inject stream_options for FinOps usage extraction. Not into a Gemini request:
+            # Gemini rejects fields it does not know.
+            if is_streaming and enable_finops_metering and not forwarded_query:
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -2014,7 +2028,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path) + forwarded_query
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2155,7 +2169,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path) + forwarded_query
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2600,11 +2614,15 @@ class _RehydrateBudget:
             raise
         if out is text or out == text:
             return out  # nothing restored: no new allocation to account for
+        self.spend(out)
+        return out
+
+    def spend(self, out: str) -> None:
+        """Accounts text restored elsewhere (a retention window) against this budget."""
         size = len(out.encode("utf-8"))
         if size > self.remaining:
             raise RehydratedOutputTooLarge("Rehydrated output exceeded maximum safe length")
         self.remaining -= size
-        return out
 
 
 def _rehydrated_too_large_response() -> JSONResponse:
@@ -2666,9 +2684,35 @@ def _rehydrate_reasoning_fields(message: Dict[str, Any], vault: Any, budget: _Re
                 entry[key] = budget.rehydrate(vault, entry[key])
 
 
+def _rehydrate_gemini_chunks(chunks: List[Any], vault: Any, budget: _RehydrateBudget) -> List[Any]:
+    """Restores Gemini chunks read whole: a generateContent reply, or a stream's JSON array.
+
+    The same retention windows a stream uses, so a placeholder split across two array
+    elements is put back together; held text joins the last part of its channel.
+    """
+    windows: Dict[Any, SSERehydrationBuffer] = {}
+
+    def buffer_for(key: Any) -> SSERehydrationBuffer:
+        if key not in windows:
+            windows[key] = SSERehydrationBuffer(vault, max_output_bytes=max(budget.remaining, 0))
+        return windows[key]
+
+    restorer = GeminiChunkRestorer(
+        buffer_for,
+        lambda node: _rehydrate_decoded_leaves(node, vault, 0, budget),
+        charge=budget.spend,
+    )
+    restored = copy.deepcopy(chunks)
+    for chunk in restored:
+        if GeminiChunkRestorer.is_chunk(chunk):
+            restorer.restore_chunk(chunk)
+    restorer.finish_in_place()
+    return restored
+
+
 def _rehydrate_json_response(
-    res_json: Dict[str, Any], vault: Any, budget: Optional[_RehydrateBudget] = None
-) -> Dict[str, Any]:
+    res_json: Any, vault: Any, budget: Optional[_RehydrateBudget] = None
+) -> Any:
     """Rehydrates tokens in the known OpenAI and Anthropic response shapes.
 
     This is shape-specific, not a general walk: anything outside the fields
@@ -2676,13 +2720,18 @@ def _rehydrate_json_response(
     (`reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`,
     Anthropic `thinking`), but never sealed reasoning or signatures. Every restored field draws on one
     `budget` (MAX_REHYDRATED_REPLY_BYTES); RehydratedOutputTooLarge past it.
+
+    Gemini replies (a `candidates` object, or the JSON array a stream returns without
+    `alt=sse`) are restored by `_rehydrate_gemini_chunks`.
     """
-    if not isinstance(res_json, dict):
-        return res_json
     if budget is None:
         budget = _RehydrateBudget()
-
-    import copy
+    if GeminiChunkRestorer.is_chunk(res_json):
+        return _rehydrate_gemini_chunks([res_json], vault, budget)[0]
+    if isinstance(res_json, list) and any(GeminiChunkRestorer.is_chunk(item) for item in res_json):
+        return _rehydrate_gemini_chunks(res_json, vault, budget)
+    if not isinstance(res_json, dict):
+        return res_json
 
     res_copy = copy.deepcopy(res_json)
     # OpenAI `arguments` is JSON *text*, so a restored value carrying a quote,

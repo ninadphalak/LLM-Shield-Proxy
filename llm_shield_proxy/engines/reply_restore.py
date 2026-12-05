@@ -78,6 +78,20 @@ def _restore_responses_tree(node: Any, restore: Restore, restore_json: Restore, 
     return node
 
 
+def restore_leaves(node: Any, restore: Restore, depth: int = 0) -> Any:
+    """Every string leaf of a decoded JSON value, restored (Gemini call arguments, code)."""
+    if depth > MAX_REPLY_DEPTH:
+        _too_deep()
+        return node
+    if isinstance(node, dict):
+        return {key: restore_leaves(value, restore, depth + 1) for key, value in node.items()}
+    if isinstance(node, list):
+        return [restore_leaves(item, restore, depth + 1) for item in node]
+    if isinstance(node, str):
+        return restore(node)
+    return node
+
+
 def is_responses_object(node: Any) -> bool:
     """True for an OpenAI Responses API `response` object."""
     return isinstance(node, dict) and node.get("object") == "response" and isinstance(node.get("output"), list)

@@ -11,13 +11,13 @@ import asyncio
 import codecs
 import logging
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple, cast
 
 import orjson as json
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.reply_restore import restore_responses_event
+from llm_shield_proxy.engines.reply_restore import restore_leaves, restore_responses_event
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
@@ -581,6 +581,117 @@ class _BoundedOutputCoalescer:
         return (ready,)
 
 
+class GeminiChunkRestorer:
+    """Restores the caller's values in a sequence of Gemini `GenerateContentResponse` chunks.
+
+    Used for both stream forms: SSE (`alt=sse`), one chunk per event, and the JSON array a
+    stream returns without `alt=sse`, read whole. Each candidate's answer text and thought
+    text is an ordered channel with its own retention window, so a placeholder split
+    across two chunks is put back together. Function call arguments, code and code output
+    arrive whole in one part and are restored at once. `thoughtSignature` is sealed.
+
+    The held end of a channel leaves in the chunk that finishes its candidate
+    (`finishReason`). What is still held when the chunks run out is returned by
+    `finish_chunk` (a stream) or added to the channel's last part by `finish_in_place`
+    (an array read whole).
+    """
+
+    def __init__(self, buffer_for: Any, restore_whole: Any, charge: Any = None) -> None:
+        # buffer_for(key) -> the SSERehydrationBuffer of a channel; restore_whole(node) ->
+        # the node with every string leaf restored (decoded JSON, so no escaping);
+        # charge(text) -> accounts restored window output against a reply-wide budget.
+        self._buffer_for = buffer_for
+        self._restore_whole = restore_whole
+        self._charge = charge
+        self._open: Dict[_WindowKey, Optional[dict]] = {}
+
+    def _window(self, key: _WindowKey, text: str, is_final: bool = False) -> str:
+        out = self._buffer_for(key).process_delta_text(text, is_final=is_final)
+        if self._charge is not None and out:
+            self._charge(out)
+        return out
+
+    @staticmethod
+    def is_chunk(node: Any) -> bool:
+        return isinstance(node, dict) and isinstance(node.get("candidates"), list)
+
+    @staticmethod
+    def owns(key: _WindowKey) -> bool:
+        return isinstance(key[1], str) and key[1].startswith("gemini:")
+
+    def _flush(self, key: _WindowKey) -> str:
+        return self._window(key, "", is_final=True)
+
+    def restore_chunk(self, chunk: dict) -> None:
+        """Restores one chunk in place."""
+        for position, candidate in enumerate(chunk.get("candidates") or ()):
+            if not isinstance(candidate, dict):
+                continue
+            raw_index = candidate.get("index", position)
+            index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else position
+            content = candidate.get("content")
+            parts = content.get("parts") if isinstance(content, dict) else None
+            for part in parts if isinstance(parts, list) else ():
+                if not isinstance(part, dict):
+                    continue
+                if isinstance(part.get("text"), str):
+                    key = (index, "gemini:thought" if part.get("thought") else "gemini:text")
+                    part["text"] = self._window(key, part["text"])
+                    self._open[key] = part
+                for field, inner in (("functionCall", "args"), ("executableCode", "code"), ("codeExecutionResult", "output")):
+                    holder = part.get(field)
+                    if isinstance(holder, dict) and inner in holder:
+                        holder[inner] = self._restore_whole(holder[inner])
+            if candidate.get("finishReason"):
+                for key in [k for k in self._open if k[0] == index]:
+                    tail = self._flush(key)
+                    last = self._open.pop(key)
+                    if not tail:
+                        continue
+                    if last is not None and isinstance(parts, list) and any(p is last for p in parts):
+                        # This chunk streamed into the channel too: the tail joins that part.
+                        last["text"] = f"{last.get('text', '')}{tail}"
+                        continue
+                    if not isinstance(parts, list):
+                        parts = []
+                        if not isinstance(content, dict):
+                            content = {"role": "model"}
+                            candidate["content"] = content
+                        content = cast(Dict[str, Any], content)
+                        content["parts"] = parts
+                    new_part: Dict[str, Any] = {"text": tail}
+                    if key[1] == "gemini:thought":
+                        new_part["thought"] = True
+                    parts.append(new_part)
+
+    def finish_chunk(self) -> Optional[dict]:
+        """Held text of every channel still open, as one more chunk, or None."""
+        candidates: Dict[int, List[dict]] = {}
+        for key in list(self._open):
+            tail = self._flush(key)
+            self._open.pop(key)
+            if tail:
+                part: Dict[str, Any] = {"text": tail}
+                if key[1] == "gemini:thought":
+                    part["thought"] = True
+                candidates.setdefault(key[0], []).append(part)
+        if not candidates:
+            return None
+        return {
+            "candidates": [
+                {"index": index, "content": {"role": "model", "parts": parts}} for index, parts in sorted(candidates.items())
+            ]
+        }
+
+    def finish_in_place(self) -> None:
+        """Adds each open channel's held text to the last part it streamed into."""
+        for key, part in list(self._open.items()):
+            tail = self._flush(key)
+            self._open.pop(key)
+            if tail and part is not None:
+                part["text"] = f"{part.get('text', '')}{tail}"
+
+
 class SSERehydrationBuffer:
     """Sliding-window buffer preventing partial entity token leakage across SSE stream chunks."""
 
@@ -903,8 +1014,8 @@ async def rehydrate_sse_stream(
                 return (k[0], 2, k[1], "")
 
             for key in sorted(buffers, key=_order):
-                if key in responses_channels:
-                    continue  # flushed in the Responses shape, by _responses_tail_frames
+                if key in responses_channels or GeminiChunkRestorer.owns(key):
+                    continue  # flushed in their own shape, by _responses_tail_frames and the Gemini restorer
                 remaining = _flush_window(key)
                 if not remaining:
                     continue
@@ -1067,6 +1178,20 @@ async def rehydrate_sse_stream(
             if getattr(type(target_vault), "rehydrate", None) is Vault.rehydrate:
                 return target_vault.rehydrate(text, max_output_bytes=max_output_piece_bytes)
             return target_vault.rehydrate(text)
+
+        def _gemini_whole_value(node: Any) -> Any:
+            """A Gemini value that arrives whole (call arguments, code): redacted, then restored."""
+            if settings.ENABLE_RESPONSE_PII_REDACTION:
+                node = redact_model_originated_tree(node, vault)
+            return restore_leaves(node, lambda text: _restore_whole(vault, text))
+
+        # Gemini streams (`alt=sse`): one restorer for the whole stream.
+        gemini_restorer = GeminiChunkRestorer(_buffer_for, _gemini_whole_value)
+
+        def _gemini_end_frame() -> str:
+            """Held Gemini text at the end of the stream, as one more chunk."""
+            extra = gemini_restorer.finish_chunk()
+            return f"data: {json.dumps(extra).decode('utf-8')}\n\n" if extra is not None else ""
 
         def _native_frame(body: dict) -> Tuple[str, str]:
             return (str(body["type"]), f"data: {json.dumps(body).decode('utf-8')}")
@@ -1347,6 +1472,16 @@ async def rehydrate_sse_stream(
                                             lambda text: _restore_whole(_channel_vault((0, 0)), text),
                                         )
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                # 0b. Gemini GenerateContentResponse chunks (alt=sse)
+                                elif GeminiChunkRestorer.is_chunk(data_obj):
+                                    scanned_line = True
+                                    gemini_restorer.restore_chunk(data_obj)
+                                    if settings.ENABLE_RESPONSE_PII_REDACTION:
+                                        # Fields beside the candidates' content (citations,
+                                        # grounding); content was scanned above.
+                                        sweep = next(iter(buffers.values()), None) or _buffer_for((0, "gemini:text"))
+                                        data_obj = _redact_sibling_strings(data_obj, sweep, tails=sibling_tails)
+                                    line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                 # 1. OpenAI Chat Completion Delta
                                 elif choices and isinstance(choices, list):
                                     # Every choice the event carries, not just the first.
@@ -1631,6 +1766,7 @@ async def rehydrate_sse_stream(
                             for event_name, frame in _responses_tail_frames(None):
                                 header = f"event: {event_name}\n" if stream_has_event_headers else ""
                                 responses_end += header + frame + "\n\n"
+                            responses_end += _gemini_end_frame()
                             for ready in _queue_output(responses_end.encode("utf-8")):
                                 yield ready
                             if native_anthropic:
@@ -1787,6 +1923,7 @@ async def rehydrate_sse_stream(
                 for event_name, frame in _responses_tail_frames(None):
                     header = f"event: {event_name}\n" if stream_has_event_headers else ""
                     responses_end += header + frame + "\n\n"
+                responses_end += _gemini_end_frame()
                 if responses_end:
                     yield responses_end.encode("utf-8")
 

@@ -37,3 +37,19 @@ channel's last delta holds back text, that delta is sent when the next event arr
 with the held text added to it. In the rare case that another event comes between the
 last delta and the channel's `.done` event, the held text is sent as one extra delta
 event of the same channel, with the `sequence_number` of the `.done` event.
+
+## Gemini
+
+| Reply | Restored fields |
+| :--- | :--- |
+| `generateContent` | `candidates[].content.parts[]`: `text` (answer and thought text), `functionCall.args`, `executableCode.code`, `codeExecutionResult.output`. |
+| `streamGenerateContent?alt=sse` | The same fields, in every event. Answer text and thought text are each restored across events. |
+| `streamGenerateContent` without `alt=sse` | The same fields, in every element of the JSON array, restored across elements. |
+
+Not changed: `thoughtSignature`, function names, usage and metadata.
+
+The proxy forwards one query parameter, `alt=sse`, and only on `streamGenerateContent`.
+No other query parameter reaches the provider: a `key` parameter is dropped, so send
+the key in the `x-goog-api-key` header. In a stream, text still held back when a
+candidate finishes leaves in the event that carries its `finishReason`. If the stream ends
+without one, the held text leaves in one last event.
