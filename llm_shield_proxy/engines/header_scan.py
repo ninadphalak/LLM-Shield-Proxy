@@ -1,0 +1,347 @@
+"""Request headers bound for the provider: what is removed, what is scanned, what is kept.
+
+The provider routes copy the client's headers into the upstream request. A header can carry
+personal data (an end-user email in `X-End-User-Email`, an email used as a session id, a
+client IP in `X-Forwarded-For`), so header values are scanned like request text, with three
+differences:
+
+- Credentials are never scanned or logged, and protocol headers are never scanned: changing
+  either breaks the request and neither holds personal data the proxy can redact.
+- Only Tier 1 and its decoders run, and only the detections that are precise on short machine
+  values (see `_keep`). Ids, timestamps and hashes are what headers carry, and the entropy
+  tier, bare digit runs and digit groups inside a UUID would rewrite them.
+- A detected value is replaced by a fixed marker and never restored: a header is not shown
+  back to the user, so nothing is put in the vault.
+
+The proxy's own control headers (`X-Shield-*`, `X-Upstream-Base-Url`, and `X-Session-ID`
+unless FORWARD_SESSION_ID_HEADER is on) are never forwarded.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Mapping, Optional, Tuple
+
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import (
+    CompiledProfile,
+    classify_tier1_match,
+    normalize_and_desmuggle,
+    pii_engine,
+)
+
+# Read by the proxy and meaningless to the provider.
+CONTROL_HEADERS: frozenset[str] = frozenset({"x-upstream-base-url", "x-virtual-key-id"})
+CONTROL_PREFIXES: Tuple[str, ...] = ("x-shield-",)
+SESSION_HEADER = "x-session-id"
+
+# Credentials: forwarded as the proxy's credential handling leaves them, never scanned, never
+# named with a value anywhere. Gateways put their own keys in headers named like these.
+CREDENTIAL_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "cookie",
+        "ocp-apim-subscription-key",
+        "x-functions-key",
+        "x-portkey-virtual-key",
+    }
+)
+CREDENTIAL_SUFFIXES: Tuple[str, ...] = (
+    "api-key",
+    "apikey",
+    "-token",
+    "-secret",
+    "-auth",
+    "-authorization",
+    "-password",
+    "-credential",
+    "-credentials",
+    "-signature",
+    "-jwt",
+)
+
+# Protocol, SDK and tracing headers. They hold versions, formats, ids and trace context, not
+# personal data, and the provider or the trace backend needs them byte for byte.
+PROTOCOL_HEADERS: frozenset[str] = frozenset(
+    {
+        "host",
+        "content-type",
+        "content-length",
+        "content-encoding",
+        "accept",
+        "accept-charset",
+        "accept-encoding",
+        "accept-language",
+        "connection",
+        "keep-alive",
+        "te",
+        "expect",
+        "cache-control",
+        "pragma",
+        "anthropic-version",
+        "anthropic-beta",
+        "openai-beta",
+        "idempotency-key",
+        "x-idempotency-key",
+        "x-request-id",
+        "request-id",
+        "x-correlation-id",
+        "x-client-request-id",
+        "traceparent",
+        "b3",
+        "sentry-trace",
+        "x-cloud-trace-context",
+        "x-amzn-trace-id",
+        "x-amz-date",
+        "x-amz-content-sha256",
+        "x-amz-target",
+    }
+)
+PROTOCOL_PREFIXES: Tuple[str, ...] = ("x-stainless-", "x-datadog-", "x-b3-")
+
+# Headers that carry the end user's IP address. Elsewhere an IP-shaped value is far more
+# often a version number ("Chrome/131.0.0.0"), so IP_ADDRESS is only acted on here.
+CLIENT_IP_HEADERS: frozenset[str] = frozenset(
+    {
+        "x-forwarded-for",
+        "x-real-ip",
+        "forwarded",
+        "true-client-ip",
+        "cf-connecting-ip",
+        "x-client-ip",
+        "x-cluster-client-ip",
+        "fastly-client-ip",
+        "x-original-forwarded-for",
+    }
+)
+
+# List-structured values: each piece between these delimiters is scanned on its own, so a
+# replacement can never swallow a delimiter and the header stays valid.
+_LIST_HEADERS: frozenset[str] = frozenset({"baggage", "tracestate", "forwarded"})
+_LIST_DELIMITERS = re.compile(r"([,;=])")
+
+# Detections that are not acted on in a header value: generic digit runs (ids, timestamps).
+_IGNORED_ENTITIES: frozenset[str] = frozenset({"LONG_DIGIT_RUN", "SECRET_KEY"})
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+
+NAME_REDACTED = "[redacted header name]"
+
+
+def marker(entity_type: str) -> str:
+    """The fixed text a detected header value is replaced with.
+
+    Brackets, letters and underscores only: valid in any header value, a baggage value and a
+    tracestate value.
+    """
+    return f"[REDACTED_{entity_type}]"
+
+
+@dataclass
+class HeaderFinding:
+    """One header whose name or value carried personal data. Never holds the value."""
+
+    header: str
+    entity_types: List[str]
+    action: str  # REDACTED, BLOCKED or DROPPED
+
+
+@dataclass
+class HeaderScanResult:
+    """The headers to forward, what was found in them, and whether the request is refused."""
+
+    headers: Dict[str, str]
+    findings: List[HeaderFinding] = field(default_factory=list)
+    refusal: Optional[HeaderFinding] = None
+    refusal_reason: str = ""
+
+
+def is_control_header(name: str, forward_session: bool) -> bool:
+    lowered = name.lower()
+    if lowered == SESSION_HEADER:
+        return not forward_session
+    return lowered in CONTROL_HEADERS or lowered.startswith(CONTROL_PREFIXES)
+
+
+def is_credential_header(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in CREDENTIAL_HEADERS or lowered.endswith(CREDENTIAL_SUFFIXES)
+
+
+def _exempt_names(configured: str) -> Tuple[frozenset[str], Tuple[str, ...]]:
+    exact: List[str] = []
+    prefixes: List[str] = []
+    for part in (configured or "").split(","):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name.endswith("*"):
+            prefixes.append(name[:-1])
+        else:
+            exact.append(name)
+    return frozenset(exact), tuple(prefixes)
+
+
+def _is_unscanned(name: str, exempt: Tuple[frozenset[str], Tuple[str, ...]]) -> bool:
+    lowered = name.lower()
+    exact, prefixes = exempt
+    return (
+        is_credential_header(lowered)
+        or lowered in PROTOCOL_HEADERS
+        or lowered.startswith(PROTOCOL_PREFIXES)
+        or lowered in exact
+        or (bool(prefixes) and lowered.startswith(prefixes))
+    )
+
+
+def _signed_headers(headers: Mapping[str, str]) -> frozenset[str]:
+    """Headers an AWS SigV4 `Authorization` signs: rewriting one breaks the signature."""
+    for name, value in headers.items():
+        if name.lower() != "authorization" or not value.startswith("AWS4-"):
+            continue
+        match = re.search(r"SignedHeaders=([A-Za-z0-9\-;]+)", value)
+        if match:
+            return frozenset(part.lower() for part in match.group(1).split(";") if part)
+    return frozenset()
+
+
+def _keep(span: Tuple[int, int, str, str], uuids: List[Tuple[int, int]], client_ip: bool) -> bool:
+    """Whether a detection in a header value is acted on (see the module docstring)."""
+    start, end, entity_type, matched = span
+    if entity_type in _IGNORED_ENTITIES:
+        return False
+    if any(u_start < end and start < u_end for u_start, u_end in uuids):
+        return False
+    if entity_type == "IP_ADDRESS":
+        return client_ip
+    if entity_type == "PHONE":
+        return not matched.isdigit()  # a formatted number, not a bare id or timestamp
+    if entity_type == "CREDIT_CARD":
+        return classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
+    return True
+
+
+def _scan_piece(text: str, profile: Optional[CompiledProfile], client_ip: bool) -> Tuple[str, List[str]]:
+    """(text with detections replaced, entity types); `text` itself when nothing is found."""
+    if not text.strip():
+        return text, []
+    working = normalize_and_desmuggle(text)
+    spans = pii_engine.detect_spans(working, profile, tier1_only=True)
+    if not spans:
+        return text, []
+    uuids = [match.span() for match in _UUID.finditer(working)]
+    kept = [span for span in spans if _keep(span, uuids, client_ip)]
+    if not kept:
+        return text, []
+    pieces: List[str] = []
+    cursor = 0
+    for start, end, entity_type, _matched in kept:
+        pieces.append(working[cursor:start])
+        pieces.append(marker(entity_type))
+        cursor = end
+    pieces.append(working[cursor:])
+    return "".join(pieces), [span[2] for span in kept]
+
+
+def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str]]:
+    lowered = name.lower()
+    client_ip = lowered in CLIENT_IP_HEADERS
+    if lowered not in _LIST_HEADERS:
+        return _scan_piece(value, profile, client_ip)
+    parts = _LIST_DELIMITERS.split(value)
+    found: List[str] = []
+    for index in range(0, len(parts), 2):  # even indexes are text, odd ones delimiters
+        parts[index], types = _scan_piece(parts[index], profile, client_ip)
+        found.extend(types)
+    return ("".join(parts), found) if found else (value, [])
+
+
+def _name_has_pii(name: str, profile: Optional[CompiledProfile]) -> List[str]:
+    """Entity types in a header name. A name is a token (no `@`), so this is mostly digits."""
+    return _scan_piece(name, profile, client_ip=False)[1]
+
+
+def scan_request_headers(
+    headers: Mapping[str, str],
+    profile: Optional[CompiledProfile] = None,
+    *,
+    scan_failed_drops: bool = False,
+) -> HeaderScanResult:
+    """Applies the header rules to `headers` (the copy about to be forwarded).
+
+    Reads REQUEST_HEADER_PII_POLICY, REQUEST_HEADER_SCAN_EXEMPT and FORWARD_SESSION_ID_HEADER
+    through the per-key settings. Detector work is charged to the request's scan budget.
+
+    `scan_failed_drops` is the FAIL_OPEN fallback after a detector error: every header that
+    would have been scanned is removed instead, so nothing unscanned is forwarded.
+
+    Raises whatever the detectors raise (ScanBudgetExceeded included); the caller decides.
+    """
+    policy = settings.REQUEST_HEADER_PII_POLICY
+    forward_session = bool(settings.FORWARD_SESSION_ID_HEADER)
+    exempt = _exempt_names(settings.REQUEST_HEADER_SCAN_EXEMPT)
+    signed = _signed_headers(headers)
+    result = HeaderScanResult(headers={})
+
+    for name, value in headers.items():
+        if is_control_header(name, forward_session):
+            continue
+        if policy == "pass" or _is_unscanned(name, exempt) or not isinstance(value, str):
+            result.headers[name] = value
+            continue
+        if scan_failed_drops:
+            result.findings.append(HeaderFinding(header=name, entity_types=[], action="DROPPED"))
+            continue
+
+        name_types = _name_has_pii(name, profile)
+        if name_types:
+            finding = HeaderFinding(header=NAME_REDACTED, entity_types=name_types, action="DROPPED")
+            if policy == "block":
+                finding.action = "BLOCKED"
+                result.findings.append(finding)
+                result.refusal = finding
+                result.refusal_reason = "name"
+                return result
+            result.findings.append(finding)
+            continue
+
+        new_value, types = _scan_value(name, value, profile)
+        if not types:
+            result.headers[name] = value
+            continue
+        if name.lower() in signed:
+            finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
+            result.findings.append(finding)
+            result.refusal = finding
+            result.refusal_reason = "signed"
+            return result
+        if policy == "block":
+            finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
+            result.findings.append(finding)
+            result.refusal = finding
+            result.refusal_reason = "policy"
+            return result
+        result.findings.append(HeaderFinding(header=name, entity_types=types, action="REDACTED"))
+        result.headers[name] = new_value
+    return result
+
+
+def refusal_message(result: HeaderScanResult) -> str:
+    """Client-facing text for a refused request: the header and entity types, never the value."""
+    finding = result.refusal
+    if finding is None:
+        return ""
+    types = ", ".join(sorted(set(finding.entity_types)))
+    if result.refusal_reason == "signed":
+        return (
+            f"Request header '{finding.header}' carries personal data ({types}) and is covered by "
+            "the request's AWS signature, so it cannot be redacted. Remove the value from the header."
+        )
+    return (
+        f"Request header '{finding.header}' carries personal data ({types}). Remove it, list the "
+        "header in REQUEST_HEADER_SCAN_EXEMPT, or set REQUEST_HEADER_PII_POLICY=redact."
+    )

@@ -38,6 +38,7 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Streaming Responses:** The proxy processes Envoy's incoming `ResponseBody` chunks sequentially, applying the SSE Sliding-Window Buffer logic directly to the gRPC messages.
+* **Request headers:** Envoy sends the request headers first (`request_header_mode: SEND`, as in the example configurations). The listener applies the same header rules as the HTTP proxy: it tells Envoy to remove the proxy's own headers and to replace detected values in the others, or, with `REQUEST_HEADER_PII_POLICY=block`, answers the client with `HTTP 400` and Envoy forwards nothing. See [request headers](/docs/features/data-protection-pii-redaction/request-field-coverage#request-headers).
 * **Header Manipulation:** The proxy can instruct Envoy to inject `X-Shield-Attestation` receipts directly into the HTTP headers returning to the client using the gRPC `HeaderMutation` message.
 
 ## FAQ

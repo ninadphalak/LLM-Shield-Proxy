@@ -111,7 +111,8 @@ are:
 - `/v1/guard/redact`, which `GUARD_MAX_TOTAL_TEXT_CHARS` also bounds: the lower of the
   two decides, and the guard's own limit is checked first;
 - `/v1/mcp`, where a batch is checked as a whole before its first call is forwarded;
-- the Envoy `ext_proc` listener, one request body at a time.
+- the Envoy `ext_proc` listener, one request body at a time;
+- request headers on every route that forwards them (see [Request headers](#request-headers)).
 
 A request with more text than that is rejected with `HTTP 413` and type
 `scan_budget_exceeded`, and nothing is forwarded. `SHIELD_FAILURE_MODE=FAIL_OPEN` does
@@ -145,6 +146,73 @@ python benchmarks/payload_walk_latency.py --turns 200 --image-mb 4
 The `blob cost` column is what raising the ceiling would cost. These are local
 microbenchmarks. They exclude network, TLS and model time, so use them to compare
 settings against each other rather than as an end-to-end latency figure.
+
+## Request headers
+
+The proxy copies the client's request headers into the request it sends to the provider.
+A header can carry personal data: an end user's email in a custom header, an email used as
+a session id, or the end user's IP address in `X-Forwarded-For`. Since 1.7.4 headers are
+handled in four groups:
+
+- **The proxy's own headers are not forwarded:** every `X-Shield-*` header,
+  `X-Upstream-Base-Url`, and `X-Session-ID`. Set `FORWARD_SESSION_ID_HEADER=true` when a
+  gateway or Envoy route behind the proxy reads `X-Session-ID`; it is then scanned like any
+  other header. In 1.7.3 all of them were forwarded as sent.
+- **Credentials are forwarded unscanned** and never logged: `Authorization`, `x-api-key`,
+  `api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization`, `ocp-apim-subscription-key`,
+  `x-functions-key`, `x-portkey-virtual-key`, and any header whose name ends in `api-key`,
+  `apikey`, `-token`, `-secret`, `-auth`, `-authorization`, `-password`, `-credential`,
+  `-credentials`, `-signature` or `-jwt` (for example `Helicone-Auth`, `x-portkey-api-key`,
+  `cf-aig-authorization`, `x-amz-security-token`). What the proxy does with the provider
+  credential itself is unchanged.
+- **Protocol, SDK and tracing headers are forwarded unscanned:** `Content-Type`, `Accept`,
+  `Accept-Language` and the other content negotiation headers, `anthropic-version`,
+  `anthropic-beta`, `openai-beta`, `x-stainless-*`, `Idempotency-Key`, `X-Request-ID`,
+  `traceparent`, `b3`, `x-b3-*`, `x-datadog-*`, `sentry-trace`, `x-amzn-trace-id`,
+  `x-cloud-trace-context`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-target`.
+- **Every other header is scanned**, including `User-Agent`, `OpenAI-Organization`,
+  `x-goog-user-project`, gateway metadata such as `x-litellm-*`, `Helicone-*` properties
+  and `cf-aig-*`, `tracestate`, `baggage`, and any custom header.
+
+`REQUEST_HEADER_PII_POLICY` decides what happens when a scanned header carries personal data:
+
+| Value | Behaviour |
+| :--- | :--- |
+| `redact` (default) | The detected value is replaced by a fixed marker such as `[REDACTED_EMAIL]` and the rest of the header is kept. The value is not stored and never restored. A `REQUEST_HEADER_PII` audit record names the header and entity type, never the value. |
+| `block` | The request is rejected with `HTTP 400`, type `request_header_pii`. The error names the header and entity type. Nothing is forwarded. |
+| `pass` | Header values are forwarded unscanned, as in 1.7.3. The proxy's own headers are still removed. |
+
+Add header names to `REQUEST_HEADER_SCAN_EXEMPT` to forward them unscanned; a trailing `*`
+matches a prefix. Both settings are overridable per virtual key.
+
+How header values are scanned:
+
+- Only the structured detectors run (email, card, SSN, IBAN, phone, national insurance
+  number, cloud and API keys, JWT, IP address) with their base64, percent and HTML-entity
+  decoding. The entropy detector and the name model do not run: request ids, idempotency keys,
+  hashes and trace ids are what headers carry, and the entropy detector would flag each one.
+  A name in a header is therefore not found.
+- To avoid rewriting ids, a phone number must be written with a separator or a `+`, a card
+  number must have a card prefix and a valid check digit, digits inside a UUID and bare
+  digit runs are ignored, and an IP address is acted on only in a client IP header
+  (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
+  similar). Elsewhere an IP-shaped value is usually a version number.
+- `baggage`, `tracestate` and `Forwarded` are lists. Each piece between `,`, `;` and `=` is
+  scanned on its own, so the header keeps its syntax.
+- Header names are scanned too. A header whose name carries personal data is not
+  forwarded, and the audit record does not repeat the name.
+- AWS SigV4 signs the headers listed in its `Authorization` header. A signed header that
+  carries personal data cannot be changed without breaking the signature, so the request is
+  rejected with `HTTP 400` in `redact` mode too.
+- Header characters count toward `PAYLOAD_MAX_SCAN_CHARS`. The server already limits the
+  size of a request's headers, so they add little.
+- If a detector fails while scanning headers, `FAIL_CLOSED` rejects the request with
+  `HTTP 503`. `FAIL_OPEN` removes every header that would have been scanned and forwards the
+  rest. An unscanned value is never forwarded.
+
+The Envoy `ext_proc` listener applies the same rules in the request headers phase: it tells
+Envoy which headers to remove and which values to replace, or answers the client itself in
+`block` mode.
 
 ## Limitations
 

@@ -208,6 +208,35 @@ class Settings(BaseSettings):
             "Lower it to bound the CPU time one request can cost. Overridable per virtual key."
         ),
     )
+    REQUEST_HEADER_PII_POLICY: Literal["redact", "block", "pass"] = Field(
+        default="redact",
+        description=(
+            "What happens to personal data in a request header the proxy forwards to the provider. "
+            "'redact' replaces each detected value with a fixed marker such as [REDACTED_EMAIL], "
+            "never restored, and writes a REQUEST_HEADER_PII audit record naming the header and "
+            "entity type. 'block' rejects the request with 400 (type request_header_pii) and "
+            "forwards nothing. 'pass' forwards header values unscanned, as 1.7.3 did. Credential "
+            "headers, protocol headers and REQUEST_HEADER_SCAN_EXEMPT are never scanned. "
+            "Overridable per virtual key."
+        ),
+    )
+    REQUEST_HEADER_SCAN_EXEMPT: str = Field(
+        default="",
+        description=(
+            "Comma-separated request header names forwarded without a scan, added to the built-in "
+            "credential and protocol headers. Case-insensitive; a trailing * matches a prefix "
+            "(x-my-gateway-*). Use it for a header that carries an id the provider must receive "
+            "byte for byte. Overridable per virtual key."
+        ),
+    )
+    FORWARD_SESSION_ID_HEADER: bool = Field(
+        default=False,
+        description=(
+            "Forward the client's X-Session-ID header to the provider. Off by default: it is the "
+            "proxy's own session key and the provider does not need it. Turn it on when a gateway "
+            "or Envoy route behind the proxy reads it. It is then scanned like any other header."
+        ),
+    )
     CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")
     ALLOW_CLIENT_UPSTREAM_OVERRIDE: bool = Field(
         default=False,

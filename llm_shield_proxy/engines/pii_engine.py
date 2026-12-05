@@ -1095,7 +1095,12 @@ class PIIEngine:
         return self._global_strict_profile
 
     def detect_spans(
-        self, text: str, active_profile: Optional[CompiledProfile] = None, *, metered: bool = True
+        self,
+        text: str,
+        active_profile: Optional[CompiledProfile] = None,
+        *,
+        metered: bool = True,
+        tier1_only: bool = False,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1108,6 +1113,10 @@ class PIIEngine:
             metered: False only for text that is not request text (a provider reply),
                 which other limits bound. Request text is always charged: to the
                 request's budget when one is open, else to a budget for this call alone.
+            tier1_only: True runs Tier 1 and the base64, percent and HTML-entity decoders
+                only, not the entropy tier or NER. For text where those two fire on what
+                is not personal data: request headers (ids, hashes) and the edges of an
+                encoded attachment (random base64).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -1188,7 +1197,7 @@ class PIIEngine:
                             raw_spans.append((start, end, entity_type, text[start:end]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
-        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
+        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
             for offset, segment in scan_segments:
                 for match in CANDIDATE_SECRET_PATTERN.finditer(segment):
                     token = match.group(0)
@@ -1305,7 +1314,7 @@ class PIIEngine:
         # Model-backed only. With no session loaded this block does nothing and no PERSON
         # span is produced; see the comment block above TIER3_NER_ENTITIES for why there
         # is no regex fallback, and describe_ner_coverage() for how the gap is surfaced.
-        if self.enable_tier3 and self._onnx_session and self._tokenizer:
+        if self.enable_tier3 and self._onnx_session and self._tokenizer and not tier1_only:
             with tracer.start_as_current_span("onnx_tier"):
                 try:
                     import numpy as np  # type: ignore
