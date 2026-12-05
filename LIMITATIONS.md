@@ -58,7 +58,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 ## Rehydration and structured output are conditional
 
 - Rehydration covers registered substitutions that survive in the inspected response path.
-  Paraphrased, truncated, normalized, encoded, or omitted values may not match.
+  Paraphrased, truncated, normalized, encoded, or omitted values may not match. The reply fields
+  restored for each API shape are listed in
+  `website/docs/features/data-protection-pii-redaction/reply-field-coverage.md`; fields not
+  listed there keep their placeholders.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
   card-length digit run reaches the provider with that segment replaced. The end user still sees the
   original link once the response is rehydrated, but a model asked to act on the URL -- a tool call

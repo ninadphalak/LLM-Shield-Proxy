@@ -118,7 +118,13 @@ class Settings(BaseSettings):
     DEFAULT_UPSTREAM_PROVIDER: Literal["openai", "azure", "anthropic", "bedrock"] = Field(
         default="openai", description="Default upstream provider type"
     )
-    ANTHROPIC_API_VERSION: str = Field(default="2023-06-01", description="Anthropic API version header")
+    ANTHROPIC_API_VERSION: str = Field(
+        default="2023-06-01",
+        description=(
+            "anthropic-version header sent to Anthropic for an OpenAI client routed there, and for an "
+            "Anthropic Messages client that sends none (its own header is kept)"
+        ),
+    )
     AWS_REGION: str = Field(default="us-east-1", description="AWS Region for Bedrock")
     UPSTREAM_BASE_URL: str = Field(
         default="https://api.openai.com", description="Default upstream LLM provider base URL"

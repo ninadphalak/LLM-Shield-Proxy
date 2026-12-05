@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import functools
 import random
 import sys
@@ -53,6 +54,7 @@ from llm_shield_proxy.engines.pii_engine import (
     request_scan_budget,
     scan_budget_error_message,
 )
+from llm_shield_proxy.engines.reply_restore import is_responses_object, restore_responses_object
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -87,6 +89,8 @@ from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
+    GeminiChunkRestorer,
+    SSERehydrationBuffer,
     _is_sealed_reasoning,
     json_escaped_vault,
     redact_model_originated_text,
@@ -776,6 +780,12 @@ def _check_client_path(path: str) -> None:
         raise UnsafeUpstreamPath(path)
 
 
+def is_anthropic_messages_path(path: str) -> bool:
+    """True for a call to the Anthropic Messages API: `/v1/messages` or `/v1/messages/count_tokens`."""
+    trimmed = path.strip("/")
+    return trimmed.endswith("v1/messages") or trimmed.endswith("v1/messages/count_tokens")
+
+
 def client_api_format(path: str) -> str:
     """The API the client spoke, read from the path it called: "anthropic" or "openai".
 
@@ -784,6 +794,11 @@ def client_api_format(path: str) -> str:
     can reach any upstream through the proxy and still reads Anthropic events.
     """
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
+
+
+def gemini_sse_requested(path: str, query_params: Any) -> bool:
+    """True for a Gemini `streamGenerateContent` call that asks for SSE with `alt=sse`."""
+    return path.rstrip("/").endswith(":streamGenerateContent") and query_params.get("alt") == "sse"
 
 
 def build_target_url(upstream_base: str, path: str) -> str:
@@ -1235,6 +1250,46 @@ async def _redact_text_body(
     return redacted.encode("utf-8")
 
 
+def _inject_canary(payload: Dict[str, Any], directive: str, anthropic_client: bool) -> None:
+    """Adds the canary directive to the system prompt of a request, in its own format."""
+    messages = payload.get("messages")
+    if anthropic_client:
+        # The Messages API has no system role inside `messages`.
+        system = payload.get("system")
+        if isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+        elif isinstance(system, str) or system is None:
+            payload["system"] = f"{system or ''}{directive}"
+    elif isinstance(messages, list):
+        first = messages[0] if messages else None
+        if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+            first["content"] += directive
+        else:
+            messages.insert(0, {"role": "system", "content": directive})
+    elif isinstance(payload.get("system"), str):
+        payload["system"] += directive
+    elif isinstance(payload.get("system"), list):
+        payload["system"].append({"type": "text", "text": directive})
+
+
+def _use_anthropic_auth(headers: Dict[str, Any], keep_client_version: bool) -> None:
+    """Sets the headers Anthropic authenticates and versions a request with.
+
+    A bearer credential moves into `x-api-key`. An Anthropic SDK caller sends x-api-key and
+    no Authorization; overwriting it unconditionally replaced the caller's own key with ""
+    and every such request answered 401. `keep_client_version` keeps an Anthropic client's
+    own `anthropic-version`; an OpenAI client's request gets ANTHROPIC_API_VERSION.
+    """
+    if keep_client_version:
+        headers.setdefault("anthropic-version", settings.ANTHROPIC_API_VERSION)
+    else:
+        headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+
+
 def _unsafe_path_response() -> JSONResponse:
     return JSONResponse(
         status_code=400,
@@ -1372,6 +1427,13 @@ async def _proxy_catch_all_internal(
 
     try:
         target_url = build_target_url(upstream_base, path)
+        # Gemini streams as SSE only when asked with `alt=sse`, and that is the one query
+        # parameter forwarded: any other (a `key` carrying a credential, or a value that
+        # would reach the provider unscanned) is dropped as before.
+        forwarded_query = "?alt=sse" if gemini_sse_requested(path, request.query_params) else ""
+        target_url += forwarded_query
+        # The client spoke the Anthropic Messages API (`/v1/messages` or its count_tokens).
+        anthropic_client = is_anthropic_messages_path(path)
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -1630,10 +1692,14 @@ async def _proxy_catch_all_internal(
                         session_id=x_session_id or "unknown_session",
                     )
 
-            is_streaming = bool(payload.get("stream", False))
+            is_streaming = bool(payload.get("stream", False)) or bool(forwarded_query)
+            # Whether the client itself asked for a usage chunk, read before FinOps adds the flag.
+            stream_options = payload.get("stream_options")
+            client_wants_usage = isinstance(stream_options, dict) and stream_options.get("include_usage") is True
 
-            # Inject stream_options for FinOps usage extraction
-            if is_streaming and enable_finops_metering:
+            # Inject stream_options for FinOps usage extraction. Not into a Gemini or an
+            # Anthropic Messages request: both reject fields they do not know.
+            if is_streaming and enable_finops_metering and not forwarded_query and not anthropic_client:
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -1642,6 +1708,8 @@ async def _proxy_catch_all_internal(
 
             is_v3 = False
             v3_cipher = None
+            # Set once the provider is known: an Anthropic-format request sent to Anthropic as it is.
+            anthropic_passthrough = False
             # Pre-bound like the two above. It is assigned further down inside this try,
             # and read again in the response path, which pyright showed can be reached
             # without the assignment having run. None falls through to the default
@@ -1794,21 +1862,18 @@ async def _proxy_catch_all_internal(
                             virtual_key_id=virtual_key_id,
                         )
                     if isinstance(redacted_payload, dict):
-                        if "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
-                            first = redacted_payload["messages"][0] if redacted_payload["messages"] else None
-                            if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
-                                redacted_payload["messages"][0]["content"] += directive
-                            else:
-                                redacted_payload["messages"].insert(0, {"role": "system", "content": directive})
-                        elif "system" in redacted_payload:
-                            if isinstance(redacted_payload["system"], str):
-                                redacted_payload["system"] += directive
-                            elif isinstance(redacted_payload["system"], list):
-                                redacted_payload["system"].append({"type": "text", "text": directive})
+                        _inject_canary(redacted_payload, directive, anthropic_client)
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic":
+                # A client of the Messages API talking to Anthropic: the request is already
+                # in Anthropic's shape (and was redacted in it), so it goes as it is, to the
+                # path the client called, with the client's own anthropic-version.
+                anthropic_passthrough = target_provider == "anthropic" and anthropic_client
+                if anthropic_passthrough:
+                    redacted_bytes = orjson.dumps(redacted_payload)
+                    _use_anthropic_auth(headers, keep_client_version=True)
+                elif target_provider == "anthropic":
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
                     # Swap the path, never the destination. This used to hardcode
@@ -1819,14 +1884,7 @@ async def _proxy_catch_all_internal(
                     # upstream to Anthropic instead. Deriving the URL keeps
                     # "traffic goes where UPSTREAM_BASE_URL says" absolute.
                     target_url = build_target_url(upstream_base, "v1/messages")
-                    headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
-                    # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
-                    # x-api-key and no Authorization; overwriting it unconditionally replaced
-                    # the caller's own key with "" and every such request answered 401.
-                    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                    if bearer:
-                        headers["x-api-key"] = bearer
-                    headers.pop("authorization", None)
+                    _use_anthropic_auth(headers, keep_client_version=False)
                 else:
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
@@ -2013,7 +2071,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path) + forwarded_query
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2090,6 +2148,7 @@ async def _proxy_catch_all_internal(
                                 path=path,
                                 request_id=request_id,
                                 client_format=client_api_format(path),
+                                include_usage=client_wants_usage,
                             ):
                                 yield b_chunk
                     except (GeneratorExit, asyncio.CancelledError):
@@ -2154,7 +2213,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path) + forwarded_query
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2231,7 +2290,8 @@ async def _proxy_catch_all_internal(
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if target_provider == "anthropic":
+                        if target_provider == "anthropic" and not anthropic_passthrough:
+                            # An OpenAI client routed to Anthropic gets the OpenAI shape back.
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:
@@ -2599,11 +2659,15 @@ class _RehydrateBudget:
             raise
         if out is text or out == text:
             return out  # nothing restored: no new allocation to account for
+        self.spend(out)
+        return out
+
+    def spend(self, out: str) -> None:
+        """Accounts text restored elsewhere (a retention window) against this budget."""
         size = len(out.encode("utf-8"))
         if size > self.remaining:
             raise RehydratedOutputTooLarge("Rehydrated output exceeded maximum safe length")
         self.remaining -= size
-        return out
 
 
 def _rehydrated_too_large_response() -> JSONResponse:
@@ -2665,9 +2729,39 @@ def _rehydrate_reasoning_fields(message: Dict[str, Any], vault: Any, budget: _Re
                 entry[key] = budget.rehydrate(vault, entry[key])
 
 
+def _rehydrate_gemini_chunks(
+    chunks: List[Any], vault: Any, budget: _RehydrateBudget, whole_text: bool = False
+) -> List[Any]:
+    """Restores Gemini chunks read whole: a generateContent reply, or a stream's JSON array.
+
+    An array gets the same retention windows a stream uses, so a placeholder split across
+    two elements is put back together; held text joins the last part of its channel. One
+    complete reply (`whole_text`) needs no window: each text is restored as it is.
+    """
+    windows: Dict[Any, SSERehydrationBuffer] = {}
+
+    def buffer_for(key: Any) -> SSERehydrationBuffer:
+        if key not in windows:
+            windows[key] = SSERehydrationBuffer(vault, max_output_bytes=max(budget.remaining, 0))
+        return windows[key]
+
+    restorer = GeminiChunkRestorer(
+        buffer_for,
+        lambda node: _rehydrate_decoded_leaves(node, vault, 0, budget),
+        charge=budget.spend,
+        whole_text=whole_text,
+    )
+    restored = copy.deepcopy(chunks)
+    for chunk in restored:
+        if GeminiChunkRestorer.is_chunk(chunk):
+            restorer.restore_chunk(chunk)
+    restorer.finish_in_place()
+    return restored
+
+
 def _rehydrate_json_response(
-    res_json: Dict[str, Any], vault: Any, budget: Optional[_RehydrateBudget] = None
-) -> Dict[str, Any]:
+    res_json: Any, vault: Any, budget: Optional[_RehydrateBudget] = None
+) -> Any:
     """Rehydrates tokens in the known OpenAI and Anthropic response shapes.
 
     This is shape-specific, not a general walk: anything outside the fields
@@ -2675,13 +2769,18 @@ def _rehydrate_json_response(
     (`reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`,
     Anthropic `thinking`), but never sealed reasoning or signatures. Every restored field draws on one
     `budget` (MAX_REHYDRATED_REPLY_BYTES); RehydratedOutputTooLarge past it.
+
+    Gemini replies (a `candidates` object, or the JSON array a stream returns without
+    `alt=sse`) are restored by `_rehydrate_gemini_chunks`.
     """
-    if not isinstance(res_json, dict):
-        return res_json
     if budget is None:
         budget = _RehydrateBudget()
-
-    import copy
+    if GeminiChunkRestorer.is_chunk(res_json):
+        return _rehydrate_gemini_chunks([res_json], vault, budget, whole_text=True)[0]
+    if isinstance(res_json, list) and any(GeminiChunkRestorer.is_chunk(item) for item in res_json):
+        return _rehydrate_gemini_chunks(res_json, vault, budget)
+    if not isinstance(res_json, dict):
+        return res_json
 
     res_copy = copy.deepcopy(res_json)
     # OpenAI `arguments` is JSON *text*, so a restored value carrying a quote,
@@ -2700,6 +2799,13 @@ def _rehydrate_json_response(
 
                     # The model's reasoning quotes the same values as its answer.
                     _rehydrate_reasoning_fields(message, vault, budget)
+
+                    # A refusal and the transcript of an audio reply are answer text too.
+                    if isinstance(message.get("refusal"), str):
+                        message["refusal"] = budget.rehydrate(vault, message["refusal"])
+                    audio = message.get("audio")
+                    if isinstance(audio, dict) and isinstance(audio.get("transcript"), str):
+                        audio["transcript"] = budget.rehydrate(vault, audio["transcript"])
 
                     # Rehydrate tool_calls function arguments if generated by LLM
                     if "tool_calls" in message and isinstance(message["tool_calls"], list):
@@ -2725,18 +2831,32 @@ def _rehydrate_json_response(
                 if isinstance(choice.get("text"), str):
                     choice["text"] = budget.rehydrate(vault, choice["text"])
 
-    # 2. Anthropic Claude top-level content blocks
+    # 2. OpenAI Responses API: message text, refusals, tool calls and reasoning, in every
+    # output item. `arguments` is JSON text, like the chat `arguments` above.
+    if is_responses_object(res_copy):
+        spend: _RehydrateBudget = budget
+        restore_responses_object(
+            res_copy,
+            lambda text: spend.rehydrate(vault, text),
+            lambda text: spend.rehydrate(json_vault, text),
+        )
+
+    # 3. Anthropic Claude top-level content blocks
     if "content" in res_copy and isinstance(res_copy["content"], list):
         for block in res_copy["content"]:
             if not isinstance(block, dict):
                 continue
             if "text" in block and isinstance(block["text"], str):
                 block["text"] = budget.rehydrate(vault, block["text"])
+                # The passages a text block cites quote the caller's documents.
+                for citation in block.get("citations") or ():
+                    if isinstance(citation, dict) and isinstance(citation.get("cited_text"), str):
+                        citation["cited_text"] = budget.rehydrate(vault, citation["cited_text"])
             elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
                 # Only the thinking text. Its `signature`, and a `redacted_thinking`
                 # block's `data`, are sealed and go back exactly as the provider sent them.
                 block["thinking"] = budget.rehydrate(vault, block["thinking"])
-            elif block.get("type") == "tool_use":
+            elif block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                 # A tool_use block has no `text`, so a walk keyed on that field skipped it
                 # entirely and handed the caller a placeholder as a tool argument. Its
                 # `input` is a decoded object, so its leaves are restored in place.

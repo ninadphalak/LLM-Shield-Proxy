@@ -32,7 +32,8 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Non-Destructive Merge:** If the client application already explicitly provides a `stream_options` dictionary, the proxy safely merges the dictionaries to ensure `include_usage` is true without overwriting other user-defined parameters.
-* **Anthropic Normalization:** Anthropic Claude returns streaming usage data by default without requiring this injection. The proxy simply normalizes Anthropic's output labels to match the OpenAI standard format.
+* **Not injected into Anthropic Messages or Gemini requests:** a request to `/v1/messages` (or `count_tokens`) and a Gemini `streamGenerateContent?alt=sse` request are left without `stream_options`, because both APIs reject fields they do not know. Anthropic streams carry usage in their own events.
+* **OpenAI clients routed to Anthropic:** the translated Chat Completions stream ends with a usage chunk only when the client itself set `stream_options.include_usage`, as the OpenAI API does.
 
 ## FAQ
 

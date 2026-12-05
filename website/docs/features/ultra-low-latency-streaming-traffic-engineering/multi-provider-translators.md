@@ -10,7 +10,7 @@ Client applications shouldn't need to rewrite their network and parsing logic wh
 
 1. **Schema Interception:** The proxy receives standard OpenAI `v1/chat/completions` JSON payloads.
 2. **Translation Layer:** Before egress, the payload is translated into the target provider's specific schema (e.g., extracting the `system` role out of the messages array for Anthropic).
-3. **SSE Stream Normalization:** As the upstream provider streams its unique format back, the proxy translates these events back into standard OpenAI `choices[0].delta.content` chunks, allowing the downstream application to parse them without errors.
+3. **SSE Stream Normalization:** As the upstream provider streams its unique format back, the proxy rebuilds it as a Chat Completions stream (unnamed events, `choices[0].delta` chunks, a mapped `finish_reason` and a final `data: [DONE]`), allowing the downstream application to parse it with an OpenAI SDK. See [the Anthropic adapter](/docs/features/ultra-low-latency-streaming-traffic-engineering/anthropic-adapter-implementation) for the exact mapping.
 
 ```mermaid
 flowchart LR
