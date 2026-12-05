@@ -168,10 +168,31 @@ jobs:
           done
           if ! curl -sf http://127.0.0.1:4000/healthz > /dev/null; then
             echo "::error::The installed proxy did not answer /healthz within 30 seconds."
-            cat /tmp/proxy.log
+            # Safe to print: selfcheck has not started, so no synthetic value exists yet and
+            # the proxy has received only the /healthz probes above. Startup lines only.
+            tail -n 40 /tmp/proxy.log
             exit 1
           fi
-          timeout 300 /tmp/clean/bin/pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+          # selfcheck prints the synthetic values it generated when it finds a leak, and
+          # this job log is public. Its output goes to a file that is never printed or
+          # uploaded; the log gets only the exit status, mapped as documented in
+          # `pii-leak-benchmark selfcheck --help`. The proxy log is not printed after this
+          # point either, because the proxy has now received those values.
+          status=0
+          timeout 300 /tmp/clean/bin/pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo \
+            > /tmp/selfcheck.log 2>&1 || status=$?
+          case "$status" in
+            0) verdict="CLEAN" ;;
+            1) verdict="LEAK or CHECK FAILED" ;;
+            2) verdict="NOT MEASURED" ;;
+            124) verdict="TIMED OUT" ;;
+            *) verdict="ERROR" ;;
+          esac
+          echo "selfcheck exit=$status verdict=$verdict (output withheld from this public log)"
+          if [ "$status" != 0 ]; then
+            echo "::error::The installed wheel failed pii-leak-benchmark selfcheck ($verdict). Reproduce it locally to see the details."
+            exit 1
+          fi
           kill "$proxy"
 
       - name: Keep the distributions for the publish jobs

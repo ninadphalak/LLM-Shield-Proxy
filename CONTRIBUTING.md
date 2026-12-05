@@ -59,7 +59,9 @@ Publishing the GitHub Release starts these workflows, among others:
 - `publish-pypi.yml` publishes `llm-shield-proxy` to PyPI. It checks out the tag, checks that the
   tag equals `v` plus the version in `pyproject.toml`, builds the wheel and the sdist, runs
   `twine check --strict`, installs the wheel in a clean virtual environment and runs
-  `pii-leak-benchmark selfcheck` against it. It then uploads to TestPyPI, checks that TestPyPI
+  `pii-leak-benchmark selfcheck` against it. The job log shows only the exit status of that
+  check, because on a failure selfcheck prints the synthetic values it sent. To see the details,
+  run the same check locally. The workflow then uploads to TestPyPI, checks that TestPyPI
   serves the same SHA-256 for both files and that `pip download` returns the same wheel, and
   does the same for PyPI. The upload uses PyPI trusted publishing, so no PyPI token is stored
   in the repository.

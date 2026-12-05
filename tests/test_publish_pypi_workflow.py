@@ -217,3 +217,55 @@ def test_a_tag_without_a_published_release_is_refused(tmp_path, gh_fails, gh_dra
     assert result.returncode == 1
     assert message in result.stdout
     assert output == ""
+
+
+def _smoke_step():
+    jobs = _load(PUBLISH)["jobs"]
+    return next(step for step in jobs["build-llm-shield-proxy"]["steps"] if "selfcheck" in step.get("run", ""))
+
+
+def _selfcheck_block(log_path, fake_selfcheck):
+    """The step's selfcheck section, pointed at a stand-in binary and a test log path."""
+    run = _smoke_step()["run"]
+    block = run[run.index("status=0\n") : run.index('kill "$proxy"\n')]
+    return block.replace("/tmp/clean/bin/pii-leak-benchmark", str(fake_selfcheck)).replace(
+        "/tmp/selfcheck.log", str(log_path)
+    )
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("code", "verdict"), [(0, "CLEAN"), (1, "LEAK or CHECK FAILED"), (2, "NOT MEASURED"), (7, "ERROR")]
+)
+def test_selfcheck_output_never_reaches_the_public_job_log(tmp_path, code, verdict):
+    """selfcheck prints its synthetic values on a leak; the job log gets only the exit status."""
+    specimen = "955-04-9506 dxlvbjbf@example.com"
+    fake = tmp_path / "pii-leak-benchmark"
+    fake.write_text(f'#!/usr/bin/env bash\necho "you sent: {specimen}"\necho "{specimen}" >&2\nexit {code}\n')
+    fake.chmod(0o755)
+    log = tmp_path / "selfcheck.log"
+
+    result = subprocess.run(
+        ["bash", "-e", "-c", _selfcheck_block(log, fake)], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+
+    assert specimen not in result.stdout + result.stderr
+    assert specimen in log.read_text(encoding="utf-8")
+    assert f"selfcheck exit={code} verdict={verdict} (output withheld from this public log)" in result.stdout
+    assert (result.returncode == 0) is (code == 0)
+
+
+def test_no_step_prints_or_uploads_selfcheck_output_or_the_proxy_log_after_it():
+    text = PUBLISH.read_text(encoding="utf-8")
+    run = _smoke_step()["run"]
+
+    # The redirect is the only mention of the selfcheck log anywhere in the workflow.
+    assert text.count("/tmp/selfcheck.log") == 1
+    # The proxy log is printed only on a failed start, before selfcheck has generated a value.
+    starts = run.index("pii-leak-benchmark selfcheck")
+    assert run.count("/tmp/proxy.log") == 2
+    assert run.rindex("/tmp/proxy.log") < starts
+    for job in _load(PUBLISH)["jobs"].values():
+        for step in job["steps"]:
+            if "upload-artifact" in step.get("uses", ""):
+                assert step["with"]["path"] == "dist/"
