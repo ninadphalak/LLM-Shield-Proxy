@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import socket
 import struct
 import threading
@@ -233,8 +234,10 @@ class StubProvider:
 class FakeRedis:
     """A RESP server over a dict. `delay` slows every reply; `drop` closes every connection.
 
-    Covers the commands the vault and the health probe send (strings, hashes, TTLs). An
-    unknown command answers +OK, so a client that sends a setup command still works.
+    Covers the commands the vault and the health probe send (strings, hashes, TTLs,
+    WATCH/MULTI/EXEC). A command on a key of the wrong type answers WRONGTYPE, as Redis
+    does. An unknown command answers +OK, so a client that sends a setup command still
+    works. `fail_commands` makes chosen commands fail.
     """
 
     def __init__(self) -> None:
@@ -243,6 +246,9 @@ class FakeRedis:
         self.data: Dict[str, Any] = {}
         self.delay = 0.0
         self.drop = False
+        # Command name -> the error line to answer it with (for example a READONLY or OOM
+        # error), or None to cut the connection when that command arrives.
+        self.fail_commands: Dict[str, Optional[str]] = {}
         self.commands: List[Tuple[str, ...]] = []
         self._writers: set = set()
         self._server: Optional[asyncio.base_events.Server] = None
@@ -288,12 +294,32 @@ class FakeRedis:
         raw = value.encode()
         return b"$%d\r\n%s\r\n" % (len(raw), raw)
 
+    _WRONGTYPE = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+    _STRING_COMMANDS = ("GET",)
+    _HASH_COMMANDS = ("HSET", "HSETNX", "HGET", "HMGET", "HGETALL", "HINCRBY", "HDEL")
+
     def _reply(self, args: List[str]) -> bytes:
         cmd = args[0].upper()
         self.commands.append(tuple(args))
         d = self.data
         if cmd == "PING":
             return b"+PONG\r\n"
+        if cmd in self._STRING_COMMANDS and isinstance(d.get(args[1]), dict):
+            return self._WRONGTYPE
+        if cmd in self._HASH_COMMANDS and isinstance(d.get(args[1]), str):
+            return self._WRONGTYPE
+        if cmd == "TYPE":
+            v = d.get(args[1])
+            return b"+none\r\n" if v is None else (b"+hash\r\n" if isinstance(v, dict) else b"+string\r\n")
+        if cmd == "HMGET":
+            h = d.get(args[1], {})
+            out = b"*%d\r\n" % (len(args) - 2)
+            for name in args[2:]:
+                out += self._bulk(h.get(name))
+            return out
+        if cmd == "HDEL":
+            h = d.get(args[1], {})
+            return b":%d\r\n" % sum(1 for name in args[2:] if h.pop(name, None) is not None)
         if cmd == "GET":
             v = d.get(args[1])
             return self._bulk(v if isinstance(v, str) else None)
@@ -342,7 +368,10 @@ class FakeRedis:
             return out
         if cmd == "HINCRBY":
             h = d.setdefault(args[1], {})
-            h[args[2]] = str(int(h.get(args[2], "0")) + int(args[3]))
+            current = h.get(args[2], "0")
+            if not re.fullmatch(r"0|-?[1-9][0-9]*", current):
+                return b"-ERR hash value is not an integer\r\n"
+            h[args[2]] = str(int(current) + int(args[3]))
             return b":%s\r\n" % h[args[2]].encode()
         if cmd == "INCR":
             d[args[1]] = str(int(d.get(args[1], "0")) + 1)
@@ -353,6 +382,8 @@ class FakeRedis:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.add(writer)
+        # Commands queued between MULTI and EXEC on this connection.
+        queued: Optional[List[Any]] = None
         try:
             while True:
                 if self.drop:
@@ -371,7 +402,33 @@ class FakeRedis:
                     await asyncio.sleep(self.delay)
                 if self.drop:
                     return
-                writer.write(self._reply(args))
+                cmd = args[0].upper()
+                if cmd in self.fail_commands:
+                    error = self.fail_commands[cmd]
+                    if error is None:
+                        return
+                    reply = b"-" + error.encode() + b"\r\n"
+                    if queued is not None:
+                        queued.append(reply)
+                        reply = b"+QUEUED\r\n"
+                elif cmd in ("WATCH", "UNWATCH"):
+                    reply = b"+OK\r\n"
+                elif cmd == "MULTI":
+                    queued = []
+                    reply = b"+OK\r\n"
+                elif cmd == "DISCARD":
+                    queued = None
+                    reply = b"+OK\r\n"
+                elif cmd == "EXEC":
+                    results = [q if isinstance(q, bytes) else self._reply(q) for q in queued or []]
+                    queued = None
+                    reply = b"*%d\r\n" % len(results) + b"".join(results)
+                elif queued is not None:
+                    queued.append(args)
+                    reply = b"+QUEUED\r\n"
+                else:
+                    reply = self._reply(args)
+                writer.write(reply)
                 await writer.drain()
         except (ConnectionError, asyncio.IncompleteReadError, ValueError):
             pass

@@ -7,8 +7,12 @@ down, slow, or returns data the proxy cannot read:
   shape and nothing is forwarded.
 * FAIL_OPEN: the request is redacted with a vault kept for this request only; the raw
   body is never forwarded, and the reply is restored from that vault.
+* When the store fails later, while the request's new values are claimed in it, the
+  request is refused with the same 503 in both modes, and the value never reaches a log.
 * A reply whose placeholders cannot be restored keeps the placeholders. It is never an
   error page, and never carries another session's values.
+* Stored data the proxy cannot read (in the 1.7.3 document or the session's hash) never
+  blocks the session.
 
 The store is a localhost RESP server (`tests.fault_harness.FakeRedis`) driven by the
 real redis client, so timeouts and dropped connections are the client's own.
@@ -18,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Iterator
 
@@ -30,7 +35,7 @@ import llm_shield_proxy.api.main as main_module
 import llm_shield_proxy.security.circuit_breaker as breaker_module
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.vault import RedisVaultStore
+from llm_shield_proxy.engines.vault import REDIS_VAULT_KEY_PREFIX, RedisVaultStore
 from tests.fault_harness import FakeRedis, ProxyServer, StubConnection, StubProvider, chat_chunk, chat_reply, sse_events
 
 EMAIL = "jane.doe@example.com"
@@ -187,6 +192,120 @@ def test_store_lost_mid_stream_still_restores_the_stream(proxy, stub, redis):
     assert sse_events(response.text)[-1] == "[DONE]"
 
 
+# --- store fails after the vault loaded, while new values are claimed ---------------
+#
+# Each new value is claimed in the session's Redis hash while the request is redacted
+# (entry count, then the token). A store that fails there refuses the request with the
+# same 503 as a store that fails at load, in both failure modes: part of the body may
+# already be redacted with tokens nobody can restore, and nothing raw may leave.
+# "readonly" is a ResponseError, whose pipeline text carries the claim (the value), so
+# the logs are checked too.
+
+_STORE_FAILURES = {
+    "readonly": ("HSETNX", "READONLY You can't write against a read only replica."),
+    "out-of-memory": ("HINCRBY", "OOM command not allowed when used memory > 'maxmemory'."),
+    "connection-cut": ("HINCRBY", None),
+}
+
+
+def _send(proxy: ProxyServer, route: str, text: str) -> httpx.Response:
+    session = {"X-Session-ID": "mint", "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}
+    if route == "guard":
+        return httpx.post(
+            proxy.url + "/v1/guard/redact",
+            headers={"Authorization": "Bearer vk-store-test", **session},
+            json={"texts": [text]},
+            timeout=60,
+        )
+    if route == "non-post-json":
+        return httpx.put(
+            proxy.url + "/v1/files/f1",
+            headers={"Authorization": f"Bearer {BYOK}", **session},
+            json={"purpose": text},
+            timeout=60,
+        )
+    if route == "non-post-text":
+        return httpx.put(
+            proxy.url + "/v1/files/f1",
+            headers={"Authorization": f"Bearer {BYOK}", "Content-Type": "text/plain", **session},
+            content=text.encode(),
+            timeout=60,
+        )
+    path = "/v1/messages" if route == "messages" else "/v1/chat/completions"
+    return httpx.post(
+        proxy.url + path,
+        headers={"Authorization": f"Bearer {BYOK}", **session},
+        json={"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": text}]},
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+@pytest.mark.parametrize("failure", list(_STORE_FAILURES))
+@pytest.mark.parametrize("route", ["chat", "messages", "guard", "non-post-json", "non-post-text"])
+def test_store_failing_while_values_are_claimed_refuses_with_a_clear_error(
+    proxy, stub, redis, monkeypatch, caplog, route, failure, mode
+):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-store-test"}))
+    stub.reset(_reply_echo)
+    command, error = _STORE_FAILURES[failure]
+    redis.fail_commands[command] = error
+    caplog.set_level(logging.DEBUG)
+
+    response = _send(proxy, route, f"mail {EMAIL}")
+
+    if route == "non-post-text" and mode == "FAIL_CLOSED":
+        # Only FAIL_OPEN redacts a body that is not JSON; FAIL_CLOSED refuses it first.
+        assert response.status_code == 415, response.text
+        assert stub.requests == []
+        return
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert "session store" in (body.get("error") or {}).get("message", ""), body
+    if route == "messages":
+        assert body["type"] == "error"
+    assert stub.requests == []
+    assert EMAIL not in response.text
+    assert EMAIL not in caplog.text
+
+
+def test_store_answering_again_serves_the_session_as_before(proxy, stub, redis):
+    """The refusal above keeps nothing: the next request in the session is served."""
+    stub.reset(_reply_echo)
+    redis.fail_commands["HSETNX"] = "READONLY You can't write against a read only replica."
+    assert _chat(proxy, f"mail {EMAIL}", session="back").status_code == 503
+    redis.fail_commands.clear()
+    response = _chat(proxy, f"mail {EMAIL}", session="back")
+    assert response.status_code == 200, response.text
+    assert EMAIL in response.json()["choices"][0]["message"]["content"]
+    assert EMAIL not in stub.all_received()
+
+
+# --- the per-session entry cap holds on the request-only vault ------------------------
+
+
+@pytest.mark.parametrize("route", ["chat", "guard"])
+def test_fail_open_request_vault_keeps_the_session_entry_cap(proxy, stub, redis, monkeypatch, route):
+    """FAIL_OPEN with the store down redacts with a vault kept for this request. It holds
+    at most VAULT_MAX_ENTRIES_PER_SESSION values, like a session vault: one value more is
+    HTTP 413, never forwarded."""
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    monkeypatch.setattr(settings, "ENABLE_AGENT_BREAKER", False)
+    monkeypatch.setattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 1)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-store-test"}))
+    redis.stop_listening()
+    stub.reset(_reply_echo)
+
+    one = _send(proxy, route, f"mail {EMAIL}")
+    assert one.status_code == 200, one.text
+
+    two = _send(proxy, route, f"mail {EMAIL} and {OTHER_EMAIL}")
+    assert two.status_code == 413, two.text
+    assert "VAULT_MAX_ENTRIES_PER_SESSION" in two.text
+    assert OTHER_EMAIL not in stub.all_received()
+
+
 # --- slow store ---------------------------------------------------------------------
 
 
@@ -210,8 +329,9 @@ def test_slow_store_is_bounded_and_fails_closed(proxy, stub, redis):
         "not json at all",
         json.dumps(["a", "list"]),
         json.dumps({"token_to_original": ["wrong", "type"], "original_to_token": "x"}),
+        json.dumps({"token_to_original": {"": "an empty token", "[EMAIL_7]": ""}}),
     ],
-    ids=["not-json", "json-list", "wrong-field-types"],
+    ids=["not-json", "json-list", "wrong-field-types", "empty-token-or-value"],
 )
 def test_unreadable_session_data_is_ignored_not_an_error(proxy, stub, redis, stored):
     from llm_shield_proxy.api.main import get_virtual_key_id
@@ -251,3 +371,57 @@ def test_unknown_placeholders_stay_placeholders_and_never_restore_another_sessio
     assert "[EMAIL_2]" in content and "[EMAIL_9]" in content
     assert EMAIL not in content and OTHER_EMAIL not in content
     assert "rob.smith@example.net" in content
+
+
+# --- unreadable data in the session's Redis hash -------------------------------------
+
+
+def _hash_key(session: str) -> str:
+    from llm_shield_proxy.api.main import get_virtual_key_id
+
+    return f"{REDIS_VAULT_KEY_PREFIX}{get_virtual_key_id(BYOK)}:{session}"
+
+
+@pytest.mark.parametrize(
+    "where, stored",
+    [
+        ("hash", {"t:[EMAIL_1]": "no claim here", "t:": "r:EMAIL:", "x": "y"}),
+        ("hash", "a string where the hash belongs"),
+        ("legacy", {"a": "hash where the 1.7.3 document belongs"}),
+    ],
+    ids=["hash-junk-fields", "hash-key-wrong-type", "legacy-key-wrong-type"],
+)
+def test_unreadable_hash_data_is_ignored_not_an_error(proxy, stub, redis, where, stored):
+    from llm_shield_proxy.api.main import get_virtual_key_id
+
+    key = _hash_key("s1") if where == "hash" else f"{get_virtual_key_id(BYOK)}:s1"
+    redis.data[key] = stored
+    stub.reset(_reply_echo)
+    for _ in range(2):
+        response = _chat(proxy, f"mail {EMAIL}")
+        assert response.status_code == 200, response.text
+        assert EMAIL in response.json()["choices"][0]["message"]["content"]
+    assert EMAIL not in stub.all_received()
+
+
+@pytest.mark.parametrize("bad", ["many", "1.5", "", "-3"])
+def test_unreadable_counters_in_the_hash_are_repaired(proxy, stub, redis, bad):
+    """The entry count and the tag numbers are counted up in Redis for every new value. A
+    count that is not a whole number made every new value fail; it is set again from the
+    values the hash holds, and the entry cap keeps counting from there."""
+    stub.reset(_reply_echo)
+    assert _chat(proxy, f"mail {EMAIL}", session="cnt").status_code == 200
+    fields = redis.data[_hash_key("cnt")]
+    counters = [name for name in fields if not name.startswith("t:")]
+    assert "n" in counters and any(name.startswith("c:") for name in counters)
+    for name in counters:
+        fields[name] = bad
+
+    response = _chat(proxy, f"mail {EMAIL} and {OTHER_EMAIL}", session="cnt")
+    assert response.status_code == 200, response.text
+    content = response.json()["choices"][0]["message"]["content"]
+    assert EMAIL in content and OTHER_EMAIL in content
+    assert EMAIL not in stub.all_received() and OTHER_EMAIL not in stub.all_received()
+    fields = redis.data[_hash_key("cnt")]
+    claims = [name for name in fields if name.startswith("t:")]
+    assert fields["n"] == str(len(claims)) == "2"

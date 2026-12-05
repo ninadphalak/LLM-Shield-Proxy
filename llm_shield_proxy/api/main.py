@@ -1292,7 +1292,9 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
         return redacted.encode("utf-8")
     except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, session_vaults.STORE_ERRORS):
+            raise  # the caller answers 503: the store failed, not the scan
         return None
 
 
@@ -1327,7 +1329,7 @@ def _walk_value_error_response(
 
 
 async def _fail_open_body(
-    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str]
+    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
 ) -> Union[bytes, Response]:
     """FAIL_OPEN's fallback, off the event loop: the body to send, or the refusal to return.
 
@@ -1340,11 +1342,33 @@ async def _fail_open_body(
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
     except VaultEntryLimitExceeded as limit_error:
         return _vault_entry_limit_response(limit_error)
+    except session_vaults.STORE_ERRORS as store_error:
+        return session_vaults.store_failure_response(client_format, store_error)
     return _dlp_failure_response() if fallback is None else fallback
 
 
+async def _walk_failure_body(
+    error: Exception, payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
+) -> Union[bytes, Response]:
+    """The body to send, or the refusal to return, after the request walk failed unexpectedly.
+
+    A session-store error (a new value could not be claimed in Redis) is HTTP 503 in both
+    failure modes: part of the body may already carry tokens, and a second pass would
+    wait on the same store. Otherwise FAIL_CLOSED refuses with HTTP 503 and FAIL_OPEN
+    makes one text-level pass, never forwarding the raw body. Type names only in the
+    log: an exception's text can quote the request.
+    """
+    if isinstance(error, session_vaults.STORE_ERRORS):
+        return session_vaults.store_failure_response(client_format, error)
+    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+        logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
+        return _dlp_failure_response()
+    logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
+    return await _fail_open_body(payload, vault, virtual_key_id, request_id, client_format)
+
+
 async def _redact_text_body(
-    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str]
+    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
 ) -> Union[bytes, Response]:
     """A non-JSON body after one text-level pass, or the refusal to return instead.
 
@@ -1356,6 +1380,8 @@ async def _redact_text_body(
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
     except VaultEntryLimitExceeded as limit_error:
         return _vault_entry_limit_response(limit_error)
+    except session_vaults.STORE_ERRORS as store_error:
+        return session_vaults.store_failure_response(client_format, store_error)
     except Exception:  # noqa: BLE001
         return _dlp_failure_response()
     return redacted.encode("utf-8")
@@ -1964,27 +1990,12 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:
-                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-                    # Type name only: a redis-py pipeline error quotes the failed command,
-                    # and the command that records a new value holds the value.
-                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
-                    return JSONResponse(
-                        status_code=503,
-                        content={
-                            "error": {
-                                "message": "DLP Inspection Failure: Request blocked by security policy",
-                                "type": "dlp_failure",
-                            }
-                        },
-                    )
-                else:
-                    logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                    # FAIL_OPEN keeps traffic flowing, but never with the raw body: one
-                    # text-level pass over the canonical JSON, or nothing is sent.
-                    fallback = await _fail_open_body(payload, vault, virtual_key_id, request_id)
-                    if isinstance(fallback, Response):
-                        return fallback
-                    redacted_bytes = fallback
+                fallback = await _walk_failure_body(
+                    e, payload, vault, virtual_key_id, request_id, client_api_format(path)
+                )
+                if isinstance(fallback, Response):
+                    return fallback
+                redacted_bytes = fallback
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -2539,7 +2550,7 @@ async def _proxy_catch_all_internal(
                         }
                     },
                 )
-            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id)
+            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id, client_api_format(path))
             if isinstance(text_result, Response):
                 return text_result
             body_bytes = text_result
@@ -2590,11 +2601,9 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:  # noqa: BLE001
-                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
-                    return _dlp_failure_response()
-                logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                fallback = await _fail_open_body(body_payload, vault, virtual_key_id, request_id)
+                fallback = await _walk_failure_body(
+                    e, body_payload, vault, virtual_key_id, request_id, client_api_format(path)
+                )
                 if isinstance(fallback, Response):
                     return fallback
                 body_bytes = fallback

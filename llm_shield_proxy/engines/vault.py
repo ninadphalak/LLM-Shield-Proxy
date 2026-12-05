@@ -25,7 +25,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Type
 
 from faker import Faker
 
@@ -36,9 +36,17 @@ logger = logging.getLogger(__name__)
 try:
     import redis
     import redis.asyncio as aioredis
+    from redis.exceptions import ResponseError, WatchError
+
+    # Redis answered with an error, and WATCH saw the key change: as tuples, so the
+    # names exist (and match nothing) without redis.
+    _RESPONSE_ERRORS: Tuple[Type[BaseException], ...] = (ResponseError,)
+    _WATCH_ERRORS: Tuple[Type[BaseException], ...] = (WatchError,)
 except ImportError:
     aioredis = None  # type: ignore
     redis = None  # type: ignore
+    _RESPONSE_ERRORS = ()
+    _WATCH_ERRORS = ()
 
 _faker_ctx: contextvars.ContextVar[Faker] = contextvars.ContextVar("faker_ctx")
 
@@ -874,7 +882,9 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
             prefix, _, rest = name.partition(":")
             if prefix == "t":
                 parts = value.split(":", 2)
-                if len(parts) == 3 and parts[0] in ("r", "w"):
+                # An empty token or value is never written by a claim; one in the hash
+                # would match everywhere in every reply.
+                if len(parts) == 3 and parts[0] in ("r", "w") and rest and parts[2]:
                     claimed[rest] = (parts[0], parts[2])
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
             elif prefix == "c":
@@ -899,7 +909,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                 continue
             for a, b in entries.items():
                 token, original = (a, b) if kind == "r" else (b, a)
-                if not isinstance(token, str) or not isinstance(original, str):
+                if not isinstance(token, str) or not isinstance(original, str) or not token or not original:
                     continue
                 if token in claimed and claimed[token] != (kind, original):
                     reserved.add(token)
@@ -938,6 +948,49 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     # One-way tokens are taken too, and a second token for a value stays taken.
     reserved |= {t for t, (k, _) in claimed.items() if k == "w"}
     return state, reserved, seed
+
+
+# A value HINCRBY can count from: a whole number in the signed 64-bit range, written the
+# way Redis writes one (no "+", no leading zeros, no spaces).
+_REDIS_INTEGER = re.compile(r"0|-?[1-9][0-9]{0,18}")
+
+
+def _is_redis_integer(value: Any) -> bool:
+    return isinstance(value, str) and _REDIS_INTEGER.fullmatch(value) is not None and -(2**63) <= int(value) < 2**63
+
+
+def _counter_repairs(fields: Any, held: int, type_counters: Dict[str, int]) -> Dict[str, int]:
+    """Counters in the hash that HINCRBY cannot count from, with the value to set instead.
+
+    Every new value counts the entry count ("n") up, and a structural tag counts its
+    type's number ("c:<type>") up. One that is not a whole number made every new value of
+    the session fail until the hash expired, and each request renewed its TTL. The count
+    is set again from the entries the hash holds; a negative count is set again too, as
+    it would let the session pass VAULT_MAX_ENTRIES_PER_SESSION. A tag number is set from
+    the tags of that type the hash holds; a number already taken is skipped when it is
+    claimed, so the value only saves round trips.
+    """
+    repairs: Dict[str, int] = {}
+    if not isinstance(fields, dict):
+        return repairs
+    for name, value in fields.items():
+        if name == "n" and _unusable_counter(name, value):
+            repairs[name] = held
+        elif isinstance(name, str) and name.startswith("c:") and _unusable_counter(name, value):
+            repairs[name] = type_counters.get(name[2:], 0)
+    return repairs
+
+
+def _unusable_counter(name: str, value: Any) -> bool:
+    """Whether HINCRBY cannot count from this stored counter (or, for "n", it is negative)."""
+    if not _is_redis_integer(value):
+        return True
+    return name == "n" and int(value) < 0
+
+
+def _unreadable_types(key_type: Any, legacy_type: Any) -> Tuple[bool, bool]:
+    """(the hash key is not a hash, the 1.7.3 key is not a string), from TYPE replies."""
+    return key_type not in ("hash", "none"), legacy_type not in ("string", "none")
 
 
 class RedisVault(Vault):
@@ -1018,6 +1071,13 @@ class RedisVault(Vault):
                     return candidate, outcome
 
 
+def _log_unreadable(drop: bool, skip: bool) -> None:
+    if drop:
+        logger.warning("Stored session vault is not a Redis hash; it was removed and a new vault started")
+    if skip:
+        logger.warning("Stored 1.7.3 session document is not a Redis string; it is ignored")
+
+
 class RedisVaultStore:
     """Distributed Redis-backed session vault store with rolling TTLs.
 
@@ -1061,8 +1121,8 @@ class RedisVaultStore:
 
     def _build(
         self, session_id: str, virtual_key_id: str, key: str, fields: Any, legacy_raw: Any
-    ) -> Tuple[RedisVault, Dict[str, int], Optional[int]]:
-        """(vault, tag counters to seed, entry count to seed or None)."""
+    ) -> Tuple[RedisVault, Dict[str, int], Optional[int], Dict[str, int]]:
+        """(vault, tag counters to seed, entry count to seed or None, counters to repair)."""
         state, reserved, seed_counters = _parse_redis_vault(fields, legacy_raw)
         vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
         vault.load_state(state)
@@ -1072,7 +1132,96 @@ class RedisVaultStore:
         # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.
         held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values()))
         has_count = isinstance(fields, dict) and "n" in fields
-        return vault, seed_counters, (held if held and not has_count else None)
+        repairs = _counter_repairs(fields, held, state["type_counters"])
+        return vault, seed_counters, (held if held and not has_count else None), repairs
+
+    def _read(self, key: str, legacy_key: str) -> Tuple[Any, Any]:
+        """(hash fields, 1.7.3 document) for one session, renewing both TTLs."""
+        try:
+            with self.sync_client.pipeline(transaction=False) as pipe:
+                pipe.hgetall(key)
+                pipe.get(legacy_key)
+                pipe.expire(key, self.ttl)
+                pipe.expire(legacy_key, self.ttl)
+                fields, legacy_raw, _, _ = pipe.execute()
+            return fields, legacy_raw
+        except _RESPONSE_ERRORS:
+            # Redis answered with an error. When one of the keys holds a type the vault
+            # cannot read, read around it; any other error is the store's and is raised.
+            drop, skip = _unreadable_types(self.sync_client.type(key), self.sync_client.type(legacy_key))
+            if not (drop or skip):
+                raise
+            _log_unreadable(drop, skip)
+            if drop:
+                self.sync_client.delete(key)
+            fields = {} if drop else self.sync_client.hgetall(key)
+            legacy_raw = None if skip else self.sync_client.get(legacy_key)
+            if not drop:
+                self.sync_client.expire(key, self.ttl)
+            if not skip:
+                self.sync_client.expire(legacy_key, self.ttl)
+            return fields, legacy_raw
+
+    async def _read_async(self, key: str, legacy_key: str) -> Tuple[Any, Any]:
+        """`_read`, on the async client."""
+        client = self.async_client
+        try:
+            async with client.pipeline(transaction=False) as pipe:
+                pipe.hgetall(key)
+                pipe.get(legacy_key)
+                pipe.expire(key, self.ttl)
+                pipe.expire(legacy_key, self.ttl)
+                fields, legacy_raw, _, _ = await pipe.execute()
+            return fields, legacy_raw
+        except _RESPONSE_ERRORS:
+            drop, skip = _unreadable_types(await client.type(key), await client.type(legacy_key))
+            if not (drop or skip):
+                raise
+            _log_unreadable(drop, skip)
+            if drop:
+                await client.delete(key)
+            fields = {} if drop else await client.hgetall(key)
+            legacy_raw = None if skip else await client.get(legacy_key)
+            if not drop:
+                await client.expire(key, self.ttl)
+            if not skip:
+                await client.expire(legacy_key, self.ttl)
+            return fields, legacy_raw
+
+    def _repair(self, key: str, repairs: Dict[str, int]) -> None:
+        """Sets counters HINCRBY cannot count from, unless another request changed the hash first."""
+        with self.sync_client.pipeline(transaction=True) as pipe:
+            try:
+                pipe.watch(key)
+                names = list(repairs)
+                current = pipe.hmget(key, names)
+                todo = {n: repairs[n] for n, value in zip(names, current) if value is not None and _unusable_counter(n, value)}
+                if todo:
+                    pipe.multi()
+                    pipe.hset(key, mapping=todo)
+                    pipe.expire(key, self.ttl)
+                    pipe.execute()
+                    logger.warning("Session vault counters were not whole numbers; set again from the stored entries")
+            except _WATCH_ERRORS:
+                # Changed meanwhile; the next load of the session checks again.
+                pass
+
+    async def _repair_async(self, key: str, repairs: Dict[str, int]) -> None:
+        """`_repair`, on the async client."""
+        async with self.async_client.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key)
+                names = list(repairs)
+                current = await pipe.hmget(key, names)
+                todo = {n: repairs[n] for n, value in zip(names, current) if value is not None and _unusable_counter(n, value)}
+                if todo:
+                    pipe.multi()
+                    pipe.hset(key, mapping=todo)
+                    pipe.expire(key, self.ttl)
+                    await pipe.execute()
+                    logger.warning("Session vault counters were not whole numbers; set again from the stored entries")
+            except _WATCH_ERRORS:
+                pass
 
     def get_vault(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Synchronous vault retrieval for backward compatibility and sync tests."""
@@ -1082,13 +1231,8 @@ class RedisVaultStore:
             return vault
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
-        with self.sync_client.pipeline(transaction=False) as pipe:
-            pipe.hgetall(key)
-            pipe.get(legacy_key)
-            pipe.expire(key, self.ttl)
-            pipe.expire(legacy_key, self.ttl)
-            fields, legacy_raw, _, _ = pipe.execute()
-        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        fields, legacy_raw = self._read(key, legacy_key)
+        vault, seed_counters, seed_count, repairs = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
         if seed_counters or seed_count is not None:
             with self.sync_client.pipeline(transaction=False) as pipe:
                 for entity_type, count in seed_counters.items():
@@ -1097,6 +1241,8 @@ class RedisVaultStore:
                     pipe.hsetnx(key, "n", seed_count)
                 pipe.expire(key, self.ttl)
                 pipe.execute()
+        if repairs:
+            self._repair(key, repairs)
         return vault
 
     async def get_vault_async(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
@@ -1107,13 +1253,8 @@ class RedisVaultStore:
             return vault
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
-        async with self.async_client.pipeline(transaction=False) as pipe:
-            pipe.hgetall(key)
-            pipe.get(legacy_key)
-            pipe.expire(key, self.ttl)
-            pipe.expire(legacy_key, self.ttl)
-            fields, legacy_raw, _, _ = await pipe.execute()
-        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        fields, legacy_raw = await self._read_async(key, legacy_key)
+        vault, seed_counters, seed_count, repairs = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
         if seed_counters or seed_count is not None:
             # Tag numbers continue after the ones 1.7.3 handed out in this session, and the
             # entry count starts at the entries already held.
@@ -1124,6 +1265,8 @@ class RedisVaultStore:
                     pipe.hsetnx(key, "n", seed_count)
                 pipe.expire(key, self.ttl)
                 await pipe.execute()
+        if repairs:
+            await self._repair_async(key, repairs)
         return vault
 
     async def get_existing_vault_async(
