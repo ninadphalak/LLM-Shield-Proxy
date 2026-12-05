@@ -73,6 +73,9 @@ jobs:
           # hypercorn is the HTTP/2-capable ASGI server used as the upstream in
           # tests/test_http2_upstream.py; uvicorn cannot serve HTTP/2.
           pip install hypercorn
+          # The official SDKs, used offline only: the reply tests feed the proxy's output
+          # through their stream parsers. Without them those checks skip themselves.
+          pip install openai==3.65.0 anthropic==2.17.0
           pip install -e .
 
       - name: Run Ruff Linting & Formatting Check
