@@ -53,6 +53,7 @@ from llm_shield_proxy.engines.pii_engine import (
     request_scan_budget,
     scan_budget_error_message,
 )
+from llm_shield_proxy.engines.reply_restore import is_responses_object, restore_responses_object
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -2725,7 +2726,17 @@ def _rehydrate_json_response(
                 if isinstance(choice.get("text"), str):
                     choice["text"] = budget.rehydrate(vault, choice["text"])
 
-    # 2. Anthropic Claude top-level content blocks
+    # 2. OpenAI Responses API: message text, refusals, tool calls and reasoning, in every
+    # output item. `arguments` is JSON text, like the chat `arguments` above.
+    if is_responses_object(res_copy):
+        spend: _RehydrateBudget = budget
+        restore_responses_object(
+            res_copy,
+            lambda text: spend.rehydrate(vault, text),
+            lambda text: spend.rehydrate(json_vault, text),
+        )
+
+    # 3. Anthropic Claude top-level content blocks
     if "content" in res_copy and isinstance(res_copy["content"], list):
         for block in res_copy["content"]:
             if not isinstance(block, dict):

@@ -17,6 +17,7 @@ import orjson as json
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
+from llm_shield_proxy.engines.reply_restore import restore_responses_event
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
@@ -109,6 +110,27 @@ MAX_ANTHROPIC_TOOL_ORDINALS = 256
 
 # A retention window's identity: `(choice index, tool-call index or None)`.
 _WindowKey = tuple
+
+# OpenAI Responses API delta events, and whether the text they stream is JSON (so a
+# restored value is escaped). Each (event type, item, part) is one ordered channel.
+_RESPONSES_DELTA_EVENTS = {
+    "response.output_text.delta": False,
+    "response.refusal.delta": False,
+    "response.reasoning_summary_text.delta": False,
+    "response.reasoning_text.delta": False,
+    "response.function_call_arguments.delta": True,
+    "response.mcp_call_arguments.delta": True,
+    "response.custom_tool_call_input.delta": False,
+    "response.code_interpreter_call_code.delta": False,
+}
+_RESPONSES_CHANNEL_KEYS = ("item_id", "output_index", "content_index", "summary_index")
+# Events after which no Responses channel streams again.
+_RESPONSES_FINAL_EVENTS = frozenset({"response.completed", "response.failed", "response.incomplete", "error"})
+
+
+def _is_responses_event(data_obj: Any) -> bool:
+    kind = data_obj.get("type") if isinstance(data_obj, dict) else None
+    return isinstance(kind, str) and (kind.startswith("response.") or (kind == "error" and "sequence_number" in data_obj))
 
 
 def _entry_index(entry: Any) -> int:
@@ -819,7 +841,7 @@ async def rehydrate_sse_stream(
         def _channel_vault(key: _WindowKey) -> Any:
             """The vault a channel restores against: escaped for JSON, raw for prose."""
             nonlocal json_vault
-            if key[1] is None or isinstance(key[1], str):
+            if (key[1] is None or isinstance(key[1], str)) and key not in responses_json_windows:
                 return vault
             if json_vault is None:
                 json_vault = _JsonStringVaultView(vault)
@@ -881,6 +903,8 @@ async def rehydrate_sse_stream(
                 return (k[0], 2, k[1], "")
 
             for key in sorted(buffers, key=_order):
+                if key in responses_channels:
+                    continue  # flushed in the Responses shape, by _responses_tail_frames
                 remaining = _flush_window(key)
                 if not remaining:
                     continue
@@ -977,6 +1001,73 @@ async def rehydrate_sse_stream(
         native_thinking_index = 0
         native_block_count = 0
 
+        # OpenAI Responses streams. Each delta channel's window, and the fields that name
+        # it (event type, item_id, output_index, content_index or summary_index).
+        responses_channels: Dict[_WindowKey, Dict[str, Any]] = {}
+        responses_json_windows: set = set()
+        # A delta event whose window still holds text, kept back (fields and data, ready to
+        # write) until the next data line. If that line ends the channel, the held text is
+        # released INSIDE this delta, so no event is inserted and every sequence_number
+        # stays as the upstream sent it. At most one at a time.
+        responses_pending: List[Tuple[_WindowKey, Dict[str, Any], str]] = []
+        # Set when the event kept back above had its own blank line: the upstream's blank
+        # line that follows it is then not written a second time.
+        swallow_blank = False
+
+        def _responses_channel_key(event: Dict[str, Any]) -> _WindowKey:
+            identity = {k: event[k] for k in _RESPONSES_CHANNEL_KEYS if k in event}
+            key = (0, "responses:" + json.dumps([event["type"], identity]).decode("utf-8"))
+            if key not in responses_channels:
+                responses_channels[key] = {"type": event["type"], **identity}
+                if _RESPONSES_DELTA_EVENTS[event["type"]]:
+                    responses_json_windows.add(key)
+            return key
+
+        def _responses_ends(event: Any, key: _WindowKey) -> bool:
+            """True when `event` closes the Responses channel `key`: nothing more streams on it."""
+            kind = event.get("type") if isinstance(event, dict) else None
+            if kind in _RESPONSES_FINAL_EVENTS:
+                return True
+            if not isinstance(kind, str) or not kind.endswith(".done"):
+                return False
+            return event.get("output_index") == responses_channels[key].get("output_index")
+
+        def _release_responses_pending(flush: bool) -> str:
+            """The kept-back delta event, ready to write; with its window's held text if `flush`."""
+            if not responses_pending:
+                return ""
+            key, event, fields = responses_pending.pop()
+            if flush:
+                event["delta"] = f"{event.get('delta', '')}{_flush_window(key)}"
+            return f"{fields}data: {json.dumps(event).decode('utf-8')}\n\n"
+
+        def _responses_tail_frames(closing: Any) -> List[Tuple[str, str]]:
+            """Held text no kept-back delta can carry, as delta events of its own channel.
+
+            Only reached when another event came between a channel's last delta and its end
+            (an annotation, for example). The inserted delta takes the sequence_number of
+            the event that closes the channel, so the order stays non-decreasing.
+            """
+            frames: List[Tuple[str, str]] = []
+            sequence = closing.get("sequence_number") if isinstance(closing, dict) else None
+            for key, identity in responses_channels.items():
+                if closing is not None and not _responses_ends(closing, key):
+                    continue
+                tail = _flush_window(key)
+                if not tail:
+                    continue
+                event: Dict[str, Any] = {**identity, "delta": tail}
+                if sequence is not None:
+                    event["sequence_number"] = sequence
+                frames.append((identity["type"], f"data: {json.dumps(event).decode('utf-8')}"))
+            return frames
+
+        def _restore_whole(target_vault: Any, text: str) -> str:
+            """A complete text restored at once, within the per-piece output bound."""
+            if getattr(type(target_vault), "rehydrate", None) is Vault.rehydrate:
+                return target_vault.rehydrate(text, max_output_bytes=max_output_piece_bytes)
+            return target_vault.rehydrate(text)
+
         def _native_frame(body: dict) -> Tuple[str, str]:
             return (str(body["type"]), f"data: {json.dumps(body).decode('utf-8')}")
 
@@ -1072,6 +1163,12 @@ async def rehydrate_sse_stream(
                 outgoing = _BoundedOutputCoalescer(max_line_length)
                 # Start of the first unprocessed line in line_accumulator.
                 line_offset = 0
+                # Start of the line being processed: under FAIL_OPEN a line whose processing
+                # failed is forwarded as received, never dropped.
+                line_start = 0
+                # A kept-back Responses event released for the line being processed, until
+                # it is written.
+                release_text = ""
 
                 def _queue_output(piece: bytes) -> tuple[bytes, ...]:
                     return outgoing.push(_bounded_output(piece))
@@ -1109,6 +1206,7 @@ async def rehydrate_sse_stream(
                         if newline_at == -1:
                             break
                         line = line_accumulator[line_offset:newline_at]
+                        line_start = line_offset
                         line_offset = newline_at + 1
                         stripped = line.strip()
                         # Frames this event must emit BEFORE itself, as (event name or
@@ -1128,6 +1226,15 @@ async def rehydrate_sse_stream(
                             if stripped.startswith("event:"):
                                 stream_has_event_headers = True
                             size = len(line.encode("utf-8")) + 1
+                            if responses_pending and (
+                                size > MAX_HELD_FIELD_BYTES
+                                or len(held_fields) >= MAX_HELD_FIELD_LINES
+                                or held_bytes + size > MAX_HELD_FIELD_BYTES
+                            ):
+                                # Field lines are about to be written through: the event kept
+                                # back before them goes out first, so the two never merge.
+                                for ready in _queue_output(_release_responses_pending(flush=False).encode("utf-8")):
+                                    yield ready
                             if held_fields and (
                                 len(held_fields) >= MAX_HELD_FIELD_LINES
                                 or held_bytes + size > MAX_HELD_FIELD_BYTES
@@ -1146,6 +1253,12 @@ async def rehydrate_sse_stream(
                         # The space after `data:` is optional in the SSE spec.
                         sse_payload = stripped[5:].lstrip() if stripped.startswith("data:") else None
                         if sse_payload is not None and sse_payload != "[DONE]":
+                            swallow_blank = False
+                            # A kept-back Responses delta, written before this event.
+                            release_text = ""
+                            # The window of this event, when this event is the one kept back.
+                            hold_key: Optional[_WindowKey] = None
+                            data_obj: Any = None
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
@@ -1196,9 +1309,46 @@ async def rehydrate_sse_stream(
                                                 asyncio.to_thread(_record_sse_metrics, v_id, model, prompt_tokens, completion_tokens, total_tokens, s_id)
                                             )
 
+                                if responses_pending:
+                                    # Released with its held text when this event ends its channel.
+                                    release_text = _release_responses_pending(
+                                        flush=_responses_ends(data_obj, responses_pending[0][0])
+                                    )
+
+                                choices = data_obj.get("choices", []) if isinstance(data_obj, dict) else []
+                                # 0. OpenAI Responses API events
+                                if _is_responses_event(data_obj):
+                                    scanned_line = True
+                                    event_type = data_obj["type"]
+                                    if event_type in _RESPONSES_DELTA_EVENTS and isinstance(data_obj.get("delta"), str):
+                                        channel = _responses_channel_key(data_obj)
+                                        channel_window = _buffer_for(channel)
+                                        restored_delta = channel_window.process_delta_text(data_obj["delta"])
+                                        if settings.ENABLE_RESPONSE_PII_REDACTION:
+                                            # The other fields of the event; the delta was scanned
+                                            # by its window and is set aside, like content.
+                                            data_obj.pop("delta")
+                                            data_obj = _redact_sibling_strings(
+                                                data_obj, channel_window, tails=sibling_tails
+                                            )
+                                        data_obj["delta"] = restored_delta
+                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        if channel_window.content_buffer:
+                                            hold_key = channel
+                                    else:
+                                        # Held text of channels this event ends, then the event:
+                                        # model-originated values redacted first, then restored.
+                                        pre_lines.extend(_responses_tail_frames(data_obj))
+                                        if settings.ENABLE_RESPONSE_PII_REDACTION:
+                                            data_obj = redact_model_originated_tree(data_obj, vault)
+                                        restore_responses_event(
+                                            data_obj,
+                                            lambda text: _restore_whole(vault, text),
+                                            lambda text: _restore_whole(_channel_vault((0, 0)), text),
+                                        )
+                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                 # 1. OpenAI Chat Completion Delta
-                                choices = data_obj.get("choices", [])
-                                if choices and isinstance(choices, list):
+                                elif choices and isinstance(choices, list):
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
                                     # Reasoning text this event already sent through its window:
@@ -1453,16 +1603,36 @@ async def rehydrate_sse_stream(
                             except (json.JSONDecodeError, TypeError, KeyError):
                                 pass
 
+                            if responses_pending:
+                                # Not released above (this line did not parse): goes out as it is.
+                                release_text += _release_responses_pending(flush=False)
+                            if release_text:
+                                for ready in _queue_output(release_text.encode("utf-8")):
+                                    yield ready
+                                release_text = ""
                             for pre_event, pre_line in pre_lines:
                                 # A frame of its own: its own header, its own blank line.
                                 header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
                                 for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
+                            if hold_key is not None and isinstance(data_obj, dict):
+                                # Kept back with its own fields and blank line until the next
+                                # data line says whether its channel ends.
+                                responses_pending.append((hold_key, data_obj, _take_held_fields()))
+                                swallow_blank = True
+                                continue
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         elif sse_payload == "[DONE]":
                             # With or without the optional space after `data:`. Held text
                             # leaves before it: a client stops reading at [DONE].
+                            swallow_blank = False
+                            responses_end = _release_responses_pending(flush=True)
+                            for event_name, frame in _responses_tail_frames(None):
+                                header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                                responses_end += header + frame + "\n\n"
+                            for ready in _queue_output(responses_end.encode("utf-8")):
+                                yield ready
                             if native_anthropic:
                                 # Anthropic events, each with its own header, before the signal.
                                 for event_name, frame in _native_tails(None) + _native_watermark_block():
@@ -1508,12 +1678,17 @@ async def rehydrate_sse_stream(
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         else:
+                            if swallow_blank and not stripped:
+                                # The kept-back event already carries its blank line.
+                                swallow_blank = False
+                                continue
                             # A blank line ends the event; any other data line is its own.
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
 
                     line_accumulator = line_accumulator[line_offset:]
                     line_offset = 0
+                    line_start = 0
 
                     for ready in outgoing.drain():
                         yield ready
@@ -1521,7 +1696,8 @@ async def rehydrate_sse_stream(
                 except Exception as e:
                     import logging
 
-                    # Lines before the offset were already handled.
+                    # Lines before the offset were already handled, except the one that failed.
+                    failed_line = line_accumulator[line_start:line_offset]
                     line_accumulator = line_accumulator[line_offset:]
                     line_offset = 0
 
@@ -1583,10 +1759,16 @@ async def rehydrate_sse_stream(
                             "Streaming rehydration failed (FAIL_OPEN): %s", type(e).__name__
                         )
                         failed_open = True
-                        # Fields already read from the accumulator go out ahead of it.
+                        # A kept-back event is restored and safe; it goes out first, whole.
+                        released = release_text + _release_responses_pending(flush=True)
+                        release_text = ""
+                        if released:
+                            yield released.encode("utf-8")
+                        # Fields already read from the accumulator go out ahead of it, then
+                        # the line that failed, as received.
                         held = _take_held_fields()
-                        if held or line_accumulator:
-                            yield (held + line_accumulator).encode("utf-8")
+                        if held or failed_line or line_accumulator:
+                            yield (held + failed_line + line_accumulator).encode("utf-8")
                         line_accumulator = ""
                         continue
 
@@ -1598,6 +1780,15 @@ async def rehydrate_sse_stream(
                 trailing_text = decoder.decode(b"", final=True)
                 if trailing_text:
                     line_accumulator += trailing_text
+
+                # A kept-back Responses delta takes its channel's held text with it, and
+                # held text no delta can carry leaves as delta events of its own channel.
+                responses_end = _release_responses_pending(flush=True)
+                for event_name, frame in _responses_tail_frames(None):
+                    header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                    responses_end += header + frame + "\n\n"
+                if responses_end:
+                    yield responses_end.encode("utf-8")
 
                 if held_fields:
                     # Fields of an event whose data never came: closed with a blank line,
