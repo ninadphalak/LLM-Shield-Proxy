@@ -70,6 +70,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   streaming events, errors, retries, cancellation, and model semantics require pinned integration
   tests.
 
+## A session id is a secret within a virtual key
+
+- A session vault is found by the caller's virtual key and its `X-Session-ID`. Any caller that
+  presents the same key and the same session id gets that session's values restored, through
+  `/v1/guard/rehydrate` or in a reply. With `OVERRIDE_CLIENT_AUTH=true` every caller counts as
+  the same key.
+- Use a session id that no one else can guess or learn: a random value such as a UUID4, new for
+  each conversation and never shared between users. Do not use a user name, an email address, a
+  counter, or a conversation id that other users can see.
+- Give each user or tenant who must not see another's values a virtual key of its own.
+- Keep the proxy's port on localhost or a private network. The example compose files in this
+  repository do.
+
 ## MCP and Envoy support are scoped
 
 - `POST /v1/mcp` is a JSON-RPC gateway for selected methods. It is not currently a complete MCP

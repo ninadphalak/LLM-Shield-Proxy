@@ -4,7 +4,8 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      # Local only: this Redis has no password and holds session vaults in plain text.
+      - "127.0.0.1:6379:6379"
 
   mock-upstream:
     image: python:3.11-alpine
@@ -27,7 +28,7 @@ services:
       web.run_app(app, port=8080)
       \""
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   llm-shield-proxy:
     build: 
@@ -39,7 +40,8 @@ services:
       - UPSTREAM_URL=http://mock-upstream:8080
       - PORT=8000
     ports:
-      - "8000:8000"
+      # Local only: the tests call localhost.
+      - "127.0.0.1:8000:8000"
     deploy:
       resources:
         limits:
