@@ -2193,9 +2193,12 @@ async def _proxy_catch_all_internal(
                                 extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                             ),
                             _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                            client_receive=request.receive,
                         )
                         upstream_res.raise_for_status()
                         break
+                    except upstream_io.ClientGone:
+                        return _client_gone_response()
                     except upstream_io.UpstreamReplyTooLarge:
                         logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
                         return _upstream_reply_too_large_response(client_api_format(path))
@@ -2535,7 +2538,10 @@ async def _proxy_catch_all_internal(
                 extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
             ),
             _UPSTREAM_ERROR_MAX_BODY_BYTES,
+            client_receive=request.receive,
         )
+    except upstream_io.ClientGone:
+        return _client_gone_response()
     except upstream_io.UpstreamReplyTooLarge:
         logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
         return _upstream_reply_too_large_response(client_api_format(path))
@@ -2708,6 +2714,12 @@ def _rehydrated_too_large_response() -> JSONResponse:
             }
         },
     )
+
+
+def _client_gone_response() -> Response:
+    """For a client that disconnected while the provider was answering; nobody reads it."""
+    logger.info("Client disconnected before the reply; the provider request was stopped.")
+    return Response(status_code=499)
 
 
 def _upstream_reply_too_large_response(client_format: str) -> JSONResponse:

@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+import math
+import weakref
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypeVar
 
+import anyio
 import httpx
+from starlette.types import Receive
 
 from llm_shield_proxy.core.config import settings
 
@@ -91,41 +94,76 @@ async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[None]:
     The clock starts when the request headers are sent, not before: opening the connection
     is bounded by HTTP_CONNECT_TIMEOUT_SECONDS, and cancelling a TLS handshake from outside
     leaves its socket open. Past the limit, `httpx.ReadTimeout` is raised, as for a
-    provider that stops answering.
+    provider that stops answering. An anyio cancel scope, like httpx's own timeouts, so
+    httpcore can still close the connection when the limit cuts a read.
     """
     timeout = settings.HTTP_TIMEOUT_SECONDS
     if not timeout or timeout <= 0:
         yield
         return
-    try:
-        async with asyncio.timeout(None) as scope:
-            earlier = request.extensions.get("trace")
+    with anyio.CancelScope() as scope:
+        earlier = request.extensions.get("trace")
 
-            async def start_clock(event: str, info: Dict[str, Any]) -> None:
-                if event.endswith("send_request_headers.started") and scope.when() is None:
-                    scope.reschedule(asyncio.get_running_loop().time() + timeout)
-                if earlier is not None:
-                    await earlier(event, info)
+        async def start_clock(event: str, info: Dict[str, Any]) -> None:
+            if event.endswith("send_request_headers.started") and scope.deadline == math.inf:
+                scope.deadline = anyio.current_time() + timeout
+            if earlier is not None:
+                await earlier(event, info)
 
-            request.extensions["trace"] = start_clock
-            yield
-    except TimeoutError as exc:
-        raise httpx.ReadTimeout("total time limit reached", request=request) from exc
+        request.extensions["trace"] = start_clock
+        yield
+    if scope.cancelled_caught:
+        raise httpx.ReadTimeout("total time limit reached", request=request)
+
+
+class ClientGone(Exception):
+    """The client closed its connection while the proxy waited for the provider."""
+
+
+async def _until_disconnect(receive: Receive, scope: anyio.CancelScope) -> None:
+    """Cancels `scope` when the ASGI server reports that the client disconnected."""
+    while True:
+        message = await receive()
+        if message.get("type") == "http.disconnect":
+            scope.cancel()
+            return
 
 
 async def send_bounded(
     client: httpx.AsyncClient,
     request: httpx.Request,
     error_body_limit: int,
+    client_receive: Optional[Receive] = None,
 ) -> Tuple[httpx.Response, bytes]:
     """Sends a non-streamed request and reads its reply with a total time and size limit.
 
     One attempt, from sending to the last byte of the reply, takes at most
     HTTP_TIMEOUT_SECONDS (see `_attempt_deadline`). A successful body larger than
     MAX_UPSTREAM_RESPONSE_BYTES raises `UpstreamReplyTooLarge`; an error body (status 400
-    or more) is cut at `error_body_limit`, because only its start is relayed. The
-    connection is closed before this returns.
+    or more) is cut at `error_body_limit`, because only its start is relayed. With
+    `client_receive` (the ASGI receive of a request whose body was already read), a client
+    that disconnects stops the exchange and `ClientGone` is raised. The connection to the
+    provider is closed before this returns.
     """
+    if client_receive is None:
+        return await _send_bounded(client, request, error_body_limit)
+    result: Optional[Tuple[httpx.Response, bytes]] = None
+    with anyio.CancelScope() as scope:
+        watcher = asyncio.ensure_future(_until_disconnect(client_receive, scope))
+        try:
+            result = await _send_bounded(client, request, error_body_limit)
+        finally:
+            watcher.cancel()
+    if result is None:
+        raise ClientGone()
+    return result
+
+
+async def _send_bounded(
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    error_body_limit: int,
+) -> Tuple[httpx.Response, bytes]:
     limit = settings.MAX_UPSTREAM_RESPONSE_BYTES
     response: Optional[httpx.Response] = None
     try:
@@ -165,49 +203,68 @@ class UpstreamStreamStopped(Exception):
         self.code = code
 
 
-async def guarded_stream(source: AsyncIterator[_Piece], is_shutting_down: Any = None) -> AsyncIterator[_Piece]:
+class _StreamGuard:
+    """One provider stream being read: the read in progress can be stopped from outside."""
+
+    def __init__(self) -> None:
+        self.scope: Optional[anyio.CancelScope] = None
+        self.stopped: Optional[UpstreamStreamStopped] = None
+
+    def stop(self, reason: UpstreamStreamStopped) -> None:
+        self.stopped = reason
+        if self.scope is not None:
+            self.scope.cancel()
+
+
+_active_streams: "weakref.WeakSet[_StreamGuard]" = weakref.WeakSet()
+
+
+def stop_all_streams() -> int:
+    """Ends every provider stream being read, as the proxy shuts down. Returns how many."""
+    guards = list(_active_streams)
+    for guard in guards:
+        guard.stop(UpstreamStreamStopped(STREAM_SHUTDOWN, "proxy_shutting_down"))
+    return len(guards)
+
+
+async def guarded_stream(source: AsyncIterator[_Piece]) -> AsyncIterator[_Piece]:
     """The provider's stream, stopped with `UpstreamStreamStopped` when it fails.
 
     Stops it when the provider errors or stalls past its read timeout, when it runs
-    longer than STREAM_MAX_DURATION_SECONDS, and when `is_shutting_down()` turns true
-    (checked between pieces and once a second while waiting).
+    longer than STREAM_MAX_DURATION_SECONDS, and when `stop_all_streams()` is called.
+    Each read runs in the caller's task under an anyio cancel scope, never across a
+    `yield`, so a cancelled read still lets httpcore close the connection.
     """
     limit = settings.STREAM_MAX_DURATION_SECONDS
-    deadline = time.monotonic() + limit if limit and limit > 0 else None
+    deadline = anyio.current_time() + limit if limit and limit > 0 else math.inf
+    guard = _StreamGuard()
+    _active_streams.add(guard)
     iterator = source.__aiter__()
-    pending: Optional[asyncio.Future] = None
     try:
         while True:
-            if is_shutting_down is not None and is_shutting_down():
-                raise UpstreamStreamStopped(STREAM_SHUTDOWN, "proxy_shutting_down")
-            if pending is None:
-                pending = asyncio.ensure_future(iterator.__anext__())
-            wait = 1.0 if is_shutting_down is not None else None
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise UpstreamStreamStopped(STREAM_DEADLINE.format(limit=limit), "stream_deadline")
-                wait = remaining if wait is None else min(wait, remaining)
-            done, _ = await asyncio.wait({pending}, timeout=wait)
-            if not done:
-                continue
-            future, pending = pending, None
-            try:
-                piece = future.result()
-            except StopAsyncIteration:
-                return
-            except httpx.TimeoutException as exc:
-                raise UpstreamStreamStopped(upstream_timeout_message(), "upstream_timeout") from exc
-            except httpx.HTTPError as exc:
-                raise UpstreamStreamStopped(UPSTREAM_DISCONNECTED, "upstream_disconnected") from exc
-            yield piece
+            if guard.stopped is not None:
+                raise guard.stopped
+            piece: Optional[_Piece] = None
+            with anyio.CancelScope(deadline=deadline) as scope:
+                guard.scope = scope
+                try:
+                    piece = await iterator.__anext__()
+                except StopAsyncIteration:
+                    return
+                except httpx.TimeoutException as exc:
+                    raise UpstreamStreamStopped(upstream_timeout_message(), "upstream_timeout") from exc
+                except httpx.HTTPError as exc:
+                    raise UpstreamStreamStopped(UPSTREAM_DISCONNECTED, "upstream_disconnected") from exc
+                finally:
+                    guard.scope = None
+            if scope.cancelled_caught:
+                if guard.stopped is not None:
+                    raise guard.stopped
+                raise UpstreamStreamStopped(STREAM_DEADLINE.format(limit=limit), "stream_deadline")
+            if piece is not None:
+                yield piece
     finally:
-        if pending is not None and not pending.done():
-            pending.cancel()
-            try:
-                await pending
-            except BaseException:  # noqa: BLE001  # the read is being abandoned
-                pass
+        _active_streams.discard(guard)
 
 
 def stream_error_frames(client_format: str, stopped: UpstreamStreamStopped) -> bytes:
