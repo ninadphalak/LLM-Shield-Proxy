@@ -227,3 +227,4 @@ def test_no_stream_options_are_added_to_a_gemini_stream_request(httpx_mock, monk
     client.post(f"/{MODEL_PATH}:streamGenerateContent?alt=sse", headers=HEADERS, json=_body())
 
     assert "stream_options" not in bodies[0]
+

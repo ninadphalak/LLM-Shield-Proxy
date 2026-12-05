@@ -2729,11 +2729,14 @@ def _rehydrate_reasoning_fields(message: Dict[str, Any], vault: Any, budget: _Re
                 entry[key] = budget.rehydrate(vault, entry[key])
 
 
-def _rehydrate_gemini_chunks(chunks: List[Any], vault: Any, budget: _RehydrateBudget) -> List[Any]:
+def _rehydrate_gemini_chunks(
+    chunks: List[Any], vault: Any, budget: _RehydrateBudget, whole_text: bool = False
+) -> List[Any]:
     """Restores Gemini chunks read whole: a generateContent reply, or a stream's JSON array.
 
-    The same retention windows a stream uses, so a placeholder split across two array
-    elements is put back together; held text joins the last part of its channel.
+    An array gets the same retention windows a stream uses, so a placeholder split across
+    two elements is put back together; held text joins the last part of its channel. One
+    complete reply (`whole_text`) needs no window: each text is restored as it is.
     """
     windows: Dict[Any, SSERehydrationBuffer] = {}
 
@@ -2746,6 +2749,7 @@ def _rehydrate_gemini_chunks(chunks: List[Any], vault: Any, budget: _RehydrateBu
         buffer_for,
         lambda node: _rehydrate_decoded_leaves(node, vault, 0, budget),
         charge=budget.spend,
+        whole_text=whole_text,
     )
     restored = copy.deepcopy(chunks)
     for chunk in restored:
@@ -2772,7 +2776,7 @@ def _rehydrate_json_response(
     if budget is None:
         budget = _RehydrateBudget()
     if GeminiChunkRestorer.is_chunk(res_json):
-        return _rehydrate_gemini_chunks([res_json], vault, budget)[0]
+        return _rehydrate_gemini_chunks([res_json], vault, budget, whole_text=True)[0]
     if isinstance(res_json, list) and any(GeminiChunkRestorer.is_chunk(item) for item in res_json):
         return _rehydrate_gemini_chunks(res_json, vault, budget)
     if not isinstance(res_json, dict):

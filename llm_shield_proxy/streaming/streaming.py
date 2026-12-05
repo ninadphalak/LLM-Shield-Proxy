@@ -635,13 +635,15 @@ class GeminiChunkRestorer:
     (an array read whole).
     """
 
-    def __init__(self, buffer_for: Any, restore_whole: Any, charge: Any = None) -> None:
+    def __init__(self, buffer_for: Any, restore_whole: Any, charge: Any = None, whole_text: bool = False) -> None:
         # buffer_for(key) -> the SSERehydrationBuffer of a channel; restore_whole(node) ->
         # the node with every string leaf restored (decoded JSON, so no escaping);
-        # charge(text) -> accounts restored window output against a reply-wide budget.
+        # charge(text) -> accounts restored window output against a reply-wide budget;
+        # whole_text: one complete reply, so text is restored whole, without windows.
         self._buffer_for = buffer_for
         self._restore_whole = restore_whole
         self._charge = charge
+        self._whole_text = whole_text
         self._open: Dict[_WindowKey, Optional[dict]] = {}
 
     def _window(self, key: _WindowKey, text: str, is_final: bool = False) -> str:
@@ -673,7 +675,9 @@ class GeminiChunkRestorer:
             for part in parts if isinstance(parts, list) else ():
                 if not isinstance(part, dict):
                     continue
-                if isinstance(part.get("text"), str):
+                if isinstance(part.get("text"), str) and self._whole_text:
+                    part["text"] = self._restore_whole(part["text"])
+                elif isinstance(part.get("text"), str):
                     key = (index, "gemini:thought" if part.get("thought") else "gemini:text")
                     part["text"] = self._window(key, part["text"])
                     self._open[key] = part
@@ -1371,6 +1375,12 @@ async def rehydrate_sse_stream(
                 return [_openai_chunk({"role": "assistant", "content": ""})]
             if kind == "content_block_start":
                 block = _dict_field(event, "content_block")
+                if index not in translated_blocks and len(translated_blocks) >= MAX_ANTHROPIC_TOOL_ORDINALS:
+                    # Same bound, same fail-closed abort as the tool ordinals: an upstream
+                    # inventing block indices without limit.
+                    raise StreamCapacityExceeded(
+                        f"Anthropic stream opened more than {MAX_ANTHROPIC_TOOL_ORDINALS} content blocks"
+                    )
                 translated_blocks[index] = str(block.get("type"))
                 if block.get("type") == "tool_use":
                     return [_tool_call_line(_anthropic_tool_ordinal(index), "", opener=block)]

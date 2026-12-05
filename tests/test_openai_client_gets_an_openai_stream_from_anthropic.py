@@ -195,3 +195,19 @@ def test_the_openai_sdk_reads_the_translated_stream(httpx_mock):
     assert final.choices[0].finish_reason == "tool_calls"
     assert message.tool_calls[0].id == "toolu_01"
     assert json.loads(message.tool_calls[0].function.arguments) == {"to": EMAIL}
+
+
+def test_an_upstream_inventing_content_blocks_without_limit_is_stopped(httpx_mock):
+    """The block-type map is bounded like the tool ordinals: past it the stream aborts, closed."""
+
+    def callback(request: httpx.Request) -> httpx.Response:
+        events = _events(tokens_in(request.content.decode())[0])[:1]
+        events += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}} for i in range(5000)]
+        return sse_response(encode_named(events))
+
+    httpx_mock.add_callback(callback, method="POST", url=f"{UPSTREAM}/v1/messages")
+
+    events = parse_sse(_post().text)
+
+    assert json.loads(events[-2][1])["error"]["type"] == "shield_stream_aborted"
+    assert events[-1][1] == "[DONE]"
