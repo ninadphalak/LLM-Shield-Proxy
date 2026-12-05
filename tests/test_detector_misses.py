@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import random
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -118,3 +119,23 @@ def test_the_interior_of_a_binary_attachment_is_forwarded_unchanged(httpx_mock):
     sent = _forwarded(f"attachment {blob} end", httpx_mock)
 
     assert interior in sent
+
+
+# --- SSNs joined by a dash or a space -------------------------------------------------
+#
+# The card pattern accepts a dash or a space between any two digits, so two SSNs joined that
+# way (18 digits) were redacted as one CREDIT_CARD. Nothing leaked, but the provider was told
+# a card number was there, and with synthetic masking it received a fake card.
+
+
+@pytest.mark.parametrize("separator", ["-", " "], ids=["dash", "space"])
+def test_ssns_joined_by_a_dash_or_space_are_each_redacted_as_an_ssn(separator, httpx_mock):
+    sent = _forwarded(separator.join(["219-09-1000", "219-09-1001", "219-09-1002"]), httpx_mock)
+
+    assert re.fullmatch(re.escape(separator).join([r"\[SSN_\d+\]"] * 3), sent), sent
+
+
+def test_a_card_number_written_in_groups_is_still_a_card(httpx_mock):
+    sent = _forwarded("pay with 4556-7375-8689-9855 or 4556 7375 8689 9855", httpx_mock)
+
+    assert re.fullmatch(r"pay with \[CREDIT_CARD_\d+\] or \[CREDIT_CARD_\d+\]", sent), sent

@@ -246,8 +246,13 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
+    # A card never starts with an SSN followed by a dash or a space. Without this check,
+    # SSNs joined that way ("219-09-1000-219-09-1001") were taken in pairs as one card.
     ("CREDIT_CARD", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY
+        + r"(?!\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}(?:" + _DASH + r"| ))"
+        + r"(?:\d[ ]?" + _DASH + r"?){13,19}"
+        + _ASCII_RIGHT_BOUNDARY
     )),
     (
         # A digit run longer than any card.
