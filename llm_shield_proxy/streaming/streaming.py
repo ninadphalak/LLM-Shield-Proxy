@@ -72,6 +72,11 @@ _BUFFERED_CHANNEL_KEYS = frozenset({"content", "text", "arguments"})
 # event's own text is set aside from that sweep, like content.
 _REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
 
+# Other chat-delta fields that stream prose, by path inside the delta: a refusal, and the
+# transcript of an audio reply. Each is an ordered channel with its own window, keyed by
+# the joined path.
+_CHAT_PROSE_DELTA_PATHS = (("refusal",), ("audio", "transcript"))
+
 # The text fields of one streamed `reasoning_details` entry, and the fields that say which
 # entry it is. Each entry's text is an ordered channel with its own window.
 _REASONING_DETAIL_TEXT_KEYS = ("text", "summary")
@@ -1027,6 +1032,10 @@ async def rehydrate_sse_stream(
                     flush_obj = {"choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
+                if tool_index == "audio.transcript":
+                    flush_obj = {"choices": [{"index": choice_index, "delta": {"audio": {"transcript": remaining}}}]}
+                    yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
+                    continue
                 if isinstance(tool_index, str):
                     flush_obj = {"choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
@@ -1527,6 +1536,16 @@ async def rehydrate_sse_stream(
                                                     (choice_position, (reasoning_key,), delta[reasoning_key])
                                                 )
                                                 sibling_buffer = sibling_buffer or reasoning_window
+                                        # Refusals and audio transcripts: ordered prose, one window each.
+                                        for prose_path in _CHAT_PROSE_DELTA_PATHS:
+                                            holder = delta.get(prose_path[0]) if len(prose_path) > 1 else delta
+                                            if not isinstance(holder, dict) or not isinstance(holder.get(prose_path[-1]), str):
+                                                continue
+                                            scanned_line = True
+                                            prose_window = _buffer_for((choice_index, ".".join(prose_path)))
+                                            holder[prose_path[-1]] = prose_window.process_delta_text(holder[prose_path[-1]])
+                                            windowed_reasoning.append((choice_position, prose_path, holder[prose_path[-1]]))
+                                            sibling_buffer = sibling_buffer or prose_window
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
                                         details = delta.get("reasoning_details")
@@ -1635,6 +1654,16 @@ async def rehydrate_sse_stream(
                                             line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                         else:
                                             line = _tool_call_line(tool_ordinal, restored)
+                                    elif isinstance(delta.get("citation"), dict) and isinstance(
+                                        delta["citation"].get("cited_text"), str
+                                    ):
+                                        # A citation arrives whole, in one event: redacted, then
+                                        # restored, so the restored passage is not redacted again.
+                                        scanned_line = True
+                                        if settings.ENABLE_RESPONSE_PII_REDACTION:
+                                            delta["citation"] = redact_model_originated_tree(delta["citation"], vault)
+                                        delta["citation"]["cited_text"] = _restore_whole(vault, delta["citation"]["cited_text"])
+                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                     elif isinstance(delta.get("thinking"), str):
                                         # Streamed thinking is ordered prose: its own window, so a
                                         # value sent one token per event is scanned whole. The event

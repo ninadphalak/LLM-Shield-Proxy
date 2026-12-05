@@ -23,6 +23,25 @@ The same rules apply to every field:
   first, then the caller's values are restored. A restored value is not redacted again.
 - A reply or event that cannot be parsed is passed on as received, without restoring.
 
+## OpenAI Chat Completions
+
+| Reply | Restored fields |
+| :--- | :--- |
+| JSON | `choices[].message`: `content`, `refusal`, `audio.transcript`, `tool_calls[].function.arguments` and legacy `function_call.arguments` (escaped as JSON), `reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`. Legacy completions: `choices[].text`. |
+| Stream | The same fields in `choices[].delta`, each restored across events. |
+
+Not changed: `audio.data` and other audio fields, and encrypted `reasoning_details` entries.
+
+## Anthropic Messages API
+
+| Reply | Restored fields |
+| :--- | :--- |
+| JSON | `content[]`: `text` and its `citations[].cited_text`, `thinking`, and the `input` of `tool_use`, `server_tool_use` and `mcp_tool_use` blocks. |
+| Stream | `text_delta`, `thinking_delta` and `input_json_delta` (of every tool block), each restored across events, and `citations_delta` citations. |
+
+Not changed: thinking `signature`, `redacted_thinking` data, and the results of server and
+MCP tools.
+
 ## OpenAI Responses API
 
 | Reply | Restored fields |
