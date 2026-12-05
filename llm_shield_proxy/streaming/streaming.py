@@ -43,13 +43,21 @@ _BUFFERED_CHANNEL_KEYS = frozenset({"content", "text", "arguments"})
 # exactly like `content`, so each gets its own retention window: scanned only per event,
 # a value delivered one token per event left all but its last pieces with the client.
 # Not added to `_BUFFERED_CHANNEL_KEYS`, so the sibling sweep still scans them wherever
-# they appear in a shape this routing does not cover.
+# they appear in a shape this routing does not cover; where a window handled them, the
+# event's own text is set aside from that sweep, like content.
 _REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
 
 # The text fields of one streamed `reasoning_details` entry, and the fields that say which
 # entry it is. Each entry's text is an ordered channel with its own window.
 _REASONING_DETAIL_TEXT_KEYS = ("text", "summary")
 _REASONING_DETAIL_IDENTITY_KEYS = ("type", "index", "id", "format")
+
+
+def _container(root: Any, path: Tuple[Any, ...]) -> Any:
+    """The object that holds the last key of `path`, below `root`."""
+    for step in path[:-1]:
+        root = root[step]
+    return root
 
 
 def _is_sealed_reasoning(entry: dict) -> bool:
@@ -1123,9 +1131,10 @@ async def rehydrate_sse_stream(
                                 if choices and isinstance(choices, list):
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
-                                    # reasoning_details text this event already sent through a
-                                    # window: (choice position, entry position, field, text).
-                                    windowed_details: List[Tuple[int, int, str, str]] = []
+                                    # Reasoning text this event already sent through its window:
+                                    # (choice position, path inside the delta, text). Set aside
+                                    # from the sibling sweep below, as content is.
+                                    windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
                                     for choice_position, choice in enumerate(choices):
                                         if not isinstance(choice, dict):
                                             continue
@@ -1159,6 +1168,9 @@ async def rehydrate_sse_stream(
                                                 delta[reasoning_key] = reasoning_window.process_delta_text(
                                                     delta[reasoning_key]
                                                 )
+                                                windowed_reasoning.append(
+                                                    (choice_position, (reasoning_key,), delta[reasoning_key])
+                                                )
                                                 sibling_buffer = sibling_buffer or reasoning_window
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
@@ -1181,7 +1193,9 @@ async def rehydrate_sse_stream(
                                                 )
                                                 restored_detail = detail_window.process_delta_text(entry[field])
                                                 entry[field] = restored_detail
-                                                windowed_details.append((choice_position, detail_position, field, restored_detail))
+                                                windowed_reasoning.append(
+                                                    (choice_position, ("reasoning_details", detail_position, field), restored_detail)
+                                                )
                                                 sibling_buffer = sibling_buffer or detail_window
                                         # Tool arguments are model-generated text on their own ordered channel.
                                         for tool_index, function in _tool_argument_fragments(delta):
@@ -1213,13 +1227,13 @@ async def rehydrate_sse_stream(
                                             # Sibling fields of the event. Text a window already
                                             # scanned and restored is set aside, or the sweep would
                                             # treat the caller's restored value as the model's.
-                                            for c_pos, d_pos, field, _text in windowed_details:
-                                                choices[c_pos]["delta"]["reasoning_details"][d_pos].pop(field, None)
+                                            for c_pos, path, _text in windowed_reasoning:
+                                                _container(choices[c_pos]["delta"], path).pop(path[-1], None)
                                             data_obj = _redact_sibling_strings(
                                                 data_obj, sibling_buffer, tails=sibling_tails
                                             )
-                                            for c_pos, d_pos, field, text in windowed_details:
-                                                data_obj["choices"][c_pos]["delta"]["reasoning_details"][d_pos][field] = text
+                                            for c_pos, path, text in windowed_reasoning:
+                                                _container(data_obj["choices"][c_pos]["delta"], path)[path[-1]] = text
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                 elif data_obj.get("type") in ("message_delta", "message_stop") and native_anthropic:
                                     # A block the upstream never stopped still gets its held text,
