@@ -123,7 +123,7 @@ settings against each other rather than as an end-to-end latency figure.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. |
-| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. If the listener cannot start (for example, no write access to the socket directory outside the container image, or a PyPI install without the `ext-proc` extra), the proxy logs a warning and serves HTTP; set this explicitly to make that a startup error. The container image includes the listener's gRPC libraries; from PyPI install `llm-shield-proxy[ext-proc]`. |
+| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener: then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set, or when the default socket directory `/var/run/llm-shield` already exists. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
 | `EXT_PROC_SOCK_PATH` | `/var/run/llm-shield/ext_proc.sock`| Unix Domain Socket path for Envoy `ext_proc`. |
 | `TELEMETRY_ENABLED` | `False` | Enable OpenTelemetry (OTLP) tracing exports. |
 | `ENABLE_VAULT_SECRETS` | `False` | Enable HashiCorp Vault integration for dynamic secrets. |

@@ -55,7 +55,7 @@ def without_grpc_libraries(monkeypatch):
 
 
 def test_a_default_install_without_the_extra_serves_http_and_says_why(without_grpc_libraries, monkeypatch, caplog):
-    monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set=set()))
+    monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set=set(), EXT_PROC_SOCK_PATH="/nonexistent/ext_proc.sock"))
 
     with caplog.at_level("WARNING"):
         assert main._load_ext_proc() is None
@@ -63,7 +63,7 @@ def test_a_default_install_without_the_extra_serves_http_and_says_why(without_gr
 
 
 def test_an_operator_who_asked_for_ext_proc_gets_a_startup_error_naming_the_extra(without_grpc_libraries, monkeypatch):
-    monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set={"ENABLE_EXT_PROC"}))
+    monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set={"ENABLE_EXT_PROC"}, EXT_PROC_SOCK_PATH="/nonexistent/ext_proc.sock"))
 
     with pytest.raises(RuntimeError, match=r"pip install 'llm-shield-proxy\[ext-proc\]'"):
         main._load_ext_proc()

@@ -11,7 +11,7 @@ production rollout.
 | Open WebUI | [`openwebui/`](openwebui/) | model discovery, chat streaming, task/RAG/audio endpoints |
 | LangChain | [`langchain_chat.py`](langchain_chat.py) | `ChatOpenAI` messages, tools, structured output, streaming |
 | LlamaIndex | [`llamaindex_chat.py`](llamaindex_chat.py) | OpenAI LLM adapter, callbacks, streaming, retries |
-| Envoy `ext_proc` | [`envoy/envoy.yaml`](envoy/envoy.yaml) | body modes, buffer limits, timeout/failure policy, UDS permissions |
+| Envoy `ext_proc` | [`envoy/envoy.yaml`](envoy/envoy.yaml) | body modes, buffer limits, timeout/failure policy, UDS permissions. Run the proxy with `ENABLE_EXT_PROC=true` set explicitly (from PyPI: `llm-shield-proxy[ext-proc]`) and keep `failure_mode_allow: false` |
 | MCP JSON-RPC gateway | [`mcp_jsonrpc.py`](mcp_jsonrpc.py) | supported methods, policy resolver, upstream URL policy, response types |
 
 ## LiteLLM: in front of the proxy, or inside it

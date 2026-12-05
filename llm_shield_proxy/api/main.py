@@ -17,6 +17,7 @@ if sys.platform == "win32":
 import datetime
 import hmac
 import logging
+import os
 import re
 import socket
 import time
@@ -205,28 +206,69 @@ def build_upstream_client() -> httpx.AsyncClient:
 # llm-shield-proxy` backtracked to an old release that did not need it.
 _EXT_PROC_MODULES = frozenset({"grpclib", "betterproto"})
 
+# What happened to the listener at startup: running, disabled, not_installed or not_started.
+# Reported by /healthz, /readyz and the llm_shield_ext_proc_listener metric.
+EXT_PROC_STATES = ("running", "disabled", "not_installed", "not_started")
+_ext_proc_state = {"state": "disabled"}
+
+
+def _set_ext_proc_state(state: str) -> None:
+    from llm_shield_proxy.observability.metrics import llm_shield_ext_proc_listener
+
+    _ext_proc_state["state"] = state
+    for name in EXT_PROC_STATES:
+        llm_shield_ext_proc_listener.labels(state=name).set(1 if name == state else 0)
+
+
+def ext_proc_state() -> str:
+    """The listener's state at startup, for the health endpoints."""
+    return _ext_proc_state["state"]
+
+
+# The socket path the image prepares (Dockerfile: mkdir /var/run/llm-shield).
+_DEFAULT_EXT_PROC_SOCK_PATH = "/var/run/llm-shield/ext_proc.sock"
+_EXT_PROC_FIX = (
+    "Install the listener's libraries with pip install 'llm-shield-proxy[ext-proc]' "
+    "(uv: also name \"betterproto>=2.0.0b6\"), or set ENABLE_EXT_PROC=false if no Envoy uses it."
+)
+
+
+def _ext_proc_explicitly_configured() -> bool:
+    """The operator set an ext_proc setting: ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH."""
+    return bool({"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"} & set(settings.model_fields_set))
+
+
+def _host_prepared_for_ext_proc() -> bool:
+    """The default socket's directory already exists, as in the container image."""
+    path = settings.EXT_PROC_SOCK_PATH
+    return path == _DEFAULT_EXT_PROC_SOCK_PATH and os.path.isdir(os.path.dirname(path))
+
 
 def _load_ext_proc() -> Any:
     """The ext_proc server entry point, or None when its libraries are not installed.
 
-    Missing libraries are a startup error when the operator set ENABLE_EXT_PROC, and a
-    warning when it is only the default: the HTTP proxy does not need them.
+    Missing libraries are a startup error when anything says the listener is wanted: an
+    explicit ext_proc setting, or a host prepared for it. Otherwise ENABLE_EXT_PROC is only
+    on by default, nothing uses the listener, and a plain `pip install` must still start:
+    the state is then reported on /healthz, /readyz and the llm_shield_ext_proc_listener
+    metric, and logged once at WARNING.
     """
     try:
         from llm_shield_proxy.api.grpc_service import serve_ext_proc
     except ModuleNotFoundError as exc:
         if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
             raise
-        if "ENABLE_EXT_PROC" in settings.model_fields_set:
+        if _ext_proc_explicitly_configured() or _host_prepared_for_ext_proc():
             raise RuntimeError(
-                "ENABLE_EXT_PROC=true needs the ext-proc extra: "
-                "pip install 'llm-shield-proxy[ext-proc]'"
+                "The Envoy ext_proc listener is configured but its gRPC libraries are not "
+                f"installed. {_EXT_PROC_FIX}"
             ) from exc
         logger.warning(
-            "Envoy ext_proc listener not started: its gRPC libraries are not installed. The "
-            "HTTP proxy is unaffected. Install 'llm-shield-proxy[ext-proc]' to use it, or set "
-            "ENABLE_EXT_PROC=false to silence this."
+            "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
+            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s",
+            _EXT_PROC_FIX,
         )
+        _set_ext_proc_state("not_installed")
         return None
     return serve_ext_proc
 
@@ -278,6 +320,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
+    if not enable_ext_proc:
+        _set_ext_proc_state("disabled")
     serve_ext_proc = _load_ext_proc() if enable_ext_proc else None
     if serve_ext_proc is None:
         enable_ext_proc = False
@@ -382,12 +426,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if enable_ext_proc and serve_ext_proc is not None:
         try:
             grpc_server = await _start_ext_proc(serve_ext_proc, sock_path)
+            _set_ext_proc_state("running")
         except OSError as exc:
             # The default is on, and its socket lives in /var/run, which only the container
             # image creates. A plain `pip install` run as a normal user died here before
-            # serving a request. An operator who set ENABLE_EXT_PROC still gets the error.
-            if "ENABLE_EXT_PROC" in settings.model_fields_set:
+            # serving a request. An operator who set ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH
+            # still gets the error.
+            if _ext_proc_explicitly_configured():
                 raise
+            _set_ext_proc_state("not_started")
             logger.warning(
                 "Envoy ext_proc listener not started (%s at %s). The HTTP proxy is unaffected. "
                 "Set EXT_PROC_SOCK_PATH to a writable path to use it, or ENABLE_EXT_PROC=false "

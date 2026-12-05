@@ -1,0 +1,141 @@
+"""The Envoy ext_proc listener never goes missing silently.
+
+Since 1.7.3 the listener's gRPC libraries are the `ext-proc` extra (the container image has
+them). A plain `pip install` without the extra must still start, so a listener that is merely
+on by default and has no libraries is skipped with a warning. Everyone who wants the listener
+is protected another way:
+
+- any explicit ext_proc setting (ENABLE_EXT_PROC, EXT_PROC_SOCK_PATH), or a host prepared for
+  the listener (the default socket directory already exists, as in the image), makes missing
+  libraries a startup error that names the fix;
+- the state is visible to machines: `/healthz`, `/readyz` (component and warning) and the
+  `llm_shield_ext_proc_listener` metric, plus one WARNING line at startup.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
+
+import llm_shield_proxy.api.main as main
+from llm_shield_proxy.api.health import _readyz_cache
+from llm_shield_proxy.core.config import settings
+
+STATES = ("running", "disabled", "not_installed", "not_started")
+
+
+@pytest.fixture
+def ext_proc_on(monkeypatch, tmp_path):
+    """ENABLE_EXT_PROC on by default, nothing set explicitly, default socket dir absent."""
+    base = settings._base
+    original_set = set(base.model_fields_set)
+    original_enable = settings.ENABLE_EXT_PROC
+    original_path = settings.EXT_PROC_SOCK_PATH
+    default_path = str(tmp_path / "absent" / "ext_proc.sock")
+    monkeypatch.setattr(main, "_DEFAULT_EXT_PROC_SOCK_PATH", default_path)
+    settings.ENABLE_EXT_PROC = True
+    settings.EXT_PROC_SOCK_PATH = default_path
+
+    def mark(*explicit: str) -> None:
+        fields = (original_set - {"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"}) | set(explicit)
+        object.__setattr__(base, "__pydantic_fields_set__", fields)
+
+    mark()
+    _readyz_cache.clear()
+    yield mark
+    settings.ENABLE_EXT_PROC = original_enable
+    settings.EXT_PROC_SOCK_PATH = original_path
+    object.__setattr__(base, "__pydantic_fields_set__", original_set)
+    _readyz_cache.clear()
+
+
+@pytest.fixture
+def without_grpc_libraries(monkeypatch):
+    for name in ("llm_shield_proxy.api.grpc_service", "llm_shield_proxy.api.ext_proc_pb"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setitem(sys.modules, "grpclib", None)
+    monkeypatch.setitem(sys.modules, "betterproto", None)
+
+
+def _metric(state: str) -> float:
+    return REGISTRY.get_sample_value("llm_shield_ext_proc_listener", {"state": state})
+
+
+def _assert_state(client: TestClient, state: str) -> None:
+    assert client.get("/healthz").json()["ext_proc"] == state
+    ready = client.get("/readyz").json()
+    assert ready["components"]["ext_proc"] == state
+    for name in STATES:
+        assert _metric(name) == (1.0 if name == state else 0.0), name
+
+
+def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(ext_proc_on, without_grpc_libraries, caplog):
+    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.api.main"):
+        with TestClient(main.app) as client:
+            _assert_state(client, "not_installed")
+            warnings = client.get("/readyz").json()["warnings"]
+            assert any(w["component"] == "ext_proc" and "llm-shield-proxy[ext-proc]" in w["detail"] for w in warnings)
+    lines = [r.getMessage() for r in caplog.records if "ext_proc" in r.getMessage()]
+    assert len(lines) == 1
+    assert "pip install 'llm-shield-proxy[ext-proc]'" in lines[0] and "ENABLE_EXT_PROC=false" in lines[0]
+
+
+@pytest.mark.parametrize("explicit", ["ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"])
+def test_any_explicit_ext_proc_setting_makes_missing_libraries_a_startup_error(ext_proc_on, without_grpc_libraries, explicit):
+    ext_proc_on(explicit)
+
+    with pytest.raises(RuntimeError, match=r"pip install 'llm-shield-proxy\[ext-proc\]'"):
+        with TestClient(main.app):
+            pass
+
+
+def test_a_host_prepared_for_the_listener_makes_missing_libraries_a_startup_error(
+    ext_proc_on, without_grpc_libraries, monkeypatch, tmp_path
+):
+    """The default socket directory exists (the image creates it): the host expects a listener."""
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    monkeypatch.setattr(main, "_DEFAULT_EXT_PROC_SOCK_PATH", str(prepared / "ext_proc.sock"))
+    settings.EXT_PROC_SOCK_PATH = str(prepared / "ext_proc.sock")
+    ext_proc_on()
+
+    with pytest.raises(RuntimeError, match="ext-proc"):
+        with TestClient(main.app):
+            pass
+
+
+def test_a_running_listener_is_reported_as_running(ext_proc_on, monkeypatch):
+    class _Server:
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def started(_serve, _path):
+        return _Server()
+
+    monkeypatch.setattr(main, "_start_ext_proc", started)
+    with TestClient(main.app) as client:
+        _assert_state(client, "running")
+
+
+def test_a_listener_that_cannot_bind_by_default_is_reported_as_not_started(ext_proc_on, monkeypatch):
+    async def refused(_serve, _path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(main, "_start_ext_proc", refused)
+    with TestClient(main.app) as client:
+        _assert_state(client, "not_started")
+
+
+def test_a_disabled_listener_is_reported_as_disabled(ext_proc_on):
+    settings.ENABLE_EXT_PROC = False
+    ext_proc_on("ENABLE_EXT_PROC")
+
+    with TestClient(main.app) as client:
+        _assert_state(client, "disabled")
