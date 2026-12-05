@@ -29,7 +29,6 @@ import asyncio
 import contextvars
 import fnmatch
 import functools
-import hmac
 import inspect
 import logging
 import os
@@ -52,6 +51,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
     PinnedTarget,
@@ -224,13 +224,8 @@ def _authenticate_caller(
     presented = _extract_virtual_key(x_shield_virtual_key, authorization)
     valid_keys = settings.valid_virtual_keys_set
     if valid_keys and presented != "anonymous":
-        presented_bytes = presented.encode("utf-8")
-        matched: Optional[str] = None
-        # Compare as bytes: compare_digest rejects non-ASCII str with TypeError (a 500).
-        # No early exit, so timing does not reveal which configured key was close.
-        for vk in valid_keys:
-            if hmac.compare_digest(presented_bytes, vk.encode("utf-8")):
-                matched = vk
+        # Bytes, constant time, no early exit (security/credentials.py).
+        matched = match_configured_key(presented, valid_keys)
         if matched is not None:
             return matched, True
     if settings.OVERRIDE_CLIENT_AUTH:

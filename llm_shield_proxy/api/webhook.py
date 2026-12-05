@@ -6,7 +6,6 @@ The route runs inside the FastAPI process and adds normal request-processing ove
 """
 
 import base64
-import hmac
 import json
 import logging
 import re
@@ -17,6 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.security.credentials import secrets_equal
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,8 @@ async def verify_webhook_token(
             token = request.headers["x-webhook-token"]
 
         # Constant-time comparison prevents timing-based brute-force of the webhook token
-        if not token or not hmac.compare_digest(token, settings.K8S_WEBHOOK_AUTH_TOKEN):
+        # Constant time, on bytes (a non-ASCII str made compare_digest raise: a 500).
+        if not secrets_equal(token, settings.K8S_WEBHOOK_AUTH_TOKEN):
             raise HTTPException(status_code=401, detail="Invalid or missing webhook token")
     return True
 

@@ -6,6 +6,7 @@ It details the project's limits regarding:
 - Detector accuracy (false positives / false negatives)
 - Storage, memory, and performance overhead
 - Cryptographic key custody boundaries
+- Session ids, which act as secrets within a virtual key
 - Streaming rehydration edge cases
 - Compatibility with upstream providers and MCP
 - Audit evidence maturity

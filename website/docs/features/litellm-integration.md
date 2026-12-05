@@ -47,6 +47,10 @@ curl -s http://127.0.0.1:8000/v1/guard/rehydrate \
 The first line holds a made-up email and card number, different on every run. The second
 line is your text again.
 
+`first-run` is fine for this check only. The session id selects the stored values: anyone who
+sends the same key and the same session id gets them restored. Real callers use a random id per
+request or conversation, as the LiteLLM guardrail does.
+
 ### Step 2: add the guardrail to LiteLLM's `config.yaml`
 
 ```yaml

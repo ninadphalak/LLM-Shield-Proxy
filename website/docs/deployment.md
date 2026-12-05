@@ -56,6 +56,9 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `OVERRIDE_CLIENT_AUTH` | `False` | Strip the client's API key and replace it with the proxy's configured upstream API key. |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated list of allowed browser origins for CORS. Leave empty for strict isolation. |
 | `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | Security posture on unexpected errors (`FAIL_CLOSED` terminates, `FAIL_OPEN` bypasses). |
+| `ENABLE_AGENT_BREAKER` | `True` | Answer 429 when one session sends the same step `AGENT_BREAKER_THRESHOLD` times in a row. With `False` no breaker state is kept. Settable per role. See [the agent loop breaker](features/advanced-threat-defense-enterprise-resilience/composite-agent-loop-circuit-breaker.md). |
+| `AGENT_BREAKER_THRESHOLD` | `3` | Consecutive repeats that trip the breaker. |
+| `AGENT_BREAKER_ALLOW_CLIENT_BYPASS` | `False` | Honour the client header `X-Shield-Bypass-Breaker: true`. Before 1.7.4 every caller could send it. Settable per role, to grant it to chosen keys only. |
 
 ### PII Redaction Engines
 | Environment Variable | Default | Description |
@@ -108,7 +111,8 @@ settings against each other rather than as an end-to-end latency figure.
 ### Cryptography & Auditing
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SHIELD_ENCRYPTION_KEY` | `None` | 256-bit AES-GCM key used for `STATELESS_CRYPTO` masking and stream digest receipts. Without it no stream digest receipt is written (one warning at the first stream). |
+| `SHIELD_ENCRYPTION_KEY` | `None` | 256-bit AES-GCM key used for `STATELESS_CRYPTO` masking and stream digest receipts. Without it no stream digest receipt is written (one warning at the first stream). Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. The proxy does not start on a key that is one byte repeated or an example published in this repository. A key shorter than 32 bytes starts with one error line at every start, and `STATELESS_CRYPTO` refuses it. |
+| `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` | `False` | Start anyway with such a key, and log an error on every start. Temporary: for an install that ran on the old `.env.example` key and must upgrade before it can change the key on every replica. Will be removed in 1.8.0. |
 | `AUDIT_DURABILITY` | `best_effort` | Durability mode (`best_effort`, `durable`, `required`). |
 | `AUDIT_DURABLE_PATH` | `None` | File path for append-only JSONL logs (required for durable modes). |
 | `AUDIT_SIGNING_KEY_FILE` | `None` | Path to Ed25519 private key for signing audit logs. |
@@ -118,6 +122,7 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
+| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.7.4. Settable per role. The default admits a full default `/v1/guard/redact` batch (1,000,000 characters) with one value every 100 characters. Start a new session id for unrelated work rather than raising it. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |

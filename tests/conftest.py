@@ -9,8 +9,12 @@ import pytest
 os.environ["TELEMETRY_ENABLED"] = "false"
 os.environ["TELEMETRY_ENDPOINT_URL"] = ""
 
+import secrets
+
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+
+_TEST_ENCRYPTION_KEY = secrets.token_hex(32)
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +29,8 @@ def test_environment_setup():
     settings.EXT_PROC_SOCK_PATH = "/tmp/ext_proc.sock"
     settings._valid_virtual_keys_set = frozenset()
     settings.VALID_VIRTUAL_KEYS = ""
-    settings.SHIELD_ENCRYPTION_KEY = "00" * 32
+    # Random per test session: a fixed key here would be one more published key.
+    settings.SHIELD_ENCRYPTION_KEY = _TEST_ENCRYPTION_KEY
     settings.TELEMETRY_ENABLED = False
 
     # Most of the existing suite exercises BYOK passthrough directly with

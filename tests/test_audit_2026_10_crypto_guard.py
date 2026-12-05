@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import os
+import secrets
 
 import pytest
 import yaml
@@ -34,7 +35,7 @@ def two_keys(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", False)
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
     zeroize_crypto_material()
-    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "22" * 32)
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
     yield
     zeroize_crypto_material()
 

@@ -16,7 +16,6 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
 
 import datetime
-import hmac
 import logging
 import os
 import re
@@ -59,7 +58,7 @@ from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
 )
 from llm_shield_proxy.engines.stateless_mutation_engine.crypto import StatelessPIICipher
 from llm_shield_proxy.engines.stateless_mutation_engine.schema_rewriter import DynamicSchemaRewriter
-from llm_shield_proxy.engines.vault import VaultStore, vault_store
+from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, VaultStore, vault_entry_limit_message, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
@@ -68,7 +67,12 @@ from llm_shield_proxy.observability.metrics import (
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
-from llm_shield_proxy.security.circuit_breaker import CircuitBreakerTrippedException, check_circuit_breaker
+from llm_shield_proxy.security.circuit_breaker import (
+    CircuitBreakerTrippedException,
+    breaker_applies,
+    check_circuit_breaker,
+)
+from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 # Re-exported: existing importers of these names from main keep working.
@@ -390,6 +394,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"Failed to fetch initial secrets from Vault: {e}")
             raise RuntimeError(f"Vault initialization failed: {e}")
+
+    # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
+    # which can supply the key).
+    from llm_shield_proxy.engines.crypto_vault import enforce_encryption_key_policy
+
+    enforce_encryption_key_policy()
 
     if settings.WORKERS > 1:
         logger.warning(
@@ -849,7 +859,7 @@ async def metrics_endpoint(request: Request) -> Response:
     if settings.METRICS_BEARER_TOKEN:
         auth_header = request.headers.get("authorization", "")
         token = auth_header.replace("Bearer ", "").strip()
-        if token != settings.METRICS_BEARER_TOKEN:
+        if not secrets_equal(token, settings.METRICS_BEARER_TOKEN):
             return JSONResponse(status_code=401, content={"error": "Unauthorized"})
 
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
@@ -1179,10 +1189,19 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
             redacted = pii_engine.redact_text(text, vault)
         orjson.loads(redacted)
         return redacted.encode("utf-8")
-    except ScanBudgetExceeded:
+    except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
     except Exception:  # noqa: BLE001
         return None
+
+
+def _vault_entry_limit_response(error: VaultEntryLimitExceeded) -> JSONResponse:
+    """413 for a session vault that already holds VAULT_MAX_ENTRIES_PER_SESSION values."""
+    logger.warning("Request refused: its session vault is full (limit %d)", error.limit)
+    return JSONResponse(
+        status_code=413,
+        content={"error": {"message": vault_entry_limit_message(error.limit), "type": "vault_entry_limit_exceeded"}},
+    )
 
 
 def _walk_value_error_response(
@@ -1191,6 +1210,8 @@ def _walk_value_error_response(
     """The refusal for a ValueError the request walk raises on purpose; None for any other."""
     if isinstance(error, ScanBudgetExceeded):
         return _scan_budget_response(error, virtual_key_id, request_id)
+    if isinstance(error, VaultEntryLimitExceeded):
+        return _vault_entry_limit_response(error)
     if str(error) == "Maximum payload nesting depth exceeded":
         return JSONResponse(
             status_code=400,
@@ -1216,6 +1237,8 @@ async def _fail_open_body(
         fallback = await asyncio.to_thread(_fail_open_text_redaction, payload, vault)
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except VaultEntryLimitExceeded as limit_error:
+        return _vault_entry_limit_response(limit_error)
     return _dlp_failure_response() if fallback is None else fallback
 
 
@@ -1230,6 +1253,8 @@ async def _redact_text_body(
         redacted = await asyncio.to_thread(pii_engine.redact_text, text, vault)
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except VaultEntryLimitExceeded as limit_error:
+        return _vault_entry_limit_response(limit_error)
     except Exception:  # noqa: BLE001
         return _dlp_failure_response()
     return redacted.encode("utf-8")
@@ -1397,12 +1422,7 @@ async def _proxy_catch_all_internal(
     is_virtual_key = False
     virtual_key_id = "BYOK"
 
-    matched_key = None
-    if valid_keys:
-        for vk in valid_keys:
-            if hmac.compare_digest(client_auth, vk):
-                matched_key = vk
-                break
+    matched_key = match_configured_key(client_auth, valid_keys) if valid_keys else None
 
     if matched_key:
         is_virtual_key = True
@@ -1596,9 +1616,9 @@ async def _proxy_catch_all_internal(
             )
 
         if isinstance(payload, dict):
-            if x_session_id and request.headers.get("x-shield-bypass-breaker", "").lower() != "true":
+            if x_session_id and breaker_applies(request.headers.get("x-shield-bypass-breaker")):
                 try:
-                    await check_circuit_breaker(x_session_id, payload)
+                    await check_circuit_breaker(x_session_id, payload, virtual_key_id)
                 except CircuitBreakerTrippedException as cb_exc:
                     AuditLogger.log_circuit_breaker_tripped(
                         session_id=x_session_id,
@@ -2398,6 +2418,8 @@ async def _proxy_catch_all_internal(
                 )
             except ScanBudgetExceeded as budget_error:
                 return _scan_budget_response(budget_error, virtual_key_id, request_id)
+            except VaultEntryLimitExceeded as limit_error:
+                return _vault_entry_limit_response(limit_error)
             except ValueError as ve:
                 if str(ve) == "Maximum payload nesting depth exceeded":
                     return JSONResponse(

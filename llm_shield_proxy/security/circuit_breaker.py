@@ -1,20 +1,46 @@
-"""Composite Agent Loop Circuit Breaker for LLM-Shield-Proxy.
+"""Agent loop circuit breaker for LLM-Shield-Proxy.
 
-Detects and throttles autonomous agents caught in hallucination loops.
+Answers 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a row,
+so an agent stuck in a loop stops spending tokens.
+
+What it keeps, per virtual key and session, and nothing else:
+
+* a keyed digest of the tool calls in the request's last assistant turn,
+* a keyed digest of the whole request body,
+* how many requests in a row repeated the one before.
+
+It never holds or stores request text. 1.7.3 kept the first 4 KiB of every raw request,
+before redaction, in memory and in Redis; this module replaced that. Digests are HMAC-SHA256
+under a secret (see `_digest_key`), so a stored digest cannot be checked against guessed
+values. Session ids are stored only as a keyed digest too.
+
+A step counts as a repeat when its tool calls are the same as the last tool calls the
+session sent, or when the whole body is byte for byte the same as the previous body. A body
+that differs anywhere, digits included, is a new step: pagination is not a loop.
 """
 
-import asyncio
-import collections
-import difflib
-import hashlib
-import json
-import math
-from dataclasses import dataclass, field
+from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import orjson
 from cachetools import TTLCache
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import RedisVaultStore, vault_store
+
+# Redis keys. The format version is in the name, so a record another version wrote is
+# never parsed as this one. 1.7.3 wrote `circuit_breaker:<session id>`; those records are
+# never read and expire on their own within ten minutes.
+REDIS_KEY_PREFIX = "agent_breaker:v2:"
+_REDIS_DIGEST_KEY_NAME = REDIS_KEY_PREFIX + "digest-key"
+STATE_TTL_SECONDS = 600
 
 
 class CircuitBreakerTrippedException(Exception):
@@ -27,165 +53,162 @@ class CircuitBreakerTrippedException(Exception):
 
 @dataclass
 class SessionMetrics:
-    """Memory-safe state tracking for a single session."""
+    """Loop-detection state for one (virtual key, session): digests and a count only."""
 
-    entropy_history: collections.deque[float] = field(default_factory=lambda: collections.deque(maxlen=5))
-    tool_call_hashes: collections.deque[str] = field(default_factory=lambda: collections.deque(maxlen=5))
+    tool_digest: str = ""
+    body_digest: str = ""
     consecutive_duplicate_count: int = 0
 
 
-# LRU Cache mapping session_id to SessionMetrics
-circuit_breaker_cache: TTLCache[str, SessionMetrics] = TTLCache(maxsize=10000, ttl=600)
+# In-memory state when there is no Redis, keyed by `_state_id`.
+circuit_breaker_cache: TTLCache[str, SessionMetrics] = TTLCache(maxsize=10000, ttl=STATE_TTL_SECONDS)
+
+_PROCESS_DIGEST_KEY = os.urandom(32)
+_redis_digest_key: Optional[bytes] = None
 
 
-def calculate_shannon_entropy(text: str) -> float:
-    """Computes Shannon Token Entropy of the given text."""
-    if not text:
-        return 0.0
-    probabilities = [float(text.count(c)) / len(text) for c in set(text)]
-    return -sum(p * math.log2(p) for p in probabilities)
-
-
-def extract_tool_call_signature_hash(payload: dict) -> str:
-    """Quickly extracts and hashes tool_call signatures to detect identical actions."""
+def _tool_call_signature(payload: dict) -> str:
+    """The tool calls of the last assistant turn, as one canonical string ('' if none)."""
     signatures = []
-
-    # We inspect the messages list to find recent assistant tool calls
     messages = payload.get("messages", [])
-    if isinstance(messages, list) and messages:
-        # Looking at the last few messages for tool calls
+    if isinstance(messages, list):
         for msg in reversed(messages):
             if isinstance(msg, dict) and msg.get("role") == "assistant":
                 tool_calls = msg.get("tool_calls", [])
                 if isinstance(tool_calls, list):
                     for tc in tool_calls:
-                        if isinstance(tc, dict) and "function" in tc:
+                        if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
                             fn = tc["function"]
-                            if isinstance(fn, dict):
-                                name = fn.get("name", "")
-                                args = fn.get("arguments", "")
-                                signatures.append(f"{name}:{args}")
+                            signatures.append(f"{fn.get('name', '')}:{fn.get('arguments', '')}")
                 break
+    return "|".join(sorted(signatures))
 
-    if not signatures:
+
+def extract_tool_call_signature_hash(payload: dict, key: Optional[bytes] = None) -> str:
+    """A keyed digest of the last assistant turn's tool calls, or '' when it has none."""
+    signature = _tool_call_signature(payload)
+    if not signature:
         return ""
-
-    # Sort and hash for stability
-    combined_signature = "|".join(sorted(signatures))
-    return hashlib.sha256(combined_signature.encode("utf-8")).hexdigest()[:16]
+    return _digest(key or _local_digest_key(), b"tool", signature.encode("utf-8"))
 
 
-def _evaluate_payload_duplicate(metrics: SessionMetrics, payload: dict, bounded_payload_str: str) -> None:
-    """Executes CPU-bound entropy and SequenceMatcher difflib in a worker thread."""
-    current_entropy = calculate_shannon_entropy(bounded_payload_str)
-    current_tool_hash = extract_tool_call_signature_hash(payload)
-
-    is_duplicate = False
-
-    # Check 1: Identical tool call hash (if present)
-    if current_tool_hash and metrics.tool_call_hashes:
-        if current_tool_hash == metrics.tool_call_hashes[-1]:
-            is_duplicate = True
-
-    # Check 2: Shannon Entropy & Lightweight String Similarity
-    if not is_duplicate and metrics.entropy_history:
-        prev_entropy = metrics.entropy_history[-1]
-        delta_h = abs(current_entropy - prev_entropy)
-
-        if delta_h < 0.05:
-            last_payload_str = getattr(metrics, "_last_bounded_payload", "")
-            if last_payload_str:
-                matcher = difflib.SequenceMatcher(None, last_payload_str, bounded_payload_str)
-                similarity = matcher.quick_ratio()
-                if similarity > 0.95:
-                    is_purely_numeric_diff = True
-                    has_diff = False
-                    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-                        if tag in ("replace", "insert", "delete"):
-                            has_diff = True
-                            diff_chars1 = last_payload_str[i1:i2]
-                            diff_chars2 = bounded_payload_str[j1:j2]
-                            if (diff_chars1 and not diff_chars1.isdigit()) or (
-                                diff_chars2 and not diff_chars2.isdigit()
-                            ):
-                                is_purely_numeric_diff = False
-                                break
-
-                    if not (has_diff and is_purely_numeric_diff):
-                        is_duplicate = True
-
-    if is_duplicate:
-        metrics.consecutive_duplicate_count += 1
-    else:
-        # Reset if the loop breaks
-        metrics.consecutive_duplicate_count = 0
-
-    # Store state for next turn
-    metrics.entropy_history.append(current_entropy)
-    if current_tool_hash:
-        metrics.tool_call_hashes.append(current_tool_hash)
-    setattr(metrics, "_last_bounded_payload", bounded_payload_str)
+def _digest(key: bytes, label: bytes, data: bytes) -> str:
+    return hmac.new(key, label + b"\x00" + data, hashlib.sha256).hexdigest()
 
 
-async def check_circuit_breaker(session_id: str, payload: dict) -> None:
+def _local_digest_key() -> bytes:
+    """The digest key when no Redis is shared: derived from SHIELD_ENCRYPTION_KEY if set."""
+    configured = settings.SHIELD_ENCRYPTION_KEY
+    if configured:
+        return hmac.new(str(configured).encode("utf-8"), b"llm-shield/agent-breaker/v2", hashlib.sha256).digest()
+    return _PROCESS_DIGEST_KEY
+
+
+async def _shared_digest_key(client: Any) -> bytes:
+    """The digest key every replica sharing one Redis uses.
+
+    Derived from SHIELD_ENCRYPTION_KEY when it is set. Otherwise one random key is created
+    in Redis on first use (SET NX) and read back, so replicas agree without configuration.
+    Anyone who can read that Redis can already read the session vaults, which hold the
+    values themselves, so keeping the key there gives a Redis reader nothing new.
     """
-    Evaluates the payload against the session history to detect loops.
-    Raises CircuitBreakerTrippedException if tripped.
+    global _redis_digest_key
+    if settings.SHIELD_ENCRYPTION_KEY:
+        return _local_digest_key()
+    if _redis_digest_key is None:
+        await client.set(_REDIS_DIGEST_KEY_NAME, os.urandom(32).hex(), nx=True)
+        stored = await client.get(_REDIS_DIGEST_KEY_NAME)
+        try:
+            _redis_digest_key = bytes.fromhex(str(stored))
+        except ValueError:
+            return _PROCESS_DIGEST_KEY
+    return _redis_digest_key
+
+
+def _state_id(key: bytes, virtual_key_id: str, session_id: str) -> str:
+    """Where one (virtual key, session) pair's state lives. The session id is digested."""
+    return f"{virtual_key_id}:{_digest(key, b'session', session_id.encode('utf-8'))[:32]}"
+
+
+def _digests(payload: dict, key: bytes) -> Optional[tuple[str, str]]:
+    """(tool digest, body digest), or None for a body too short to track. CPU only."""
+    try:
+        body = orjson.dumps(payload)
+    except (TypeError, ValueError):
+        body = json.dumps(payload, default=str).encode("utf-8")
+    if len(body) < 50:
+        return None
+    return extract_tool_call_signature_hash(payload, key), _digest(key, b"body", body)
+
+
+def _advance(metrics: SessionMetrics, tool_digest: str, body_digest: str) -> None:
+    """Counts this step as a repeat or a new step, then remembers it."""
+    is_duplicate = bool(tool_digest) and tool_digest == metrics.tool_digest
+    if not is_duplicate and metrics.body_digest:
+        is_duplicate = body_digest == metrics.body_digest
+    metrics.consecutive_duplicate_count = metrics.consecutive_duplicate_count + 1 if is_duplicate else 0
+    if tool_digest:
+        metrics.tool_digest = tool_digest
+    metrics.body_digest = body_digest
+
+
+def _parse_redis_state(data: Any) -> SessionMetrics:
+    """A stored record, or fresh state for anything unreadable. Never raises."""
+    if not data:
+        return SessionMetrics()
+    try:
+        stored = json.loads(data)
+        count = int(stored.get("count", 0))
+        tool_digest = stored.get("tool", "")
+        body_digest = stored.get("body", "")
+        if not isinstance(tool_digest, str) or not isinstance(body_digest, str) or count < 0:
+            return SessionMetrics()
+        return SessionMetrics(tool_digest=tool_digest, body_digest=body_digest, consecutive_duplicate_count=count)
+    except (ValueError, TypeError, AttributeError):
+        return SessionMetrics()
+
+
+def breaker_applies(client_bypass_header: Optional[str]) -> bool:
+    """Whether the breaker runs for this request, under the request's role settings."""
+    if not settings.ENABLE_AGENT_BREAKER:
+        return False
+    if settings.AGENT_BREAKER_ALLOW_CLIENT_BYPASS and (client_bypass_header or "").strip().lower() == "true":
+        return False
+    return True
+
+
+async def check_circuit_breaker(session_id: str, payload: dict, virtual_key_id: str = "default") -> None:
+    """Records this request's step for (virtual_key_id, session_id) and trips on a loop.
+
+    Raises CircuitBreakerTrippedException when the session has now sent the same step
+    AGENT_BREAKER_THRESHOLD times in a row. Does nothing, and keeps nothing, when the
+    breaker is switched off (ENABLE_AGENT_BREAKER, globally or for the caller's role).
     """
-    if not session_id:
+    if not session_id or not settings.ENABLE_AGENT_BREAKER:
         return
 
     vs = vault_store
-    use_redis = isinstance(vs, RedisVaultStore) and getattr(vs, "async_client", None) is not None
-    redis_key = f"circuit_breaker:{session_id}"
-
-    if use_redis:
-        data = await vs.async_client.get(redis_key)  # type: ignore
-        if data:
-            try:
-                metrics_dict = json.loads(data)
-                metrics = SessionMetrics(
-                    entropy_history=collections.deque(metrics_dict.get("entropy_history", []), maxlen=5),
-                    tool_call_hashes=collections.deque(metrics_dict.get("tool_call_hashes", []), maxlen=5),
-                    consecutive_duplicate_count=metrics_dict.get("consecutive_duplicate_count", 0),
-                )
-                setattr(metrics, "_last_bounded_payload", metrics_dict.get("_last_bounded_payload", ""))
-            except (json.JSONDecodeError, TypeError):
-                metrics = SessionMetrics()
-        else:
-            metrics = SessionMetrics()
-    else:
-        cached_metrics = circuit_breaker_cache.get(session_id)
-        if cached_metrics is None:
-            metrics = SessionMetrics()
-            circuit_breaker_cache[session_id] = metrics
-        else:
-            metrics = cached_metrics
-
-    # Serialize payload to string, bounded to 4096 chars to prevent O(N^2) CPU spikes
-    try:
-        payload_str = json.dumps(payload)
-    except (TypeError, ValueError):
-        payload_str = str(payload)
-
-    if len(payload_str) < 50:
-        return
-
-    bounded_payload_str = payload_str[:4096]
+    client = vs.async_client if isinstance(vs, RedisVaultStore) else None
+    key = await _shared_digest_key(client) if client is not None else _local_digest_key()
 
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, _evaluate_payload_duplicate, metrics, payload, bounded_payload_str)
+    digests = await loop.run_in_executor(None, _digests, payload, key)
+    if digests is None:
+        return
+    tool_digest, body_digest = digests
+    state_id = _state_id(key, virtual_key_id, session_id)
 
-    if use_redis:
-        metrics_dict = {
-            "entropy_history": list(metrics.entropy_history),
-            "tool_call_hashes": list(metrics.tool_call_hashes),
-            "consecutive_duplicate_count": metrics.consecutive_duplicate_count,
-            "_last_bounded_payload": getattr(metrics, "_last_bounded_payload", ""),
-        }
-        async with vs.async_client.pipeline(transaction=False) as pipe:  # type: ignore
-            pipe.setex(redis_key, 600, json.dumps(metrics_dict))
-            await pipe.execute()
+    if client is not None:
+        redis_key = REDIS_KEY_PREFIX + state_id
+        metrics = _parse_redis_state(await client.get(redis_key))
+        _advance(metrics, tool_digest, body_digest)
+        record = {"v": 2, "tool": metrics.tool_digest, "body": metrics.body_digest,
+                  "count": metrics.consecutive_duplicate_count}
+        await client.setex(redis_key, STATE_TTL_SECONDS, json.dumps(record))
+    else:
+        metrics = circuit_breaker_cache.get(state_id) or SessionMetrics()
+        _advance(metrics, tool_digest, body_digest)
+        circuit_breaker_cache[state_id] = metrics
 
     if metrics.consecutive_duplicate_count >= settings.AGENT_BREAKER_THRESHOLD - 1:
         raise CircuitBreakerTrippedException("Agent loop detected", metrics.consecutive_duplicate_count + 1)

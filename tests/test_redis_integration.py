@@ -9,8 +9,9 @@ These cover the two code paths that previously had no real-infrastructure
 evidence at all:
 
 * ``llm_shield_proxy.engines.vault.RedisVaultStore`` -- the distributed session
-  vault, including cross-instance rehydration, rolling TTLs, tenant namespace
-  isolation and the ``/readyz`` component probe that pings it.
+  vault, including cross-instance rehydration, concurrent minting, rolling TTLs,
+  tenant namespace isolation, reading the 1.7.3 format and the ``/readyz``
+  component probe that pings it.
 * ``llm_shield_proxy.middleware.mcp_pruner.MCPDiscoveryPrunerMiddleware`` -- the
   MCP tool-catalog cache and its policy-version invalidation counter.
 
@@ -81,18 +82,21 @@ def store(raw_redis: "aioredis.Redis") -> RedisVaultStore:
 # ---------------------------------------------------------------------------
 
 
+def _vault_key(tenant: str, session: str) -> str:
+    """Where 1.7.4 keeps one session's vault: a hash, one field per entry."""
+    return f"vault:v2:{tenant}:{session}"
+
+
 async def test_async_vault_persists_mapping_to_real_redis(store, raw_redis):
-    """A token minted through the async path lands in Redis as parseable JSON."""
+    """A token minted through the async path is claimed in the session hash at once."""
     vault = await store.get_vault_async("sess-async", "tenant-a")
+    vault.synthetic = False
     token = vault.get_or_create_token("jane.doe@example.com", "EMAIL")
 
-    stored = await _await_key(raw_redis, "tenant-a:sess-async")
-    payload = orjson.loads(stored)
+    fields = await raw_redis.hgetall(_vault_key("tenant-a", "sess-async"))
 
-    assert payload["original_to_token"]["jane.doe@example.com"] == token
-    assert payload["token_to_original"][token] == "jane.doe@example.com"
-    assert payload["type_counters"]["EMAIL"] == 1
-    assert payload["max_token_length"] == len(token)
+    assert fields[f"t:{token}".encode()] == b"r:EMAIL:jane.doe@example.com"
+    assert fields[b"c:EMAIL"] == b"1"
 
 
 async def test_async_vault_rehydrates_across_store_instances(store, raw_redis):
@@ -103,7 +107,6 @@ async def test_async_vault_rehydrates_across_store_instances(store, raw_redis):
     """
     vault_a = await store.get_vault_async("sess-shared", "tenant-a")
     token = vault_a.get_or_create_token("4111111111111111", "CREDIT_CARD")
-    await _await_key(raw_redis, "tenant-a:sess-shared")
 
     other_instance = RedisVaultStore(REDIS_URL)
     vault_b = await other_instance.get_vault_async("sess-shared", "tenant-a")
@@ -112,6 +115,20 @@ async def test_async_vault_rehydrates_across_store_instances(store, raw_redis):
     assert vault_b.rehydrate(f"card on file: {token}") == "card on file: 4111111111111111"
     # And the mapping stays bijective rather than minting a second token.
     assert vault_b.get_or_create_token("4111111111111111", "CREDIT_CARD") == token
+
+
+async def test_two_instances_minting_at_once_never_share_a_placeholder(store, raw_redis):
+    """Both load the session before either mints: the claims, not the loads, decide."""
+    vault_a = await store.get_vault_async("sess-race", "tenant-a")
+    vault_b = await RedisVaultStore(REDIS_URL).get_vault_async("sess-race", "tenant-a")
+    vault_a.synthetic = vault_b.synthetic = False
+
+    token_a = vault_a.get_or_create_token("alice@example.com", "EMAIL")
+    token_b = vault_b.get_or_create_token("bob@example.com", "EMAIL")
+
+    assert token_a != token_b
+    later = await store.get_vault_async("sess-race", "tenant-a")
+    assert later.token_to_original == {token_a: "alice@example.com", token_b: "bob@example.com"}
 
 
 def test_sync_vault_roundtrip_against_real_redis(store):
@@ -128,45 +145,63 @@ async def test_vault_key_namespaces_are_isolated_by_tenant(store, raw_redis):
     """Two tenants using the same session id never observe each other's vault."""
     vault_a = await store.get_vault_async("collide", "tenant-a")
     token_a = vault_a.get_or_create_token("secret-a@example.com", "EMAIL")
-    await _await_key(raw_redis, "tenant-a:collide")
 
     vault_b = await store.get_vault_async("collide", "tenant-b")
 
     assert vault_b.token_to_original == {}
     assert token_a not in vault_b.token_to_original
-    assert await raw_redis.exists("tenant-b:collide") == 0
+    assert await raw_redis.exists(_vault_key("tenant-b", "collide")) == 0
 
 
 async def test_vault_applies_and_rolls_the_server_side_ttl(store, raw_redis):
     """Redis owns expiry: the key carries a real TTL and each touch renews it."""
     vault = await store.get_vault_async("sess-ttl", "tenant-a")
     vault.get_or_create_token("bob@example.com", "EMAIL")
-    await _await_key(raw_redis, "tenant-a:sess-ttl")
+    key = _vault_key("tenant-a", "sess-ttl")
 
-    ttl = await raw_redis.ttl("tenant-a:sess-ttl")
+    ttl = await raw_redis.ttl(key)
     assert 0 < ttl <= store.ttl
 
     # Wind the TTL down, then prove a fresh retrieval rolls it forward.
-    await raw_redis.expire("tenant-a:sess-ttl", 5)
-    assert await raw_redis.ttl("tenant-a:sess-ttl") <= 5
+    await raw_redis.expire(key, 5)
+    assert await raw_redis.ttl(key) <= 5
 
     await store.get_vault_async("sess-ttl", "tenant-a")
-    assert await raw_redis.ttl("tenant-a:sess-ttl") > 5
+    assert await raw_redis.ttl(key) > 5
+
+
+async def test_a_vault_written_by_1_7_3_is_still_read(store, raw_redis):
+    """During a rolling upgrade 1.7.3 replicas keep writing the old JSON document."""
+    legacy = orjson.dumps(
+        {
+            "original_to_token": {"carol@example.com": "[EMAIL_1]"},
+            "token_to_original": {"[EMAIL_1]": "carol@example.com"},
+            "one_way_original_to_token": {},
+            "type_counters": {"EMAIL": 1},
+            "max_token_length": 9,
+        }
+    )
+    await raw_redis.set("tenant-a:sess-legacy", legacy, ex=600)
+
+    vault = await store.get_vault_async("sess-legacy", "tenant-a")
+    vault.synthetic = False
+    assert vault.rehydrate("to [EMAIL_1]") == "to carol@example.com"
+    assert vault.get_or_create_token("dave@example.com", "EMAIL") == "[EMAIL_2]"
+    assert await raw_redis.get("tenant-a:sess-legacy") == legacy
 
 
 async def test_clear_session_deletes_the_key_on_the_server(store, raw_redis):
     vault = await store.get_vault_async("sess-clear", "tenant-a")
     vault.get_or_create_token("carol@example.com", "EMAIL")
-    await _await_key(raw_redis, "tenant-a:sess-clear")
+    assert await raw_redis.exists(_vault_key("tenant-a", "sess-clear")) == 1
 
     await store.clear_session_async("sess-clear", "tenant-a")
-    assert await raw_redis.exists("tenant-a:sess-clear") == 0
+    assert await raw_redis.exists(_vault_key("tenant-a", "sess-clear")) == 0
 
     vault2 = await store.get_vault_async("sess-clear2", "tenant-a")
     vault2.get_or_create_token("dave@example.com", "EMAIL")
-    await _await_key(raw_redis, "tenant-a:sess-clear2")
     store.clear_session("sess-clear2", "tenant-a")
-    assert await raw_redis.exists("tenant-a:sess-clear2") == 0
+    assert await raw_redis.exists(_vault_key("tenant-a", "sess-clear2")) == 0
 
 
 async def test_anonymous_requests_do_not_touch_redis(store, raw_redis):
@@ -191,12 +226,10 @@ async def test_corrupt_stored_payload_degrades_to_an_empty_vault(store, raw_redi
     vault = await store.get_vault_async("sess-corrupt", "tenant-a")
     assert vault.token_to_original == {}
 
-    # And the vault is still usable, overwriting the bad value.
+    # And the vault is still usable.
     token = vault.get_or_create_token("frank@example.com", "EMAIL")
-    stored = await _await_key(
-        raw_redis, "tenant-a:sess-corrupt", expect=lambda v: v != b"{not-json"
-    )
-    assert orjson.loads(stored)["token_to_original"][token] == "frank@example.com"
+    fields = await raw_redis.hgetall(_vault_key("tenant-a", "sess-corrupt"))
+    assert fields[f"t:{token}".encode()] == b"r:EMAIL:frank@example.com"
 
 
 def test_readyz_probes_the_real_redis_backend(monkeypatch):
@@ -463,3 +496,42 @@ async def test_pruner_requires_a_byte_mode_redis_client(raw_redis):
         assert upstream.calls == 0
     finally:
         await text_client.aclose()
+
+
+def test_the_entry_cap_holds_under_concurrent_requests(store, monkeypatch):
+    """Eight requests race for the last slot of a session on a real server: one wins."""
+    import threading
+
+    from llm_shield_proxy.core.config import settings
+    from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded
+
+    monkeypatch.setattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 5)
+    seed = RedisVaultStore(REDIS_URL).get_vault("sess-cap", "tenant-a")
+    seed.synthetic = False
+    for i in range(4):
+        seed.get_or_create_token(f"held{i}@example.com", "EMAIL")
+
+    barrier = threading.Barrier(8)
+    refused: list[int] = []
+
+    def request(index: int) -> None:
+        vault = RedisVaultStore(REDIS_URL).get_vault("sess-cap", "tenant-a")
+        vault.synthetic = False
+        barrier.wait()
+        try:
+            vault.get_or_create_token(f"new{index}@example.com", "EMAIL")
+        except VaultEntryLimitExceeded:
+            refused.append(index)
+
+    threads = [threading.Thread(target=request, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    import redis as sync_redis
+
+    fields = sync_redis.from_url(REDIS_URL, decode_responses=True).hgetall(_vault_key("tenant-a", "sess-cap"))
+    assert len(refused) == 7
+    assert sum(1 for f in fields if f.startswith("t:")) == 5
+    assert fields["n"] == "5"

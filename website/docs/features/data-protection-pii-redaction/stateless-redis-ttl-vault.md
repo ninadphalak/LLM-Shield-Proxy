@@ -8,11 +8,13 @@ The Redis TTL Vault provides a shared, ephemeral mapping store for stateful reda
 Data automatically expires based on the configured Time-To-Live (TTL).
 
 ## How It Works
-The vault uses `redis.asyncio` to manage ephemeral state without blocking the Python event loop, allowing high-throughput concurrent processing.
+The vault reads a session with `redis.asyncio` when a request arrives. New values are written from the worker thread that redacts the request, so neither blocks the event loop.
 
-1. **Deterministic Hashing:** When sensitive data is identified, the vault generates a deterministic HMAC-SHA256 hash using the session's Virtual Key. This hash acts as the Redis lookup key.
-2. **TTL Expiry:** Mappings are saved using the Redis `SETEX` command. The TTL is refreshed whenever a mapping is retrieved or updated. Redis automatically evicts expired keys.
-3. **Cross-Pod Access:** In a multi-replica deployment, all proxy instances connected to the same Redis cluster can read and write to the same namespace, ensuring seamless rehydration even if the response lands on a different pod than the request.
+1. **One hash per session:** Each session (virtual key id and `X-Session-ID`) has one Redis hash, `vault:v2:<virtual key id>:<session id>`. Each placeholder and each value is one field.
+2. **Claim before use:** A new value claims its placeholder with `HSETNX` before the placeholder goes into the request. Only one value can ever own a placeholder, so two requests in one session, on any replicas, cannot both use `[EMAIL_1]` for different people. Structural tag numbers come from `HINCRBY`. A new value costs two small writes (synthetic stand-in) or three (structural tag), counting the entry count below, each one network round trip; the vault is never rewritten whole. A value two requests mint at the same moment can get two placeholders; both restore to that value.
+3. **Session size limit:** The hash also counts its entries. A new value takes a slot with `HINCRBY` before it claims a placeholder, so `VAULT_MAX_ENTRIES_PER_SESSION` holds for the session as a whole, across concurrent requests and replicas. A request refused at the limit is not forwarded; values it claimed before reaching the limit stay in the session and count toward it.
+4. **TTL Expiry:** The TTL is set when a value is written and renewed each time the session is read. Redis evicts expired keys.
+5. **Cross-Pod Access:** In a multi-replica deployment, all proxy instances connected to the same Redis read and write the same hash, so rehydration works when the response lands on a different pod than the request.
 
 ```mermaid
 flowchart TD
@@ -32,6 +34,7 @@ flowchart TD
 | `SESSION_TTL_SECONDS` | Duration before the vault automatically evicts session data (default 3600). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
+* **Upgrading from 1.7.3:** 1.7.3 kept each session as one JSON document under `<virtual key id>:<session id>` and rewrote it after every new value. 1.7.4 still reads that document (and renews its TTL) but never writes it, so a session started on 1.7.3 keeps its placeholders. A 1.7.3 replica does not read the 1.7.4 hash: during a rolling upgrade, a reply that a 1.7.3 replica restores can show placeholders that a 1.7.4 replica minted. 1.7.3 replicas also keep their own race on concurrent requests in one session, so finish the rollout before relying on concurrent requests in one session. A placeholder that the two formats give to different values is restored by neither. Rolling back to 1.7.3 loses the values minted by 1.7.4 for open sessions (placeholders stay visible; nothing is restored to the wrong value).
 * **Redis Failure:** If Redis becomes partitioned or times out, the proxy's behavior depends on your failure policy settings. Do not assume an automatic bypass or fail-open state unless explicitly configured and tested.
 * **Data Expiry Boundaries:** While Redis TTL handles cache eviction, it does not guarantee cryptographic erasure from disk persistence (AOF/RDB), replica nodes, or memory dumps. 
 
@@ -41,7 +44,7 @@ flowchart TD
 A: No. A single-process deployment can use an in-memory mapping store. Additionally, `STATELESS_CRYPTO` mode completely bypasses mapping stores. However, if you want synthetic swapping or structural tags across multiple load-balanced pods, you need shared state via Redis.
 
 **Q: What happens if a user stream takes longer than `SESSION_TTL_SECONDS`?**
-A: The TTL is refreshed when the vault is retrieved and when updated mappings are saved. If a stream sits completely idle longer than the TTL before the model responds with the token, the mapping will expire and rehydration will fail.
+A: The TTL is refreshed when the vault is read and when a new value is written. If a stream sits completely idle longer than the TTL before the model responds with the token, the mapping will expire and rehydration will fail.
 
 **Q: Are the original PII strings stored in Redis?**
 A: Yes, the mapping values contain the original plaintext. You must secure your Redis cluster using network isolation (VPC), strong authentication, TLS in-transit, and storage encryption.
@@ -50,4 +53,4 @@ A: Yes, the mapping values contain the original plaintext. You must secure your 
 This feature enables multi-node scalability for stateful redaction modes, backed by an auto-expiring datastore. Security relies heavily on your infrastructure's Redis configuration.
 
 ## Related Tests
-Tests: [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py).
+Tests: [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py), [`tests/test_redis_vault_writes_and_concurrency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_vault_writes_and_concurrency.py), [`tests/test_redis_integration.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_integration.py).

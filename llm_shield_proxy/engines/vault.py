@@ -4,7 +4,7 @@ Provides bidirectional deterministic mapping between sensitive original PII valu
 and session-bound tokens (or realistic synthetic values), with namespace isolation
 across tenants. Note: `Vault.original_to_token`/`token_to_original` are held in
 plaintext for the vault's lifetime -- in process memory for `VaultStore`, and as
-plaintext JSON in Redis for `RedisVaultStore` (protected only by Redis ACLs/TLS
+plaintext hash fields in Redis for `RedisVaultStore` (protected only by Redis ACLs/TLS
 and TTL expiry, not application-layer encryption). See the `Vault` class docstring
 below for detail.
 """
@@ -12,6 +12,7 @@ below for detail.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextvars
 import hashlib
 import hmac
@@ -106,6 +107,33 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
+class VaultEntryLimitExceeded(ValueError):
+    """A session vault already holds VAULT_MAX_ENTRIES_PER_SESSION values.
+
+    The request is refused (HTTP 413) rather than forwarded with a value left in place
+    or the vault growing without bound. Carries the limit, never a value.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(f"Session vault holds the maximum of {limit} values")
+
+
+def vault_entry_limit_message(limit: int) -> str:
+    """The client-facing text of a vault_entry_limit_exceeded refusal, the same on every route."""
+    return (
+        f"This session already holds the most values one session may hold "
+        f"(VAULT_MAX_ENTRIES_PER_SESSION={limit}). Start a new session with a new "
+        "X-Session-ID, or raise VAULT_MAX_ENTRIES_PER_SESSION for this key."
+    )
+
+
+def _session_entry_cap() -> Optional[int]:
+    """VAULT_MAX_ENTRIES_PER_SESSION under the caller's role; None when it is 0 (no cap)."""
+    cap = int(getattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 0) or 0)
+    return cap if cap > 0 else None
+
+
 class Vault:
     """Session-scoped bidirectional PII token mapping vault.
 
@@ -145,8 +173,21 @@ class Vault:
         # Kept out of `token_to_original` entirely, so no rehydration path can find them.
         self.one_way_original_to_token: Dict[str, str] = {}
         self._one_way_tokens: set[str] = set()
+        # Tokens this vault must not hand out though it cannot restore them: taken by a
+        # value another process minted, or ambiguous between stored formats.
+        self._reserved_tokens: set[str] = set()
         self._lock: threading.Lock = threading.Lock()
         self.save_callback: Optional[Callable[[Vault], None]] = save_callback
+        # Most values (restorable plus one-way) this vault may hold; None is no limit.
+        # Set by the vault stores from VAULT_MAX_ENTRIES_PER_SESSION.
+        self.max_entries: Optional[int] = None
+        # Every proper prefix of every restorable token, so the stream's tail check costs
+        # the length of the longest token, not the number of tokens. Rebuilt when
+        # token_to_original was replaced or changed size behind the vault's back.
+        self._token_prefixes: set[str] = set()
+        self._indexed_map: Optional[Dict[str, str]] = None
+        self._indexed_size: int = -1
+        self._sorted_tokens: list[str] = []
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -187,8 +228,23 @@ class Vault:
                 return candidate
         return f"[{entity_type}_{current_count}]"
 
+    def _synthetic_candidates(self, original_val: str, entity_type: str):
+        """The stand-ins `_mint_token` would try for this value, in order (8 at most)."""
+        try:
+            fake = _faker_ctx.get()
+        except LookupError:
+            fake = Faker()
+            _faker_ctx.set(fake)
+        seed = self._synthetic_seed(original_val, entity_type)
+        fake.seed_instance(seed)
+        yield _synthetic_for(fake, entity_type, seed)
+        for attempt in range(1, 8):
+            retry_seed = self._synthetic_seed(f"{original_val}\x00{attempt}", entity_type)
+            fake.seed_instance(retry_seed)
+            yield _synthetic_for(fake, entity_type, retry_seed)
+
     def _token_taken(self, token: str) -> bool:
-        return token in self.token_to_original or token in self._one_way_tokens
+        return token in self.token_to_original or token in self._one_way_tokens or token in self._reserved_tokens
 
     def _mint_token(self, original_val: str, entity_type: str) -> str:
         """A fresh token for `original_val`. Caller holds the lock."""
@@ -218,10 +274,65 @@ class Vault:
             token = self._resolve_collision(original_val, entity_type, token, current_count)
         return token
 
+    def _check_capacity(self) -> None:
+        """Raises VaultEntryLimitExceeded when one more value would pass max_entries."""
+        if self.max_entries is not None:
+            held = len(self.original_to_token) + len(self.one_way_original_to_token)
+            if held >= self.max_entries:
+                raise VaultEntryLimitExceeded(self.max_entries)
+
     def _register_restorable(self, original_val: str, token: str) -> None:
+        tokens = self.token_to_original
+        index_current = tokens is self._indexed_map and len(tokens) == self._indexed_size
+        is_new = token not in tokens
         self.original_to_token[original_val] = token
-        self.token_to_original[token] = original_val
+        tokens[token] = original_val
         self.max_token_length = max(self.max_token_length, len(token))
+        if index_current and is_new:
+            # Keep the index current instead of rebuilding it on the next delta.
+            for k in range(1, len(token)):
+                self._token_prefixes.add(token[:k])
+            position = bisect.bisect_right(self._sorted_tokens, -len(token), key=lambda t: -len(t))
+            self._sorted_tokens.insert(position, token)
+            self._indexed_size = len(tokens)
+
+    def _token_index(self) -> set[str]:
+        """The proper-prefix set over token_to_original, rebuilt only when that changed."""
+        tokens = self.token_to_original
+        if tokens is not self._indexed_map or len(tokens) != self._indexed_size:
+            prefixes: set[str] = set()
+            for token in list(tokens):
+                for k in range(1, len(token)):
+                    prefixes.add(token[:k])
+            self._token_prefixes = prefixes
+            self._sorted_tokens = sorted(tokens, key=len, reverse=True)
+            self._indexed_map = tokens
+            self._indexed_size = len(tokens)
+            self.max_token_length = max(self.max_token_length, max(map(len, tokens), default=0))
+        return self._token_prefixes
+
+    def tail_hold_length(self, text: str) -> int:
+        """Characters at the end of `text` to hold back from a stream: they may be a token
+        whose rest has not arrived yet.
+
+        That is the longest end of `text` that is a proper prefix of a restorable token, or
+        a complete token ending in a word character (the next chunk could extend it into
+        an ordinary word, as "Maya" + "ns"). The cost depends on the longest token, not on
+        how many tokens the vault holds.
+        """
+        if not text:
+            return 0
+        with self._lock:
+            prefixes = self._token_index()
+            tokens = self.token_to_original
+            longest = self.max_token_length
+        hold = 0
+        for k in range(min(len(text), longest), 0, -1):
+            tail = text[-k:]
+            if tail in prefixes or (tail in tokens and self._is_word_char(tail[-1])):
+                hold = k
+                break
+        return hold
 
     def _saved(self) -> None:
         if self.save_callback:
@@ -229,6 +340,14 @@ class Vault:
                 self.save_callback(self)
             except Exception as exc:
                 logger.debug("Vault save_callback execution failed: %s", exc)
+
+    def _allocate(self, original_val: str, entity_type: str, one_way: bool) -> str:
+        """A new token for `original_val`, not used by any other value. Caller holds the lock.
+
+        A store that shares vaults between processes overrides this to claim the token
+        where every process can see the claim (see RedisVault).
+        """
+        return self._mint_token(original_val, entity_type)
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Retrieves an existing token or generates a deterministic replacement.
@@ -248,7 +367,8 @@ class Vault:
             # than unlocking the first. Sharing one token let a caller type a value they
             # guessed, ask the model to repeat the system prompt, and see the guess
             # restored there: a confirmation of the application's text.
-            token = self._mint_token(original_val, entity_type)
+            self._check_capacity()
+            token = self._allocate(original_val, entity_type, one_way=False)
             self._register_restorable(original_val, token)
 
         self._saved()
@@ -267,7 +387,8 @@ class Vault:
             if original_val in self.one_way_original_to_token:
                 return self.one_way_original_to_token[original_val]
 
-            token = self._mint_token(original_val, entity_type)
+            self._check_capacity()
+            token = self._allocate(original_val, entity_type, one_way=True)
             self.one_way_original_to_token[original_val] = token
             self._one_way_tokens.add(token)
 
@@ -378,9 +499,12 @@ class Vault:
                 if result_bytes > max_output_bytes:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
 
-        # Sort tokens by length descending to prevent partial token prefix collisions
+        # Tokens by length, longest first, to prevent partial token prefix collisions.
+        # Sorted once per change of the vault, not once per call (once per stream delta).
         with self._lock:
-            sorted_tokens = sorted(list(self.token_to_original.keys()), key=len, reverse=True)
+            self._token_index()
+            # A copy: another request in this session may add a token while this runs.
+            sorted_tokens = list(self._sorted_tokens)
         result = text
 
         # One left-to-right pass per token, spliced with a piece list: O(len(text)) per
@@ -663,13 +787,16 @@ class VaultStore:
             The session-bound Vault instance.
         """
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
         vault_key = f"{virtual_key_id}:{session_id}"
         now = time.time()
         with self._lock:
             existing = self._lookup(vault_key, now)
             if existing is not None:
+                existing.max_entries = _session_entry_cap()
                 return existing
 
             # Capacity: a key at its own cap evicts its own oldest vault; a full
@@ -685,6 +812,7 @@ class VaultStore:
                 self._evict_one_for(virtual_key_id)
 
             new_vault = Vault(session_id=session_id, virtual_key_id=virtual_key_id)
+            new_vault.max_entries = _session_entry_cap()
             self._sessions[vault_key] = new_vault
             self._timestamps[vault_key] = now
             self._tenant_keys.setdefault(virtual_key_id, OrderedDict())[vault_key] = None
@@ -705,10 +833,194 @@ class VaultStore:
             self._drop(vault_key)
 
 
+# Redis layout of a session vault since 1.7.4: one hash per (virtual key id, session id).
+# Each new value adds one field, so it costs one or two small writes, never a rewrite of
+# the whole vault. Fields:
+#   t:<token>  -> "<r|w>:<entity type>:<value>". The claim, written with HSETNX, so
+#                 exactly one value ever owns a token. r = restorable, w = one-way.
+#   c:<type>   -> last structural-tag number handed out for that entity type (HINCRBY).
+#   n          -> entries in the session (restorable and one-way), counted atomically
+#                 with HINCRBY before a claim is written. VAULT_MAX_ENTRIES_PER_SESSION is
+#                 enforced against this count, so it holds across requests and replicas.
+# Everything else (value -> token, counts per type) is derived from the claims on load.
+# A value minted by two requests at once gets two tokens; both restore to that value.
+# 1.7.3 kept one JSON document under `<virtual key id>:<session id>`. It is still read
+# (and its TTL renewed), never written, so 1.7.3 and 1.7.4 replicas can share a Redis
+# during a rolling upgrade.
+REDIS_VAULT_KEY_PREFIX = "vault:v2:"
+
+
+def _redis_vault_keys(session_id: str, virtual_key_id: str) -> Tuple[str, str]:
+    """(1.7.4 hash key, 1.7.3 document key) for one session."""
+    legacy = f"{virtual_key_id}:{session_id}"
+    return REDIS_VAULT_KEY_PREFIX + legacy, legacy
+
+
+def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], set[str], Dict[str, int]]:
+    """(vault state, reserved tokens, tag counters to seed) from what Redis holds. Never raises.
+
+    A token is restorable only when its claim says so. A token the two formats give to
+    different values is restored by neither and never handed out again.
+    """
+    claimed: Dict[str, Tuple[str, str]] = {}
+    minted: Dict[str, int] = {}
+    numbering: Dict[str, int] = {}
+    if isinstance(fields, dict):
+        for name, value in fields.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            prefix, _, rest = name.partition(":")
+            if prefix == "t":
+                parts = value.split(":", 2)
+                if len(parts) == 3 and parts[0] in ("r", "w"):
+                    claimed[rest] = (parts[0], parts[2])
+                    minted[parts[1]] = minted.get(parts[1], 0) + 1
+            elif prefix == "c":
+                try:
+                    numbering[rest] = int(value)
+                except ValueError:
+                    pass
+
+    reserved: set[str] = set()
+    legacy_counters: Dict[str, int] = {}
+    legacy_index: Dict[str, str] = {}
+    legacy: Any = None
+    if legacy_raw:
+        try:
+            legacy = json.loads(legacy_raw)
+        except (ValueError, TypeError):
+            legacy = None
+    if isinstance(legacy, dict):
+        for source, kind in (("token_to_original", "r"), ("one_way_original_to_token", "w")):
+            entries = legacy.get(source)
+            if not isinstance(entries, dict):
+                continue
+            for a, b in entries.items():
+                token, original = (a, b) if kind == "r" else (b, a)
+                if not isinstance(token, str) or not isinstance(original, str):
+                    continue
+                if token in claimed and claimed[token] != (kind, original):
+                    reserved.add(token)
+                else:
+                    claimed.setdefault(token, (kind, original))
+        index = legacy.get("original_to_token")
+        if isinstance(index, dict):
+            legacy_index = {v: t for v, t in index.items() if isinstance(v, str) and isinstance(t, str)}
+        types = legacy.get("type_counters")
+        if isinstance(types, dict):
+            legacy_counters = {t: c for t, c in types.items() if isinstance(t, str) and isinstance(c, int)}
+
+    for token in reserved:
+        claimed.pop(token, None)
+    token_to_original = {t: v for t, (k, v) in claimed.items() if k == "r"}
+    # Prefer the token 1.7.3 indexed for a value, so its replies and ours agree.
+    original_to_token = {v: t for v, t in legacy_index.items() if token_to_original.get(t) == v}
+    for token, original in sorted(token_to_original.items()):
+        original_to_token.setdefault(original, token)
+    one_way: Dict[str, str] = {}
+    for token, (kind, original) in sorted(claimed.items()):
+        if kind == "w":
+            one_way.setdefault(original, token)
+
+    type_counters = dict(minted)
+    for entity_type, count in legacy_counters.items():
+        type_counters[entity_type] = max(type_counters.get(entity_type, 0), count)
+    state = {
+        "original_to_token": original_to_token,
+        "token_to_original": token_to_original,
+        "one_way_original_to_token": one_way,
+        "type_counters": type_counters,
+        "max_token_length": max((len(t) for t in token_to_original), default=0),
+    }
+    seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
+    # One-way tokens are taken too, and a second token for a value stays taken.
+    reserved |= {t for t, (k, _) in claimed.items() if k == "w"}
+    return state, reserved, seed
+
+
+class RedisVault(Vault):
+    """A session vault whose entries live in a Redis hash shared by every replica.
+
+    Each new value claims its token with HSETNX before the token is used, so two
+    requests in one session, on any replicas, can never give one token to two values.
+    A new value costs one round trip (synthetic stand-in) or two (structural tag number
+    first). Called from the request walk, which runs in a worker thread, so the calls use
+    the synchronous client.
+    """
+
+    def __init__(self, client: Any, redis_key: str, ttl: int, session_id: str, virtual_key_id: str) -> None:
+        super().__init__(session_id=session_id, virtual_key_id=virtual_key_id)
+        self._client = client
+        self._redis_key = redis_key
+        self._ttl = ttl
+
+    def _claim(self, token: str, claim: str) -> Optional[str]:
+        """Claims `token` for `claim` ("<r|w>:<type>:<value>").
+
+        Returns "new" when this call wrote the claim, "existing" when another request had
+        already claimed this token for this same value (a synthetic stand-in is derived
+        from the value, so both requests pick it), or None when another value owns it.
+        """
+        field = "t:" + token
+        with self._client.pipeline(transaction=False) as pipe:
+            pipe.hsetnx(self._redis_key, field, claim)
+            pipe.expire(self._redis_key, self._ttl)
+            won, _ = pipe.execute()
+        if won:
+            return "new"
+        if self._client.hget(self._redis_key, field) == claim:
+            return "existing"
+        self._reserved_tokens.add(token)
+        return None
+
+    def _reserve_entry(self) -> None:
+        """Counts one more entry in the session, atomically; refuses past max_entries.
+
+        HINCRBY returns the count after this request's increment, so of several requests
+        racing for the last slot exactly one sees a count within the limit. A refused
+        increment is taken back at once and nothing has been written for it.
+        """
+        count = int(self._client.hincrby(self._redis_key, "n", 1))
+        if self.max_entries is not None and count > self.max_entries:
+            self._client.hincrby(self._redis_key, "n", -1)
+            raise VaultEntryLimitExceeded(self.max_entries)
+
+    def _allocate(self, original_val: str, entity_type: str, one_way: bool) -> str:
+        claim = f"{'w' if one_way else 'r'}:{entity_type}:{original_val}"
+        # The slot is reserved before any claim is written, so a refusal never has to
+        # remove a claim (and so never removes a placeholder another request may use).
+        self._reserve_entry()
+        # On an error the slot is kept: the claim may have been written before the error
+        # reached us, and a count one too high can only refuse early, never let a session
+        # past the limit.
+        token, outcome = self._claim_a_token(original_val, entity_type, claim)
+        if outcome == "existing":
+            # The value already had this token: no new entry, so give the slot back.
+            self._client.hincrby(self._redis_key, "n", -1)
+        self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+        return token
+
+    def _claim_a_token(self, original_val: str, entity_type: str, claim: str) -> Tuple[str, str]:
+        if self.synthetic:
+            for candidate in self._synthetic_candidates(original_val, entity_type):
+                if not self._token_taken(candidate):
+                    outcome = self._claim(candidate, claim)
+                    if outcome:
+                        return candidate, outcome
+        while True:
+            number = int(self._client.hincrby(self._redis_key, "c:" + entity_type, 1))
+            candidate = f"[{entity_type}_{number}]"
+            if not self._token_taken(candidate):
+                outcome = self._claim(candidate, claim)
+                if outcome:
+                    return candidate, outcome
+
+
 class RedisVaultStore:
     """Distributed Redis-backed session vault store with rolling TTLs.
 
-    Supports horizontal multi-instance scaling using async and sync Redis pools.
+    Supports horizontal multi-instance scaling using async and sync Redis pools. The
+    layout is described at REDIS_VAULT_KEY_PREFIX.
     """
 
     def __init__(self, redis_url: str) -> None:
@@ -719,11 +1031,16 @@ class RedisVaultStore:
 
     @property
     def sync_client(self) -> redis.Redis:
-        """Lazy-loaded synchronous Redis client."""
+        """Lazy-loaded synchronous Redis client (used by token minting, off the event loop)."""
         if self._sync_client is None:
             if not redis:
                 raise ImportError("redis package required for RedisVaultStore. Run `pip install redis`.")
-            self._sync_client = redis.from_url(self.redis_url, decode_responses=True)
+            self._sync_client = redis.from_url(
+                self.redis_url,
+                decode_responses=True,
+                socket_timeout=5.0,
+                socket_connect_timeout=2.0,
+            )
         return self._sync_client
 
     @property
@@ -740,85 +1057,90 @@ class RedisVaultStore:
             )
         return self._async_client
 
+    def _build(
+        self, session_id: str, virtual_key_id: str, key: str, fields: Any, legacy_raw: Any
+    ) -> Tuple[RedisVault, Dict[str, int], Optional[int]]:
+        """(vault, tag counters to seed, entry count to seed or None)."""
+        state, reserved, seed_counters = _parse_redis_vault(fields, legacy_raw)
+        vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
+        vault.load_state(state)
+        vault._reserved_tokens = reserved
+        vault.max_entries = _session_entry_cap()
+        # The first 1.7.4 load of a session starts the count at the entries already held,
+        # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.
+        held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values()))
+        has_count = isinstance(fields, dict) and "n" in fields
+        return vault, seed_counters, (held if held and not has_count else None)
+
     def get_vault(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Synchronous vault retrieval for backward compatibility and sync tests."""
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
-        vault_key = f"{virtual_key_id}:{session_id}"
-        data = self.sync_client.get(vault_key)
-
-        def save_callback(v: Vault) -> None:
-            payload = v.dump_state()
-            try:
-                import asyncio
-
-                loop = asyncio.get_running_loop()
-                loop.run_in_executor(None, self.sync_client.setex, vault_key, self.ttl, json.dumps(payload))
-            except RuntimeError:
-                self.sync_client.setex(vault_key, self.ttl, json.dumps(payload))
-
-        vault = Vault(session_id=session_id, virtual_key_id=virtual_key_id, save_callback=save_callback)
-        if data:
-            try:
-                vault.load_state(json.loads(data))
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                pass
-
-        self.sync_client.expire(vault_key, self.ttl)
+        key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
+        with self.sync_client.pipeline(transaction=False) as pipe:
+            pipe.hgetall(key)
+            pipe.get(legacy_key)
+            pipe.expire(key, self.ttl)
+            pipe.expire(legacy_key, self.ttl)
+            fields, legacy_raw, _, _ = pipe.execute()
+        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        if seed_counters or seed_count is not None:
+            with self.sync_client.pipeline(transaction=False) as pipe:
+                for entity_type, count in seed_counters.items():
+                    pipe.hsetnx(key, "c:" + entity_type, count)
+                if seed_count is not None:
+                    pipe.hsetnx(key, "n", seed_count)
+                pipe.expire(key, self.ttl)
+                pipe.execute()
         return vault
 
     async def get_vault_async(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Non-blocking async Redis vault retrieval using redis.asyncio."""
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
-        vault_key = f"{virtual_key_id}:{session_id}"
-        data = await self.async_client.get(vault_key)
-
-        def save_callback(v: Vault) -> None:
-            payload = v.dump_state()
-            try:
-                import asyncio
-
-                loop = asyncio.get_running_loop()
-                asyncio.run_coroutine_threadsafe(
-                    self.async_client.setex(vault_key, self.ttl, json.dumps(payload)),
-                    loop,
-                )
-            except RuntimeError:
-                # Fallback to sync if not running in an async event loop
-                self.sync_client.setex(vault_key, self.ttl, json.dumps(payload))
-
-        vault = Vault(session_id=session_id, virtual_key_id=virtual_key_id, save_callback=save_callback)
-        if data:
-            try:
-                vault.load_state(json.loads(data))
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                pass
-
-        await self.async_client.expire(vault_key, self.ttl)
+        key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
+        async with self.async_client.pipeline(transaction=False) as pipe:
+            pipe.hgetall(key)
+            pipe.get(legacy_key)
+            pipe.expire(key, self.ttl)
+            pipe.expire(legacy_key, self.ttl)
+            fields, legacy_raw, _, _ = await pipe.execute()
+        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        if seed_counters or seed_count is not None:
+            # Tag numbers continue after the ones 1.7.3 handed out in this session, and the
+            # entry count starts at the entries already held.
+            async with self.async_client.pipeline(transaction=False) as pipe:
+                for entity_type, count in seed_counters.items():
+                    pipe.hsetnx(key, "c:" + entity_type, count)
+                if seed_count is not None:
+                    pipe.hsetnx(key, "n", seed_count)
+                pipe.expire(key, self.ttl)
+                await pipe.execute()
         return vault
 
     async def get_existing_vault_async(
         self, session_id: Optional[str], virtual_key_id: str = "default"
     ) -> Optional[Vault]:
-        """The session's vault if Redis holds one, else None."""
+        """The session's vault if Redis holds one (in either format), else None."""
         if not session_id:
             return None
-        if not await self.async_client.exists(f"{virtual_key_id}:{session_id}"):
+        if not await self.async_client.exists(*_redis_vault_keys(session_id, virtual_key_id)):
             return None
         return await self.get_vault_async(session_id, virtual_key_id)
 
     def clear_session(self, session_id: str, virtual_key_id: str = "default") -> None:
-        """Deletes session key from Redis."""
-        vault_key = f"{virtual_key_id}:{session_id}"
-        self.sync_client.delete(vault_key)
+        """Deletes the session's vault from Redis, in both formats."""
+        self.sync_client.delete(*_redis_vault_keys(session_id, virtual_key_id))
 
     async def clear_session_async(self, session_id: str, virtual_key_id: str = "default") -> None:
-        """Asynchronously deletes session key from Redis."""
-        vault_key = f"{virtual_key_id}:{session_id}"
-        await self.async_client.delete(vault_key)
+        """Asynchronously deletes the session's vault from Redis, in both formats."""
+        await self.async_client.delete(*_redis_vault_keys(session_id, virtual_key_id))
 
     async def ping_async(self) -> bool:
         """Checks connectivity to the Redis instance."""

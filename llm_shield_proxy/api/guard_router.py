@@ -36,7 +36,6 @@ FAIL_CLOSED 403, agent identity, rate limit), and bodies are read under
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -46,7 +45,8 @@ from fastapi.responses import JSONResponse, Response
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
-from llm_shield_proxy.engines.vault import Vault, vault_store
+from llm_shield_proxy.engines.vault import Vault, VaultEntryLimitExceeded, vault_entry_limit_message, vault_store
+from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
@@ -134,12 +134,11 @@ def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optio
 
     valid_keys = settings.valid_virtual_keys_set
 
-    if valid_keys and client_auth:
-        for vk in valid_keys:
-            if hmac.compare_digest(client_auth, vk):
-                from llm_shield_proxy.api.main import get_virtual_key_id
+    matched = match_configured_key(client_auth, valid_keys) if valid_keys else None
+    if matched is not None:
+        from llm_shield_proxy.api.main import get_virtual_key_id
 
-                return get_virtual_key_id(vk), vk, None
+        return get_virtual_key_id(matched), matched, None
 
     # Local evaluation escape hatch, same flag the compose examples set. It is an
     # explicit operator decision, unlike a key-shape heuristic.
@@ -315,12 +314,19 @@ async def guard_redact(
         return mode_error
     profile = pii_engine.get_profile(virtual_key_id)
 
+    def _redact_batch() -> List[str]:
+        return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
+
     try:
         # Charged to the request's scan budget, opened by the HTTP middleware: the batch
-        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above.
-        redacted = [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
+        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
+        # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
+        # asyncio.to_thread carries the context, so the budget still applies.
+        redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
+    except VaultEntryLimitExceeded as limit_error:
+        return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
     except Exception:
         # Fail closed (invariant 3). Returning the input unchanged on a redaction
         # error would hand the caller raw PII to forward upstream, which is the

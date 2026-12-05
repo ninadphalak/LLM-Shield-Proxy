@@ -334,6 +334,15 @@ class Settings(BaseSettings):
     )
     SESSION_TTL_SECONDS: int = Field(default=3600, description="Time-to-live in seconds for session vault states")
     MAX_SESSION_VAULTS: int = Field(default=10000, description="Maximum capacity of in-memory LRU session vault cache")
+    VAULT_MAX_ENTRIES_PER_SESSION: int = Field(
+        default=10000,
+        ge=0,
+        description=(
+            "Most distinct values one session vault may hold. A request that would add one "
+            "more is refused with HTTP 413 (vault_entry_limit_exceeded) and nothing is "
+            "forwarded. 0 means no limit, the 1.7.3 behaviour. Settable per role."
+        ),
+    )
 
     # Redaction & Detection Cascade Settings
     RELAY_UPSTREAM_ERROR_MESSAGES: bool = Field(
@@ -373,6 +382,14 @@ class Settings(BaseSettings):
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
     )
+    ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY: bool = Field(
+        default=False,
+        description=(
+            "Start even when SHIELD_ENCRYPTION_KEY is a published example key or one repeated "
+            "byte. Temporary (to be removed in 1.8.0), for installs that must upgrade before "
+            "they can change the key on every replica. Logs an error on every start."
+        ),
+    )
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
@@ -394,8 +411,22 @@ class Settings(BaseSettings):
     )
 
     # Agent Circuit Breaker Settings
-    ENABLE_AGENT_BREAKER: bool = Field(default=True, description="Enable Composite Agent Loop Circuit Breaker")
+    ENABLE_AGENT_BREAKER: bool = Field(
+        default=True,
+        description=(
+            "Answer 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a "
+            "row. Settable per role in policies.yaml. False keeps no breaker state at all."
+        ),
+    )
     AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="Consecutive duplicate turns before tripping")
+    AGENT_BREAKER_ALLOW_CLIENT_BYPASS: bool = Field(
+        default=False,
+        description=(
+            "Honour the client header X-Shield-Bypass-Breaker: true, as 1.7.3 did for every "
+            "caller. Off by default because a caller can then switch the breaker off for "
+            "itself. Settable per role in policies.yaml, to grant it to chosen keys only."
+        ),
+    )
 
     # Blast Radius Limits (Phase 2)
     ENABLE_BLAST_RADIUS_LIMITS: bool = Field(default=False, description="Enable Entity-Weighted Blast Radius Limits")
@@ -685,6 +716,16 @@ class Settings(BaseSettings):
                         locs = ""
                 logger.warning("Rejected configuration reload (%s) %s", type(exc).__name__, locs)
                 return
+
+            # A reload never installs a key the startup check would refuse. The running key
+            # stays; the reason is logged, never the key.
+            if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
+                from llm_shield_proxy.security.key_strength import encryption_key_problem
+
+                reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
+                if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+                    logger.warning("Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s", reason)
+                    return
 
             # A token generated at startup stays stable across reloads unless one is configured.
             if candidate._canary_token_generated and self._canary_token_generated and self.CANARY_TOKEN:

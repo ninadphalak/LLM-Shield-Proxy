@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import secrets
 import subprocess
 import threading
 import time
@@ -102,7 +103,7 @@ def draining_proxy(shield_image, run_container, slow_upstream) -> Iterator[dict]
             "--add-host",
             "host.docker.internal:host-gateway",
             "-e",
-            "SHIELD_ENCRYPTION_KEY=" + "00" * 32,
+            "SHIELD_ENCRYPTION_KEY=" + secrets.token_hex(32),
             "-e",
             "SHIELD_WATERMARK_SECRET=drain-test",
             "-e",
