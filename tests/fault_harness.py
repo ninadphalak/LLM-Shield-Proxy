@@ -244,6 +244,7 @@ class FakeRedis:
         self.delay = 0.0
         self.drop = False
         self.commands: List[Tuple[str, ...]] = []
+        self._writers: set = set()
         self._server: Optional[asyncio.base_events.Server] = None
         self.start()
 
@@ -257,12 +258,27 @@ class FakeRedis:
     def stop_listening(self) -> None:
         """Redis is down: no listener, and open connections are cut."""
         assert self._server is not None
-        self._server.close()
         self.drop = True
 
-    def close(self) -> None:
-        if self._server is not None:
+        async def cut() -> None:
+            assert self._server is not None
             self._server.close()
+            for writer in list(self._writers):
+                writer.close()
+
+        self._loop.run(cut())
+
+    def close(self) -> None:
+        self.drop = True
+
+        async def shutdown() -> None:
+            if self._server is not None:
+                self._server.close()
+            for writer in list(self._writers):
+                writer.close()
+            await asyncio.sleep(0.05)
+
+        self._loop.run(shutdown())
         self._loop.stop()
 
     @staticmethod
@@ -336,6 +352,7 @@ class FakeRedis:
         return b"+OK\r\n"
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.add(writer)
         try:
             while True:
                 if self.drop:
@@ -359,6 +376,7 @@ class FakeRedis:
         except (ConnectionError, asyncio.IncompleteReadError, ValueError):
             pass
         finally:
+            self._writers.discard(writer)
             writer.close()
 
 

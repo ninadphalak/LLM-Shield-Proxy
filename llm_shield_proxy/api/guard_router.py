@@ -210,15 +210,15 @@ async def _resolve_vault(
     if masking_mode == MaskingMode.HMAC:
         return HmacVault(), None
 
-    vault = None
-    if create:
-        vault = await vault_store.get_vault_async(session_id, virtual_key_id)
-    else:
-        peek = getattr(vault_store, "get_existing_vault_async", None)
-        if peek is not None:
-            vault = await peek(session_id, virtual_key_id)
+    from llm_shield_proxy.api import session_vaults
+
+    try:
+        if create:
+            vault = await session_vaults.load_session_vault(vault_store, session_id, virtual_key_id)
         else:
-            vault = await vault_store.get_vault_async(session_id, virtual_key_id)
+            vault = await session_vaults.peek_session_vault(vault_store, session_id, virtual_key_id)
+    except session_vaults.SessionStoreUnavailable:
+        return None, _error(503, session_vaults.STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
     if vault is None:
         vault = Vault(virtual_key_id=virtual_key_id)
     vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG

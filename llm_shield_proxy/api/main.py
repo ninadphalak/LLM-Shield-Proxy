@@ -40,7 +40,7 @@ from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import upstream_io
+from llm_shield_proxy.api import session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -619,6 +619,26 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     )
     # Don't echo placeholder request ID.
     return apply_security_headers(response, request_id if request_id != "n/a" else None)
+
+
+try:
+    from redis.exceptions import RedisError as _RedisError
+except ImportError:  # pragma: no cover  # redis is only needed with REDIS_URL
+    _RedisError = None  # type: ignore[assignment,misc]
+
+if _RedisError is not None:
+
+    @app.exception_handler(_RedisError)
+    async def session_store_exception_handler(request: Request, exc: Exception) -> Response:
+        """A session-store failure outside the vault load (for example the agent breaker's
+        state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
+        store denies when the store fails."""
+        logger.error("Session store failure on %s (%s)", request.url.path, type(exc).__name__)
+        response = JSONResponse(
+            status_code=503,
+            content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
+        )
+        return apply_security_headers(response, getattr(request.state, "request_id", None))
 
 
 def get_http_client(request: Request) -> httpx.AsyncClient:
@@ -1604,12 +1624,12 @@ async def _proxy_catch_all_internal(
     elif masking_mode == MaskingMode.HMAC:
         from llm_shield_proxy.engines.masking import HmacVault
         vault = HmacVault()  # type: ignore
-    elif masking_mode == MaskingMode.STRUCTURAL_TAG:
-        vault = await vault_store.get_vault_async(x_session_id, virtual_key_id)  # type: ignore
-        vault.synthetic = False  # type: ignore
-    else:  # SYNTHETIC
-        vault = await vault_store.get_vault_async(x_session_id, virtual_key_id)  # type: ignore
-        vault.synthetic = True  # type: ignore
+    else:  # STRUCTURAL_TAG or SYNTHETIC: the session vault, from the session store
+        try:
+            vault = await session_vaults.load_session_vault(vault_store, x_session_id, virtual_key_id)  # type: ignore
+        except session_vaults.SessionStoreUnavailable:
+            return JSONResponse(status_code=503, content=session_vaults.store_unavailable_body(client_api_format(path)))
+        vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG  # type: ignore
 
     http_client = get_http_client(request)
 
