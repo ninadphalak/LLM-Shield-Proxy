@@ -167,6 +167,8 @@ services:
       - ./certs:/certs:ro
 ```
 
+Pick the image tag by how you want updates to arrive. An exact version such as `v1.7.3` never changes. `1.7` follows every 1.7 patch release, and `1` follows every 1.x release. `latest` is the newest release. The `1.7` and `1` style tags start with the next release; earlier releases only have their exact tag and `latest`.
+
 ## Kubernetes (Helm)
 
 The chart in `deploy/helm/llm-shield-proxy` takes the keys from a Secret:
