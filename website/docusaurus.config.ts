@@ -172,6 +172,10 @@ const config: Config = {
               href: 'https://github.com/ninadphalak/LLM-Shield-Proxy/issues',
             },
             {
+              label: 'Who runs it',
+              to: '/docs/adopters',
+            },
+            {
               label: 'Contributing Guide',
               href: 'https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CONTRIBUTING.md',
             },
