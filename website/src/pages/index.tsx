@@ -20,6 +20,8 @@ const TRY_IT = `pip install llm-shield-proxy
 
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
 
+until curl -sf http://127.0.0.1:4000/healthz >/dev/null; do sleep 0.2; done
+
 pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo`;
 
 type Package = {
@@ -149,12 +151,13 @@ function TryIt(): ReactNode {
       <div className="container">
         <Heading as="h2">Try it in a minute, with no API key</Heading>
         <p className={styles.lead}>
-          Install, start the proxy, and run the leak check through it. The check plays the model
+          Install, start the proxy, wait until it answers, and run the leak check through it. The check plays the model
           provider, so it sees exactly what the proxy forwarded. It should print{' '}
           <code>CLEAN</code>.
         </p>
         <CodeBlock language="bash">{TRY_IT}</CodeBlock>
         <p className={styles.note}>
+          Have Docker and no Python? <Link to="/docs/proxy#with-docker">Use the container</Link>.
           Using Windows PowerShell? <Link to="/docs/conformance/ci">Use these commands</Link>.
           Ready for real traffic? <Link to="/docs/proxy">Set it up with your app</Link>.
         </p>

@@ -2,8 +2,52 @@
 
 LiteLLM ships LLM Shield Proxy as a built-in guardrail, `guardrail: llm_shield_proxy`
 ([BerriAI/litellm#42645](https://github.com/BerriAI/litellm/pull/42645), merged
-2026-10-05). Its setup is documented by LiteLLM:
+2026-10-05). LiteLLM keeps its own routing, retries and budgets, and calls the Shield to
+redact each request and restore each reply. LiteLLM documents the guardrail on its own page:
 [LLM Shield Proxy guardrail](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy).
+
+It needs LiteLLM 1.106.0 or later. An older LiteLLM starts anyway and sends every request to
+the provider unredacted. [Step 4](#step-4-is-it-on) shows how to tell, and
+[Older LiteLLM versions](#older-litellm-versions) has the wirings that work there.
+
+## Turn it on
+
+### Step 1: start the Shield
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-shield-demo \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+`VALID_VIRTUAL_KEYS` is the key LiteLLM will send. `sk-shield-demo` is a made-up value. It
+is acceptable while the Shield listens on `127.0.0.1` only, as it does above. Replace it
+before anything else can reach the port. The Shield needs no provider key on this route:
+LiteLLM makes the model call.
+
+Check the Shield and the key before LiteLLM is involved. This redacts one text, prints what
+the model provider would see, then restores it:
+
+```bash
+MASKED=$(curl -s http://127.0.0.1:8000/v1/guard/redact \
+  -H "Authorization: Bearer sk-shield-demo" -H "X-Session-ID: first-run" \
+  -d '{"texts": ["Email sarah@example.com about card 4111 1111 1111 1111."]}')
+echo "$MASKED"
+
+curl -s http://127.0.0.1:8000/v1/guard/rehydrate \
+  -H "Authorization: Bearer sk-shield-demo" -H "X-Session-ID: first-run" \
+  -d "$MASKED"
+```
+
+```
+{"texts":["Email sonya94@example.org about card 4232219968948315767."]}
+{"texts":["Email sarah@example.com about card 4111 1111 1111 1111."]}
+```
+
+The first line holds a made-up email and card number, different on every run. The second
+line is your text again.
+
+### Step 2: add the guardrail to LiteLLM's `config.yaml`
 
 ```yaml
 guardrails:
@@ -15,6 +59,56 @@ guardrails:
       api_base: http://localhost:8000
       api_key: os.environ/LLM_SHIELD_PROXY_API_KEY
 ```
+
+Three lines decide whether it works:
+
+- `mode` needs both halves. `pre_call` redacts the request and `post_call` restores the
+  reply.
+- `default_on: true` runs the guardrail on every request. Without it LiteLLM runs the
+  guardrail only for requests that name it.
+- `api_base` is the Shield's address as LiteLLM sees it. If LiteLLM runs in a container,
+  `localhost` is that container, not the Shield.
+
+### Step 3: start LiteLLM with the same key
+
+```bash
+export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo
+litellm --config config.yaml
+```
+
+### Step 4: is it on?
+
+A reply looks the same whether the guardrail ran or not, so ask the Shield instead. Send one
+request through LiteLLM the way you normally do, then within a minute:
+
+```bash
+docker logs --since 1m shield 2>&1 | grep "guard/"
+```
+
+```
+INFO:     172.17.0.1:41468 - "POST /v1/guard/redact HTTP/1.1" 200 OK
+INFO:     172.17.0.1:41468 - "POST /v1/guard/rehydrate HTTP/1.1" 200 OK
+```
+
+One `redact` line and one `rehydrate` line for the request mean it is on. A streamed reply
+shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
+
+| What you see | What it means | What to do |
+|---|---|---|
+| No `guard/` lines, and replies look normal | LiteLLM never called the Shield. Requests are reaching the provider unredacted. | Look for `Skipping guardrail` in LiteLLM's startup log: if it is there, LiteLLM is older than 1.106.0, see [Older LiteLLM versions](#older-litellm-versions). If it is not, add `default_on: true`. |
+| A `redact` line and no `rehydrate` line. Replies contain made-up emails or numbers. | `mode` lists `pre_call` only. | Set `mode: [pre_call, post_call]`. |
+| Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
+| Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
+| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request carried more than 256 texts or 1,000,000 characters. | Raise the two bounds: see [Known limits](#known-limits). |
+
+Only the first row means data is reaching the provider. In the other four the request is
+redacted or blocked.
+
+Did this work first time? If not,
+[tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
+Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
+
+## Older LiteLLM versions
 
 It ships in LiteLLM 1.106.0 (released 2026-10-18) and later; 1.105.x and earlier do not include
 it. On a LiteLLM without the module, that config does not stop the proxy: LiteLLM logs one

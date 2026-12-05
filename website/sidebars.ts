@@ -54,6 +54,7 @@ const sidebars: SidebarsConfig = {
         'architecture-whitepaper',
         'glossary',
         'research-publications',
+        'adopters',
         'design-partner-pilot',
         'guides/pilot-assessment',
       ],

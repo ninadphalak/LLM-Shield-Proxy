@@ -8,6 +8,7 @@ PUBLIC_ROOT_FILES = (
     "CONTRIBUTING.md",
     "STABILITY.md",
     "LIMITATIONS.md",
+    "ADOPTERS.md",
     ".github/actions/README.md",
     "chunk-invariance/README.md",
     "chunk-invariance-js/README.md",

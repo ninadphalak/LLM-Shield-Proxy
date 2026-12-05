@@ -67,13 +67,28 @@ for inputs you did not give it.
 |---|---|
 | `assertChunkInvariant(streamFilter, wholeFilter, text, { splits })` | Throws `ChunkInvarianceError` on the first failing split, fewest parts first. Returns the number of splits checked. |
 | `assertChunkInvariantAsync(streamFilter, wholeFilter, text, { splits })` | The same for a filter that takes an `AsyncIterable<string>` and returns an async or sync iterable. `wholeFilter` may return a promise. |
-| `twoPartSplits(text)` | Every split into two non-empty parts. |
-| `allSplits(text, maxParts?)` | Every split into at most `maxParts` non-empty parts, the whole input first. |
+| `twoPartSplits(text)` | Returns a generator of every split into two non-empty parts. |
+| `allSplits(text, maxParts?)` | Returns a generator of every split into at most `maxParts` non-empty parts, the whole input first. |
 | `perChunk(process, { state, flush })` | Adapts `process(chunk, state)` and `flush(state)`, with fresh state per stream. |
 | `fromTransformStream(() => new TransformStream(...))` | Adapts a `TransformStream<string, string>` factory for `assertChunkInvariantAsync`. |
 
 `streamFilter` is called once per split, so it must start from fresh state each time. Splits
 fall between code points, never inside a surrogate pair.
+
+`twoPartSplits` and `allSplits` return generators, not arrays. A generator has no `length`, so
+reading it gives `undefined` and arithmetic on it prints `NaN`. Spread it first when you need a
+count or an index:
+
+```ts
+import { allSplits, twoPartSplits } from "chunk-invariance";
+
+const splits = [...twoPartSplits("abcd")]; // [["a","bcd"],["ab","cd"],["abc","d"]]
+splits.length;                             // 3
+[...allSplits("abcd")].length;             // 8
+twoPartSplits("abcd").length;              // undefined: a generator, not an array
+```
+
+A generator can be read once. Call the function again for a second pass.
 
 ## Background
 

@@ -2,9 +2,6 @@
 
 [![Build Status](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml)
 [![PyPI: llm-shield-proxy](https://img.shields.io/pypi/v/llm-shield-proxy.svg?color=green&label=llm-shield-proxy)](https://pypi.org/project/llm-shield-proxy/)
-[![PyPI: pii-leak-benchmark](https://img.shields.io/pypi/v/pii-leak-benchmark.svg?color=green&label=pii-leak-benchmark)](https://pypi.org/project/pii-leak-benchmark/)
-[![PyPI: mcp-ssrf-check](https://img.shields.io/pypi/v/mcp-ssrf-check.svg?color=green&label=mcp-ssrf-check)](https://pypi.org/project/mcp-ssrf-check/)
-[![PyPI: chunk-invariance](https://img.shields.io/pypi/v/chunk-invariance.svg?color=green&label=chunk-invariance)](https://pypi.org/project/chunk-invariance/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Docs & Playground](https://img.shields.io/badge/docs-browser%20playground-00a878)](https://llmshieldproxy.com)
@@ -12,60 +9,77 @@
 LLM-Shield-Proxy is a self-hosted gateway for OpenAI-compatible LLM APIs. It replaces the personal
 data and secrets it detects (emails, card numbers, SSNs, API keys and more) before a request goes
 to the model provider, and puts the original values back into the streamed response before your
-application sees it. Your application changes only its `base_url` and the key it sends.
-
-Already running LiteLLM? From LiteLLM 1.106.0 (released 2026-10-18) the Shield is a built-in
-guardrail, `guardrail: llm_shield_proxy`: LiteLLM keeps its own routing and calls the Shield to
-redact each request and restore each reply. See
-[LiteLLM's setup page](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy). An older
-LiteLLM does not stop on that config: it logs one error line, `Skipping guardrail 'llm-shield':
-invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
-llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that line is
-absent from the startup log, or on an older LiteLLM use one of the wirings in
-[Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration).
-
-Testing a gateway you already run, rather than adding this one? The
-[benchmark](#the-benchmark-does-a-gateway-leak-in-streams) checks whether it sends personal data
-to its model provider, with no model account and no install of this proxy.
+application sees it.
 
 ## Try it in a minute, with no API key
+
+With Docker:
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-shield-demo \
+  -e UPSTREAM_BASE_URL=http://127.0.0.1:8765 \
+  -e UPSTREAM_API_KEY=unused \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+
+until curl -sf http://127.0.0.1:8000/healthz >/dev/null; do sleep 0.2; done
+
+docker exec shield pii-leak-benchmark selfcheck \
+  --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
+```
+
+Or with pip (Python 3.11 or later):
 
 ```bash
 pip install llm-shield-proxy
 
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
 
+until curl -sf http://127.0.0.1:4000/healthz >/dev/null; do sleep 0.2; done
+
 pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
-The second command starts the proxy. The third sends prompts full of synthetic emails, SSNs, card
-numbers and API keys through it, and plays the model provider at `127.0.0.1:8765`, so it can see
-exactly what the proxy forwarded. Nothing calls a real model. You should see:
+Both start the proxy, wait until it answers, and send prompts full of synthetic emails, SSNs, card
+numbers and API keys through it. The check plays the model provider itself, so it sees exactly what
+the proxy forwarded. Nothing calls a real model. You should see:
 
 ```
   CLEAN
 
   No fixture value reached the upstream; required restore checks passed.
-
-  Data types tested
-    TYPE               RESULT        WHAT IT MEANS
-    AWS_ACCESS_KEY_ID  contained     never reached the upstream in this run
-    CREDIT_CARD        contained     never reached the upstream in this run
-    EMAIL              contained     never reached the upstream in this run
-    GITHUB_TOKEN       contained     never reached the upstream in this run
-    SLACK_TOKEN        contained     never reached the upstream in this run
-    SSN                contained     never reached the upstream in this run
 ```
 
+followed by one `contained` row for each of the six data types it sent.
+
+**Next:** [put it in front of your provider](#use-it-with-your-application) ·
+[turn it on in LiteLLM](#running-behind-litellm) ·
+[what it does not do](LIMITATIONS.md) · [docs](https://llmshieldproxy.com) ·
+running it? [say where](ADOPTERS.md)
+
 Run the same check with nothing in the middle (`--target-base-url capture://self`) and every row
-reads `LEAK`. On Windows PowerShell, use the
-[PowerShell version](https://llmshieldproxy.com/docs/conformance/ci) of these commands.
+reads `LEAK`. Stop the trial with `docker rm -f shield`, or `kill %1` for the pip one. With uv,
+install with `uv pip install --prerelease=allow llm-shield-proxy`. On Windows PowerShell, use the
+[PowerShell version](https://llmshieldproxy.com/docs/conformance/ci) of the pip commands.
 
 ## Use it with your application
 
-The proxy needs two keys. `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy;
-any other key gets a 401. The provider key (`OPENAI_API_KEY` here) is what the proxy sends
-upstream, so your clients never hold it.
+Your application changes only its `base_url` and the key it sends. The proxy needs two keys.
+`VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy; any other key gets a 401. The
+provider key (`OPENAI_API_KEY` here) is what the proxy sends upstream, so your clients never hold
+it.
+
+With Docker, remove the trial container first (`docker rm -f shield`). `-e OPENAI_API_KEY` hands
+the new one the key that is already in your shell:
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e OPENAI_API_KEY \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+With pip:
 
 ```bash
 pip install llm-shield-proxy
@@ -89,11 +103,23 @@ for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="")
 ```
 
-For another provider, set `UPSTREAM_BASE_URL` and that provider's key; every setting is described
-in [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md).
+To see that the proxy redacted something, read its log. The line holds the type and the count, not
+the value:
 
-With Docker, `docker-compose.yml` sets both keys for you. Put your OpenAI key in `OPENAI_API_KEY`
-first; the demo sends the client key `demo-key`:
+```bash
+docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
+```
+
+```
+"entity_breakdown": {"EMAIL": 1}
+```
+
+For another provider, set `UPSTREAM_BASE_URL` and that provider's key; every setting is described
+in [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md). The
+[quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
+
+To build the image from this checkout instead of pulling it, `docker-compose.yml` sets both keys
+for you. Put your OpenAI key in `OPENAI_API_KEY` first; the demo sends the client key `demo-key`:
 
 ```bash
 docker compose up -d
@@ -102,6 +128,27 @@ python examples/demo.py
 ```
 
 <img src="website/docs/LLM-Shield-Proxy-paper-v2.gif" width="600" alt="Terminal demonstration of LLM-Shield-Proxy masking and streaming rehydration" />
+
+## Running behind LiteLLM
+
+Already running LiteLLM? From LiteLLM 1.106.0 (released 2026-10-18) the Shield is a built-in
+guardrail, `guardrail: llm_shield_proxy`: LiteLLM keeps its own routing and calls the Shield to
+redact each request and restore each reply. See
+[LiteLLM's setup page](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy). An older
+LiteLLM does not stop on that config: it logs one error line, `Skipping guardrail 'llm-shield':
+invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
+llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that line is
+absent from the startup log, or on an older LiteLLM use one of the wirings in
+[Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration).
+
+The steps, and a check that tells you the guardrail is on, are in
+[Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration#turn-it-on).
+
+## Only want to test a gateway?
+
+Testing a gateway you already run, rather than adding this one? The
+[benchmark](#the-benchmark-does-a-gateway-leak-in-streams) checks whether it sends personal data
+to its model provider, with no model account and no install of this proxy.
 
 ## How it works
 
@@ -164,14 +211,17 @@ network policy optional.
 
 The proxy is one of four packages here. The other three are standalone and do not install it:
 
-1. **[`pii-leak-benchmark`](pii-leak-benchmark/)** tests an OpenAI-compatible streaming gateway. It
+1. **[`pii-leak-benchmark`](pii-leak-benchmark/)** [![PyPI: pii-leak-benchmark](https://img.shields.io/pypi/v/pii-leak-benchmark.svg?color=green&label=pii-leak-benchmark)](https://pypi.org/project/pii-leak-benchmark/)
+   tests an OpenAI-compatible streaming gateway. It
    checks whether the gateway sends the test values to its model provider and whether the client
    gets the original values back.
-2. **[`mcp-ssrf-check`](mcp-ssrf-check/)** checks an MCP server you operate for missing `Host` and
+2. **[`mcp-ssrf-check`](mcp-ssrf-check/)** [![PyPI: mcp-ssrf-check](https://img.shields.io/pypi/v/mcp-ssrf-check.svg?color=green&label=mcp-ssrf-check)](https://pypi.org/project/mcp-ssrf-check/)
+   checks an MCP server you operate for missing `Host` and
    `Origin` validation, unbound session ids, and URL-fetching tools that reach loopback. It talks
    only to your server and to a listener it opens on your own machine. It also runs as a GitHub
    Action that writes the result table to the job summary.
-3. **[`chunk-invariance`](chunk-invariance/)** turns the split-boundary rule into one test
+3. **[`chunk-invariance`](chunk-invariance/)** [![PyPI: chunk-invariance](https://img.shields.io/pypi/v/chunk-invariance.svg?color=green&label=chunk-invariance)](https://pypi.org/project/chunk-invariance/)
+   turns the split-boundary rule into one test
    assertion: every way of splitting an input into chunks must stream to the same output as
    filtering it whole. Python on PyPI, and TypeScript on [npm](https://www.npmjs.com/package/chunk-invariance)
    ([`chunk-invariance-js/`](chunk-invariance-js/)).

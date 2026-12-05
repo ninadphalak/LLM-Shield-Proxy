@@ -24,7 +24,7 @@ DOCS_ROOT = REPO_ROOT / "website" / "docs"
 DOC_SUFFIXES = (".md", ".mdx")
 
 # Public files that link into the repository tree and are read on GitHub.
-PUBLIC_ROOT_FILES = ("README.md", "CONTRIBUTING.md", "STABILITY.md", "LIMITATIONS.md")
+PUBLIC_ROOT_FILES = ("README.md", "CONTRIBUTING.md", "STABILITY.md", "LIMITATIONS.md", "ADOPTERS.md")
 PUBLIC_NESTED_FILES = ("pii-leak-benchmark/README.md",)
 
 # Matches `](target)` with or without a `./` prefix, with or without angle

@@ -1,0 +1,63 @@
+name: I run it
+description: Say that you run LLM-Shield-Proxy or use one of its test tools. One line is enough, and it can be anonymous.
+title: "I run it: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. This takes a minute. I will add the line you write to
+        [ADOPTERS.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/ADOPTERS.md) as you wrote it,
+        or not at all if you choose that below.
+
+        This issue is public and shows your GitHub handle, even if you ask for an anonymous line.
+        Write only what you are happy for others to read. No keys, hostnames or customer names.
+  - type: input
+    id: who
+    attributes:
+      label: Who
+      description: An organisation, a project, a handle, or an anonymous description.
+      placeholder: "A team in fintech"
+    validations:
+      required: true
+  - type: dropdown
+    id: what
+    attributes:
+      label: What you run
+      multiple: true
+      options:
+        - LLM-Shield-Proxy
+        - pii-leak-benchmark
+        - chunk-invariance
+        - mcp-ssrf-check
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: What it sits in front of, or where you use it
+      placeholder: "Behind LiteLLM, in front of OpenAI"
+  - type: dropdown
+    id: listing
+    attributes:
+      label: How to list you
+      options:
+        - By the name I wrote above
+        - Anonymously, with the wording I wrote above
+        - Do not list me. I only wanted to say so
+    validations:
+      required: true
+  - type: input
+    id: since
+    attributes:
+      label: Since when (optional)
+      placeholder: "2026-12"
+  - type: input
+    id: link
+    attributes:
+      label: Link (optional)
+      description: A page, repository or post you would like the line to point at.
+  - type: textarea
+    id: anything
+    attributes:
+      label: Anything you want me to know (optional)
+      description: What works, what does not, or what you had to change to make it fit.

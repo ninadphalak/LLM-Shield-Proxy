@@ -142,6 +142,29 @@ effect unless the cap is raised too. Both are read at startup, so a change needs
 An environment value of zero or less stops the proxy from starting. They cannot be set per
 role.
 
+## Staying up to date
+
+- **Container:** each proxy release publishes the exact version tag `vX.Y.Z` (for example
+  `v1.7.2`) and `latest` to `ghcr.io/ninadphalak/llm-shield-proxy`. Releases after `v1.7.2`
+  also publish a minor-line tag and a major-line tag (`1.7` and `1` style) that follow the
+  newest release on that line. Pin `vX.Y.Z` where the image must not change under you.
+- **pip:** `pip install --upgrade llm-shield-proxy`.
+- **The proxy does not check for updates.** It makes no call to PyPI, GitHub or this site.
+  To hear about a release, on GitHub choose **Watch**, then **Custom**, then **Releases**, or
+  read the feed `https://github.com/ninadphalak/LLM-Shield-Proxy/releases.atom`. Both also
+  carry the three companion packages. Proxy releases are the ones tagged `vX.Y.Z`.
+- **Pinned a version in a repository?** Renovate reads Dockerfiles, Compose files and
+  `requirements.txt` with no extra settings. For Dependabot, add to `.github/dependabot.yml`:
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: "docker"   # or "docker-compose", or "pip" for llm-shield-proxy==X.Y.Z
+    directory: "/"
+    schedule:
+      interval: "weekly"
+```
+
 ## TLS/HTTPS Deployment
 
 In production, run the proxy behind TLS. You can terminate TLS directly at the proxy using standard certificate files:
