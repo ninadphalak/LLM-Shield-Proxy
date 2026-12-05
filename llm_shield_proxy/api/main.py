@@ -59,7 +59,7 @@ from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
 )
 from llm_shield_proxy.engines.stateless_mutation_engine.crypto import StatelessPIICipher
 from llm_shield_proxy.engines.stateless_mutation_engine.schema_rewriter import DynamicSchemaRewriter
-from llm_shield_proxy.engines.vault import VaultStore, vault_store
+from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, VaultStore, vault_entry_limit_message, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
@@ -1189,10 +1189,19 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
             redacted = pii_engine.redact_text(text, vault)
         orjson.loads(redacted)
         return redacted.encode("utf-8")
-    except ScanBudgetExceeded:
+    except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
     except Exception:  # noqa: BLE001
         return None
+
+
+def _vault_entry_limit_response(error: VaultEntryLimitExceeded) -> JSONResponse:
+    """413 for a session vault that already holds VAULT_MAX_ENTRIES_PER_SESSION values."""
+    logger.warning("Request refused: its session vault is full (limit %d)", error.limit)
+    return JSONResponse(
+        status_code=413,
+        content={"error": {"message": vault_entry_limit_message(error.limit), "type": "vault_entry_limit_exceeded"}},
+    )
 
 
 def _walk_value_error_response(
@@ -1201,6 +1210,8 @@ def _walk_value_error_response(
     """The refusal for a ValueError the request walk raises on purpose; None for any other."""
     if isinstance(error, ScanBudgetExceeded):
         return _scan_budget_response(error, virtual_key_id, request_id)
+    if isinstance(error, VaultEntryLimitExceeded):
+        return _vault_entry_limit_response(error)
     if str(error) == "Maximum payload nesting depth exceeded":
         return JSONResponse(
             status_code=400,
@@ -1226,6 +1237,8 @@ async def _fail_open_body(
         fallback = await asyncio.to_thread(_fail_open_text_redaction, payload, vault)
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except VaultEntryLimitExceeded as limit_error:
+        return _vault_entry_limit_response(limit_error)
     return _dlp_failure_response() if fallback is None else fallback
 
 
@@ -1240,6 +1253,8 @@ async def _redact_text_body(
         redacted = await asyncio.to_thread(pii_engine.redact_text, text, vault)
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
+    except VaultEntryLimitExceeded as limit_error:
+        return _vault_entry_limit_response(limit_error)
     except Exception:  # noqa: BLE001
         return _dlp_failure_response()
     return redacted.encode("utf-8")
@@ -2408,6 +2423,8 @@ async def _proxy_catch_all_internal(
                 )
             except ScanBudgetExceeded as budget_error:
                 return _scan_budget_response(budget_error, virtual_key_id, request_id)
+            except VaultEntryLimitExceeded as limit_error:
+                return _vault_entry_limit_response(limit_error)
             except ValueError as ve:
                 if str(ve) == "Maximum payload nesting depth exceeded":
                     return JSONResponse(

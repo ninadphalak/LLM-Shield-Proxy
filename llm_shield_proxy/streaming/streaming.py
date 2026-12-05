@@ -648,6 +648,11 @@ class SSERehydrationBuffer:
         max_k = 0
         token_to_original = getattr(self.vault, "token_to_original", None)
         is_word_char = getattr(self.vault, "_is_word_char", None)
+        # A Vault answers from a prefix index (cost bounded by its longest token); the
+        # per-token loop below is kept for other vault types.
+        tail_hold = getattr(self.vault, "tail_hold_length", None)
+        if tail_hold is not None:
+            max_k, token_to_original = tail_hold(text), None
         if token_to_original:
             for token in token_to_original:
                 # Check prefix lengths up to min(len(text), len(token) - 1)

@@ -334,6 +334,15 @@ class Settings(BaseSettings):
     )
     SESSION_TTL_SECONDS: int = Field(default=3600, description="Time-to-live in seconds for session vault states")
     MAX_SESSION_VAULTS: int = Field(default=10000, description="Maximum capacity of in-memory LRU session vault cache")
+    VAULT_MAX_ENTRIES_PER_SESSION: int = Field(
+        default=10000,
+        ge=0,
+        description=(
+            "Most distinct values one session vault may hold. A request that would add one "
+            "more is refused with HTTP 413 (vault_entry_limit_exceeded) and nothing is "
+            "forwarded. 0 means no limit, the 1.7.3 behaviour. Settable per role."
+        ),
+    )
 
     # Redaction & Detection Cascade Settings
     RELAY_UPSTREAM_ERROR_MESSAGES: bool = Field(

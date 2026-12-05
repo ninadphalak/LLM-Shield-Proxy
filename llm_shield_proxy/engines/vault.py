@@ -12,6 +12,7 @@ below for detail.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextvars
 import hashlib
 import hmac
@@ -106,6 +107,33 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
+class VaultEntryLimitExceeded(ValueError):
+    """A session vault already holds VAULT_MAX_ENTRIES_PER_SESSION values.
+
+    The request is refused (HTTP 413) rather than forwarded with a value left in place
+    or the vault growing without bound. Carries the limit, never a value.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(f"Session vault holds the maximum of {limit} values")
+
+
+def vault_entry_limit_message(limit: int) -> str:
+    """The client-facing text of a vault_entry_limit_exceeded refusal, the same on every route."""
+    return (
+        f"This session already holds the most values one session may hold "
+        f"(VAULT_MAX_ENTRIES_PER_SESSION={limit}). Start a new session with a new "
+        "X-Session-ID, or raise VAULT_MAX_ENTRIES_PER_SESSION for this key."
+    )
+
+
+def _session_entry_cap() -> Optional[int]:
+    """VAULT_MAX_ENTRIES_PER_SESSION under the caller's role; None when it is 0 (no cap)."""
+    cap = int(getattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 0) or 0)
+    return cap if cap > 0 else None
+
+
 class Vault:
     """Session-scoped bidirectional PII token mapping vault.
 
@@ -150,6 +178,16 @@ class Vault:
         self._reserved_tokens: set[str] = set()
         self._lock: threading.Lock = threading.Lock()
         self.save_callback: Optional[Callable[[Vault], None]] = save_callback
+        # Most values (restorable plus one-way) this vault may hold; None is no limit.
+        # Set by the vault stores from VAULT_MAX_ENTRIES_PER_SESSION.
+        self.max_entries: Optional[int] = None
+        # Every proper prefix of every restorable token, so the stream's tail check costs
+        # the length of the longest token, not the number of tokens. Rebuilt when
+        # token_to_original was replaced or changed size behind the vault's back.
+        self._token_prefixes: set[str] = set()
+        self._indexed_map: Optional[Dict[str, str]] = None
+        self._indexed_size: int = -1
+        self._sorted_tokens: list[str] = []
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -236,10 +274,65 @@ class Vault:
             token = self._resolve_collision(original_val, entity_type, token, current_count)
         return token
 
+    def _check_capacity(self) -> None:
+        """Raises VaultEntryLimitExceeded when one more value would pass max_entries."""
+        if self.max_entries is not None:
+            held = len(self.original_to_token) + len(self.one_way_original_to_token)
+            if held >= self.max_entries:
+                raise VaultEntryLimitExceeded(self.max_entries)
+
     def _register_restorable(self, original_val: str, token: str) -> None:
+        tokens = self.token_to_original
+        index_current = tokens is self._indexed_map and len(tokens) == self._indexed_size
+        is_new = token not in tokens
         self.original_to_token[original_val] = token
-        self.token_to_original[token] = original_val
+        tokens[token] = original_val
         self.max_token_length = max(self.max_token_length, len(token))
+        if index_current and is_new:
+            # Keep the index current instead of rebuilding it on the next delta.
+            for k in range(1, len(token)):
+                self._token_prefixes.add(token[:k])
+            position = bisect.bisect_right(self._sorted_tokens, -len(token), key=lambda t: -len(t))
+            self._sorted_tokens.insert(position, token)
+            self._indexed_size = len(tokens)
+
+    def _token_index(self) -> set[str]:
+        """The proper-prefix set over token_to_original, rebuilt only when that changed."""
+        tokens = self.token_to_original
+        if tokens is not self._indexed_map or len(tokens) != self._indexed_size:
+            prefixes: set[str] = set()
+            for token in list(tokens):
+                for k in range(1, len(token)):
+                    prefixes.add(token[:k])
+            self._token_prefixes = prefixes
+            self._sorted_tokens = sorted(tokens, key=len, reverse=True)
+            self._indexed_map = tokens
+            self._indexed_size = len(tokens)
+            self.max_token_length = max(self.max_token_length, max(map(len, tokens), default=0))
+        return self._token_prefixes
+
+    def tail_hold_length(self, text: str) -> int:
+        """Characters at the end of `text` to hold back from a stream: they may be a token
+        whose rest has not arrived yet.
+
+        That is the longest end of `text` that is a proper prefix of a restorable token, or
+        a complete token ending in a word character (the next chunk could extend it into
+        an ordinary word, as "Maya" + "ns"). The cost depends on the longest token, not on
+        how many tokens the vault holds.
+        """
+        if not text:
+            return 0
+        with self._lock:
+            prefixes = self._token_index()
+            tokens = self.token_to_original
+            longest = self.max_token_length
+        hold = 0
+        for k in range(min(len(text), longest), 0, -1):
+            tail = text[-k:]
+            if tail in prefixes or (tail in tokens and self._is_word_char(tail[-1])):
+                hold = k
+                break
+        return hold
 
     def _saved(self) -> None:
         if self.save_callback:
@@ -274,6 +367,7 @@ class Vault:
             # than unlocking the first. Sharing one token let a caller type a value they
             # guessed, ask the model to repeat the system prompt, and see the guess
             # restored there: a confirmation of the application's text.
+            self._check_capacity()
             token = self._allocate(original_val, entity_type, one_way=False)
             self._register_restorable(original_val, token)
 
@@ -293,6 +387,7 @@ class Vault:
             if original_val in self.one_way_original_to_token:
                 return self.one_way_original_to_token[original_val]
 
+            self._check_capacity()
             token = self._allocate(original_val, entity_type, one_way=True)
             self.one_way_original_to_token[original_val] = token
             self._one_way_tokens.add(token)
@@ -404,9 +499,11 @@ class Vault:
                 if result_bytes > max_output_bytes:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
 
-        # Sort tokens by length descending to prevent partial token prefix collisions
+        # Tokens by length, longest first, to prevent partial token prefix collisions.
+        # Sorted once per change of the vault, not once per call (once per stream delta).
         with self._lock:
-            sorted_tokens = sorted(list(self.token_to_original.keys()), key=len, reverse=True)
+            self._token_index()
+            sorted_tokens = self._sorted_tokens
         result = text
 
         # One left-to-right pass per token, spliced with a piece list: O(len(text)) per
@@ -689,13 +786,16 @@ class VaultStore:
             The session-bound Vault instance.
         """
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
         vault_key = f"{virtual_key_id}:{session_id}"
         now = time.time()
         with self._lock:
             existing = self._lookup(vault_key, now)
             if existing is not None:
+                existing.max_entries = _session_entry_cap()
                 return existing
 
             # Capacity: a key at its own cap evicts its own oldest vault; a full
@@ -711,6 +811,7 @@ class VaultStore:
                 self._evict_one_for(virtual_key_id)
 
             new_vault = Vault(session_id=session_id, virtual_key_id=virtual_key_id)
+            new_vault.max_entries = _session_entry_cap()
             self._sessions[vault_key] = new_vault
             self._timestamps[vault_key] = now
             self._tenant_keys.setdefault(virtual_key_id, OrderedDict())[vault_key] = None
@@ -923,12 +1024,15 @@ class RedisVaultStore:
         vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
         vault.load_state(state)
         vault._reserved_tokens = reserved
+        vault.max_entries = _session_entry_cap()
         return vault, seed_counters
 
     def get_vault(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Synchronous vault retrieval for backward compatibility and sync tests."""
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
         with self.sync_client.pipeline(transaction=False) as pipe:
@@ -949,7 +1053,9 @@ class RedisVaultStore:
     async def get_vault_async(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Non-blocking async Redis vault retrieval using redis.asyncio."""
         if not session_id:
-            return Vault(virtual_key_id=virtual_key_id)
+            vault = Vault(virtual_key_id=virtual_key_id)
+            vault.max_entries = _session_entry_cap()
+            return vault
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
         async with self.async_client.pipeline(transaction=False) as pipe:
