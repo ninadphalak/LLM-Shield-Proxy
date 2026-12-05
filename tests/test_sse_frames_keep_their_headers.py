@@ -89,7 +89,12 @@ async def _run(raw: bytes, vault: Vault, width: Optional[int]) -> str:
         for start in range(0, len(raw), step):
             yield raw[start : start + step]
 
-    return "".join([c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path="v1/messages")])
+    # An Anthropic client (the path decides it in the proxy): it reads the events as they are.
+    # An OpenAI client gets a translated stream with no event names at all; see
+    # tests/test_openai_client_gets_an_openai_stream_from_anthropic.py.
+    return "".join(
+        [c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path="v1/messages", client_format="anthropic")]
+    )
 
 
 def _frames(output: str) -> List[Tuple[List[str], List[str]]]:
@@ -153,10 +158,7 @@ def test_a_tool_argument_tail_released_at_the_stop_does_not_take_the_stop_header
     stop_frames = [events for events, data in _frames(output) if '"content_block_stop"' in data[0]]
     assert stop_frames == [["content_block_stop"]]
     arguments = "".join(
-        call["function"]["arguments"]
-        for body in bodies
-        if "choices" in body
-        for call in body["choices"][0]["delta"].get("tool_calls", [])
+        body["delta"].get("partial_json", "") for body in bodies if body["type"] == "content_block_delta"
     )
     assert json.loads(arguments) == {"to": EMAIL}
 

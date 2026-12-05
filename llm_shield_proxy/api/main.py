@@ -1250,6 +1250,46 @@ async def _redact_text_body(
     return redacted.encode("utf-8")
 
 
+def _inject_canary(payload: Dict[str, Any], directive: str, anthropic_client: bool) -> None:
+    """Adds the canary directive to the system prompt of a request, in its own format."""
+    messages = payload.get("messages")
+    if anthropic_client:
+        # The Messages API has no system role inside `messages`.
+        system = payload.get("system")
+        if isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+        else:
+            payload["system"] = f"{system or ''}{directive}"
+    elif isinstance(messages, list):
+        first = messages[0] if messages else None
+        if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+            first["content"] += directive
+        else:
+            messages.insert(0, {"role": "system", "content": directive})
+    elif isinstance(payload.get("system"), str):
+        payload["system"] += directive
+    elif isinstance(payload.get("system"), list):
+        payload["system"].append({"type": "text", "text": directive})
+
+
+def _use_anthropic_auth(headers: Dict[str, Any], keep_client_version: bool) -> None:
+    """Sets the headers Anthropic authenticates and versions a request with.
+
+    A bearer credential moves into `x-api-key`. An Anthropic SDK caller sends x-api-key and
+    no Authorization; overwriting it unconditionally replaced the caller's own key with ""
+    and every such request answered 401. `keep_client_version` keeps an Anthropic client's
+    own `anthropic-version`; an OpenAI client's request gets ANTHROPIC_API_VERSION.
+    """
+    if keep_client_version:
+        headers.setdefault("anthropic-version", settings.ANTHROPIC_API_VERSION)
+    else:
+        headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+
+
 def _unsafe_path_response() -> JSONResponse:
     return JSONResponse(
         status_code=400,
@@ -1653,6 +1693,9 @@ async def _proxy_catch_all_internal(
                     )
 
             is_streaming = bool(payload.get("stream", False)) or bool(forwarded_query)
+            # Whether the client itself asked for a usage chunk, read before FinOps adds the flag.
+            stream_options = payload.get("stream_options")
+            client_wants_usage = isinstance(stream_options, dict) and stream_options.get("include_usage") is True
 
             # Inject stream_options for FinOps usage extraction. Not into a Gemini or an
             # Anthropic Messages request: both reject fields they do not know.
@@ -1819,24 +1862,7 @@ async def _proxy_catch_all_internal(
                             virtual_key_id=virtual_key_id,
                         )
                     if isinstance(redacted_payload, dict):
-                        if anthropic_client:
-                            # The Messages API has no system role inside `messages`.
-                            system = redacted_payload.get("system")
-                            if isinstance(system, list):
-                                system.append({"type": "text", "text": directive})
-                            else:
-                                redacted_payload["system"] = f"{system or ''}{directive}"
-                        elif "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
-                            first = redacted_payload["messages"][0] if redacted_payload["messages"] else None
-                            if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
-                                redacted_payload["messages"][0]["content"] += directive
-                            else:
-                                redacted_payload["messages"].insert(0, {"role": "system", "content": directive})
-                        elif "system" in redacted_payload:
-                            if isinstance(redacted_payload["system"], str):
-                                redacted_payload["system"] += directive
-                            elif isinstance(redacted_payload["system"], list):
-                                redacted_payload["system"].append({"type": "text", "text": directive})
+                        _inject_canary(redacted_payload, directive, anthropic_client)
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
@@ -1846,11 +1872,7 @@ async def _proxy_catch_all_internal(
                 anthropic_passthrough = target_provider == "anthropic" and anthropic_client
                 if anthropic_passthrough:
                     redacted_bytes = orjson.dumps(redacted_payload)
-                    headers.setdefault("anthropic-version", settings.ANTHROPIC_API_VERSION)
-                    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                    if bearer:
-                        headers["x-api-key"] = bearer
-                    headers.pop("authorization", None)
+                    _use_anthropic_auth(headers, keep_client_version=True)
                 elif target_provider == "anthropic":
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
@@ -1862,14 +1884,7 @@ async def _proxy_catch_all_internal(
                     # upstream to Anthropic instead. Deriving the URL keeps
                     # "traffic goes where UPSTREAM_BASE_URL says" absolute.
                     target_url = build_target_url(upstream_base, "v1/messages")
-                    headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
-                    # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
-                    # x-api-key and no Authorization; overwriting it unconditionally replaced
-                    # the caller's own key with "" and every such request answered 401.
-                    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                    if bearer:
-                        headers["x-api-key"] = bearer
-                    headers.pop("authorization", None)
+                    _use_anthropic_auth(headers, keep_client_version=False)
                 else:
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
@@ -2133,6 +2148,7 @@ async def _proxy_catch_all_internal(
                                 path=path,
                                 request_id=request_id,
                                 client_format=client_api_format(path),
+                                include_usage=client_wants_usage,
                             ):
                                 yield b_chunk
                     except (GeneratorExit, asyncio.CancelledError):

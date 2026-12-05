@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import logging
+import time
 from collections import Counter
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple, cast
 
@@ -131,6 +132,39 @@ _RESPONSES_DELTA_EVENTS = {
 _RESPONSES_CHANNEL_KEYS = ("item_id", "output_index", "content_index", "summary_index")
 # Events after which no Responses channel streams again.
 _RESPONSES_FINAL_EVENTS = frozenset({"response.completed", "response.failed", "response.incomplete", "error"})
+
+
+# Anthropic Messages stream events, translated into Chat Completions chunks for an
+# OpenAI client.
+_ANTHROPIC_STREAM_EVENTS = frozenset(
+    {
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+        "ping",
+        "error",
+    }
+)
+
+# Anthropic stop_reason -> Chat Completions finish_reason.
+_ANTHROPIC_FINISH_REASONS = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "pause_turn": "stop",
+    "max_tokens": "length",
+    "model_context_window_exceeded": "length",
+    "tool_use": "tool_calls",
+    "refusal": "content_filter",
+}
+
+
+def _dict_field(node: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """`node[key]` when it is an object, else an empty one."""
+    value = node.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 def _is_responses_event(data_obj: Any) -> bool:
@@ -917,6 +951,7 @@ async def rehydrate_sse_stream(
     path: str = "v1/chat/completions",
     request_id: Optional[str] = None,
     client_format: str = "openai",
+    include_usage: bool = False,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -924,6 +959,9 @@ async def rehydrate_sse_stream(
     Anthropic event stream into OpenAI chunks, for an OpenAI client the proxy routed to
     Anthropic. "anthropic" keeps Anthropic events as they are and restores values inside
     them, for a client of the Anthropic Messages API, whatever upstream answers it.
+
+    `include_usage` is whether the OpenAI client asked for a usage chunk
+    (`stream_options.include_usage`); it is sent at the end of a translated stream.
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -1269,6 +1307,136 @@ async def rehydrate_sse_stream(
         held_bytes = 0
         stream_has_event_headers = False
 
+        # OpenAI client, Anthropic upstream: the stream is rebuilt as Chat Completions
+        # chunks. Each content block's type, by index; the usage reported so far; and
+        # whether `data: [DONE]` has been written.
+        translated_blocks: Dict[int, str] = {}
+        translated_usage: Dict[str, int] = {}
+        translated_done = False
+
+        def _openai_chunk(delta: Dict[str, Any], finish_reason: Optional[str] = None) -> str:
+            chunk = {
+                "id": cached_id,
+                "object": "chat.completion.chunk",
+                "created": cached_created,
+                "model": cached_model,
+                "choices": [{"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}],
+            }
+            return f"data: {json.dumps(chunk).decode('utf-8')}"
+
+        def _translated_tails(block_index: Optional[int]) -> List[str]:
+            """Held text of one block (or of every block, for None), as Chat Completions chunks."""
+            lines: List[str] = []
+            if block_index is None or translated_blocks.get(block_index) == "thinking":
+                tail = _flush_window((0, "reasoning_content"))
+                if tail:
+                    lines.append(_openai_chunk({"reasoning_content": tail}))
+            if block_index is None or translated_blocks.get(block_index) == "text":
+                tail = _flush_window((0, None))
+                if tail:
+                    lines.append(_openai_chunk({"content": tail}))
+            for tool_block, ordinal in sorted(anthropic_tool_ordinals.items()):
+                if block_index is not None and tool_block != block_index:
+                    continue
+                tail = _flush_window((0, ordinal))
+                if tail:
+                    lines.append(_tool_call_line(ordinal, tail))
+            return lines
+
+        def _translated_end() -> List[str]:
+            """Everything still held, and the watermark, before the stream's last chunks."""
+            nonlocal watermark_text
+            lines = _translated_tails(None)
+            if watermark_text:
+                lines.append(_openai_chunk({"content": watermark_text}))
+                watermark_text = ""
+            return lines
+
+        def _translate_anthropic_event(event: Dict[str, Any]) -> List[str]:
+            """One Anthropic stream event as the Chat Completions data lines it becomes.
+
+            Text, thinking and client tool input go through their retention windows.
+            Server and MCP tool blocks, signatures, citations and pings have no Chat
+            Completions form and are dropped.
+            """
+            nonlocal cached_id, cached_created, cached_model, translated_done
+            kind = event.get("type")
+            index = _entry_index(event)
+            if kind == "message_start":
+                message = _dict_field(event, "message")
+                cached_id = str(message.get("id") or cached_id)
+                cached_model = str(message.get("model") or cached_model)
+                cached_created = int(time.time())
+                translated_usage.update({k: v for k, v in _dict_field(message, "usage").items() if isinstance(v, int)})
+                return [_openai_chunk({"role": "assistant", "content": ""})]
+            if kind == "content_block_start":
+                block = _dict_field(event, "content_block")
+                translated_blocks[index] = str(block.get("type"))
+                if block.get("type") == "tool_use":
+                    return [_tool_call_line(_anthropic_tool_ordinal(index), "", opener=block)]
+                if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"]:
+                    restored = _buffer_for((0, None)).process_delta_text(block["text"])
+                    return [_openai_chunk({"content": restored})] if restored else []
+                return []
+            if kind == "content_block_delta":
+                delta = _dict_field(event, "delta")
+                block_type = translated_blocks.get(index)
+                if isinstance(delta.get("text"), str):
+                    restored = _buffer_for((0, None)).process_delta_text(delta["text"])
+                    return [_openai_chunk({"content": restored})] if restored else []
+                if isinstance(delta.get("thinking"), str):
+                    restored = _buffer_for((0, "reasoning_content")).process_delta_text(delta["thinking"])
+                    return [_openai_chunk({"reasoning_content": restored})] if restored else []
+                if isinstance(delta.get("partial_json"), str) and block_type == "tool_use":
+                    ordinal = _anthropic_tool_ordinal(index)
+                    restored = _buffer_for((0, ordinal)).process_delta_text(delta["partial_json"])
+                    return [_tool_call_line(ordinal, restored)] if restored else []
+                return []
+            if kind == "content_block_stop":
+                return _translated_tails(index)
+            if kind == "message_delta":
+                translated_usage.update({k: v for k, v in _dict_field(event, "usage").items() if isinstance(v, int)})
+                delta = _dict_field(event, "delta")
+                stop_reason = delta.get("stop_reason")
+                lines = _translated_end()
+                if stop_reason is not None:
+                    lines.append(_openai_chunk({}, _ANTHROPIC_FINISH_REASONS.get(str(stop_reason), "stop")))
+                return lines
+            if kind == "message_stop":
+                lines = _translated_end()
+                if include_usage:
+                    prompt = sum(
+                        translated_usage.get(k, 0)
+                        for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                    )
+                    completion = translated_usage.get("output_tokens", 0)
+                    usage_chunk = {
+                        "id": cached_id,
+                        "object": "chat.completion.chunk",
+                        "created": cached_created,
+                        "model": cached_model,
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": prompt,
+                            "completion_tokens": completion,
+                            "total_tokens": prompt + completion,
+                            "prompt_tokens_details": {"cached_tokens": translated_usage.get("cache_read_input_tokens", 0)},
+                        },
+                    }
+                    lines.append(f"data: {json.dumps(usage_chunk).decode('utf-8')}")
+                lines.append("data: [DONE]")
+                translated_done = True
+                return lines
+            if kind == "error":
+                error = _dict_field(event, "error")
+                body = {"error": {"message": str(error.get("message", "")), "type": str(error.get("type", "error"))}}
+                # Held text first; the error is the last thing the client reads.
+                lines = _translated_tails(None)
+                lines.append(f"data: {json.dumps(body).decode('utf-8')}")
+                translated_done = True
+                return lines
+            return []  # ping
+
         def _take_held_fields() -> str:
             """The held field lines of the current event, ready to precede its data."""
             nonlocal held_bytes
@@ -1392,6 +1560,8 @@ async def rehydrate_sse_stream(
                             release_text = ""
                             # The window of this event, when this event is the one kept back.
                             hold_key: Optional[_WindowKey] = None
+                            # Set when this event is replaced by the frames in pre_lines.
+                            drop_event = False
                             data_obj: Any = None
                             try:
                                 # True once a branch has routed this event's content into a retention window.
@@ -1609,6 +1779,13 @@ async def rehydrate_sse_stream(
                                             for c_pos, field_path, text in windowed_reasoning:
                                                 _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                # 1b. Anthropic events for an OpenAI client: rebuilt as Chat
+                                # Completions chunks, with no event names.
+                                elif not native_anthropic and data_obj.get("type") in _ANTHROPIC_STREAM_EVENTS:
+                                    scanned_line = True
+                                    is_anthropic_stream = True
+                                    pre_lines.extend((None, out) for out in _translate_anthropic_event(data_obj))
+                                    drop_event = True
                                 elif data_obj.get("type") in ("message_delta", "message_stop") and native_anthropic:
                                     # A block the upstream never stopped still gets its held text,
                                     # and the watermark is a text block of its own, before the end.
@@ -1779,6 +1956,11 @@ async def rehydrate_sse_stream(
                                 header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
                                 for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
+                            if drop_event:
+                                # Its frames went out above; its own fields and blank line do not.
+                                _take_held_fields()
+                                swallow_blank = True
+                                continue
                             if hold_key is not None and isinstance(data_obj, dict):
                                 # Kept back with its own fields and blank line until the next
                                 # data line says whether its channel ends.
@@ -1953,6 +2135,10 @@ async def rehydrate_sse_stream(
                     header = f"event: {event_name}\n" if stream_has_event_headers else ""
                     responses_end += header + frame + "\n\n"
                 responses_end += _gemini_end_frame()
+                if is_anthropic_stream and not native_anthropic and not translated_done:
+                    # A translated stream cut before message_stop: the held text still
+                    # leaves as chunks, and no [DONE] claims a clean end.
+                    responses_end += "".join(line + "\n\n" for line in _translated_end())
                 if responses_end:
                     yield responses_end.encode("utf-8")
 

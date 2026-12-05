@@ -20,8 +20,9 @@ from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import streaming
 from llm_shield_proxy.streaming.streaming import rehydrate_sse_stream
 
-# An event the rehydrator forwards byte for byte, so output can be compared with input.
-DATA = 'data: {"type":"ping"}\n\n'
+# An event the rehydrator forwards byte for byte, so output can be compared with input. Not
+# an Anthropic event: those are rebuilt as Chat Completions chunks for an OpenAI client.
+DATA = 'data: {"note":"keep"}\n\n'
 
 
 async def _run(chunks: List[bytes], progress: Optional[list] = None) -> str:
@@ -95,5 +96,5 @@ def test_a_normal_event_still_takes_its_header_with_its_data():
 
     assert output == stream
     block = output.split("\n\n")[0]
-    assert json.loads(block.splitlines()[-1][6:]) == {"type": "ping"}
+    assert json.loads(block.splitlines()[-1][6:]) == {"note": "keep"}
     assert block.startswith("id: 7\nevent: message\ndata: ")

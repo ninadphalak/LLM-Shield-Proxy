@@ -381,7 +381,7 @@ def test_anthropic_thinking_stream_is_scanned_like_text(name, empty_vault, respo
             for line in lines:
                 yield line.encode("utf-8")
 
-        return "".join([c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path="v1/messages")])
+        return "".join([c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path="v1/messages", client_format="anthropic")])
 
     seen = ""
     for line in asyncio.run(main()).splitlines():
