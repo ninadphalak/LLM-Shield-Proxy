@@ -391,7 +391,7 @@ CALLERS = {
     ("api/main.py", "_redact_any_json_body", "_redact_unexpected"): "charged: non-POST JSON of another type",
     ("api/main.py", "_fail_open_text_redaction", "redact_text"): "charged: FAIL_OPEN fallback, own budget",
     ("api/main.py", "_scrub_provider_text", "redact_text"): "exempt: provider error text, 2048 chars",
-    ("api/guard_router.py", "guard_redact", "redact_text"): "charged: /v1/guard/redact batch",
+    ("api/guard_router.py", "guard_redact._redact_batch", "redact_text"): "charged: /v1/guard/redact batch (worker thread, context carried)",
     ("api/mcp_router.py", "_sanitize_json", "redact_text"): "charged: MCP params; exempt: upstream result",
     ("api/grpc_service.py", "ExtProcService._process_request_body", "redact_payload"): "charged: ext_proc body",
     ("engines/header_scan.py", "_scan_piece", "detect_spans"): (

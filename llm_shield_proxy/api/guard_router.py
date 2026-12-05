@@ -315,10 +315,15 @@ async def guard_redact(
         return mode_error
     profile = pii_engine.get_profile(virtual_key_id)
 
+    def _redact_batch() -> List[str]:
+        return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
+
     try:
         # Charged to the request's scan budget, opened by the HTTP middleware: the batch
-        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above.
-        redacted = [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
+        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
+        # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
+        # asyncio.to_thread carries the context, so the budget still applies.
+        redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except Exception:
