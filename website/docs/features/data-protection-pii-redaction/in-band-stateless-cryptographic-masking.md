@@ -35,11 +35,15 @@ export SHIELD_DEFAULT_MASKING_MODE=STATELESS_CRYPTO
 ```
 
 The key is 32 bytes, hex or Base64 encoded. The proxy refuses to start on a key that is one
-byte repeated, shorter than 32 bytes, or an example published in this repository (up to
-1.7.3, `.env.example` shipped 64 zeros). The error names the generation command above.
+byte repeated or an example published in this repository (up to 1.7.3, `.env.example`
+shipped 64 zeros). The error names the generation command above.
 `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true` starts it anyway and logs an error on every start.
 It exists only so an install that ran on the example key can upgrade first and change the
-key on every replica in a planned step; it will be removed.
+key on every replica in a planned step; it will be removed in 1.8.0.
+
+A key shorter than 32 bytes starts, with one error line at every start that gives the
+generation command. `STATELESS_CRYPTO` refuses it at first use, as it always did, because it
+is not 32 bytes.
 
 *Note: Always load `SHIELD_ENCRYPTION_KEY` through a secure secret-management mechanism (e.g., AWS Secrets Manager, HashiCorp Vault). Do not commit it to source control.*
 

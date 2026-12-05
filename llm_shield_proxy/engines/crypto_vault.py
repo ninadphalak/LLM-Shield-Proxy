@@ -17,6 +17,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
     encryption_key_problem,
+    short_key_problem,
     weak_key_message,
 )
 
@@ -35,12 +36,18 @@ def configured_key_source() -> Optional[str]:
 
 
 def enforce_encryption_key_policy() -> None:
-    """Startup check: refuse a published or trivial key, unless the operator overrides it.
+    """Startup check: refuse a published or one-byte key, unless the operator overrides it.
 
+    A key that is only shorter than 32 bytes starts, with one ERROR line on every start.
     Raises RuntimeError with weak_key_message(). With ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
     the proxy starts and logs the same text at ERROR on every start.
     """
-    reason = encryption_key_problem(configured_key_source())
+    key_src = configured_key_source()
+    short = short_key_problem(key_src)
+    if short:
+        # Starts, as in 1.7.3; STATELESS_CRYPTO still refuses it at first use.
+        logger.error(short)
+    reason = encryption_key_problem(key_src)
     if reason is None:
         return
     message = weak_key_message(reason)

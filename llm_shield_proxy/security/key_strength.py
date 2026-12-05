@@ -43,10 +43,11 @@ def decode_key_material(key_src: str) -> Optional[bytes]:
 
 
 def encryption_key_problem(key_src: Optional[str]) -> Optional[str]:
-    """Why `key_src` must not be used as SHIELD_ENCRYPTION_KEY, or None when it may.
+    """Why `key_src` must never be used as SHIELD_ENCRYPTION_KEY, or None.
 
-    The reason never contains the key. An unset key is not a problem here: features that
-    need a key refuse on their own when it is missing.
+    Refused: one repeated byte, and keys published in this repository. A key that is only
+    short is not refused here (see short_key_problem). The reason never contains the key.
+    An unset key is not a problem: features that need a key refuse on their own.
     """
     if not key_src:
         return None
@@ -54,11 +55,29 @@ def encryption_key_problem(key_src: Optional[str]) -> Optional[str]:
     material = decoded if decoded is not None else key_src.encode("utf-8")
     if len(set(material)) <= 1:
         return "is one byte repeated"
-    if len(material) < MIN_KEY_BYTES:
-        return f"is shorter than {MIN_KEY_BYTES} bytes"
     if material in _PUBLISHED_EXAMPLE_KEYS or key_src.strip().encode("utf-8") in _PUBLISHED_EXAMPLE_KEYS:
         return "is an example key published in the LLM-Shield-Proxy repository"
     return None
+
+
+def short_key_problem(key_src: Optional[str]) -> Optional[str]:
+    """The startup error line for a key shorter than MIN_KEY_BYTES, or None.
+
+    Such a key starts the proxy, as it did in 1.7.3. It never worked for STATELESS_CRYPTO
+    (that needs 32 bytes, hex or base64), and it is too weak for the uses it does serve.
+    """
+    if not key_src or encryption_key_problem(key_src):
+        return None
+    decoded = decode_key_material(key_src)
+    material = decoded if decoded is not None else key_src.encode("utf-8")
+    if len(material) >= MIN_KEY_BYTES:
+        return None
+    return (
+        f"SHIELD_ENCRYPTION_KEY is shorter than {MIN_KEY_BYTES} bytes. It is too weak to sign "
+        "stream digest receipts and to seed synthetic stand-ins and loop-breaker digests, "
+        "and STATELESS_CRYPTO refuses it. Generate a key with: "
+        f"{KEY_GENERATION_COMMAND} and set it on every replica."
+    )
 
 
 def weak_key_message(reason: str) -> str:
@@ -68,5 +87,5 @@ def weak_key_message(reason: str) -> str:
         f"Generate a key with: {KEY_GENERATION_COMMAND} and set SHIELD_ENCRYPTION_KEY to "
         "its output on every replica at once. Tokens made with the old key stop "
         "decrypting. To start anyway while you plan that change, set "
-        "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true (temporary; it will be removed)."
+        "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true (temporary; it will be removed in 1.8.0)."
     )

@@ -27,7 +27,6 @@ WEAK_KEYS = {
     "zero bytes as base64": base64.b64encode(bytes(32)).decode(),
     "one repeated byte": "ab" * 32,
     "one repeated character": "x" * 48,
-    "too short": "test-shield-key",
     "a key published in this repository's tests": "0123456789abcdef0123456789abcdef",
 }
 
@@ -60,6 +59,47 @@ def test_startup_refuses_a_weak_key_and_says_how_to_generate_one(monkeypatch, ki
     assert "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY" in message
     key_quoted = key in message
     assert not key_quoted, "the refusal repeats the key"
+
+
+SHORT_KEY = "short-but-mixed-key"  # 19 bytes, not repeated, not published
+
+
+def test_a_short_key_starts_with_one_error_line(monkeypatch, caplog):
+    # 1.7.3 started with such a key; a patch release must too.
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", SHORT_KEY)
+    with caplog.at_level("ERROR"):
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+    lines = [r for r in caplog.records if "shorter than 32 bytes" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].levelname == "ERROR"
+    message = lines[0].getMessage()
+    assert "SHIELD_ENCRYPTION_KEY" in message and GENERATE in message and "STATELESS_CRYPTO" in message
+    quoted = SHORT_KEY in caplog.text
+    assert not quoted, "the log repeats the key"
+
+
+def test_a_short_key_is_still_refused_for_stateless_crypto(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", SHORT_KEY)
+    with pytest.raises(ValueError):
+        crypto_vault.get_crypto_dek()
+    with TestClient(app, raise_server_exceptions=False) as client:
+        reply = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer sk-proj-abc", "X-Session-ID": "s1",
+                     "X-Shield-Masking-Mode": "STATELESS_CRYPTO"},
+            json={"model": "m", "messages": [{"role": "user", "content": "Mail jane.doe@example.com today."}]},
+        )
+    assert reply.status_code >= 500
+    assert not httpx_mock.get_requests(), "a request was forwarded without its key"
+
+
+def test_a_reload_may_install_a_short_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").write_text(f"shield_encryption_key: '{SHORT_KEY}'\n", encoding="utf-8")
+    settings.reload()
+    installed = settings.SHIELD_ENCRYPTION_KEY == SHORT_KEY
+    assert installed
 
 
 def test_a_generated_key_starts_and_round_trips(monkeypatch, httpx_mock):

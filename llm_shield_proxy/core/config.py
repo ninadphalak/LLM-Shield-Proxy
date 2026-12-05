@@ -385,8 +385,8 @@ class Settings(BaseSettings):
     ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY: bool = Field(
         default=False,
         description=(
-            "Start even when SHIELD_ENCRYPTION_KEY is a published example key, one repeated "
-            "byte, or shorter than 32 bytes. Temporary, for installs that must upgrade before "
+            "Start even when SHIELD_ENCRYPTION_KEY is a published example key or one repeated "
+            "byte. Temporary (to be removed in 1.8.0), for installs that must upgrade before "
             "they can change the key on every replica. Logs an error on every start."
         ),
     )
