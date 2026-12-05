@@ -20,13 +20,16 @@ async def test_livez_endpoint():
     model no PERSON span is produced at all. Liveness itself is unaffected -- a proxy with
     no NER model is running correctly, it just is not redacting names.
     """
+    from llm_shield_proxy.api.main import ext_proc_state
     from llm_shield_proxy.engines.pii_engine import pii_engine
 
     expected_ner = "ok" if pii_engine.name_redaction_active else "unavailable"
     for path in ["/livez", "/health", "/healthz"]:
         response = client.get(path)
         assert response.status_code == 200
-        assert response.json() == {"status": "ok", "name_redaction": expected_ner}
+        # `ext_proc` reports the Envoy listener's state since startup (see
+        # tests/test_ext_proc_state_is_visible.py for each state).
+        assert response.json() == {"status": "ok", "name_redaction": expected_ner, "ext_proc": ext_proc_state()}
 
 
 @pytest.mark.asyncio
