@@ -71,8 +71,9 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `RELAY_UPSTREAM_ERROR_MESSAGES` | `True` | When the provider answers 4xx or 5xx, the client gets the provider's reason (`Upstream provider answered HTTP 401: Incorrect API key provided: [REDACTED] ...`) with every credential the proxy sent removed, the text scrubbed one-way by the PII engine and cut at 512 characters, plus the provider's `type` and `code` under `error.upstream`. Off, the client gets only the status and `Failed to communicate with upstream provider.` |
 | `ENABLE_DEEP_PAYLOAD_REDACTION` | `True` | Walk fields outside the known request shapes: `metadata`, `user`, `response_format`, and any field this proxy does not know by name. Turning it off lets those fields reach the provider unredacted. Tool definitions are redacted either way. |
 | `PAYLOAD_PROTECTED_KEYS` | `""` | Extra JSON keys deep redaction must never rewrite, comma separated, added to the built-in structural set (`model`, `type`, `enum`, `$ref`, and similar). Per-role equivalent: `payload_skip_keys`. |
-| `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Strings longer than this, and any `data:` URI, are forwarded without inspection. |
-| `UNMAPPED_BLOB_POLICY` | `warn` | What happens when a string past that ceiling appears in a field no policy claims. `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path, `block` rejects the request with `HTTP 413`. |
+| `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Applies to blobs only, outside a field known to hold media: a base64 `data:` URI, or a string longer than this that behaves like encoded binary (one base64 alphabet throughout, both letter cases, at most 30 percent digits, the same length on every wrapped line, a valid base64 length, and sample windows that decode to bytes that are not mostly printable text). Only its first and last 256 characters are inspected. Everything else is text and is scanned in full whatever its length: message text in every provider shape, tool-call arguments, tool results, and lists of numbers or identifiers one per line. |
+| `UNMAPPED_BLOB_POLICY` | `warn` | What happens to such a blob. `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path (a blob whose edges carry PII is replaced, not forwarded), `block` rejects the request with `HTTP 413`. Media in known media fields (`image_url`, `input_audio`, `file`, a base64 `source`) is not a blob and goes out unchanged. |
+| `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of text one request may pass through the detectors. A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`), never forwarded with text unscanned. The default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits; lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). |
 
 #### Rolling out deep redaction
 
@@ -80,12 +81,13 @@ Deep redaction is on by default because a passthrough proxy forwards every field
 any field left unwalked is egressed. Two settings control what it costs.
 
 Start on `UNMAPPED_BLOB_POLICY=warn`. Every blob in an unclaimed field is forwarded
-and audited as `UNMAPPED_BLOB_FORWARDED` with its JSON path. Collect those paths, add
+and audited as `UNMAPPED_BLOB_FORWARDED` with its JSON path. Long text is not a blob:
+it is scanned in full and never reported here. Collect those paths, add
 them to the owning role's `payload_skip_keys`, then move to `block` once the audit
 trail is quiet.
 
-Both `UNMAPPED_BLOB_POLICY` and `PAYLOAD_MAX_REDACT_STRING_LENGTH` can be set per role
-in `policies.yaml`, so one tenant can run on `block` while another is still onboarding.
+`UNMAPPED_BLOB_POLICY`, `PAYLOAD_MAX_REDACT_STRING_LENGTH` and `PAYLOAD_MAX_SCAN_CHARS`
+can be set per role in `policies.yaml`, so one tenant can run on `block` while another is still onboarding.
 
 Raising `PAYLOAD_MAX_REDACT_STRING_LENGTH` past your largest attachment is the one
 change here that visibly slows the proxy, because the walk then scans base64 that no
@@ -189,8 +191,6 @@ services:
     volumes:
       - ./certs:/certs:ro
 ```
-
-Pick the image tag by how you want updates to arrive. An exact version such as `v1.7.3` never changes. `1.7` follows every 1.7 patch release, and `1` follows every 1.x release. `latest` is the newest release. The `1.7` and `1` style tags start with the next release; earlier releases only have their exact tag and `latest`.
 
 ## Kubernetes (Helm)
 

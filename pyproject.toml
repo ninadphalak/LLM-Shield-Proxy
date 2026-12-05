@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-shield-proxy"
-version = "1.7.2"
+version = "1.7.3"
 description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
 readme = "README.md"
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
