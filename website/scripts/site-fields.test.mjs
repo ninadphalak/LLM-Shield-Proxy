@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {ADOPTERS_END, ADOPTERS_START, readAdopters, securityListFormAction} from './site-fields.mjs';
+
+const table = (...rows) =>
+  [
+    'Text before the list, with | a pipe.',
+    ADOPTERS_START,
+    '| Name | Link | How it is used | Stage |',
+    '|---|---|---|---|',
+    ...rows,
+    ADOPTERS_END,
+    '```',
+    '| Example Org | https://example.org | Made up, outside the markers | testing |',
+    '```',
+  ].join('\n');
+
+test('the real ADOPTERS.md has the markers the site reads', () => {
+  const markdown = readFileSync(new URL('../../ADOPTERS.md', import.meta.url), 'utf8');
+  assert.ok(Array.isArray(readAdopters(markdown)));
+});
+
+test('rows between the markers become entries; the example outside them does not', () => {
+  assert.deepEqual(readAdopters(table()), []);
+  assert.deepEqual(
+    readAdopters(table('| A team in fintech |  | Behind LiteLLM, in front of OpenAI. | in production |')),
+    [{name: 'A team in fintech', link: '', use: 'Behind LiteLLM, in front of OpenAI.', stage: 'in production'}],
+  );
+});
+
+test('a link is kept only when it is a plain https URL', () => {
+  const links = [
+    'https://example.org/team',
+    '<https://example.org/team>',
+    '[Example](https://example.org/team)',
+    'javascript:alert(1)',
+    '[x](javascript:alert(1))',
+    'http://example.org',
+    'https://example.org/a b',
+    'example.org',
+  ].map((link) => readAdopters(table(`| N | ${link} | U | |`))[0].link);
+  assert.deepEqual(links, [
+    'https://example.org/team',
+    'https://example.org/team',
+    'https://example.org/team',
+    '',
+    '',
+    '',
+    '',
+    '',
+  ]);
+});
+
+test('a malformed row is padded or trimmed instead of breaking the build', () => {
+  assert.deepEqual(readAdopters(table('| Only a name |', '| N | | U | testing | extra |', '|  | | no name | |')), [
+    {name: 'Only a name', link: '', use: '', stage: ''},
+    {name: 'N', link: '', use: 'U', stage: 'testing'},
+  ]);
+  assert.equal(readAdopters(table('| A \\| B | | uses a \\| pipe | |'))[0].name, 'A | B');
+});
+
+test('missing markers stop the build with the fix in the message', () => {
+  assert.throws(() => readAdopters('| Name | Link |\n|---|---|\n| A | |'), /must contain the table between/);
+});
+
+test('the security form URL is empty or https, nothing else', () => {
+  assert.equal(securityListFormAction(''), '');
+  assert.equal(securityListFormAction('  '), '');
+  assert.equal(securityListFormAction(undefined), '');
+  assert.equal(
+    securityListFormAction('https://buttondown.com/api/emails/embed-subscribe/example'),
+    'https://buttondown.com/api/emails/embed-subscribe/example',
+  );
+  for (const bad of ['http://example.org/subscribe', 'javascript:alert(1)', 'https://example.org/a"b', 'buttondown.com/x']) {
+    assert.throws(() => securityListFormAction(bad), /must be empty or an https:\/\/ URL/);
+  }
+});

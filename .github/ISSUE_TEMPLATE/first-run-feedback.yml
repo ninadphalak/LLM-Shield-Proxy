@@ -9,6 +9,9 @@ body:
         worth sending too.
 
         This issue is public. Leave out real keys, hostnames and personal data.
+
+        If you keep it running, the [I run it](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=i-run-it.yml)
+        form adds you to the list of users, if you want to be there.
   - type: dropdown
     id: path
     attributes:

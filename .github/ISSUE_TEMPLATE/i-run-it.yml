@@ -34,8 +34,17 @@ body:
   - type: input
     id: where
     attributes:
-      label: What it sits in front of, or where you use it
-      placeholder: "Behind LiteLLM, in front of OpenAI"
+      label: How you use it, in one sentence
+      description: Where it sits and what it protects.
+      placeholder: "Behind LiteLLM, in front of OpenAI, for support chat."
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage (optional)
+      options:
+        - In production
+        - Testing
+        - Rather not say
   - type: dropdown
     id: listing
     attributes:
@@ -47,15 +56,10 @@ body:
     validations:
       required: true
   - type: input
-    id: since
-    attributes:
-      label: Since when (optional)
-      placeholder: "2026-12"
-  - type: input
     id: link
     attributes:
       label: Link (optional)
-      description: A page, repository or post you would like the line to point at.
+      description: A plain https:// address of a page, repository or post you would like the line to point at.
   - type: textarea
     id: anything
     attributes:
