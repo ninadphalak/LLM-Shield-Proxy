@@ -36,6 +36,25 @@ CONTROL_HEADERS: frozenset[str] = frozenset({"x-upstream-base-url", "x-virtual-k
 CONTROL_PREFIXES: Tuple[str, ...] = ("x-shield-",)
 SESSION_HEADER = "x-session-id"
 
+# Hop-by-hop headers (RFC 9110 7.6.1) describe the client's connection to the proxy, not the
+# proxy's connection to the provider, and `expect` asks the proxy, not the provider. Never
+# forwarded by the HTTP proxy, together with every header `connection` names. The upstream
+# client frames the body itself, so exactly one framing header reaches the provider.
+HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "proxy-authorization",
+        "proxy-authenticate",
+        "expect",
+    }
+)
+
 # Credentials: forwarded as the proxy's credential handling leaves them, never scanned, never
 # named with a value anywhere. Gateways put their own keys in headers named like these.
 CREDENTIAL_HEADERS: frozenset[str] = frozenset(
@@ -77,10 +96,6 @@ PROTOCOL_HEADERS: frozenset[str] = frozenset(
         "accept-charset",
         "accept-encoding",
         "accept-language",
-        "connection",
-        "keep-alive",
-        "te",
-        "expect",
         "cache-control",
         "pragma",
         "anthropic-version",
@@ -198,6 +213,15 @@ def _is_unscanned(name: str, exempt: Tuple[frozenset[str], Tuple[str, ...]]) -> 
     )
 
 
+def _connection_named(headers: Mapping[str, str]) -> frozenset[str]:
+    """The headers the client's `connection` header names: hop-by-hop too."""
+    named: set = set()
+    for name, value in headers.items():
+        if name.lower() == "connection" and isinstance(value, str):
+            named.update(part.strip().lower() for part in value.split(",") if part.strip())
+    return frozenset(named)
+
+
 def _signed_headers(headers: Mapping[str, str]) -> frozenset[str]:
     """Headers an AWS SigV4 `Authorization` signs: rewriting one breaks the signature."""
     for name, value in headers.items():
@@ -270,6 +294,7 @@ def scan_request_headers(
     profile: Optional[CompiledProfile] = None,
     *,
     scan_failed_drops: bool = False,
+    drop_hop_by_hop: bool = True,
 ) -> HeaderScanResult:
     """Applies the header rules to `headers` (the copy about to be forwarded).
 
@@ -279,6 +304,9 @@ def scan_request_headers(
     `scan_failed_drops` is the FAIL_OPEN fallback after a detector error: every header that
     would have been scanned is removed instead, so nothing unscanned is forwarded.
 
+    `drop_hop_by_hop` False keeps hop-by-hop headers, unscanned, for Envoy ext_proc: there
+    Envoy owns the connections and removes them itself.
+
     Raises whatever the detectors raise (ScanBudgetExceeded included); the caller decides.
     """
     policy = settings.REQUEST_HEADER_PII_POLICY
@@ -286,9 +314,14 @@ def scan_request_headers(
     exempt = _exempt_names(settings.REQUEST_HEADER_SCAN_EXEMPT)
     signed = _signed_headers(headers)
     result = HeaderScanResult(headers={})
+    hop_by_hop = HOP_BY_HOP_HEADERS | _connection_named(headers)
 
     for name, value in headers.items():
         if is_control_header(name, forward_session):
+            continue
+        if name.lower() in hop_by_hop:
+            if not drop_hop_by_hop:
+                result.headers[name] = value
             continue
         if policy == "pass" or _is_unscanned(name, exempt) or not isinstance(value, str):
             result.headers[name] = value

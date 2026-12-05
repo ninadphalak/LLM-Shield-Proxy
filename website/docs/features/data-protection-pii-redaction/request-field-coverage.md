@@ -184,14 +184,20 @@ settings against each other rather than as an end-to-end latency figure.
 The proxy copies the client's request headers into the request it sends to the provider.
 A header can carry personal data: an end user's email in a custom header, an email used as
 a session id, or the end user's IP address in `X-Forwarded-For`. Since 1.7.4 headers are
-handled in four groups:
+handled in five groups:
 
 - **The proxy's own headers are not forwarded:** every `X-Shield-*` header,
   `X-Upstream-Base-Url`, and `X-Session-ID`. Set `FORWARD_SESSION_ID_HEADER=true` when a
   gateway or Envoy route behind the proxy reads `X-Session-ID`; it is then scanned like any
   other header. In 1.7.3 all of them were forwarded as sent.
+- **Hop-by-hop headers are not forwarded:** `Connection` and every header it names,
+  `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`,
+  `Proxy-Authorization`, `Proxy-Authenticate`, and `Expect`. They describe the client's
+  connection to the proxy. The proxy frames the body it sends itself, so exactly one framing
+  header reaches the provider; in 1.7.3 a client's `Transfer-Encoding: chunked` went upstream
+  next to the proxy's `Content-Length`. Under Envoy `ext_proc`, Envoy handles these itself.
 - **Credentials are forwarded unscanned** and never logged: `Authorization`, `x-api-key`,
-  `api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization`, `ocp-apim-subscription-key`,
+  `api-key`, `x-goog-api-key`, `Cookie`, `ocp-apim-subscription-key`,
   `x-functions-key`, `x-portkey-virtual-key`, and any header whose name ends in `api-key`,
   `apikey`, `-token`, `-secret`, `-auth`, `-authorization`, `-password`, `-credential`,
   `-credentials`, `-signature` or `-jwt` (for example `Helicone-Auth`, `x-portkey-api-key`,

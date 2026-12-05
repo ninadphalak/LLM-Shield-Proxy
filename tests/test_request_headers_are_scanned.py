@@ -634,3 +634,95 @@ def test_ext_proc_detector_error_drops_under_failopen_and_refuses_under_failclos
 
     assert closed.immediate_response.status.code == 503
     assert opened.request_headers.response.header_mutation.remove_headers == ["x-end-user-email"]
+
+
+# Hop-by-hop headers and framing, on the wire.
+
+
+def _raw_upstream(captured: list) -> int:
+    """An HTTP/1.1 listener that records the exact bytes the proxy sends."""
+    import socket
+    import threading
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            conn.settimeout(2)
+            data = b""
+            try:
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = next(
+                    (int(line.split(b":", 1)[1]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length:")),
+                    0,
+                )
+                while len(body) < length:
+                    body += conn.recv(65536)
+            except OSError:
+                pass
+            captured.append(data)
+            conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_hop_by_hop_headers_never_reach_the_provider(vk, monkeypatch, method):
+    captured: list = []
+    port = _raw_upstream(captured)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"http://127.0.0.1:{port}")
+
+    async def send() -> int:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://proxy") as proxy:
+            response = await proxy.request(
+                method,
+                "/v1/chat/completions",
+                headers={
+                    **vk,
+                    "Connection": "keep-alive, X-Foo",
+                    "X-Foo": "bar",
+                    "Keep-Alive": "timeout=5",
+                    "Proxy-Connection": "keep-alive",
+                    "Transfer-Encoding": "chunked",
+                    "TE": "trailers",
+                    "Trailer": "X-Checksum",
+                    "Upgrade": "h2c",
+                    "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+                    "Proxy-Authenticate": "Basic",
+                    "Expect": "100-continue",
+                    "Content-Type": "application/json",
+                    "X-Kept": "yes",
+                },
+                content=json.dumps(CHAT).encode(),
+            )
+            return response.status_code
+
+    assert asyncio.run(send()) == 200
+    head = captured[-1].split(b"\r\n\r\n", 1)[0].decode("latin-1").lower()
+    names = [line.split(":", 1)[0] for line in head.split("\r\n")[1:]]
+    for name in ("keep-alive", "proxy-connection", "te", "trailer", "upgrade", "proxy-authorization",
+                 "proxy-authenticate", "expect", "x-foo", "transfer-encoding"):
+        assert name not in names, name
+    assert names.count("content-length") == 1
+    assert "x-kept" in names
+    assert [name for name in names if name == "connection"] in ([], ["connection"])  # the client's own, if any
+    assert "x-foo" not in head
+
+
+def test_ext_proc_leaves_hop_by_hop_headers_to_envoy(ext_proc_settings):
+    response = _ext_proc_headers([("connection", "keep-alive"), ("te", "trailers"), ("x-end-user-email", EMAIL)])
+
+    mutation = response.request_headers.response.header_mutation
+    assert list(mutation.remove_headers) == []
+    assert [option.header.key for option in mutation.set_headers] == ["x-end-user-email"]

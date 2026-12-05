@@ -210,7 +210,7 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
 
     try:
         with request_scan_budget(separate=True):
-            result = scan_request_headers(headers)
+            result = scan_request_headers(headers, drop_hop_by_hop=False)
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_immediate_response(budget_error)
     except Exception as exc:  # noqa: BLE001
@@ -220,7 +220,7 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
                 503, "dlp_failure", "DLP Inspection Failure: Request blocked by security policy"
             )
         logger.error("ext_proc header scan failed (FAIL_OPEN), unscanned headers removed: %s", type(exc).__name__)
-        result = scan_request_headers(headers, scan_failed_drops=True)
+        result = scan_request_headers(headers, scan_failed_drops=True, drop_hop_by_hop=False)
 
     for finding in result.findings:
         AuditLogger.log_request_header_pii(
