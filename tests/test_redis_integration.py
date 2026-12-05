@@ -496,3 +496,42 @@ async def test_pruner_requires_a_byte_mode_redis_client(raw_redis):
         assert upstream.calls == 0
     finally:
         await text_client.aclose()
+
+
+def test_the_entry_cap_holds_under_concurrent_requests(store, monkeypatch):
+    """Eight requests race for the last slot of a session on a real server: one wins."""
+    import threading
+
+    from llm_shield_proxy.core.config import settings
+    from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded
+
+    monkeypatch.setattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 5)
+    seed = RedisVaultStore(REDIS_URL).get_vault("sess-cap", "tenant-a")
+    seed.synthetic = False
+    for i in range(4):
+        seed.get_or_create_token(f"held{i}@example.com", "EMAIL")
+
+    barrier = threading.Barrier(8)
+    refused: list[int] = []
+
+    def request(index: int) -> None:
+        vault = RedisVaultStore(REDIS_URL).get_vault("sess-cap", "tenant-a")
+        vault.synthetic = False
+        barrier.wait()
+        try:
+            vault.get_or_create_token(f"new{index}@example.com", "EMAIL")
+        except VaultEntryLimitExceeded:
+            refused.append(index)
+
+    threads = [threading.Thread(target=request, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    import redis as sync_redis
+
+    fields = sync_redis.from_url(REDIS_URL, decode_responses=True).hgetall(_vault_key("tenant-a", "sess-cap"))
+    assert len(refused) == 7
+    assert sum(1 for f in fields if f.startswith("t:")) == 5
+    assert fields["n"] == "5"

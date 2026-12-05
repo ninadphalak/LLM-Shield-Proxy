@@ -11,9 +11,10 @@ Data automatically expires based on the configured Time-To-Live (TTL).
 The vault reads a session with `redis.asyncio` when a request arrives. New values are written from the worker thread that redacts the request, so neither blocks the event loop.
 
 1. **One hash per session:** Each session (virtual key id and `X-Session-ID`) has one Redis hash, `vault:v2:<virtual key id>:<session id>`. Each placeholder and each value is one field.
-2. **Claim before use:** A new value claims its placeholder with `HSETNX` before the placeholder goes into the request. Only one value can ever own a placeholder, so two requests in one session, on any replicas, cannot both use `[EMAIL_1]` for different people. Structural tag numbers come from `HINCRBY`. A new value costs one small write (synthetic stand-in) or two (structural tag), each one network round trip; the vault is never rewritten whole. A value two requests mint at the same moment can get two placeholders; both restore to that value.
-3. **TTL Expiry:** The TTL is set when a value is written and renewed each time the session is read. Redis evicts expired keys.
-4. **Cross-Pod Access:** In a multi-replica deployment, all proxy instances connected to the same Redis read and write the same hash, so rehydration works when the response lands on a different pod than the request.
+2. **Claim before use:** A new value claims its placeholder with `HSETNX` before the placeholder goes into the request. Only one value can ever own a placeholder, so two requests in one session, on any replicas, cannot both use `[EMAIL_1]` for different people. Structural tag numbers come from `HINCRBY`. A new value costs two small writes (synthetic stand-in) or three (structural tag), counting the entry count below, each one network round trip; the vault is never rewritten whole. A value two requests mint at the same moment can get two placeholders; both restore to that value.
+3. **Session size limit:** The hash also counts its entries. A new value takes a slot with `HINCRBY` before it claims a placeholder, so `VAULT_MAX_ENTRIES_PER_SESSION` holds for the session as a whole, across concurrent requests and replicas. A request refused at the limit is not forwarded; values it claimed before reaching the limit stay in the session and count toward it.
+4. **TTL Expiry:** The TTL is set when a value is written and renewed each time the session is read. Redis evicts expired keys.
+5. **Cross-Pod Access:** In a multi-replica deployment, all proxy instances connected to the same Redis read and write the same hash, so rehydration works when the response lands on a different pod than the request.
 
 ```mermaid
 flowchart TD

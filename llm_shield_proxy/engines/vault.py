@@ -839,6 +839,9 @@ class VaultStore:
 #   t:<token>  -> "<r|w>:<entity type>:<value>". The claim, written with HSETNX, so
 #                 exactly one value ever owns a token. r = restorable, w = one-way.
 #   c:<type>   -> last structural-tag number handed out for that entity type (HINCRBY).
+#   n          -> entries in the session (restorable and one-way), counted atomically
+#                 with HINCRBY before a claim is written. VAULT_MAX_ENTRIES_PER_SESSION is
+#                 enforced against this count, so it holds across requests and replicas.
 # Everything else (value -> token, counts per type) is derived from the claims on load.
 # A value minted by two requests at once gets two tokens; both restore to that value.
 # 1.7.3 kept one JSON document under `<virtual key id>:<session id>`. It is still read
@@ -951,32 +954,66 @@ class RedisVault(Vault):
         self._redis_key = redis_key
         self._ttl = ttl
 
-    def _claim(self, token: str, claim: str) -> bool:
-        """True when `token` now belongs to `claim` ("<r|w>:<type>:<value>")."""
+    def _claim(self, token: str, claim: str) -> Optional[str]:
+        """Claims `token` for `claim` ("<r|w>:<type>:<value>").
+
+        Returns "new" when this call wrote the claim, "existing" when another request had
+        already claimed this token for this same value (a synthetic stand-in is derived
+        from the value, so both requests pick it), or None when another value owns it.
+        """
         field = "t:" + token
         with self._client.pipeline(transaction=False) as pipe:
             pipe.hsetnx(self._redis_key, field, claim)
             pipe.expire(self._redis_key, self._ttl)
             won, _ = pipe.execute()
-        # Taken: still ours when another request claimed it for this same value (a
-        # synthetic stand-in is derived from the value, so both requests pick it).
-        if won or self._client.hget(self._redis_key, field) == claim:
-            return True
+        if won:
+            return "new"
+        if self._client.hget(self._redis_key, field) == claim:
+            return "existing"
         self._reserved_tokens.add(token)
-        return False
+        return None
+
+    def _reserve_entry(self) -> None:
+        """Counts one more entry in the session, atomically; refuses past max_entries.
+
+        HINCRBY returns the count after this request's increment, so of several requests
+        racing for the last slot exactly one sees a count within the limit. A refused
+        increment is taken back at once and nothing has been written for it.
+        """
+        count = int(self._client.hincrby(self._redis_key, "n", 1))
+        if self.max_entries is not None and count > self.max_entries:
+            self._client.hincrby(self._redis_key, "n", -1)
+            raise VaultEntryLimitExceeded(self.max_entries)
 
     def _allocate(self, original_val: str, entity_type: str, one_way: bool) -> str:
         claim = f"{'w' if one_way else 'r'}:{entity_type}:{original_val}"
+        # The slot is reserved before any claim is written, so a refusal never has to
+        # remove a claim (and so never removes a placeholder another request may use).
+        self._reserve_entry()
+        # On an error the slot is kept: the claim may have been written before the error
+        # reached us, and a count one too high can only refuse early, never let a session
+        # past the limit.
+        token, outcome = self._claim_a_token(original_val, entity_type, claim)
+        if outcome == "existing":
+            # The value already had this token: no new entry, so give the slot back.
+            self._client.hincrby(self._redis_key, "n", -1)
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+        return token
+
+    def _claim_a_token(self, original_val: str, entity_type: str, claim: str) -> Tuple[str, str]:
         if self.synthetic:
             for candidate in self._synthetic_candidates(original_val, entity_type):
-                if not self._token_taken(candidate) and self._claim(candidate, claim):
-                    return candidate
+                if not self._token_taken(candidate):
+                    outcome = self._claim(candidate, claim)
+                    if outcome:
+                        return candidate, outcome
         while True:
             number = int(self._client.hincrby(self._redis_key, "c:" + entity_type, 1))
             candidate = f"[{entity_type}_{number}]"
-            if not self._token_taken(candidate) and self._claim(candidate, claim):
-                return candidate
+            if not self._token_taken(candidate):
+                outcome = self._claim(candidate, claim)
+                if outcome:
+                    return candidate, outcome
 
 
 class RedisVaultStore:
@@ -1020,13 +1057,20 @@ class RedisVaultStore:
             )
         return self._async_client
 
-    def _build(self, session_id: str, virtual_key_id: str, key: str, fields: Any, legacy_raw: Any) -> Tuple[RedisVault, Dict[str, int]]:
+    def _build(
+        self, session_id: str, virtual_key_id: str, key: str, fields: Any, legacy_raw: Any
+    ) -> Tuple[RedisVault, Dict[str, int], Optional[int]]:
+        """(vault, tag counters to seed, entry count to seed or None)."""
         state, reserved, seed_counters = _parse_redis_vault(fields, legacy_raw)
         vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
         vault.load_state(state)
         vault._reserved_tokens = reserved
         vault.max_entries = _session_entry_cap()
-        return vault, seed_counters
+        # The first 1.7.4 load of a session starts the count at the entries already held,
+        # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.
+        held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values()))
+        has_count = isinstance(fields, dict) and "n" in fields
+        return vault, seed_counters, (held if held and not has_count else None)
 
     def get_vault(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
         """Synchronous vault retrieval for backward compatibility and sync tests."""
@@ -1042,11 +1086,13 @@ class RedisVaultStore:
             pipe.expire(key, self.ttl)
             pipe.expire(legacy_key, self.ttl)
             fields, legacy_raw, _, _ = pipe.execute()
-        vault, seed_counters = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
-        if seed_counters:
+        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        if seed_counters or seed_count is not None:
             with self.sync_client.pipeline(transaction=False) as pipe:
                 for entity_type, count in seed_counters.items():
                     pipe.hsetnx(key, "c:" + entity_type, count)
+                if seed_count is not None:
+                    pipe.hsetnx(key, "n", seed_count)
                 pipe.expire(key, self.ttl)
                 pipe.execute()
         return vault
@@ -1065,12 +1111,15 @@ class RedisVaultStore:
             pipe.expire(key, self.ttl)
             pipe.expire(legacy_key, self.ttl)
             fields, legacy_raw, _, _ = await pipe.execute()
-        vault, seed_counters = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
-        if seed_counters:
-            # Tag numbers continue after the ones 1.7.3 handed out in this session.
+        vault, seed_counters, seed_count = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        if seed_counters or seed_count is not None:
+            # Tag numbers continue after the ones 1.7.3 handed out in this session, and the
+            # entry count starts at the entries already held.
             async with self.async_client.pipeline(transaction=False) as pipe:
                 for entity_type, count in seed_counters.items():
                     pipe.hsetnx(key, "c:" + entity_type, count)
+                if seed_count is not None:
+                    pipe.hsetnx(key, "n", seed_count)
                 pipe.expire(key, self.ttl)
                 await pipe.execute()
         return vault

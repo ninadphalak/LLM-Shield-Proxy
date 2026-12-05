@@ -210,3 +210,197 @@ def test_a_stream_reply_from_the_proxy_restores_values(httpx_mock):
     restored = "person0@example.com" in text and "[EMAIL_" not in text
     assert restored
 
+
+
+# -- The cap under concurrency, Redis store ---------------------------------------------------
+
+import asyncio  # noqa: E402
+import threading  # noqa: E402
+
+from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded  # noqa: E402
+
+
+def _redis_store(server: FakeRedisServer) -> RedisVaultStore:
+    store = RedisVaultStore("redis://fake")
+    store._sync_client = server.sync_client()  # type: ignore[assignment]
+    store._async_client = server.async_client()  # type: ignore[assignment]
+    return store
+
+
+def _claims(server: FakeRedisServer, key_part: str) -> int:
+    return sum(
+        1 for key, fields in server.hashes.items() if key_part in key for field in fields if field.startswith("t:")
+    )
+
+
+def _count(server: FakeRedisServer, key_part: str) -> int:
+    return sum(int(fields.get("n", 0)) for key, fields in server.hashes.items() if key_part in key)
+
+
+def _race(server: FakeRedisServer, session: str, values_per_request: list[list[str]]) -> list[object]:
+    """Each request loads the session, all wait at a barrier, then all mint at once."""
+    barrier = threading.Barrier(len(values_per_request))
+    outcomes: list[object] = [None] * len(values_per_request)
+
+    def request(index: int, values: list[str]) -> None:
+        vault = _redis_store(server).get_vault(session, "key-1")
+        vault.synthetic = False
+        barrier.wait()
+        try:
+            outcomes[index] = [vault.get_or_create_token(v, "EMAIL") for v in values]
+        except VaultEntryLimitExceeded as refused:
+            outcomes[index] = refused
+
+    threads = [threading.Thread(target=request, args=(i, v)) for i, v in enumerate(values_per_request)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return outcomes
+
+
+def _fill(server: FakeRedisServer, session: str, count: int, virtual_key_id: str = "key-1") -> None:
+    vault = _redis_store(server).get_vault(session, virtual_key_id)
+    vault.synthetic = False
+    for i in range(count):
+        vault.get_or_create_token(f"held{i}@example.com", "EMAIL")
+
+
+def test_racing_requests_for_the_last_slot_admit_exactly_one():
+    server = FakeRedisServer()
+    _fill(server, "race-1", CAP - 1)
+    outcomes = _race(server, "race-1", [[f"new{i}@example.com"] for i in range(8)])
+    refused = [o for o in outcomes if isinstance(o, VaultEntryLimitExceeded)]
+    assert len(refused) == 7
+    assert _claims(server, "race-1") == CAP
+    assert _count(server, "race-1") == CAP
+
+
+def test_requests_adding_several_values_never_take_the_session_past_the_cap():
+    server = FakeRedisServer()
+    _fill(server, "race-2", 2)
+    _race(server, "race-2", [[f"r{r}v{v}@example.com" for v in range(3)] for r in range(4)])
+    # Claims made before a request was refused stay (that request was not forwarded,
+    # so none of its placeholders reached a provider); the total still never passes the cap.
+    assert _claims(server, "race-2") == CAP
+    assert _count(server, "race-2") == CAP
+
+
+def test_a_value_already_held_does_not_count_again():
+    server = FakeRedisServer()
+    _fill(server, "full", CAP)
+    vault = _redis_store(server).get_vault("full", "key-1")
+    vault.synthetic = False
+    vault.get_or_create_token("held0@example.com", "EMAIL")  # already in the vault
+    assert _count(server, "full") == CAP
+    with pytest.raises(VaultEntryLimitExceeded):
+        vault.get_or_create_token("one-more@example.com", "EMAIL")
+    assert _count(server, "full") == CAP and _claims(server, "full") == CAP
+
+
+def test_the_same_new_stand_in_minted_by_two_requests_counts_once():
+    server = FakeRedisServer()
+    first = _redis_store(server).get_vault("same", "key-1")
+    second = _redis_store(server).get_vault("same", "key-1")
+    first.synthetic = second.synthetic = True
+    assert first.get_or_create_token("Alice Example", "PERSON") == second.get_or_create_token("Alice Example", "PERSON")
+    assert _count(server, "same") == 1 and _claims(server, "same") == 1
+
+
+def test_entries_in_a_1_7_3_document_count_toward_the_cap():
+    import json
+
+    server = FakeRedisServer()
+    legacy = {f"[EMAIL_{i}]": f"old{i}@example.com" for i in range(1, CAP)}  # CAP - 1 entries
+    server.setex("key-1:legacy", 3600, json.dumps({
+        "original_to_token": {v: t for t, v in legacy.items()}, "token_to_original": legacy,
+        "one_way_original_to_token": {}, "type_counters": {"EMAIL": CAP - 1}, "max_token_length": 9,
+    }))
+    outcomes = _race(server, "legacy", [[f"new{i}@example.com"] for i in range(4)])
+    assert sum(isinstance(o, VaultEntryLimitExceeded) for o in outcomes) == 3
+    assert _count(server, "legacy") == CAP
+
+
+def test_concurrent_http_requests_at_the_last_slot(monkeypatch, httpx_mock):
+    """Real requests through the proxy; all load the session before any of them mints."""
+    from llm_shield_proxy.api import main
+
+    server = FakeRedisServer()
+    store = _redis_store(server)
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    _fill(server, "http-race", CAP - 1, get_virtual_key_id("vk-cap"))
+    requests = 6
+    loaded = asyncio.Barrier(requests)
+    real_get = store.get_vault_async
+
+    async def get_vault_after_everyone_loaded(*args, **kwargs):
+        vault = await real_get(*args, **kwargs)
+        await loaded.wait()
+        return vault
+
+    monkeypatch.setattr(store, "get_vault_async", get_vault_after_everyone_loaded)
+    monkeypatch.setattr(main, "vault_store", store)
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": [{"message": {"content": "ok"}}]},
+                            is_reusable=True, is_optional=True)
+
+    async def run() -> list[int]:
+        import httpx
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://proxy") as ac:
+            replies = await asyncio.gather(*[
+                ac.post("/v1/chat/completions", headers=_headers("http-race"),
+                        json=_chat(f"request-marker-{i} writes from new{i}@example.com"))
+                for i in range(requests)
+            ])
+        return [r.status_code for r in replies]
+
+    statuses = asyncio.run(run())
+    assert sorted(statuses) == [200] + [413] * (requests - 1)
+    forwarded = [r.content.decode() for r in httpx_mock.get_requests()]
+    assert len(forwarded) == 1
+    winner = statuses.index(200)
+    leaked = [i for i in range(requests) if i != winner and any(f"request-marker-{i} " in body for body in forwarded)]
+    assert not leaked, "a refused request was forwarded"
+    assert _count(server, "http-race") == CAP and _claims(server, "http-race") == CAP
+
+
+def test_the_in_memory_store_holds_the_cap_across_threads():
+    """One Vault object per session; the check and the mint share its lock."""
+    store = VaultStore()
+    first = store.get_vault("mem-race", "key-1")
+    first.synthetic = False
+    for i in range(CAP - 1):
+        first.get_or_create_token(f"held{i}@example.com", "EMAIL")
+    barrier = threading.Barrier(8)
+    refused: list[int] = []
+
+    def request(index: int) -> None:
+        vault = store.get_vault("mem-race", "key-1")
+        barrier.wait()
+        try:
+            vault.get_or_create_token(f"new{index}@example.com", "EMAIL")
+        except VaultEntryLimitExceeded:
+            refused.append(index)
+
+    threads = [threading.Thread(target=request, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(refused) == 7
+    assert len(store.get_vault("mem-race", "key-1").original_to_token) == CAP
+
+
+def test_a_guard_batch_past_the_cap_is_refused_whole_on_redis(monkeypatch):
+    from llm_shield_proxy.api import guard_router
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    server = FakeRedisServer()
+    monkeypatch.setattr(guard_router, "vault_store", _redis_store(server))
+    _fill(server, "guard-race", CAP - 1, get_virtual_key_id("vk-cap"))
+    response = client.post("/v1/guard/redact", headers=_headers("guard-race"),
+                           json={"texts": ["a new0@example.com", "b new1@example.com"]})
+    _assert_refused(response)
+    assert _count(server, "guard-race") == CAP and _claims(server, "guard-race") == CAP
