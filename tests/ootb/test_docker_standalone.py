@@ -9,6 +9,7 @@ collide, and asserts the readiness contract rather than liveness alone.
 from __future__ import annotations
 
 import json
+import secrets
 import urllib.request
 
 from tests.ootb.docker_helpers import container_logs, free_port, wait_for_http
@@ -24,7 +25,7 @@ def test_docker_standalone_happy_path(shield_image, run_container):
             "-p",
             f"127.0.0.1:{host_port}:8000",
             "-e",
-            "SHIELD_ENCRYPTION_KEY=" + "00" * 32,
+            "SHIELD_ENCRYPTION_KEY=" + secrets.token_hex(32),
             "-e",
             "SHIELD_WATERMARK_SECRET=test-watermark",
             shield_image,

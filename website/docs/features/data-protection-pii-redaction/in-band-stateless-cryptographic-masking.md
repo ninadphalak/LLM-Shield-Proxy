@@ -27,12 +27,20 @@ This mode removes the need for an external Redis dependency for supported maskin
 
 ## Configuration
 
-Set the masking mode to `STATELESS_CRYPTO` and provide a valid 32-byte Base64 or hex-encoded key:
+Generate a key, then set the masking mode to `STATELESS_CRYPTO` and the key:
 
-```env
-SHIELD_DEFAULT_MASKING_MODE=STATELESS_CRYPTO
-SHIELD_ENCRYPTION_KEY=<your_32_byte_key>
+```bash
+export SHIELD_ENCRYPTION_KEY="$(python -c "import secrets; print(secrets.token_hex(32))")"
+export SHIELD_DEFAULT_MASKING_MODE=STATELESS_CRYPTO
 ```
+
+The key is 32 bytes, hex or Base64 encoded. The proxy refuses to start on a key that is one
+byte repeated, shorter than 32 bytes, or an example published in this repository (up to
+1.7.3, `.env.example` shipped 64 zeros). The error names the generation command above.
+`ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true` starts it anyway and logs an error on every start.
+It exists only so an install that ran on the example key can upgrade first and change the
+key on every replica in a planned step; it will be removed.
+
 *Note: Always load `SHIELD_ENCRYPTION_KEY` through a secure secret-management mechanism (e.g., AWS Secrets Manager, HashiCorp Vault). Do not commit it to source control.*
 
 If you are running multiple proxy replicas, all instances must share the same key material to successfully decrypt tokens in a load-balanced environment.

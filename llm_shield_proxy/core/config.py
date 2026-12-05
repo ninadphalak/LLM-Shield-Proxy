@@ -373,6 +373,14 @@ class Settings(BaseSettings):
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
     )
+    ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY: bool = Field(
+        default=False,
+        description=(
+            "Start even when SHIELD_ENCRYPTION_KEY is a published example key, one repeated "
+            "byte, or shorter than 32 bytes. Temporary, for installs that must upgrade before "
+            "they can change the key on every replica. Logs an error on every start."
+        ),
+    )
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
@@ -699,6 +707,16 @@ class Settings(BaseSettings):
                         locs = ""
                 logger.warning("Rejected configuration reload (%s) %s", type(exc).__name__, locs)
                 return
+
+            # A reload never installs a key the startup check would refuse. The running key
+            # stays; the reason is logged, never the key.
+            if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
+                from llm_shield_proxy.security.key_strength import encryption_key_problem
+
+                reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
+                if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+                    logger.warning("Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s", reason)
+                    return
 
             # A token generated at startup stays stable across reloads unless one is configured.
             if candidate._canary_token_generated and self._canary_token_generated and self.CANARY_TOKEN:

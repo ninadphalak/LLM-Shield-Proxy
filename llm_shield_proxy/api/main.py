@@ -395,6 +395,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.error(f"Failed to fetch initial secrets from Vault: {e}")
             raise RuntimeError(f"Vault initialization failed: {e}")
 
+    # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
+    # which can supply the key).
+    from llm_shield_proxy.engines.crypto_vault import enforce_encryption_key_policy
+
+    enforce_encryption_key_policy()
+
     if settings.WORKERS > 1:
         logger.warning(
             "SIGTERM graceful drain (active_requests counter) is process-local "

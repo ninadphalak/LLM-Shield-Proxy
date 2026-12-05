@@ -14,45 +14,61 @@ from typing import Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.security.key_strength import (
+    decode_key_material,
+    encryption_key_problem,
+    weak_key_message,
+)
 
 logger = logging.getLogger(__name__)
 
 _DEK: Optional[bytes] = None
 
-
-def get_crypto_dek() -> bytes:
-    """Retrieves or derives the 256-bit AES-GCM encryption key."""
-    global _DEK
-    if _DEK is not None:
-        return _DEK
-
+def configured_key_source() -> Optional[str]:
+    """SHIELD_ENCRYPTION_KEY as the proxy uses it: from HashiCorp Vault when enabled, else settings."""
     key_src = None
     if settings.ENABLE_VAULT_SECRETS:
         from llm_shield_proxy.security.vault_client import vault_provider
 
         key_src = vault_provider.get_secret("SHIELD_ENCRYPTION_KEY")
-    if not key_src:
-        key_src = settings.SHIELD_ENCRYPTION_KEY
-    if key_src:
-        try:
-            # Try to decode base64
-            key_bytes = base64.b64decode(key_src)
-            if len(key_bytes) == 32:
-                _DEK = key_bytes
-                return _DEK
-        except Exception:  # nosec B110 noqa: S110
-            # Security Note: Fallback key derivation attempts
-            pass
+    return key_src or settings.SHIELD_ENCRYPTION_KEY
 
-        try:
-            # Try to decode hex
-            key_bytes = bytes.fromhex(key_src)
-            if len(key_bytes) == 32:
-                _DEK = key_bytes
-                return _DEK
-        except Exception:  # nosec B110 noqa: S110
-            # Security Note: Fallback key derivation attempts
-            pass
+
+def enforce_encryption_key_policy() -> None:
+    """Startup check: refuse a published or trivial key, unless the operator overrides it.
+
+    Raises RuntimeError with weak_key_message(). With ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
+    the proxy starts and logs the same text at ERROR on every start.
+    """
+    reason = encryption_key_problem(configured_key_source())
+    if reason is None:
+        return
+    message = weak_key_message(reason)
+    if settings.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+        logger.error("Starting with ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true. %s", message)
+        return
+    raise RuntimeError(message)
+
+
+def get_crypto_dek() -> bytes:
+    """Retrieves or derives the 256-bit AES-GCM encryption key.
+
+    Raises ValueError when no valid key is configured, or when the key is a published
+    or trivial one (see encryption_key_problem) and ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
+    is off.
+    """
+    global _DEK
+    if _DEK is not None:
+        return _DEK
+
+    key_src = configured_key_source()
+    if key_src:
+        if encryption_key_problem(key_src) and not settings.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+            raise ValueError("SHIELD_ENCRYPTION_KEY is not usable (see the startup error).")
+        key_bytes = decode_key_material(key_src)
+        if key_bytes is not None:
+            _DEK = key_bytes
+            return _DEK
 
     raise ValueError("Valid 256-bit SHIELD_ENCRYPTION_KEY not found or invalid.")
 

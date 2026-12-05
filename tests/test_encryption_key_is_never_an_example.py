@@ -1,0 +1,126 @@
+"""The proxy does not start on a published or trivial SHIELD_ENCRYPTION_KEY.
+
+`.env.example` shipped `SHIELD_ENCRYPTION_KEY=000...0` (64 hex zeros) and the proxy accepted
+it. STATELESS_CRYPTO tokens are AES-GCM under that key, so with a public key anyone who sees
+a token, the provider included, can read the value inside it.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import secrets
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import crypto_vault
+
+ROOT = Path(__file__).resolve().parents[1]
+GENERATE = 'python -c "import secrets; print(secrets.token_hex(32))"'
+
+WEAK_KEYS = {
+    "the old .env.example key": "0" * 64,
+    "zero bytes as base64": base64.b64encode(bytes(32)).decode(),
+    "one repeated byte": "ab" * 32,
+    "one repeated character": "x" * 48,
+    "too short": "test-shield-key",
+    "a key published in this repository's tests": "0123456789abcdef0123456789abcdef",
+}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_key_state(monkeypatch):
+    monkeypatch.setattr(settings, "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY", False, raising=False)
+    crypto_vault.zeroize_crypto_material()
+    yield
+    crypto_vault.zeroize_crypto_material()
+
+
+def test_env_example_ships_no_usable_secret_and_says_how_to_make_one():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    values = dict(re.findall(r"^(SHIELD_ENCRYPTION_KEY|SHIELD_WATERMARK_SECRET)=(.*)$", text, flags=re.M))
+    assert values == {"SHIELD_ENCRYPTION_KEY": "", "SHIELD_WATERMARK_SECRET": ""}
+    assert GENERATE in text
+
+
+@pytest.mark.parametrize("kind", sorted(WEAK_KEYS))
+def test_startup_refuses_a_weak_key_and_says_how_to_generate_one(monkeypatch, kind):
+    key = WEAK_KEYS[kind]
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", key)
+    with pytest.raises(RuntimeError) as refused:
+        with TestClient(app):
+            pass
+    message = str(refused.value)
+    assert message.startswith("SHIELD_ENCRYPTION_KEY ")
+    assert GENERATE in message
+    assert "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY" in message
+    key_quoted = key in message
+    assert not key_quoted, "the refusal repeats the key"
+
+
+def test_a_generated_key_starts_and_round_trips(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    httpx_mock.add_callback(
+        lambda request: __import__("httpx").Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": _first_token(request)}}]}
+        ),
+        method="POST",
+        url="https://api.openai.com/v1/chat/completions",
+    )
+    with TestClient(app) as client:
+        reply = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer sk-proj-abc", "X-Session-ID": "s1",
+                     "X-Shield-Masking-Mode": "STATELESS_CRYPTO"},
+            json={"model": "m", "messages": [{"role": "user", "content": "Mail jane.doe@example.com today."}]},
+        )
+    assert reply.status_code == 200
+    forwarded = httpx_mock.get_requests()[0].content.decode()
+    assert "[ENC_v2_" in forwarded
+    leaked = "jane.doe@example.com" in forwarded
+    assert not leaked
+    restored = reply.json()["choices"][0]["message"]["content"] == "jane.doe@example.com"
+    assert restored
+
+
+def _first_token(request) -> str:
+    found = re.search(r"\[ENC_v2_[A-Za-z0-9_\-=]+\]", request.content.decode())
+    return found.group(0) if found else ""
+
+
+def test_an_unset_key_still_starts(monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", None)
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+
+
+def test_the_override_starts_with_a_loud_error(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0" * 64)
+    monkeypatch.setattr(settings, "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY", True)
+    with caplog.at_level("ERROR"):
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+    assert "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY" in caplog.text
+    assert GENERATE in caplog.text
+
+
+def test_stateless_crypto_never_encrypts_under_a_weak_key(monkeypatch):
+    # A weak key that reached the process some other way than startup (a hot reload).
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0" * 64)
+    with pytest.raises(ValueError):
+        crypto_vault.get_crypto_dek()
+
+
+def test_a_reload_cannot_install_a_weak_key(monkeypatch, tmp_path):
+    good = secrets.token_hex(32)
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", good)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").write_text("shield_encryption_key: '" + "0" * 64 + "'\n", encoding="utf-8")
+    monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", good)
+    settings.reload()
+    kept = settings.SHIELD_ENCRYPTION_KEY == good
+    assert kept
