@@ -19,13 +19,17 @@ unless FORWARD_SESSION_ID_HEADER is on) are never forwarded.
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Tuple
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
     CompiledProfile,
+    _is_payment_iin,
+    _luhn_ok,
     classify_tier1_match,
     normalize_and_desmuggle,
     pii_engine,
@@ -112,12 +116,37 @@ PROTOCOL_HEADERS: frozenset[str] = frozenset(
         "sentry-trace",
         "x-cloud-trace-context",
         "x-amzn-trace-id",
-        "x-amz-date",
-        "x-amz-content-sha256",
-        "x-amz-target",
+        "grpc-trace-bin",
+        "x-amz-cf-id",
+        "x-ms-client-request-id",
+        "x-ms-request-id",
+        "cf-ray",
+        "x-vercel-id",
+        "fly-request-id",
+        "api-version",
     }
 )
-PROTOCOL_PREFIXES: Tuple[str, ...] = ("x-stainless-", "x-datadog-", "x-b3-")
+# Prefixes: tracing (`x-b3-`, `x-datadog-`, `x-envoy-`), the SDKs' own telemetry
+# (`x-stainless-`), and the provider and cloud SDK namespaces (`openai-`, `anthropic-`,
+# `x-goog-`, `x-amz-`, `x-ms-`), whose values are versions, feature flags, project and
+# request ids, dates and hashes the SDK writes. Credentials in these namespaces
+# (`x-goog-api-key`, `x-amz-security-token`) are credentials first and stay unscanned.
+#
+# Exempting a header protects against accidental leaks, not deliberate ones: a caller who
+# puts a value in an exempt header on purpose can equally put it anywhere the proxy cannot
+# see. What exempting prevents is the failure a user cannot debug: an id or a trace header
+# rewritten by mistake, now and then, and an upstream that complains about it.
+PROTOCOL_PREFIXES: Tuple[str, ...] = (
+    "x-stainless-",
+    "x-datadog-",
+    "x-b3-",
+    "x-envoy-",
+    "openai-",
+    "anthropic-",
+    "x-goog-",
+    "x-amz-",
+    "x-ms-",
+)
 
 # Headers that carry the end user's IP address. Elsewhere an IP-shaped value is far more
 # often a version number ("Chrome/131.0.0.0"), so IP_ADDRESS is only acted on here.
@@ -145,6 +174,55 @@ _IGNORED_ENTITIES: frozenset[str] = frozenset({"LONG_DIGIT_RUN", "SECRET_KEY"})
 _UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 
 NAME_REDACTED = "[redacted header name]"
+
+# A bare digit run is acted on as a card number only with a length its issuer uses, a valid
+# Luhn check digit, and either the whole value to itself or a header name about payment.
+# Numeric ids (snowflakes, epoch milliseconds, decimal span ids) are bare digit runs too.
+_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
+    (("34", "37"), frozenset({15})),
+    (("4",), frozenset({13, 16, 19})),
+    (("51", "52", "53", "54", "55"), frozenset({16})),
+    (("2",), frozenset({16})),  # Mastercard 2-series; the IIN range is checked separately
+    (("6011", "64", "65", "62", "35"), frozenset({16, 17, 18, 19})),
+    (("30", "36", "38", "39"), frozenset({14, 15, 16, 17, 18, 19})),
+)
+_PAYMENT_NAME = re.compile(r"(?:^|-)(?:card|cc|pan|payment|credit)(?:-|$)")
+
+logger = logging.getLogger(__name__)
+
+# Header names already reported in the log by this process, so an operator sees once why a
+# header changed without one line per request. Bounded: past the cap no new names are added.
+_WARNED_NAMES: set = set()
+_WARNED_LOCK = threading.Lock()
+MAX_WARNED_NAMES = 256
+
+
+def _warn_once(finding: "HeaderFinding") -> None:
+    """One WARNING per header name per process. Never the value."""
+    with _WARNED_LOCK:
+        if finding.header in _WARNED_NAMES or len(_WARNED_NAMES) > MAX_WARNED_NAMES:
+            return
+        _WARNED_NAMES.add(finding.header)
+        if len(_WARNED_NAMES) > MAX_WARNED_NAMES:
+            logger.warning("More request header names changed than are logged; see REQUEST_HEADER_PII audit records")
+            return
+    logger.warning(
+        "Request header %s %s before forwarding (%s); see REQUEST_HEADER_PII_POLICY and "
+        "REQUEST_HEADER_SCAN_EXEMPT. Logged once per header name.",
+        finding.header,
+        {"REDACTED": "had a value redacted", "BLOCKED": "made the request refused", "DROPPED": "was removed"}.get(
+            finding.action, finding.action
+        ),
+        ", ".join(sorted(set(finding.entity_types))) or "not scanned",
+    )
+
+
+def _bare_card_counts(digits: str, whole_value: bool, payment_name: bool) -> bool:
+    if not (whole_value or payment_name) or not _luhn_ok(digits):
+        return False
+    if not _is_payment_iin(digits):
+        return False
+    return any(digits.startswith(prefixes) and len(digits) in lengths for prefixes, lengths in _CARD_LENGTHS)
 
 
 def marker(entity_type: str) -> str:
@@ -233,7 +311,13 @@ def _signed_headers(headers: Mapping[str, str]) -> frozenset[str]:
     return frozenset()
 
 
-def _keep(span: Tuple[int, int, str, str], uuids: List[Tuple[int, int]], client_ip: bool) -> bool:
+def _keep(
+    span: Tuple[int, int, str, str],
+    uuids: List[Tuple[int, int]],
+    client_ip: bool,
+    whole: str = "",
+    payment_name: bool = False,
+) -> bool:
     """Whether a detection in a header value is acted on (see the module docstring)."""
     start, end, entity_type, matched = span
     if entity_type in _IGNORED_ENTITIES:
@@ -245,11 +329,15 @@ def _keep(span: Tuple[int, int, str, str], uuids: List[Tuple[int, int]], client_
     if entity_type == "PHONE":
         return not matched.isdigit()  # a formatted number, not a bare id or timestamp
     if entity_type == "CREDIT_CARD":
+        if matched.isdigit():
+            return _bare_card_counts(matched, matched == whole, payment_name)
         return classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
     return True
 
 
-def _scan_piece(text: str, profile: Optional[CompiledProfile], client_ip: bool) -> Tuple[str, List[str]]:
+def _scan_piece(
+    text: str, profile: Optional[CompiledProfile], client_ip: bool, payment_name: bool = False
+) -> Tuple[str, List[str]]:
     """(text with detections replaced, entity types); `text` itself when nothing is found."""
     if not text.strip():
         return text, []
@@ -258,7 +346,8 @@ def _scan_piece(text: str, profile: Optional[CompiledProfile], client_ip: bool) 
     if not spans:
         return text, []
     uuids = [match.span() for match in _UUID.finditer(working)]
-    kept = [span for span in spans if _keep(span, uuids, client_ip)]
+    whole = working.strip()
+    kept = [span for span in spans if _keep(span, uuids, client_ip, whole, payment_name)]
     if not kept:
         return text, []
     pieces: List[str] = []
@@ -274,12 +363,13 @@ def _scan_piece(text: str, profile: Optional[CompiledProfile], client_ip: bool) 
 def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str]]:
     lowered = name.lower()
     client_ip = lowered in CLIENT_IP_HEADERS
+    payment_name = _PAYMENT_NAME.search(lowered) is not None
     if lowered not in _LIST_HEADERS:
-        return _scan_piece(value, profile, client_ip)
+        return _scan_piece(value, profile, client_ip, payment_name)
     parts = _LIST_DELIMITERS.split(value)
     found: List[str] = []
     for index in range(0, len(parts), 2):  # even indexes are text, odd ones delimiters
-        parts[index], types = _scan_piece(parts[index], profile, client_ip)
+        parts[index], types = _scan_piece(parts[index], profile, client_ip, payment_name)
         found.extend(types)
     return ("".join(parts), found) if found else (value, [])
 
@@ -287,6 +377,11 @@ def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tu
 def _name_has_pii(name: str, profile: Optional[CompiledProfile]) -> List[str]:
     """Entity types in a header name. A name is a token (no `@`), so this is mostly digits."""
     return _scan_piece(name, profile, client_ip=False)[1]
+
+
+def _record(result: HeaderScanResult, finding: HeaderFinding) -> None:
+    result.findings.append(finding)
+    _warn_once(finding)
 
 
 def scan_request_headers(
@@ -327,7 +422,7 @@ def scan_request_headers(
             result.headers[name] = value
             continue
         if scan_failed_drops:
-            result.findings.append(HeaderFinding(header=name, entity_types=[], action="DROPPED"))
+            _record(result, HeaderFinding(header=name, entity_types=[], action="DROPPED"))
             continue
 
         name_types = _name_has_pii(name, profile)
@@ -335,11 +430,11 @@ def scan_request_headers(
             finding = HeaderFinding(header=NAME_REDACTED, entity_types=name_types, action="DROPPED")
             if policy == "block":
                 finding.action = "BLOCKED"
-                result.findings.append(finding)
+                _record(result, finding)
                 result.refusal = finding
                 result.refusal_reason = "name"
                 return result
-            result.findings.append(finding)
+            _record(result, finding)
             continue
 
         new_value, types = _scan_value(name, value, profile)
@@ -348,17 +443,17 @@ def scan_request_headers(
             continue
         if name.lower() in signed:
             finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
-            result.findings.append(finding)
+            _record(result, finding)
             result.refusal = finding
             result.refusal_reason = "signed"
             return result
         if policy == "block":
             finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
-            result.findings.append(finding)
+            _record(result, finding)
             result.refusal = finding
             result.refusal_reason = "policy"
             return result
-        result.findings.append(HeaderFinding(header=name, entity_types=types, action="REDACTED"))
+        _record(result, HeaderFinding(header=name, entity_types=types, action="REDACTED"))
         result.headers[name] = new_value
     return result
 

@@ -203,11 +203,14 @@ handled in five groups:
   `-credentials`, `-signature` or `-jwt` (for example `Helicone-Auth`, `x-portkey-api-key`,
   `cf-aig-authorization`, `x-amz-security-token`). What the proxy does with the provider
   credential itself is unchanged.
-- **Protocol, SDK and tracing headers are forwarded unscanned:** `Content-Type`, `Accept`,
-  `Accept-Language` and the other content negotiation headers, `anthropic-version`,
-  `anthropic-beta`, `openai-beta`, `x-stainless-*`, `Idempotency-Key`, `X-Request-ID`,
-  `traceparent`, `b3`, `x-b3-*`, `x-datadog-*`, `sentry-trace`, `x-amzn-trace-id`,
-  `x-cloud-trace-context`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-target`.
+- **Protocol, SDK, platform and tracing headers are forwarded unscanned:** `Content-Type`,
+  `Accept`, `Accept-Language` and the other content negotiation headers; every header starting
+  with `openai-`, `anthropic-`, `x-goog-`, `x-amz-`, `x-ms-`, `x-stainless-`, `x-datadog-`,
+  `x-b3-` or `x-envoy-`; and `api-version`, `Idempotency-Key`, `X-Request-ID`, `Request-Id`,
+  `X-Correlation-ID`, `x-ms-client-request-id`, `traceparent`, `b3`, `grpc-trace-bin`,
+  `sentry-trace`, `x-amzn-trace-id`, `x-amz-cf-id`, `x-cloud-trace-context`, `cf-ray`,
+  `x-vercel-id` and `fly-request-id`. They carry versions, ids, dates and trace context
+  written by an SDK or a platform, and a rewritten id is a failure nobody can debug.
 - **Every other header is scanned**, including `User-Agent`, `OpenAI-Organization`,
   `x-goog-user-project`, gateway metadata such as `x-litellm-*`, `Helicone-*` properties
   and `cf-aig-*`, `tracestate`, `baggage`, and any custom header.
@@ -231,7 +234,9 @@ How header values are scanned:
   hashes and trace ids are what headers carry, and the entropy detector would flag each one.
   A name in a header is therefore not found.
 - To avoid rewriting ids, a phone number must be written with a separator or a `+`, a card
-  number must have a card prefix and a valid check digit, digits inside a UUID and bare
+  number must have a card prefix and a valid check digit, and a card number written as bare
+  digits must also have a length its card network uses and be the whole header value (or sit
+  in a header whose name says card, payment, pan or cc). Digits inside a UUID and other bare
   digit runs are ignored, and an IP address is acted on only in a client IP header
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
   similar). Elsewhere an IP-shaped value is usually a version number.
@@ -242,6 +247,8 @@ How header values are scanned:
 - AWS SigV4 signs the headers listed in its `Authorization` header. A signed header that
   carries personal data cannot be changed without breaking the signature, so the request is
   rejected with `HTTP 400` in `redact` mode too.
+- The first time a header name is changed or removed, the proxy logs one WARNING naming the
+  header and the entity type, never the value; the audit record is written every time.
 - Header characters count toward `PAYLOAD_MAX_SCAN_CHARS`. The server already limits the
   size of a request's headers, so they add little.
 - If a detector fails while scanning headers, `FAIL_CLOSED` rejects the request with

@@ -726,3 +726,92 @@ def test_ext_proc_leaves_hop_by_hop_headers_to_envoy(ext_proc_settings):
     mutation = response.request_headers.response.header_mutation
     assert list(mutation.remove_headers) == []
     assert [option.header.key for option in mutation.set_headers] == ["x-end-user-email"]
+
+
+# Precision: ids and trace headers are never rewritten by mistake.
+
+EXEMPT_TRACE_AND_SDK_HEADERS = {
+    "x-cloud-trace-context": "105445aa7843bc8bf206b12000100000/18446744073709551615;o=1",
+    "grpc-trace-bin": "AABKcHVibGlzaGVkAAAAAAAAAAAAAAAAAQ",
+    "b3": "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+    "x-b3-traceid": "80f198ee56343ba864fe8b2a57d3eff7",
+    "x-b3-spanid": "e457b5a2e4d86bd1",
+    "x-amzn-trace-id": "Root=1-5759e988-bd862e3fe1be46a994272793;Sampled=1",
+    "x-amz-cf-id": "4111111111111111-AbCdEf",
+    "x-request-id": "4111111111111111",
+    "x-correlation-id": "4111111111111111",
+    "request-id": "4111111111111111",
+    "x-ms-client-request-id": "4111111111111111",
+    "x-ms-request-id": "4111111111111111",
+    "cf-ray": "8f1c2d3e4a5b6c7d-AMS",
+    "x-vercel-id": "fra1::iad1::4111111111111111",
+    "fly-request-id": "01J4111111111111111-fra",
+    "x-datadog-parent-id": "4111111111111111",
+    "sentry-trace": "771a43a4192642f0b136d5159a501700-4111111111111111-1",
+    "x-envoy-expected-rq-timeout-ms": "4111111111111111",
+    "idempotency-key": "4111111111111111",
+    "x-stainless-retry-count": "0",
+    "openai-organization": "org-4111111111111111",
+    "anthropic-dangerous-direct-browser-access": "true",
+    "x-goog-user-project": "project-4111111111111111",
+    "x-amz-user-agent": "aws-sdk-js/3.600.0",
+    "x-ms-useragent": "azsdk-python-ai/1.0.0",
+    "api-version": "2024-10-21",
+}
+
+
+def test_trace_platform_and_sdk_headers_are_forwarded_unscanned(httpx_mock, vk, audit):
+    """Even a valid card-shaped value: these headers carry ids and are exempt by name."""
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
+
+    client.post("/v1/chat/completions", headers={**vk, **EXEMPT_TRACE_AND_SDK_HEADERS}, json=CHAT)
+
+    sent = _sent(httpx_mock)
+    for name, value in EXEMPT_TRACE_AND_SDK_HEADERS.items():
+        assert sent[name] == value, name
+    assert _header_events(audit) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expected"),
+    [
+        ("x-order-ref", "4111111111111111", "[REDACTED_CREDIT_CARD]"),  # bare card, whole value
+        ("x-order-ref", "4111 1111 1111 1111", "[REDACTED_CREDIT_CARD]"),
+        ("x-order-ref", "4111-1111-1111-1111", "[REDACTED_CREDIT_CARD]"),
+        ("x-order-ref", "ref 4111111111111111 v2", "ref 4111111111111111 v2"),  # bare run inside text: an id
+        ("x-payment-card", "ref 4111111111111111 v2", "ref [REDACTED_CREDIT_CARD] v2"),  # payment header
+        ("x-order-ref", "41111111111111111", "41111111111111111"),  # 17 digits: not a Visa length
+        ("x-order-ref", "1733390000123", "1733390000123"),  # epoch milliseconds
+        ("x-order-ref", "1859371287469453312", "1859371287469453312"),  # snowflake id
+    ],
+)
+def test_bare_digit_runs_count_as_cards_only_when_they_can_be(httpx_mock, vk, name, value, expected):
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
+
+    client.post("/v1/chat/completions", headers={**vk, name: value}, json=CHAT)
+
+    assert _sent(httpx_mock)[name] == expected
+
+
+def test_a_changed_header_is_logged_once_per_name_without_its_value(httpx_mock, vk, caplog, monkeypatch):
+    monkeypatch.setattr(header_scan, "_WARNED_NAMES", set())
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
+
+    with caplog.at_level("WARNING", logger="llm_shield_proxy.engines.header_scan"):
+        for _ in range(3):
+            client.post("/v1/chat/completions", headers={**vk, "X-End-User-Email": EMAIL}, json=CHAT)
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "llm_shield_proxy.engines.header_scan"]
+    assert len(lines) == 1
+    assert "x-end-user-email" in lines[0] and "EMAIL" in lines[0]
+    assert EMAIL not in caplog.text
+
+
+def test_the_once_per_name_log_is_bounded(monkeypatch, caplog):
+    monkeypatch.setattr(header_scan, "_WARNED_NAMES", set())
+    with caplog.at_level("WARNING", logger="llm_shield_proxy.engines.header_scan"):
+        for index in range(header_scan.MAX_WARNED_NAMES + 50):
+            header_scan._warn_once(header_scan.HeaderFinding(header=f"x-h{index}", entity_types=["EMAIL"], action="REDACTED"))
+
+    assert len(header_scan._WARNED_NAMES) == header_scan.MAX_WARNED_NAMES + 1
+    assert len(caplog.records) == header_scan.MAX_WARNED_NAMES + 1
