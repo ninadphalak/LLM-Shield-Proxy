@@ -13,10 +13,13 @@ All four are Python packages on PyPI; chunk-invariance is also on npm. Source: h
 
 ## Docs
 
+- [Notes for AI agents](https://llmshieldproxy.com/docs/for-agents): read this first if you install or run the proxy for a person. Safe defaults, the settings that matter, the self-check, version pinning, and where security fixes are announced. It also says what an agent must not do without the person's own decision: sign them up for anything or add them to the list of users.
+
 - [Deployment and configuration](https://llmshieldproxy.com/docs/deployment): the two required keys, every setting, Docker and Helm.
 - [Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration): the built-in `llm_shield_proxy` guardrail, the steps to turn it on, and a check that it is on.
 - [Architecture](https://llmshieldproxy.com/docs/architecture): how requests are redacted and streamed replies restored.
 - [Limitations](https://llmshieldproxy.com/docs/limitations): what the proxy does not detect or guarantee.
+- [Security announcements](https://llmshieldproxy.com/docs/security-announcements): how to hear about security fixes. The proxy never checks for updates by itself.
 - [Published benchmark results](https://llmshieldproxy.com/docs/conformance/results): gateways tested, with the evidence for each result.
 - [Split-boundary leaks](https://llmshieldproxy.com/docs/split-boundary-leaks): why streaming filters leak values cut across chunks.
 

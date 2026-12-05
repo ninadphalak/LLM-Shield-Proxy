@@ -29,6 +29,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'operations',
         'troubleshooting',
+        'for-agents',
         'policies',
         'litellm-ollama-recipe',
         'openwebui-langchain-recipe',
