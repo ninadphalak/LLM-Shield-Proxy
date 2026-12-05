@@ -2243,8 +2243,13 @@ class PIIEngine:
         # Joined with a newline so a match cannot straddle the seam.
         probe = blob[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + blob[tail_offset:]
 
+        # Tier 1 and the decoders only. The entropy tier fires on random base64 every time,
+        # so with it a real image or PDF was always replaced by the marker below; the name
+        # model is trained on prose, not on base64.
         try:
-            edge_scan = "pii_found" if self.detect_spans(probe, active_profile) else "clean"
+            edge_scan = "pii_found" if self.detect_spans(probe, active_profile, tier1_only=True) else "clean"
+        except ScanBudgetExceeded:
+            raise  # a deliberate limit: the request is refused, not forwarded past it
         except Exception:  # noqa: BLE001  # nosec B110
             # A probe failure must not take down the request.
             # No path in the log: object keys along it can carry the very data being scanned.

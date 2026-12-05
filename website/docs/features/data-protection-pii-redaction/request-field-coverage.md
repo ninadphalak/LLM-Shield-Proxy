@@ -92,6 +92,12 @@ are scanned in full whatever their length. A `data:` string that is not base64
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
 `source`) goes out unchanged and is not a blob.
 
+The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
+and their base64, percent and HTML-entity decoding. It does not run the entropy detector or
+the name model: random base64 always looks like a secret to the entropy detector, so before
+1.7.4 every real image or PDF in an unclaimed field was replaced, with the defaults, by
+`[UNMAPPED_BLOB_PII_REDACTED]`. A value encoded at either edge is still found.
+
 `UNMAPPED_BLOB_POLICY` decides what happens to a blob:
 
 | Value | Behaviour |
