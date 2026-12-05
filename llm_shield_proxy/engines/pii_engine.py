@@ -243,8 +243,14 @@ _TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),
+    # Dashed, or with single spaces. The spaced form also matches tables of ordinary
+    # numbers, so it must pass the SSA's structural rules: no area 000, 666 or 900-999,
+    # no group 00, no serial 0000.
     ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY
+        + r"(?:\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}"
+        + r"|(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4})"
+        + _ASCII_RIGHT_BOUNDARY
     )),
     (
         "PHONE",
@@ -272,7 +278,7 @@ _TIER1_WORD_UNDERSCORE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     # SSNs joined that way ("219-09-1000-219-09-1001") were taken in pairs as one card.
     ("CREDIT_CARD", re.compile(
         _ASCII_LEFT_BOUNDARY
-        + r"(?!\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}(?:" + _DASH + r"| ))"
+        + r"(?!\d{3}(?:" + _DASH + r"\d{2}" + _DASH + r"| \d{2} )\d{4}(?:" + _DASH + r"| ))"
         + r"(?:\d[ ]?" + _DASH + r"?){13,19}"
         + _ASCII_RIGHT_BOUNDARY
     )),

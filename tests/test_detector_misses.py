@@ -379,3 +379,24 @@ def test_japanese_text_with_the_prolonged_sound_mark_is_forwarded_unchanged(http
     text = "\u30b3\u30fc\u30d2\u30fc\u3092 2 \u676f\u3001\u30c1\u30fc\u30e0 10 \u4eba"
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- SSNs written with spaces -----------------------------------------------------------
+#
+# Only the dashed form was an SSN. "536 22 8147" matched no pattern and reached the
+# provider. The spaced form must pass the SSA's structural rules, so number tables that
+# happen to have the same shape are left alone.
+
+
+@pytest.mark.parametrize("text", ["ssn 536 22 8147", "SSN: 536 22 8147.", "w2_536 22 8147.pdf"])
+def test_an_ssn_written_with_spaces_never_reaches_the_provider(text, httpx_mock):
+    sent = _forwarded(text, httpx_mock)
+
+    assert "536 22 8147" not in sent
+    assert "[SSN_" in sent, sent
+
+
+def test_spaced_numbers_outside_the_ssn_rules_are_forwarded_unchanged(httpx_mock):
+    text = "rows: 900 12 3456, 666 12 3456, 000 12 3456, 123 00 4567, 123 45 0000"
+
+    assert _forwarded(text, httpx_mock) == text

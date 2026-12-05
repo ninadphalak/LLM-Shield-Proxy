@@ -43,6 +43,7 @@ FORMATS = {
     "card mastercard 2-series": "2221 0083 7465 9201",
     "ssn dashed": "536-22-8147",
     "ssn digits only": "536228147",
+    "ssn spaced": "536 22 8147",
     "phone us e164": "+14155552671",
     "phone us national": "(415) 555-2671",
     "phone us dashed": "415-555-2671",
