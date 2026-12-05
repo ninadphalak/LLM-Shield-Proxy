@@ -107,6 +107,35 @@ def attached_blob_payload(megabytes: float) -> dict[str, Any]:
     }
 
 
+def tool_argument_payload(kilobytes: float) -> dict[str, Any]:
+    """A replayed tool call whose argument is long text, with a value in the middle.
+
+    Tool arguments and tool results are text the model reads, not attachments, so they
+    are scanned in full whatever their length. This row shows what that costs.
+    """
+    filler = "lorem ipsum dolor sit amet " * int(kilobytes * 1024 / 27 / 2)
+    return {
+        "model": "claude-sonnet-4-5",
+        "messages": [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "write_file",
+                        "input": {"path": "notes.txt", "content": f"{filler} {SAMPLE_EMAIL} {filler}"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "written"}],
+            },
+        ],
+    }
+
+
 def _time(run: Callable[[], Any], repeats: int) -> float:
     """Milliseconds per call, discarding one warm-up run."""
     run()
@@ -155,6 +184,9 @@ def main() -> None:
     measure("image in messages 1 MB", message_image_payload(1.0), 5)
     measure("blob in unknown field 100 KB", attached_blob_payload(0.1), 10)
     measure(f"blob in unknown field {args.image_mb:g} MB", attached_blob_payload(args.image_mb), 5)
+    measure("tool argument 12 KB", tool_argument_payload(12), 10)
+    measure("tool argument 256 KB", tool_argument_payload(256), 5)
+    measure("tool argument 1 MB", tool_argument_payload(1024), 3)
     print()
     print("shapes only  = ENABLE_DEEP_PAYLOAD_REDACTION=false, the fields this gateway knows by name")
     print("walked       = current behaviour, every field walked, blobs skipped")

@@ -9,6 +9,7 @@ Implements a high-throughput multi-tier detection cascade:
 from __future__ import annotations
 
 import base64
+import contextvars
 import html
 import logging
 import math
@@ -16,8 +17,9 @@ import os
 import re
 import unicodedata
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
@@ -752,6 +754,73 @@ class UnmappedBlobError(ValueError):
         super().__init__(f"Unmapped blob at {json_path} ({size_bytes} bytes)")
 
 
+# What an attachment looks like when it is not in a field known to hold one: a base64
+# `data:` URI, or a run of base64 or base64url characters with nothing else in it (line
+# breaks allowed). Text detectors cannot match inside either, which is why the blob ceiling
+# exists. Anything else is text, however long, and is scanned in full.
+_BASE64_DATA_URI = re.compile(r"data:[^,;\s]{0,128}(?:;[^,;\s]{1,128}){0,8};base64,", re.IGNORECASE)
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+
+
+def _is_base64_data_uri(value: str) -> bool:
+    return value.startswith(("data:", "DATA:", "Data:")) and _BASE64_DATA_URI.match(value) is not None
+
+
+def _is_blob(value: str, max_string_length: int) -> bool:
+    """True for a string the walk treats as an attachment rather than as text."""
+    if _is_base64_data_uri(value):
+        return True
+    if len(value) <= max_string_length:
+        return False
+    compact = value.replace("\r", "").replace("\n", "") if "\n" in value or "\r" in value else value
+    return _BASE64_RUN.fullmatch(compact) is not None
+
+
+class ScanBudgetExceeded(ValueError):
+    """A request carries more text than PAYLOAD_MAX_SCAN_CHARS allows one request to scan.
+
+    The request is refused rather than forwarded with part of its text unscanned.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(f"Request text exceeds the scan budget of {limit} characters")
+
+
+class _ScanBudget:
+    """Characters one request may still pass through the detectors."""
+
+    __slots__ = ("limit", "remaining")
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.remaining = limit
+
+    def charge(self, characters: int) -> None:
+        self.remaining -= characters
+        if self.remaining < 0:
+            raise ScanBudgetExceeded(self.limit)
+
+
+_scan_budget: contextvars.ContextVar[Optional[_ScanBudget]] = contextvars.ContextVar("pii_scan_budget", default=None)
+
+
+@contextmanager
+def request_scan_budget() -> Iterator[None]:
+    """Bounds the detector work of one request walk to PAYLOAD_MAX_SCAN_CHARS characters.
+
+    Nested walks of the same request (`extra_body`, a nested `messages`) share the budget.
+    """
+    if _scan_budget.get() is not None:
+        yield
+        return
+    token = _scan_budget.set(_ScanBudget(int(settings.PAYLOAD_MAX_SCAN_CHARS)))
+    try:
+        yield
+    finally:
+        _scan_budget.reset(token)
+
+
 def _policy_skip_keys() -> frozenset[str]:
     """Keys the active virtual key's policy claims, so deep redaction leaves them alone."""
     policy = request_policy_ctx.get() or {}
@@ -933,6 +1002,10 @@ class PIIEngine:
         """
         if not text:
             return []
+
+        budget = _scan_budget.get()
+        if budget is not None:
+            budget.charge(len(text))
 
         raw_spans: List[Tuple[int, int, str, str]] = []
 
@@ -1225,13 +1298,20 @@ class PIIEngine:
 
         mint = _token_minter(vault, restorable)
 
-        # Replace spans from right to left to preserve preceding string indices
-        result = list(working_text)
-        for start, end, entity_type, matched_text in reversed(spans):
-            token = mint(matched_text, entity_type)
-            result[start:end] = list(token)
-
-        return "".join(result)
+        # Tokens are minted right to left, as they always were, so numbering is unchanged.
+        # The text is then built from pieces in one pass: splicing each token into a list
+        # of characters was quadratic in the number of matches, and 1 MB of dense matches
+        # took tens of seconds.
+        tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
+        tokens.reverse()
+        pieces: List[str] = []
+        cursor = 0
+        for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
+            pieces.append(working_text[cursor:start])
+            pieces.append(token)
+            cursor = end
+        pieces.append(working_text[cursor:])
+        return "".join(pieces)
 
     def redact_payload(
         self,
@@ -1252,7 +1332,22 @@ class PIIEngine:
 
         Returns:
             A deep-redacted copy of the request payload.
+
+        Raises:
+            ScanBudgetExceeded: the request carries more text than PAYLOAD_MAX_SCAN_CHARS.
         """
+        with request_scan_budget():
+            return self._redact_payload(payload, vault, active_profile, depth, max_depth)
+
+    def _redact_payload(
+        self,
+        payload: Dict[str, Any],
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+    ) -> Dict[str, Any]:
+        """The request walk behind redact_payload, inside the request's scan budget."""
         if depth > max_depth:
             raise ValueError("Maximum payload nesting depth exceeded")
 
@@ -1835,7 +1930,10 @@ class PIIEngine:
         """Redacts every string beneath `node`, skipping structure and opaque blobs.
 
         `max_string_length` None means the subtree is text with no blobs in it: every
-        string is scanned in full, whatever its length or prefix.
+        string is scanned in full, whatever its length or prefix. Otherwise a string
+        goes to the unmapped-blob policy only when _is_blob says it is an attachment (a
+        base64 `data:` URI, or a base64 run past `max_string_length`); text of any length
+        is scanned in full.
 
         `keys_are_names` marks a dict whose keys are property names (the value of a
         `_SCHEMA_NAME_MAPS` keyword) rather than keywords, so protected keys do not apply
@@ -1856,7 +1954,7 @@ class PIIEngine:
             raise ValueError("Maximum payload nesting depth exceeded")
 
         if isinstance(node, str):
-            if max_string_length is not None and (len(node) > max_string_length or node.startswith("data:")):
+            if max_string_length is not None and _is_blob(node, max_string_length):
                 return self._handle_unmapped_blob(node, json_path, active_profile)
             return self.redact_text(node, vault, active_profile, restorable=restorable)
 
@@ -1937,12 +2035,15 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
+        Only strings _is_blob accepts arrive here: a base64 `data:` URI, or a base64 run
+        longer than the ceiling. Text of any length is scanned in full instead.
+
         The blob's edges are inspected first to avoid skipping limits, which tells an
         attacker how much padding to add. Measured: a 12 KB base64 blob carrying an
         email at its head was caught before hitting the base64 character limit.
         The interior is not decoded; this bound avoids the cost of full inspection.
 
-        A `data:` URI is skipped. Rewriting declared media breaks vision models,
+        A base64 `data:` URI is skipped. Rewriting declared media breaks vision models,
         which is a worse failure than the risk it removes.
         """
         policy = settings.UNMAPPED_BLOB_POLICY
@@ -1950,7 +2051,7 @@ class PIIEngine:
             raise UnmappedBlobError(json_path or "<root>", len(blob))
 
         # `skip` is an explicit opt-out.
-        if policy == "skip" or blob.startswith("data:"):
+        if policy == "skip" or _is_base64_data_uri(blob):
             return blob
 
         # Align tail offset to the blob's 4-character framing (like oversized base64).
