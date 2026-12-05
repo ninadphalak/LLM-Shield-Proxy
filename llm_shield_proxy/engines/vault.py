@@ -1073,7 +1073,7 @@ class RedisVault(Vault):
 
 def _log_unreadable(drop: bool, skip: bool) -> None:
     if drop:
-        logger.warning("Stored session vault is not a Redis hash; it was removed and a new vault started")
+        logger.warning("Stored session vault is not a Redis hash; it is removed and a new vault started")
     if skip:
         logger.warning("Stored 1.7.3 session document is not a Redis string; it is ignored")
 
@@ -1153,14 +1153,26 @@ class RedisVaultStore:
                 raise
             _log_unreadable(drop, skip)
             if drop:
-                self.sync_client.delete(key)
-            fields = {} if drop else self.sync_client.hgetall(key)
+                self._drop_if_not_hash(key)
+            fields = self.sync_client.hgetall(key)
             legacy_raw = None if skip else self.sync_client.get(legacy_key)
-            if not drop:
-                self.sync_client.expire(key, self.ttl)
+            self.sync_client.expire(key, self.ttl)
             if not skip:
                 self.sync_client.expire(legacy_key, self.ttl)
             return fields, legacy_raw
+
+    def _drop_if_not_hash(self, key: str) -> None:
+        """Deletes `key` if it still holds something other than a hash. In a WATCH/MULTI
+        transaction, so a hash another request has just started there is never deleted."""
+        with self.sync_client.pipeline(transaction=True) as pipe:
+            try:
+                pipe.watch(key)
+                if pipe.type(key) not in ("hash", "none"):
+                    pipe.multi()
+                    pipe.delete(key)
+                    pipe.execute()
+            except _WATCH_ERRORS:
+                pass  # changed meanwhile: it is read as it is now
 
     async def _read_async(self, key: str, legacy_key: str) -> Tuple[Any, Any]:
         """`_read`, on the async client."""
@@ -1179,14 +1191,25 @@ class RedisVaultStore:
                 raise
             _log_unreadable(drop, skip)
             if drop:
-                await client.delete(key)
-            fields = {} if drop else await client.hgetall(key)
+                await self._drop_if_not_hash_async(key)
+            fields = await client.hgetall(key)
             legacy_raw = None if skip else await client.get(legacy_key)
-            if not drop:
-                await client.expire(key, self.ttl)
+            await client.expire(key, self.ttl)
             if not skip:
                 await client.expire(legacy_key, self.ttl)
             return fields, legacy_raw
+
+    async def _drop_if_not_hash_async(self, key: str) -> None:
+        """`_drop_if_not_hash`, on the async client."""
+        async with self.async_client.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key)
+                if await pipe.type(key) not in ("hash", "none"):
+                    pipe.multi()
+                    pipe.delete(key)
+                    await pipe.execute()
+            except _WATCH_ERRORS:
+                pass
 
     def _repair(self, key: str, repairs: Dict[str, int]) -> None:
         """Sets counters HINCRBY cannot count from, unless another request changed the hash first."""

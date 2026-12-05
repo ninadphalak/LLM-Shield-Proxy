@@ -270,6 +270,27 @@ def test_store_failing_while_values_are_claimed_refuses_with_a_clear_error(
     assert EMAIL not in caplog.text
 
 
+@pytest.mark.parametrize("route", ["chat", "non-post-json"])
+def test_fail_open_second_pass_on_a_failed_store_is_refused(proxy, stub, redis, monkeypatch, route):
+    """FAIL_OPEN answers a failed request walk with one text-level pass over the body. That
+    pass claims new values too, so a store that fails there gets the same 503."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    def walk_fails(*args, **kwargs):
+        raise RuntimeError("walk failed")
+
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    monkeypatch.setattr(pii_engine, "redact_payload", walk_fails)
+    redis.fail_commands["HINCRBY"] = "OOM command not allowed when used memory > 'maxmemory'."
+    stub.reset(_reply_echo)
+
+    response = _send(proxy, route, f"mail {EMAIL}")
+
+    assert response.status_code == 503, response.text
+    assert "session store" in response.json()["error"]["message"]
+    assert stub.requests == []
+
+
 def test_store_answering_again_serves_the_session_as_before(proxy, stub, redis):
     """The refusal above keeps nothing: the next request in the session is served."""
     stub.reset(_reply_echo)
