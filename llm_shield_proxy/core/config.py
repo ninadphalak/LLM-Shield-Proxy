@@ -436,7 +436,20 @@ class Settings(BaseSettings):
 
     # HTTP Client & Connection Pooling
     HTTP_TIMEOUT_SECONDS: float = Field(
-        default=120.0, description="Total HTTP request timeout for upstream communication in seconds"
+        default=120.0,
+        description=(
+            "Upstream time limit in seconds. One attempt at a non-streamed reply takes at most "
+            "this long from sending to its last byte. A stream gets this long for its headers, "
+            "and then this long between two pieces of it."
+        ),
+    )
+    MAX_UPSTREAM_RESPONSE_BYTES: int = Field(
+        default=256 * 1024 * 1024,
+        description=(
+            "Largest successful non-streamed reply the proxy reads from the provider, in bytes "
+            "(256 MiB default). A larger reply is refused with HTTP 502 and the connection is "
+            "closed. 0 reads replies of any size, as 1.7.3 did. Streams are not affected."
+        ),
     )
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(
         default=10.0, description="HTTP connection establishment timeout in seconds"

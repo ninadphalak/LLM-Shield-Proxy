@@ -134,7 +134,7 @@ async def test_policy_role_overrides(temp_policies_file):
                     json={"messages": [{"role": "user", "content": "Hello"}]}
                 )
 
-                call_args = mock_client.request.call_args[1]
+                call_args = mock_client.build_request.call_args[1]
                 content = json.loads(call_args["content"])
                 print("ACTUAL CONTENT:", content)
                 # Canary should be injected
@@ -146,7 +146,7 @@ async def test_policy_role_overrides(temp_policies_file):
                     headers={"authorization": "Bearer lax-tenant-id"},
                     json={"messages": [{"role": "user", "content": "Hello"}]}
                 )
-                call_args_lax = mock_client.request.call_args[1]
+                call_args_lax = mock_client.build_request.call_args[1]
                 content_lax = json.loads(call_args_lax["content"])
                 assert "\u200d" not in content_lax["messages"][0]["content"]
 

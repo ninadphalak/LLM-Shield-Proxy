@@ -16,6 +16,7 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
 
 import datetime
+import json
 import logging
 import os
 import re
@@ -39,6 +40,7 @@ from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
+from llm_shield_proxy.api import upstream_io
 from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -747,9 +749,17 @@ async def _upstream_error_response(
     raw: Optional[bytes],
     status_code: int,
     sent_headers: Optional[Dict[str, Any]],
+    client_format: str = "openai",
+    no_reply_message: Optional[str] = None,
 ) -> JSONResponse:
-    """The client's view of a provider error: the status, and the provider's reason, scrubbed."""
-    content: Dict[str, Any] = {"error": {"message": _UPSTREAM_ERROR_GENERIC, "type": "upstream_error", "code": status_code}}
+    """The client's view of a provider error: the status, and the provider's reason, scrubbed.
+
+    In the client's API shape (`client_format`). `no_reply_message` replaces the generic
+    message when the provider sent no reply at all (refused, timed out, reset).
+    """
+    content: Dict[str, Any] = upstream_io.error_body(
+        client_format, no_reply_message or _UPSTREAM_ERROR_GENERIC, "upstream_error", status_code
+    )
     if not raw or not settings.RELAY_UPSTREAM_ERROR_MESSAGES:
         return JSONResponse(status_code=status_code, content=content)
     message, details = _provider_error_fields(raw)
@@ -1993,6 +2003,8 @@ async def _proxy_catch_all_internal(
                 # A later fallback switch rewrites current_headers; scrubbing with those would
                 # miss the credential the first provider echoed.
                 upstream_error_headers: Dict[str, Any] = dict(current_headers)
+                # What the client is told when no attempt got a reply at all.
+                no_reply_message: Optional[str] = None
                 is_fallback = False
 
                 while True:
@@ -2004,11 +2016,13 @@ async def _proxy_catch_all_internal(
                         extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                     )
                     try:
-                        upstream_res = await http_client.send(req, stream=True)
+                        upstream_res = await upstream_io.send_stream_bounded(http_client, req)
                         upstream_res.raise_for_status()
                         break
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream streaming attempt failed: {err}")
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
 
                         if isinstance(err, httpx.HTTPStatusError):
                             upstream_res = err.response
@@ -2057,7 +2071,13 @@ async def _proxy_catch_all_internal(
 
                 if upstream_res is None or upstream_res.is_error:
                     status_code = upstream_res.status_code if upstream_res is not None else 503
-                    error_response = await _upstream_error_response(upstream_error_body, status_code, upstream_error_headers)
+                    error_response = await _upstream_error_response(
+                        upstream_error_body,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                    )
                     if upstream_res is not None:
                         try:
                             await upstream_res.aclose()
@@ -2138,22 +2158,34 @@ async def _proxy_catch_all_internal(
                 current_headers = dict(headers)
                 current_sni_hostname = sni_hostname
                 upstream_res = None
+                # The reply body, read with a size limit (an error body: its first 64 KiB).
+                upstream_body = b""
                 upstream_error_headers = dict(current_headers)
+                no_reply_message = None
                 is_fallback = False
 
                 while True:
                     try:
-                        upstream_res = await http_client.request(
-                            method=request.method,
-                            url=current_target_url,
-                            headers=current_headers,
-                            content=redacted_bytes,
-                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                        upstream_res, upstream_body = await upstream_io.send_bounded(
+                            http_client,
+                            http_client.build_request(
+                                method=request.method,
+                                url=current_target_url,
+                                headers=current_headers,
+                                content=redacted_bytes,
+                                extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                            ),
+                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
                         )
                         upstream_res.raise_for_status()
                         break
+                    except upstream_io.UpstreamReplyTooLarge:
+                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream request attempt failed: {err}")
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
 
                         if isinstance(err, httpx.HTTPStatusError):
                             upstream_res = err.response
@@ -2207,7 +2239,13 @@ async def _proxy_catch_all_internal(
                         request_id,
                         applied_role_name=applied_role_name,
                     )
-                    return await _upstream_error_response(await _read_error_body(upstream_res), status_code, upstream_error_headers)
+                    return await _upstream_error_response(
+                        upstream_body if upstream_res is not None else None,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                    )
 
                 AuditLogger.log_redaction_event(
                     x_session_id,
@@ -2220,14 +2258,15 @@ async def _proxy_catch_all_internal(
                 )
 
                 res_headers = _without_framing_headers(upstream_res.headers)
+                upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
 
                 try:
-                    if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_res.text:
+                    if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_text:
                         AuditLogger.log_tripwire_event(x_session_id, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
                         logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
                         return Response(content="Forbidden", status_code=403)
 
-                    res_json = upstream_res.json()
+                    res_json = json.loads(upstream_body)
                     loop = asyncio.get_running_loop()
 
                     if is_v3 and v3_cipher:
@@ -2318,7 +2357,7 @@ async def _proxy_catch_all_internal(
                         type(exc).__name__,
                     )
                     loop = asyncio.get_running_loop()
-                    raw_text = upstream_res.text
+                    raw_text = upstream_text
                     if settings.ENABLE_RESPONSE_PII_REDACTION:
                         # The structured path scans model-originated text before restoring
                         # the caller's values. The fallback must too, or a reply that is not
@@ -2468,19 +2507,31 @@ async def _proxy_catch_all_internal(
                         headers={"Retry-After": "60"},
                     )
 
-    upstream_res = await http_client.request(
-        method=request.method,
-        url=target_url,
-        headers=headers,
-        content=body_bytes,
-        extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
-    )
+    try:
+        upstream_res, content = await upstream_io.send_bounded(
+            http_client,
+            http_client.build_request(
+                method=request.method,
+                url=target_url,
+                headers=headers,
+                content=body_bytes,
+                extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
+            ),
+            _UPSTREAM_ERROR_MAX_BODY_BYTES,
+        )
+    except upstream_io.UpstreamReplyTooLarge:
+        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+        return _upstream_reply_too_large_response(client_api_format(path))
+    except httpx.RequestError as err:
+        logger.warning("Upstream request failed (%s)", type(err).__name__)
+        return await _upstream_error_response(
+            None, 503, headers, client_api_format(path), upstream_io.message_for_request_error(err)
+        )
 
     if upstream_res.status_code >= 400:
         # The provider's reason, with the credential the proxy attached removed first.
-        return await _upstream_error_response(await _read_error_body(upstream_res), upstream_res.status_code, headers)
+        return await _upstream_error_response(content or None, upstream_res.status_code, headers, client_api_format(path))
 
-    content = upstream_res.content
     if content and (settings.ENABLE_RESPONSE_PII_REDACTION or entities_detected > 0):
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
@@ -2639,6 +2690,14 @@ def _rehydrated_too_large_response() -> JSONResponse:
                 "type": "upstream_error",
             }
         },
+    )
+
+
+def _upstream_reply_too_large_response(client_format: str) -> JSONResponse:
+    message = upstream_io.UPSTREAM_REPLY_TOO_LARGE.format(limit=settings.MAX_UPSTREAM_RESPONSE_BYTES)
+    return JSONResponse(
+        status_code=502,
+        content=upstream_io.error_body(client_format, message, "upstream_error", "upstream_reply_too_large"),
     )
 
 

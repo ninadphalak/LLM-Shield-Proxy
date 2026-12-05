@@ -16,7 +16,8 @@ def mock_httpx_send():
 
 @pytest.fixture
 def mock_httpx_request():
-    with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as mock_request:
+    # Non-streamed replies are sent with send(stream=True) and read with a size limit.
+    with patch("httpx.AsyncClient.send", new_callable=AsyncMock) as mock_request:
         yield mock_request
 
 
@@ -95,11 +96,12 @@ def test_explicit_failover(monkeypatch, mock_httpx_request):
 
         # The last call goes to the PINNED IP, never to the unresolved hostname.
         last_call = mock_httpx_request.call_args_list[-1]
-        last_call_url = str(last_call.kwargs["url"])
+        last_request = last_call.args[0]
+        last_call_url = str(last_request.url)
         from urllib.parse import urlparse
         assert urlparse(last_call_url).hostname == "93.184.216.34"
         # ...and the real hostname rides along so TLS still verifies against it.
-        assert last_call.kwargs["headers"]["host"] == "fallback.example.com"
+        assert last_request.headers["host"] == "fallback.example.com"
 
 
 def test_fast_fail(monkeypatch, mock_httpx_request):
