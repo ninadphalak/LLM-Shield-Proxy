@@ -503,7 +503,8 @@ class Vault:
         # Sorted once per change of the vault, not once per call (once per stream delta).
         with self._lock:
             self._token_index()
-            sorted_tokens = self._sorted_tokens
+            # A copy: another request in this session may add a token while this runs.
+            sorted_tokens = list(self._sorted_tokens)
         result = text
 
         # One left-to-right pass per token, spliced with a piece list: O(len(text)) per
