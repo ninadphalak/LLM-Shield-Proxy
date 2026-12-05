@@ -177,6 +177,54 @@ def test_one_line_start_and_check_reports_clean(page, needle, tmp_path):
     _run_documented_pair(env, doc_port, _selfcheck_args(block), tmp_path)
 
 
+_CONTAINER_CHECK = "docker exec shield pii-leak-benchmark selfcheck"
+
+
+def _container_trial(path: Path) -> tuple[dict[str, str], int, list[str]]:
+    """The Docker "try it" block: (-e environment, container port, selfcheck arguments)."""
+    commands = _commands(_block_with(path, "bash", _CONTAINER_CHECK))
+    run = next(words for words in commands if words[:2] == ["docker", "run"])
+    env = dict(value.split("=", 1) for flag, value in zip(run, run[1:]) if flag == "-e")
+    port = next(int(value.split(":")[-1]) for flag, value in zip(run, run[1:]) if flag == "-p")
+    check = next(words for words in commands if words[:3] == ["docker", "exec", "shield"])
+    assert check[3:5] == ["pii-leak-benchmark", "selfcheck"], check
+    return env, port, check[4:]
+
+
+def test_container_trial_block_reports_clean(tmp_path):
+    """The Docker "try it" block on docs/proxy.md, which the README repeats.
+
+    The block runs the check inside the container, where the check's capture and the proxy
+    share one loopback. This runs the same code from the checkout with the environment and
+    the selfcheck arguments the page gives, since the setting names are what break."""
+    env, port, selfcheck = _container_trial(PROXY_PAGE)
+    assert _container_trial(README) == (env, port, selfcheck), "the README block drifted from docs/proxy.md"
+    _run_documented_pair(env, port, selfcheck, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "page, check",
+    [
+        (README, "pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1"),
+        (PROXY_PAGE, "pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1"),
+        (README, _CONTAINER_CHECK),
+        (PROXY_PAGE, _CONTAINER_CHECK),
+    ],
+    ids=["README.md pip", "docs/proxy.md pip", "README.md docker", "docs/proxy.md docker"],
+)
+def test_trial_blocks_wait_for_the_proxy_before_the_check(page, check):
+    """A block pasted whole runs its lines back to back.
+
+    The proxy takes about a second to listen and the check does not wait for it, so without
+    a wait line the first thing a newcomer pasted printed NOT MEASURED. The tests above never
+    saw that: they wait for /healthz themselves before running the check."""
+    lines = [line for line in _block_with(page, "bash", check).splitlines() if line.strip()]
+    start = next(i for i, line in enumerate(lines) if line.startswith("docker run") or line.endswith("&"))
+    wait = next(i for i, line in enumerate(lines) if line.startswith("until curl") and "/healthz" in line)
+    run = next(i for i, line in enumerate(lines) if check in line)
+    assert start < wait < run, lines
+
+
 def test_the_package_readme_first_command_is_selfcheck():
     """The PyPI page is the package README. Its first block used to be the flat command,
     which without the claim flags ends in `Outcome: claim-unstated` and exit 1."""
