@@ -23,6 +23,10 @@ The same rules apply to every field:
   first, then the caller's values are restored. A restored value is not redacted again.
 - A reply or event that cannot be parsed is passed on as received, without restoring.
 
+To keep placeholders in every reply, use a one-way masking mode
+(`X-Shield-Masking-Mode: SCRUB` or `HMAC`, where `ALLOWED_MASKING_MODES` permits it). Those
+modes never restore.
+
 ## OpenAI Chat Completions
 
 | Reply | Restored fields |
