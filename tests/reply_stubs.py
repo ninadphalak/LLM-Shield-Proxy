@@ -76,3 +76,19 @@ def parse_sse(text: str) -> List[Tuple[Optional[str], str]]:
 def tokens_in(text: str, kind: str = "EMAIL") -> List[str]:
     """The structural placeholders of one entity type in a forwarded body, in order."""
     return re.findall(r"\[" + kind + r"_\d+\]", text)
+
+
+def sdk_http_client(sdk_base_client_module: Any, reply) -> Any:
+    """An HTTP client an official SDK accepts, answering every request offline.
+
+    `reply(content: bytes) -> (content type, body bytes)` is given the request body. SDKs
+    differ in which HTTP library they take (some moved to `httpx2`), so the client is
+    built from the one the SDK imports.
+    """
+    library = getattr(sdk_base_client_module, "httpx2", None) or httpx
+
+    def handler(request: Any) -> Any:
+        content_type, body = reply(request.content)
+        return library.Response(200, headers={"content-type": content_type}, content=body)
+
+    return library.Client(transport=library.MockTransport(handler))

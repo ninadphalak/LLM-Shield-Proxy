@@ -780,6 +780,12 @@ def _check_client_path(path: str) -> None:
         raise UnsafeUpstreamPath(path)
 
 
+def is_anthropic_messages_path(path: str) -> bool:
+    """True for a call to the Anthropic Messages API: `/v1/messages` or `/v1/messages/count_tokens`."""
+    trimmed = path.strip("/")
+    return trimmed.endswith("v1/messages") or trimmed.endswith("v1/messages/count_tokens")
+
+
 def client_api_format(path: str) -> str:
     """The API the client spoke, read from the path it called: "anthropic" or "openai".
 
@@ -1386,6 +1392,8 @@ async def _proxy_catch_all_internal(
         # would reach the provider unscanned) is dropped as before.
         forwarded_query = "?alt=sse" if gemini_sse_requested(path, request.query_params) else ""
         target_url += forwarded_query
+        # The client spoke the Anthropic Messages API (`/v1/messages` or its count_tokens).
+        anthropic_client = is_anthropic_messages_path(path)
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -1646,9 +1654,9 @@ async def _proxy_catch_all_internal(
 
             is_streaming = bool(payload.get("stream", False)) or bool(forwarded_query)
 
-            # Inject stream_options for FinOps usage extraction. Not into a Gemini request:
-            # Gemini rejects fields it does not know.
-            if is_streaming and enable_finops_metering and not forwarded_query:
+            # Inject stream_options for FinOps usage extraction. Not into a Gemini or an
+            # Anthropic Messages request: both reject fields they do not know.
+            if is_streaming and enable_finops_metering and not forwarded_query and not anthropic_client:
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -1657,6 +1665,8 @@ async def _proxy_catch_all_internal(
 
             is_v3 = False
             v3_cipher = None
+            # Set once the provider is known: an Anthropic-format request sent to Anthropic as it is.
+            anthropic_passthrough = False
             # Pre-bound like the two above. It is assigned further down inside this try,
             # and read again in the response path, which pyright showed can be reached
             # without the assignment having run. None falls through to the default
@@ -1809,7 +1819,14 @@ async def _proxy_catch_all_internal(
                             virtual_key_id=virtual_key_id,
                         )
                     if isinstance(redacted_payload, dict):
-                        if "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
+                        if anthropic_client:
+                            # The Messages API has no system role inside `messages`.
+                            system = redacted_payload.get("system")
+                            if isinstance(system, list):
+                                system.append({"type": "text", "text": directive})
+                            else:
+                                redacted_payload["system"] = f"{system or ''}{directive}"
+                        elif "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
                             first = redacted_payload["messages"][0] if redacted_payload["messages"] else None
                             if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
                                 redacted_payload["messages"][0]["content"] += directive
@@ -1823,7 +1840,18 @@ async def _proxy_catch_all_internal(
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic":
+                # A client of the Messages API talking to Anthropic: the request is already
+                # in Anthropic's shape (and was redacted in it), so it goes as it is, to the
+                # path the client called, with the client's own anthropic-version.
+                anthropic_passthrough = target_provider == "anthropic" and anthropic_client
+                if anthropic_passthrough:
+                    redacted_bytes = orjson.dumps(redacted_payload)
+                    headers.setdefault("anthropic-version", settings.ANTHROPIC_API_VERSION)
+                    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+                    if bearer:
+                        headers["x-api-key"] = bearer
+                    headers.pop("authorization", None)
+                elif target_provider == "anthropic":
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
                     # Swap the path, never the destination. This used to hardcode
@@ -2246,7 +2274,8 @@ async def _proxy_catch_all_internal(
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if target_provider == "anthropic":
+                        if target_provider == "anthropic" and not anthropic_passthrough:
+                            # An OpenAI client routed to Anthropic gets the OpenAI shape back.
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:

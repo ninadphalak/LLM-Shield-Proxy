@@ -21,6 +21,25 @@ flowchart TD
     D --> E
 ```
 
+## Anthropic clients are not translated
+
+A client that calls the Anthropic Messages API (`/v1/messages` or
+`/v1/messages/count_tokens`, such as an Anthropic SDK or a coding agent built on one)
+already speaks Anthropic's format. When the request goes to Anthropic, the proxy does not
+run the adapter:
+
+- The request keeps its shape: `system` as a string or as blocks, `tools`, `tool_choice`,
+  `thinking`, `tool_use` and `tool_result` blocks, images and documents. Every text field
+  in it is redacted as usual. Images and other media go through unchanged.
+- It goes to the path the client called, so `count_tokens` reaches `count_tokens`.
+- The client's `anthropic-version` and `anthropic-beta` headers reach Anthropic.
+  `ANTHROPIC_API_VERSION` is used only when the client sends no `anthropic-version`.
+- The reply comes back in Anthropic's shape, JSON and streamed, with the caller's values
+  restored (see [Reply Field Coverage](/docs/features/data-protection-pii-redaction/reply-field-coverage)).
+- With the canary tripwire on, the canary is added to `system`, never as a message.
+
+The adapter below applies only to OpenAI-format clients routed to Anthropic.
+
 ## Performance Profile
 - **Overhead:** The translation occurs in-memory. It introduces minor CPU allocations for string manipulation and JSON reconstruction.
 
@@ -29,10 +48,10 @@ The adapter engages automatically when the proxy detects an Anthropic target URL
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `ANTHROPIC_API_VERSION` | Sets the `anthropic-version` HTTP header sent upstream (Default: `2023-06-01`). | [View in deployment.md](/docs/deployment) |
+| `ANTHROPIC_API_VERSION` | The `anthropic-version` header sent upstream for an OpenAI client routed to Anthropic, and for an Anthropic client that sends none (Default: `2023-06-01`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Tool Calling Mapping:** The adapter translates supported tool-definition and tool-use fields. You must test parallel calls, IDs, and validation errors for the exact Anthropic version you pin, as tool behavior differs slightly from OpenAI.
+* **Tool Calling Mapping:** The adapter translates message text only. It does not translate `tools`, tool calls, tool results or images in an OpenAI-format request, so an OpenAI client routed to Anthropic cannot use tools. Use an Anthropic client for tool use; its requests are not translated (see above).
 
 ## FAQ
 
