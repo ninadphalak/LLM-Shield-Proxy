@@ -397,3 +397,25 @@ def test_a_thinking_block_sent_back_in_the_same_session_reaches_anthropic_as_the
     )
 
     assert sent_back == [{"type": "thinking", "thinking": written[0], "signature": "c2lnLTE="}]
+
+
+def test_the_canary_goes_into_system_through_a_gateway_upstream_too(httpx_mock, monkeypatch):
+    """A Messages API client of a non-Anthropic gateway: no adapter runs, so the proxy itself
+    must put the canary where the Messages API accepts it."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", "CANARY-7f3a91")
+    seen = []
+
+    def callback(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=_reply_message("[EMAIL_1]", "[EMAIL_2]"))
+
+    httpx_mock.add_callback(callback, method="POST", url="https://api.openai.com/v1/messages")
+    conversation = _conversation(stream=False, system_as_blocks=True)
+    conversation["model"] = "gateway-model"
+
+    client.post("/v1/messages", headers=HEADERS, json=conversation)
+
+    assert [m["role"] for m in seen[0]["messages"]] == ["user", "assistant", "user"]
+    assert seen[0]["system"][-1] == {"type": "text", "text": "\nCANARY-7f3a91"}
