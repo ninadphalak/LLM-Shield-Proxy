@@ -180,3 +180,13 @@ def test_real_binary_in_any_base64_encoding_is_a_blob(kind, size, seed):
 
 def test_a_base64_data_uri_is_still_a_blob_whatever_its_length():
     assert _is_blob("data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n" + bytes(range(256))).decode(), CEILING)
+
+
+@pytest.mark.parametrize("prefix", ["data:", "DATA:", "Data:", "dAtA:", "DaTa:", "datA:"])
+def test_a_base64_data_uri_is_a_blob_in_any_letter_case(prefix, engine):
+    """The URI scheme is case-insensitive (RFC 3986), so `dAtA:` is still declared media."""
+    uri = prefix + "image/png;base64," + base64.b64encode(b"\x89PNG\r\n" + bytes(range(256)) * 8).decode()
+
+    assert _is_blob(uri, CEILING)
+    payload = _with_text(SHAPES["anthropic tool_use.input"], uri)
+    assert uri in json.dumps(engine.redact_payload(payload, Vault(synthetic=False)))

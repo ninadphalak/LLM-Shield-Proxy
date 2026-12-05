@@ -778,7 +778,7 @@ _PRINTABLE_BYTES = frozenset(range(0x20, 0x7F)) | {0x09, 0x0A, 0x0D}
 
 
 def _is_base64_data_uri(value: str) -> bool:
-    return value.startswith(("data:", "DATA:", "Data:")) and _BASE64_DATA_URI.match(value) is not None
+    return value[:5].lower() == "data:" and _BASE64_DATA_URI.match(value) is not None
 
 
 def _uniform_lines(value: str) -> bool:
