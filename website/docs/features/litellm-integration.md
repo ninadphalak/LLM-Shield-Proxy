@@ -133,11 +133,18 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
   (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). On a busy laptop, one
   1,000,000-character request took about 2 s of CPU to redact, and one 8,000,000-character
   request about 12 s. A restore costs more when the session holds many values: 8,000,000
-  characters against about 10,000 stored values took 19 to 42 s of CPU in two runs. One
-  process works on at most two batches at a time (`GUARD_MAX_CONCURRENT_BATCHES`) and queues
-  the rest, so other requests keep being served. In one test, 20 requests of 8,000,000
-  characters sent at once all succeeded, and the last answer came after about 2.5 minutes.
-  Lower the limits if no real request is that large.
+  characters against about 10,000 stored values took 19 to 42 s of CPU in two runs.
+  LiteLLM waits at most 10 s for each Shield call; this is fixed in its code. A slower call
+  shows as `LLM Shield Proxy is unreachable`, not as `413`. One 8,000,000-character request
+  took about 9 s, so it can pass that. Lower the limits if no real request is that large.
+- **Large batches queue; ordinary ones do not.** One process works on at most two batches of
+  more than 1,000,000 characters at a time (`GUARD_MAX_CONCURRENT_BATCHES`,
+  `GUARD_SMALL_BATCH_MAX_CHARS`) and queues the other large ones. A batch of up to 1,000,000
+  characters, the most 1.8.0 accepted, never waits for a slot. With two 8,000,000-character
+  requests running, a one-text redact was answered in about 2 s. A large batch that waits
+  behind others can pass LiteLLM's 10 s; LiteLLM then blocks that request. In one test, 20
+  requests of 8,000,000 characters sent at once all succeeded at the Shield, and the last
+  answer came after about 2.5 minutes.
 - **A 413 means one request was over a limit.** LiteLLM shows only `returned 413`. The
   Shield's log has a WARNING line naming the limit, the setting to raise and its current
   value. It can be `GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`,

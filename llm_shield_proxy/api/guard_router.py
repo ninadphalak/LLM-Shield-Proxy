@@ -90,20 +90,23 @@ MAX_REHYDRATED_OUTPUT_BYTES = 16 * 1024 * 1024
 # loop. Many maximum-size batches at once leave the loop too little time: other requests
 # stall for seconds and bodies still uploading hit the 5 s body timer (408). So at most
 # this many redact or rehydrate batches run at once per process; the others wait their
-# turn with their body already read. 0 means no bound (1.8.0). Stream steps are not
-# counted: each is small (the stream buffer refuses more than 64 KiB) and must not wait
-# behind a large batch.
+# turn with their body already read. 0 means no bound (1.8.0). Only large batches are
+# counted. A gateway waits a fixed time for each call (LiteLLM: 10 s), so an ordinary call
+# held behind queued large batches would fail although it worked on 1.8.0. A batch of at
+# most SMALL_BATCH_MAX_CHARS characters (the 1.8.0 size limit by default) runs at once,
+# as it did then. Stream steps are not counted either.
 MAX_CONCURRENT_BATCHES = settings.GUARD_MAX_CONCURRENT_BATCHES
+SMALL_BATCH_MAX_CHARS = settings.GUARD_SMALL_BATCH_MAX_CHARS
 _batch_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[int, asyncio.Semaphore]]" = (
     weakref.WeakKeyDictionary()
 )
 
 
 @contextlib.asynccontextmanager
-async def _batch_slot() -> AsyncIterator[None]:
-    """Waits for one of MAX_CONCURRENT_BATCHES slots (none when it is 0)."""
+async def _batch_slot(texts: List[str]) -> AsyncIterator[None]:
+    """Waits for one of MAX_CONCURRENT_BATCHES slots (none when it is 0 or the batch is small)."""
     limit = MAX_CONCURRENT_BATCHES
-    if limit <= 0:
+    if limit <= 0 or sum(len(text) for text in texts) <= SMALL_BATCH_MAX_CHARS:
         yield
         return
     # One semaphore per event loop: an asyncio semaphore must not be shared across loops.
@@ -454,7 +457,7 @@ async def guard_redact(
         # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
         # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
         # asyncio.to_thread carries the context, so the budget still applies.
-        async with _batch_slot():
+        async with _batch_slot(texts):
             redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
         _warn_rate_limited(
@@ -548,7 +551,7 @@ async def guard_rehydrate(
 
     try:
         # Off the event loop: CPU-bound on large batches.
-        async with _batch_slot():
+        async with _batch_slot(texts):
             restored = await asyncio.to_thread(_rehydrate_bounded, vault, texts, MAX_REHYDRATED_OUTPUT_BYTES)
     except ValueError:
         _warn_rate_limited(

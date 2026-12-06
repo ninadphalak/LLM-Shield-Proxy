@@ -6,6 +6,11 @@ checks stalled for seconds and bodies still uploading were refused with 408. Now
 extra batches wait their turn. Stream steps are not counted, so a stream does not wait
 behind a large batch. 0 keeps the 1.8.0 behaviour (no bound).
 
+Only large batches wait. A batch of at most GUARD_SMALL_BATCH_MAX_CHARS characters (the
+1.8.0 size limit by default) never takes a slot, so an ordinary call is not held behind
+queued large ones. A gateway waits a fixed time for each call (LiteLLM: 10 s), so a small
+call held in the queue failed there although it worked on 1.8.0.
+
 The engine calls are replaced by slow stand-ins that record how many run at once.
 """
 from __future__ import annotations
@@ -30,6 +35,8 @@ HEADERS = {"X-Session-ID": "guard-batch-slots"}
 def open_auth(monkeypatch):
     monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
     monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", False)
+    # The tests below that check the queue send tiny batches: count every batch.
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 0, raising=False)
 
 
 class Meter:
@@ -80,6 +87,10 @@ async def _post_many(route: str, count: int) -> list[httpx.Response]:
 
 def test_the_default_bound_is_two():
     assert Settings(_env_file=None).GUARD_MAX_CONCURRENT_BATCHES == 2
+
+
+def test_batches_up_to_the_old_size_limit_never_wait_by_default():
+    assert Settings(_env_file=None).GUARD_SMALL_BATCH_MAX_CHARS == 1_000_000
 
 
 @pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
@@ -139,3 +150,68 @@ async def test_a_stream_step_does_not_wait_behind_a_batch(monkeypatch, meter):
         assert waited < 1.0
         assert not all(task.done() for task in batches)
         assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * 3
+
+
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
+async def test_a_small_call_does_not_wait_behind_large_batches(monkeypatch, route):
+    """Both slots are held by slow large batches and more are queued; a one-text call
+    is still answered at once. Before, it waited for every queued batch."""
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 2)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 1000, raising=False)
+    meter = Meter()
+    real_redact = pii_engine.redact_text
+    real_rehydrate = module._rehydrate_bounded
+
+    def slow_redact(text, vault, active_profile=None):
+        if len(text) > 500:
+            meter.run(0.4)
+        return real_redact(text, vault, active_profile=active_profile)
+
+    def slow_rehydrate(vault, texts, budget):
+        if sum(len(t) for t in texts) > 1000:
+            meter.run(0.8)
+        return real_rehydrate(vault, texts, budget)
+
+    monkeypatch.setattr(pii_engine, "redact_text", slow_redact)
+    monkeypatch.setattr(module, "_rehydrate_bounded", slow_rehydrate)
+    large = ["x" * 600, "y" * 600]
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        batches = [
+            asyncio.create_task(client.post(route, headers={"X-Session-ID": f"large-{i}"}, json={"texts": large}))
+            for i in range(8)
+        ]
+        await asyncio.sleep(0.1)
+        started = time.perf_counter()
+        small = await client.post(route, headers=HEADERS, json={"texts": [f"mail {EMAIL}"]})
+        waited = time.perf_counter() - started
+        assert small.status_code == 200
+        # Eight large batches of 0.8 s each, two at a time, hold the slots for about 3.2 s.
+        assert waited < 1.5
+        assert not all(task.done() for task in batches)
+        assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * 8
+    # The large batches still queue.
+    assert meter.peak == 2
+
+
+async def test_a_batch_just_over_the_size_waits_for_a_slot(monkeypatch, meter):
+    """The size is the batch's total characters: one character over and it is counted."""
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 1)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 10, raising=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        calls = [
+            client.post("/v1/guard/redact", headers={"X-Session-ID": f"edge-{i}"}, json={"texts": ["abcde", "fghijk"]})
+            for i in range(3)
+        ]
+        responses = await asyncio.gather(*calls)
+    assert [r.status_code for r in responses] == [200] * 3
+    assert meter.peak == 1
+
+
+async def test_batches_at_the_size_run_side_by_side_as_on_1_8_0(monkeypatch, meter):
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 1)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 1_000_000, raising=False)
+    responses = await _post_many("/v1/guard/redact", 4)
+    assert [r.status_code for r in responses] == [200] * 4
+    assert meter.peak > 1

@@ -571,7 +571,19 @@ class Settings(BaseSettings):
             "Most /v1/guard/redact and /v1/guard/rehydrate batches one process works on at the "
             "same time; the others wait their turn. The work runs in threads that share one "
             "Python interpreter lock with the event loop, so many large batches at once stall "
-            "every other request and let uploads time out. 0 means no bound, as in 1.8.0. "
+            "every other request and let uploads time out. Batches of at most "
+            "GUARD_SMALL_BATCH_MAX_CHARS characters do not wait. 0 means no bound, as in 1.8.0. "
+            "Read at startup."
+        ),
+    )
+    GUARD_SMALL_BATCH_MAX_CHARS: int = Field(
+        default=1_000_000,
+        ge=0,
+        description=(
+            "A /v1/guard/redact or /v1/guard/rehydrate batch of at most this many characters in "
+            "total never waits for a GUARD_MAX_CONCURRENT_BATCHES slot, so ordinary calls are "
+            "not held behind queued large ones. The default is the 1.8.0 size limit, so every "
+            "batch 1.8.0 accepted runs as it did then. 0 makes every batch wait its turn. "
             "Read at startup."
         ),
     )
