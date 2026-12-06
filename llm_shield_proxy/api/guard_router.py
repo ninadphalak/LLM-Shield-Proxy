@@ -95,7 +95,8 @@ MAX_REHYDRATED_OUTPUT_BYTES = 16 * 1024 * 1024
 # counted. A gateway waits a fixed time for each call (LiteLLM: 10 s), so an ordinary call
 # held behind queued large batches would fail although it worked on 1.8.0. A batch of at
 # most SMALL_BATCH_MAX_CHARS characters (the 1.8.0 size limit by default) runs at once,
-# as it did then. Stream steps are not counted either.
+# as it did then. A stream step follows the same rule, sized by the text it scans (its
+# carry plus its text): an ordinary streamed chunk never waits, a large step takes a slot.
 MAX_CONCURRENT_BATCHES = settings.GUARD_MAX_CONCURRENT_BATCHES
 SMALL_BATCH_MAX_CHARS = settings.GUARD_SMALL_BATCH_MAX_CHARS
 _batch_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[int, asyncio.Semaphore]]" = (
@@ -640,7 +641,9 @@ async def guard_rehydrate_stream(
     buffer.content_buffer = carry
 
     try:
-        emitted = await asyncio.to_thread(buffer.process_delta_text, text, is_final)
+        # The step scans the carry and the text together, so both count toward the size.
+        async with _batch_slot([carry, text]):
+            emitted = await asyncio.to_thread(buffer.process_delta_text, text, is_final)
     except ValueError as ve:
         # Backpressure ceiling or output-bound breach. Both are fail-closed by
         # design; do not emit the buffer.

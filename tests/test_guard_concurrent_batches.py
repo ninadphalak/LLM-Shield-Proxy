@@ -3,13 +3,16 @@
 Batch work runs in worker threads that share the interpreter lock with the event loop.
 With no bound, many maximum-size batches at once left the loop too little time: health
 checks stalled for seconds and bodies still uploading were refused with 408. Now the
-extra batches wait their turn. Stream steps are not counted, so a stream does not wait
-behind a large batch. 0 keeps the 1.8.0 behaviour (no bound).
+extra batches wait their turn. 0 keeps the 1.8.0 behaviour (no bound).
 
 Only large batches wait. A batch of at most GUARD_SMALL_BATCH_MAX_CHARS characters (the
 1.8.0 size limit by default) never takes a slot, so an ordinary call is not held behind
 queued large ones. A gateway waits a fixed time for each call (LiteLLM: 10 s), so a small
 call held in the queue failed there although it worked on 1.8.0.
+
+A stream step follows the same rule, sized by its carry plus its text, which is what the
+step scans. Before, a stream step was never counted, so several stream steps near
+GUARD_MAX_TOTAL_TEXT_CHARS ran at once and caused the stall the slots prevent.
 
 The engine calls are replaced by slow stand-ins that record how many run at once.
 """
@@ -127,31 +130,6 @@ async def test_redacted_text_is_the_same_with_and_without_the_bound(monkeypatch)
             restored = await client.post("/v1/guard/rehydrate", headers=session, json=redacted.json())
             outputs.append(restored.json())
     assert outputs[0] == outputs[1] == {"texts": ["hello", f"write to {EMAIL}"]}
-
-
-async def test_a_stream_step_does_not_wait_behind_a_batch(monkeypatch, meter):
-    """The only slot is busy with a slow batch; a stream step is still answered at once."""
-    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 1)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
-        batches = [
-            asyncio.create_task(
-                client.post("/v1/guard/redact", headers={"X-Session-ID": f"busy-{i}"}, json={"texts": ["a", "b", "c", "d"]})
-            )
-            for i in range(3)
-        ]
-        await asyncio.sleep(0.05)
-        started = time.perf_counter()
-        step = await client.post(
-            "/v1/guard/rehydrate/stream", headers=HEADERS, json={"text": "plain text", "carry": "", "final": True}
-        )
-        waited = time.perf_counter() - started
-        assert step.status_code == 200
-        assert step.json() == {"text": "plain text", "carry": ""}
-        # Three batches of four slow texts hold the slot for about 1.8 s.
-        assert waited < 1.0
-        assert not all(task.done() for task in batches)
-        assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * 3
 
 
 @pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
@@ -313,3 +291,117 @@ async def test_batches_at_the_size_run_side_by_side_as_on_1_8_0(monkeypatch, met
     responses = await _post_many("/v1/guard/redact", 4)
     assert [r.status_code for r in responses] == [200] * 4
     assert meter.peak > 1
+
+
+class StreamMeter:
+    """Records the stream steps that reached the rehydration buffer."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.calls: list[str] = []
+        real = module.SSERehydrationBuffer.process_delta_text
+
+        def recorded(buffer, delta_text, is_final=False):
+            self.calls.append(delta_text)
+            return real(buffer, delta_text, is_final)
+
+        monkeypatch.setattr(module.SSERehydrationBuffer, "process_delta_text", recorded)
+
+
+def _step(client: httpx.AsyncClient, carry: str, text: str):
+    return client.post(
+        "/v1/guard/rehydrate/stream",
+        headers={"X-Session-ID": "stream-slot"},
+        json={"text": text, "carry": carry, "final": True},
+    )
+
+
+async def _hold_the_only_slot(monkeypatch, client: httpx.AsyncClient) -> tuple[Hold, asyncio.Task]:
+    """One slot, size 11; a redact of 12 characters takes the slot and is held in the engine."""
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 1)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 11, raising=False)
+    hold = Hold("fghijkl")
+    hold.install(monkeypatch)
+    large = asyncio.create_task(
+        client.post("/v1/guard/redact", headers={"X-Session-ID": "stream-held"}, json={"texts": ["abcde", "fghijkl"]})
+    )
+    await hold.until_held(1)
+    return hold, large
+
+
+@pytest.mark.parametrize(
+    ("carry", "text"),
+    [("", "plain text"), ("abcde", "fghijk")],
+    ids=["small-step", "exactly-the-size-with-carry"],
+)
+async def test_a_stream_step_up_to_the_size_does_not_wait_for_a_slot(monkeypatch, carry, text):
+    """The only slot is held by a large batch; a stream step whose carry plus text is at
+    most the size is still answered while it is held. Streamed chunks are tiny, and a
+    gateway must never see one delayed."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        hold, large = await _hold_the_only_slot(monkeypatch, client)
+        try:
+            step = await asyncio.wait_for(_step(client, carry, text), timeout=10)
+            assert step.status_code == 200
+            assert step.json() == {"text": carry + text, "carry": ""}
+            assert not large.done()
+        finally:
+            hold.release.set()
+        assert (await large).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("carry", "text"),
+    [("", "plain text!!"), ("abcdef", "ghijkl")],
+    ids=["text-over-the-size", "carry-plus-text-over-the-size"],
+)
+async def test_a_stream_step_over_the_size_waits_for_a_slot(monkeypatch, carry, text):
+    """The only slot is held by a large batch; a stream step one character over the size
+    (counting the carry it rescans) does not reach the buffer until the slot frees, and
+    is then answered. Before, it ran at once beside every large batch."""
+    meter = StreamMeter(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        hold, large = await _hold_the_only_slot(monkeypatch, client)
+        step = asyncio.create_task(_step(client, carry, text))
+        try:
+            # Give the step every chance to run; it must still be waiting for the slot.
+            for _ in range(30):
+                if step.done() or meter.calls:
+                    break
+                await asyncio.sleep(0.01)
+            assert not step.done()
+            assert meter.calls == []
+        finally:
+            hold.release.set()
+        assert (await large).status_code == 200
+        answered = await asyncio.wait_for(step, timeout=10)
+        assert answered.status_code == 200
+        assert answered.json() == {"text": carry + text, "carry": ""}
+        assert meter.calls == [text]
+
+
+async def test_with_zero_no_stream_step_or_batch_waits(monkeypatch):
+    """GUARD_MAX_CONCURRENT_BATCHES=0 keeps 1.8.0: two large batches are inside the engine
+    at once, and a large stream step is answered while they are held."""
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 0)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 0, raising=False)
+    hold = Hold("held-large")
+    hold.install(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        batches = [
+            asyncio.create_task(
+                client.post("/v1/guard/redact", headers={"X-Session-ID": f"zero-{i}"}, json={"texts": [f"held-large {i}"]})
+            )
+            for i in range(2)
+        ]
+        try:
+            await hold.until_held(2)
+            step = await asyncio.wait_for(_step(client, "abcdef", "ghijkl"), timeout=10)
+            assert step.status_code == 200
+            assert step.json() == {"text": "abcdefghijkl", "carry": ""}
+            assert not any(task.done() for task in batches)
+        finally:
+            hold.release.set()
+        assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * 2
