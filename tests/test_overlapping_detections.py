@@ -185,6 +185,40 @@ def test_two_overlapping_values_are_restored_wherever_the_stream_is_cut(mode, ht
     assert not failures, failures[:3]
 
 
+# Other shapes where one detection starts inside another and the part past it is kept:
+# an IPv6 address glued to a secret, an email glued to a secret by an underscore, and digits
+# after an SSN that a card match also covered. Each leaves two stand-ins with nothing
+# between them.
+OVERLAP_SHAPES = {
+    "ipv6 then secret": f"addr 2001:db8::1={TOKEN} ok",
+    "email, underscore, secret": f"from alice@example.com_{TOKEN} ok",
+    "ssn then card digits": "ssn 536-22-8147-1234 ok",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(OVERLAP_SHAPES))
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_other_overlap_shapes_are_restored_wherever_the_stream_is_cut(shape, mode, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text = OVERLAP_SHAPES[shape]
+    session = f"overlap-shape-{mode}-{shape}"
+    sent, got = _round_trip(text, header, session, httpx_mock)
+    assert got == text, (sent, got)
+    assert sent.startswith(text.split()[0] + " ") and sent.endswith(" ok"), sent
+    assert "2001:db8" not in sent and "alice" not in sent and "8147" not in sent and TOKEN[:12] not in sent, sent
+
+    failures = []
+    for cut in range(len(sent) + 1):
+        httpx_mock.reset()
+        circuit_breaker_cache.clear()
+        _, got = _round_trip(text, header, session, httpx_mock, lambda reply, cut=cut: [reply[:cut], reply[cut:]])
+        if got != text:
+            failures.append((cut, got))
+
+    assert not failures, (sent, failures[:3])
+
+
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 @pytest.mark.parametrize("mode", sorted(ONE_WAY_MODES))
 def test_a_one_way_mode_replaces_both_overlapping_values_and_gives_neither_back(mode, stream, httpx_mock, monkeypatch):
