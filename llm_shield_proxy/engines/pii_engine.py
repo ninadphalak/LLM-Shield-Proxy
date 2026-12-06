@@ -814,6 +814,27 @@ def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) ->
     return sorted(kept + found, key=lambda span: span[0])
 
 
+def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
+    """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
+
+    A synthetic stand-in has no brackets ("Maya", "AKIA..."), and a reply is restored only
+    where a stand-in is not part of a longer word. Two stand-ins with nothing between them
+    read as one word, so neither came back. One stand-in for both restores the text whole.
+    A touching pair is common: the part of an overlapping span that no kept span covers
+    starts where the kept span ends (see _with_uncovered_parts). The joined span keeps the
+    earlier span's type.
+    """
+    if getattr(vault, "synthetic", False) is not True:
+        return spans
+    joined: List[Tuple[int, int, str, str]] = []
+    for span in spans:
+        if joined and span[0] == joined[-1][1]:
+            start, _end, entity_type, _matched = joined[-1]
+            joined[-1] = (start, span[1], entity_type, text[start : span[1]])
+        else:
+            joined.append(span)
+    return joined
+
 
 class UnmappedBlobError(ValueError):
     """A blob was found in a field no policy claims, under UNMAPPED_BLOB_POLICY=block.
@@ -1717,6 +1738,7 @@ class PIIEngine:
         spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
             return working_text, 0
+        spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
 
@@ -2084,6 +2106,7 @@ class PIIEngine:
         working, spans = self.detect_key_spans(key, active_profile)
         if not spans:
             return key, 0
+        spans = _spans_for_vault(spans, working, vault)
         mint = _token_minter(vault, restorable)
         result = working
         for start, end, entity_type, matched_text in reversed(spans):

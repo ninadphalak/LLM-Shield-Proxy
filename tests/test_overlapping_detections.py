@@ -93,6 +93,7 @@ def test_ordinary_text_is_forwarded_unchanged(httpx_mock):
 # Masking modes that give the value back to the client, as (header, synthetic default).
 RESTORING_MODES = {
     "tags": ("STRUCTURAL_TAG", False),
+    "synthetic": ("SYNTHETIC", True),
     "stateless crypto": ("STATELESS_CRYPTO", False),
 }
 # Modes that never give a value back: the client gets the stand-in.
