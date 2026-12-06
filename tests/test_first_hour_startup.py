@@ -192,3 +192,42 @@ def test_warn_starts_without_the_file_and_the_key_still_works(app_dir, stub):
         output = _stop(proc)
     assert len(_lines_naming(output, str(parent_env), "SHIELD_ENCRYPTION_KEY")) == 1, output[-2000:]
     assert WEAK_KEY not in output
+
+
+# --- item 2: which settings files were read ------------------------------------------
+
+
+def _start_and_stop(cwd: Path, stub: StubProvider, **extra: str) -> str:
+    port = free_port()
+    proc = _start(cwd, port, VALID_VIRTUAL_KEYS=CLIENT_KEY, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="unused", **extra)
+    try:
+        assert _serving(proc, port)
+        assert _chat(port, CLIENT_KEY) == 200
+    finally:
+        output = _stop(proc)
+    return output
+
+
+def test_start_up_names_the_settings_files_it_read_never_their_values(app_dir, stub):
+    (app_dir / "config.yaml").write_text("max_retries: 0\n", encoding="utf-8")
+    (app_dir / ".env").write_text(f"SOME_APP_SETTING={MARKER}\nMAX_RETRIES=0\n", encoding="utf-8")
+    output = _start_and_stop(app_dir, stub)
+    lines = _lines_naming(output, "Settings files read:")
+    assert len(lines) == 1, output[-2000:]
+    assert str(app_dir / "config.yaml") in lines[0] and str(app_dir / ".env") in lines[0]
+    assert MARKER not in output
+
+
+def test_a_parent_folder_env_is_still_read_and_named(app_dir, stub):
+    """1.8.0 read the nearest .env above the working folder when there is no config.yaml.
+    It still does; the start-up line now says so."""
+    parent_env = app_dir.parent / ".env"
+    parent_env.write_text("MAX_RETRIES=0\n", encoding="utf-8")
+    output = _start_and_stop(app_dir, stub)
+    lines = _lines_naming(output, "Settings files read:")
+    assert len(lines) == 1 and str(parent_env) in lines[0], output[-2000:]
+
+
+def test_no_settings_file_says_so(app_dir, stub):
+    output = _start_and_stop(app_dir, stub)
+    assert len(_lines_naming(output, "Settings files read: none")) == 1, output[-2000:]

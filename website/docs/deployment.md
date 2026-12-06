@@ -47,13 +47,35 @@ and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 
 that need that URL then fail. The default is `refuse`; its line for a URL setting also names
 `STARTUP_URL_CHECK=warn`.
 
-A settings file the proxy rejects also stops the start: a `config.yaml` or `.env` file with a
-value that is not valid, or with a weak
+A settings file the proxy rejects also stops the start: a `config.yaml` or `.env` file (see
+[Settings files](#settings-files)) with a value that is not valid, or with a weak
 `SHIELD_ENCRYPTION_KEY`. One line names the file and the setting, never the value, and the exit
 status is 2. Starting the app with `uvicorn` directly refuses the same way. With
 `STARTUP_SETTINGS_FILE_CHECK=warn` the proxy logs the same line as a warning and starts without
 that file, as 1.8.0 did. Set it in the environment or in `./.env`. Unlike 1.8.0, the client keys
 in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request with 401.
+
+## Settings files
+
+Besides the environment, the proxy reads settings from files. When two places set the same
+setting, the later one in this list wins:
+
+1. The default value.
+2. A `.env` file inside the installed `llm_shield_proxy` package folder, if there is one.
+3. `.env` in the working folder.
+4. Only when the working folder has no `config.yaml`: the nearest `.env` file in the working
+   folder or in any folder above it. A `.env` in a parent folder is read this way.
+5. The process environment.
+6. `config.yaml` in the working folder. Its keys are setting names, in any case
+   (`max_retries: 0`). A key with no value leaves the setting as the steps above set it.
+
+At start-up the proxy logs one line, `Settings files read:`, with the paths of the files it
+read, or `none`. It never logs what the files contain. To keep a parent folder's `.env` out,
+put a `.env` file (it can be empty) or a `config.yaml` in the working folder.
+
+While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
+the settings again. A new set with a value it rejects is logged as a warning and not applied.
+`HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.

@@ -94,6 +94,10 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(refusal)
     if settings.initial_load_problem:
         logger.warning("%s Starting without that file (STARTUP_SETTINGS_FILE_CHECK=warn).", settings.initial_load_problem)
+    # Paths only, never contents. Logged through the server's logger: the app's own loggers
+    # have no handler of their own, so an INFO line there would not show.
+    files = settings.settings_files_read
+    logging.getLogger("uvicorn.error").info("Settings files read: %s", ", ".join(files) if files else "none")
 
 
 class StartupRefusalReporter:
