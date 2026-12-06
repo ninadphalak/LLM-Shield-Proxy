@@ -164,3 +164,50 @@ def test_other_masking_modes_apply_the_key_rule_the_same_way(name, mode, httpx_m
 
     assert response.status_code == 200, response.text
     assert piece not in httpx_mock.get_requests()[-1].content.decode()
+
+
+@pytest.mark.parametrize("unit", ["415 555 2671 ", "1 2 3 4 5 6 7 8 9 ", "219-09-1000-", "4111 1111 1111 1111 "])
+def test_the_key_and_header_rules_stay_linear_on_long_runs_of_values(unit):
+    """Each detection is judged at a few growths only; counted, not timed."""
+    import sys
+
+    from llm_shield_proxy.engines import header_scan
+    from llm_shield_proxy.engines.pii_engine import PIIEngine
+
+    engine = PIIEngine(enable_tier2=True, enable_tier3=False)
+    counts = []
+    for size in (16 * 1024, 32 * 1024):
+        text = (unit * 10000)[:size]
+        calls = [0]
+
+        def profile(_frame, event, _arg, calls=calls):
+            if event in ("call", "c_call"):
+                calls[0] += 1
+
+        sys.setprofile(profile)
+        try:
+            engine.detect_key_spans(text)
+            header_scan._scan_piece(text, None, False)
+        finally:
+            sys.setprofile(None)
+        counts.append(calls[0])
+
+    assert counts[1] <= 2.2 * counts[0], counts
+
+
+@pytest.mark.parametrize("separator", [True, False], ids=["underscore is a separator", "1.8.0 rule"])
+def test_a_phone_number_is_judged_over_its_digit_run_even_when_an_address_starts_inside_it(separator, httpx_mock):
+    """1.8.0 grew the phone number over ".2001" and so did not read it as a bare digit run; the
+    IPv6 address that now starts at "2001" must not change that judgement."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    original = settings.TIER1_UNDERSCORE_IS_SEPARATOR
+    settings.TIER1_UNDERSCORE_IS_SEPARATOR = separator
+    pii_engine._init_custom_regex()  # what startup and a policy reload do
+    try:
+        sent = _sent(httpx_mock, header="phone_+1" + "4155559018" + ".2001:db8::bfb3")
+    finally:
+        settings.TIER1_UNDERSCORE_IS_SEPARATOR = original
+        pii_engine._init_custom_regex()
+
+    assert "4155559018" not in sent, sent

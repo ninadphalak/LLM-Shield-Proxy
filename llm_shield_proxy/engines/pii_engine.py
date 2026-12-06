@@ -1391,28 +1391,46 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     return joined
 
 
+# How many later detections _kept_before_resolving tries as the end of a span's growth.
+_GROWTH_LIMITS_TRIED = 4
+
+
 def _kept_before_resolving(text: str, raw_spans: List[_Span], keep: Callable[[_Span], bool]) -> List[_Span]:
     """The detections a field acts on, judged each one whole, before overlaps are resolved.
 
     A JSON object key or a request header ignores some detections (see detect_key_spans and
     header_scan). Filtering after the resolver let an ignored detection win an overlap and
     take the value it overlapped with it: an international phone number over an SSN in a
-    key, an IPv6 zone over an email in a header. Each detection is judged as 1.8.0 judged
-    the span it kept: whole, grown over the rest of its digit run up to the next detection
-    (the growth _resolve_overlaps gives a kept span), so a card's confidence is read from
-    the whole number, never from the part left past an overlap.
+    key, an IPv6 zone over an email in a header. Each detection is judged whole, so a card's
+    confidence is read from the whole number, never from the part left past an overlap.
+
+    1.8.0 judged a kept span after growing it over the rest of its digit run, up to the next
+    detection (see _resolve_overlaps), and a detection added since can start inside that run
+    and stop the growth earlier ("+14155559018.2001:db8::1" in a header: the phone number
+    grown over ".2001" is not a bare digit run, the one stopped at the IPv6 address is). So
+    a detection is acted on when its rule accepts it as found, or grown up to any of the next
+    few detections that start inside its digit run, or grown over the whole run.
     """
     starts = sorted(span[0] for span in raw_spans)
     kept: List[_Span] = []
     for span in raw_spans:
         start, end, entity_type, _matched = span
-        judged = span
+        candidates = [span]
         if end > start and text[end - 1].isdigit():
+            # The next few detections, and the end of the text when fewer follow. Each
+            # growth stops at its limit, so the work is bounded by the distance to the last
+            # limit tried; a run that ends before a limit ends there for every later one.
             index = bisect.bisect_left(starts, end)
-            grown = _extend_span_over_digit_run(text, end, starts[index] if index < len(starts) else len(text))
-            if grown != end:
-                judged = (start, grown, entity_type, text[start:grown])
-        if keep(judged):
+            limits = starts[index : index + _GROWTH_LIMITS_TRIED]
+            if len(limits) < _GROWTH_LIMITS_TRIED:
+                limits.append(len(text))
+            for limit in limits:
+                grown = _extend_span_over_digit_run(text, end, limit)
+                if grown != end:
+                    candidates.append((start, grown, entity_type, text[start:grown]))
+                if grown + 1 < limit:
+                    break
+        if any(keep(candidate) for candidate in candidates):
             kept.append(span)
     return kept
 
