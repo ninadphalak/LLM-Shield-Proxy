@@ -237,7 +237,9 @@ class FakeRedis:
     Covers the commands the vault and the health probe send (strings, hashes, TTLs,
     WATCH/MULTI/EXEC). A command on a key of the wrong type answers WRONGTYPE, as Redis
     does. An unknown command answers +OK, so a client that sends a setup command still
-    works. `fail_commands` makes chosen commands fail.
+    works. `fail_commands` makes chosen commands fail. `HELLO 3` switches the connection
+    to RESP3, as Redis 6 and later do: redis-py 8 asks for it on every new connection
+    and fails when the server refuses. Under RESP3 a hash comes back as a map.
     """
 
     def __init__(self) -> None:
@@ -287,10 +289,12 @@ class FakeRedis:
         self._loop.run(shutdown())
         self._loop.stop()
 
-    @staticmethod
-    def _bulk(value: Optional[str]) -> bytes:
+    # The null reply of the connection being answered: RESP3 has its own type for it.
+    _nil = b"$-1\r\n"
+
+    def _bulk(self, value: Optional[str]) -> bytes:
         if value is None:
-            return b"$-1\r\n"
+            return self._nil
         raw = value.encode()
         return b"$%d\r\n%s\r\n" % (len(raw), raw)
 
@@ -298,7 +302,10 @@ class FakeRedis:
     _STRING_COMMANDS = ("GET",)
     _HASH_COMMANDS = ("HSET", "HSETNX", "HGET", "HMGET", "HGETALL", "HINCRBY", "HDEL")
 
-    def _reply(self, args: List[str]) -> bytes:
+    def _reply(self, args: List[str], resp3: bool = False) -> bytes:
+        # Safe as an attribute: every connection is answered on the one loop thread, and
+        # nothing here awaits.
+        self._nil = b"_\r\n" if resp3 else b"$-1\r\n"
         cmd = args[0].upper()
         self.commands.append(tuple(args))
         d = self.data
@@ -361,8 +368,8 @@ class FakeRedis:
         if cmd == "HGETALL":
             h = d.get(args[1], {})
             if not isinstance(h, dict):
-                return b"*0\r\n"
-            out = b"*%d\r\n" % (2 * len(h))
+                h = {}
+            out = b"%%%d\r\n" % len(h) if resp3 else b"*%d\r\n" % (2 * len(h))
             for k, v in h.items():
                 out += self._bulk(k) + self._bulk(v)
             return out
@@ -376,14 +383,25 @@ class FakeRedis:
         if cmd == "INCR":
             d[args[1]] = str(int(d.get(args[1], "0")) + 1)
             return b":%s\r\n" % d[args[1]].encode()
-        if cmd == "HELLO":
-            return b"-ERR unknown command\r\n"
         return b"+OK\r\n"
+
+    def _hello(self, args: List[str]) -> Tuple[bytes, bool]:
+        """The reply to HELLO, and whether the connection now speaks RESP3."""
+        version = args[1] if len(args) > 1 else "2"
+        if version not in ("2", "3"):
+            return b"-NOPROTO unsupported protocol version\r\n", False
+        resp3 = version == "3"
+        fields = (("server", "redis"), ("version", "7.4.0"), ("mode", "standalone"))
+        body = b"".join(self._bulk(name) + self._bulk(value) for name, value in fields)
+        body += self._bulk("proto") + b":%s\r\n" % version.encode()
+        head = b"%%%d\r\n" % (len(fields) + 1) if resp3 else b"*%d\r\n" % (2 * (len(fields) + 1))
+        return head + body, resp3
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.add(writer)
         # Commands queued between MULTI and EXEC on this connection.
         queued: Optional[List[Any]] = None
+        resp3 = False
         try:
             while True:
                 if self.drop:
@@ -411,6 +429,8 @@ class FakeRedis:
                     if queued is not None:
                         queued.append(reply)
                         reply = b"+QUEUED\r\n"
+                elif cmd == "HELLO":
+                    reply, resp3 = self._hello(args)
                 elif cmd in ("WATCH", "UNWATCH"):
                     reply = b"+OK\r\n"
                 elif cmd == "MULTI":
@@ -420,14 +440,14 @@ class FakeRedis:
                     queued = None
                     reply = b"+OK\r\n"
                 elif cmd == "EXEC":
-                    results = [q if isinstance(q, bytes) else self._reply(q) for q in queued or []]
+                    results = [q if isinstance(q, bytes) else self._reply(q, resp3) for q in queued or []]
                     queued = None
                     reply = b"*%d\r\n" % len(results) + b"".join(results)
                 elif queued is not None:
                     queued.append(args)
                     reply = b"+QUEUED\r\n"
                 else:
-                    reply = self._reply(args)
+                    reply = self._reply(args, resp3)
                 writer.write(reply)
                 await writer.drain()
         except (ConnectionError, asyncio.IncompleteReadError, ValueError):
