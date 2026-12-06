@@ -202,3 +202,16 @@ def test_redact_stops_like_the_proxy_when_custom_patterns_do_not_load(tmp_path, 
     )
     assert result.returncode == expected, result.stderr[-2000:]
     assert "missing.yaml" in result.stderr
+
+
+@pytest.mark.parametrize("command", [["redact"], ["demo", "--text"]])
+def test_text_the_terminal_cannot_show_does_not_crash_the_command(tmp_path, command):
+    """A terminal or pipe whose encoding lacks a character (cp1252 on Windows) used to stop
+    the command with UnicodeEncodeError. The character is now shown as `?`; values are still
+    replaced."""
+    text = "Zo\u00eb \u2603 zoe@example.com"
+    result = _run(tmp_path, [*command, text], PYTHONIOENCODING="ascii")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "Traceback" not in result.stderr
+    provider_view = result.stdout.split("The provider received:")[-1].split("Your app got back")[0]
+    assert "zoe@example.com" not in provider_view and "?" in provider_view

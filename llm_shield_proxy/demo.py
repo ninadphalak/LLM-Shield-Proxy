@@ -84,6 +84,14 @@ def _local_no_proxy() -> None:
     os.environ["NO_PROXY"] = f"{current},{extra}" if current else extra
 
 
+def _printable_output() -> None:
+    """Show a character the terminal's encoding lacks as `?` instead of stopping the command."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+
+
 def _bind_free_port() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
@@ -245,6 +253,7 @@ def build_demo_parser() -> argparse.ArgumentParser:
 
 def demo_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_demo_parser().parse_args(argv)
+    _printable_output()
     text = sample_text() if args.text is None else args.text
     if not text.strip() or len(text) > MAX_TEXT_CHARS:
         print(f"Give a --text of 1 to {MAX_TEXT_CHARS} characters.", file=sys.stderr)
@@ -405,6 +414,7 @@ def _vault_for_default_mode() -> Any:
 
 def redact_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_redact_parser().parse_args(argv)
+    _printable_output()
     text = args.text if args.text is not None else sys.stdin.read(MAX_TEXT_CHARS + 1)
     if len(text) > MAX_TEXT_CHARS:
         print(f"The text is longer than {MAX_TEXT_CHARS} characters.", file=sys.stderr)
