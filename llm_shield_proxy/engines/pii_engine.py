@@ -361,8 +361,86 @@ class _Gated:
         return self.regex.fullmatch(text) if self._possible(text) else None
 
 
+_IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+
+# IPv6 in the RFC 4291 text forms: eight groups, "::" compression, an embedded IPv4 tail
+# ("::ffff:192.0.2.1", "1:2:3:4:5:6:192.0.2.1"), and an optional zone id ("fe80::1%eth0").
+# Inside brackets with a port ("[2001:db8::1]:443") the address itself is matched. A group
+# may have one to four hex digits in every form.
+#
+# A match may neither start nor end next to a colon, a letter or a digit, so it covers a
+# colon-separated token whole or not at all: MAC addresses (six groups), times
+# ("12:30:45"), and colon-separated hashes and fingerprints longer than eight groups are not
+# addresses. The one exception is a colon after an IPv4 tail, which can only start a port
+# ("::ffff:192.0.2.1:8080"). Only the forms with two colons ("x::y", "::y", "x::") are also
+# C++ or Rust scope ("a::b", "dead::beef") and Python slices ("a[1::2]", "a[::2]",
+# "a[10::]"). Those must contain a digit and a group of three or four hex digits, so
+# "fe80::1" and "2001::" match and "1::2" and "::1" do not. The first lookahead (two colons
+# within ten characters, as every form has) is a cheap rejection everywhere else.
+#
+# Two forms are matched next to a colon all the same. A form with an IPv4 tail is anchored
+# by its dotted quad, so it may start right after a colon: "addr:1:2:3:4:5:6:192.0.2.1" is
+# redacted whole rather than leaving the groups before the tail. Its branch first checks
+# for a dot within 34 characters, which every such form has. And Java before JDK 14 and
+# Netty print a socket address as "/", the eight uncompressed groups, an optional scope id,
+# ":" and the port, with no brackets ("L:/0:0:0:0:0:0:0:1:8080",
+# "localhost/2001:db8:0:0:0:0:0:1%0:443"). After "/", eight groups followed by ":" and one
+# to five digits that end the token are the address; the port is left in place. A colon
+# after the port ends the token too ("/...:8080: refused") unless another hex group follows
+# it. So nine colon groups after "/" whose last is all digits are read as an address and a
+# port; ten or more groups are not matched.
+_H16 = r"[0-9A-Fa-f]{1,4}"
+_IPV6_PREFILTER = r"(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)"
+_IPV6_ZONE = r"(?:%[0-9A-Za-z._~-]{1,32})?"
+_IPV6_HEX = "|".join(
+    [
+        # Eight groups.
+        rf"(?:{_H16}:){{7}}{_H16}",
+        # "::" with at least three colons: L groups before it and R after it, L + R from 2
+        # to 7, other than one group on each side (the two-colon form below).
+        rf"(?:{_H16}:){{2,7}}:",
+        rf"(?:{_H16}:){{2,6}}:{_H16}",
+        rf"(?:{_H16}:){{1,5}}(?::{_H16}){{2}}",
+        rf"(?:{_H16}:){{1,4}}(?::{_H16}){{3}}",
+        rf"(?:{_H16}:){{1,3}}(?::{_H16}){{4}}",
+        rf"(?:{_H16}:){{1,2}}(?::{_H16}){{5}}",
+        rf"{_H16}:(?::{_H16}){{6}}",
+        rf":(?::{_H16}){{2,7}}",
+        # Two colons: "x::y", "::y", "x::". At most ten characters, so both lookaheads look
+        # only at the token the match must cover.
+        rf"(?=[0-9A-Fa-f:]{{0,9}}[0-9])(?=[0-9A-Fa-f:]{{0,7}}[0-9A-Fa-f]{{3}})"
+        rf"(?:{_H16}::(?:{_H16})?|::{_H16})",
+    ]
+)
+_IPV6_JAVA_PORT = rf"(?:{_H16}:){{7}}{_H16}" + _IPV6_ZONE + r"(?=:[0-9]{1,5}(?![0-9A-Za-z_]|:[0-9A-Fa-f]|\.[0-9]))"
+_IPV6_IPV4_TAIL = "|".join(
+    [
+        # Six groups and the tail.
+        rf"(?:{_H16}:){{6}}{_IPV4}",
+        # "::": L groups before it, up to 5 - L groups between it and the tail.
+        rf"::(?:{_H16}:){{0,5}}{_IPV4}",
+        *(rf"(?:{_H16}:){{{left}}}:(?:{_H16}:){{0,{5 - left}}}{_IPV4}" for left in range(1, 6)),
+    ]
+)
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
+    (
+        # IPv6 (see above). The 1.8.0 IPv4 pattern still runs on its own, so an IPv4 address,
+        # and the IPv4 tail of an IPv6 one, is found as before.
+        "IP_ADDRESS",
+        _Gated(
+            re.compile(
+                _ASCII_LEFT_BOUNDARY
+                + _IPV6_PREFILTER
+                + r"(?:(?<=/)" + _IPV6_JAVA_PORT
+                + r"|(?<!:)(?:" + _IPV6_HEX + r")" + _IPV6_ZONE + _ASCII_RIGHT_BOUNDARY + r"(?!:|\.[0-9])"
+                + r"|(?=[0-9A-Fa-f:]{0,33}+\.)(?:" + _IPV6_IPV4_TAIL + r")" + _IPV6_ZONE
+                + _ASCII_RIGHT_BOUNDARY + r"(?!\.[0-9]))"
+            ),
+            (":",),
+        ),
+    ),
     # With single spaces. This shape also matches tables of ordinary numbers, so it must
     # pass the SSA's structural rules: no area 000, 666 or 900-999, no group 00, no serial
     # 0000.
@@ -1181,10 +1259,12 @@ def _file_text_span_counts(span: Tuple[int, int, str, str], text: str) -> bool:
     arrays. So a card counts only written as one run or in groups of four, with a payment
     IIN and a valid Luhn digit; a phone only written like one (555-0134 after an area code,
     with a separator); an IPv4 address only as exactly four octets of 0-255 that no dot or
-    digit touches and no `v` precedes (not a longer dotted run or a version). Every other Tier 1
-    type counts as the detector matches it, MRN included.
+    digit touches and no `v` precedes (not a longer dotted run or a version). An IPv6 address
+    counts with an IPv4 tail that passes that IPv4 rule ("::ffff:192.0.2.5"), or else with at
+    least _FILE_TEXT_IPV6_MIN_GROUPS groups ("2001:db8::1", not "1a2::" or "::1234"). Every
+    other Tier 1 type counts as the detector matches it, MRN included.
     """
-    start, end, entity_type, matched = span[0], span[1], span[2], span[3].strip()
+    start, entity_type, matched = span[0], span[2], span[3].strip()
     if entity_type in _FILE_TEXT_IGNORED_ENTITIES:
         return False
     if entity_type == "PHONE":
@@ -1194,12 +1274,30 @@ def _file_text_span_counts(span: Tuple[int, int, str, str], text: str) -> bool:
             _FILE_TEXT_CARD.fullmatch(matched) is not None
             and classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
         )
-    if entity_type == "IP_ADDRESS" and "." in matched:
-        before, after = text[max(0, start - 1) : start], text[end : end + 1]
-        if before in (".", "v", "V") or before.isdigit() or after == "." or after.isdigit():
-            return False
-        return _FILE_TEXT_IPV4.fullmatch(matched) is not None
+    if entity_type == "IP_ADDRESS":
+        address = matched.split("%", 1)[0]  # an IPv6 zone id ("%eth0") is not checked
+        if ":" in address and "." not in address:
+            # IPv6 without an IPv4 tail.
+            return sum(1 for group in address.split(":") if group) >= _FILE_TEXT_IPV6_MIN_GROUPS
+        if "." in address:
+            # IPv4, or the IPv4 tail of an IPv6 address, which 1.8.0 found on its own: the
+            # IPv4 rule reads the characters around the dotted quad itself.
+            tail = address.rpartition(":")[2]
+            tail_start = start + len(span[3]) - len(span[3].lstrip()) + len(address) - len(tail)
+            tail_end = tail_start + len(tail)
+            before, after = text[max(0, tail_start - 1) : tail_start], text[tail_end : tail_end + 1]
+            if before in (".", "v", "V") or before.isdigit() or after == "." or after.isdigit():
+                return False
+            return _FILE_TEXT_IPV4.fullmatch(tail) is not None
     return True
+
+
+# Fewest groups an IPv6 address without an IPv4 tail must show to count in a file's text.
+# Compressed image data holds short colon runs such as "2024::" or "a1::234". Measured: in
+# 12,110 files from a Windows system (8,193 PNG, 1,950 PDF, 989 gzip and
+# others) and in 300,000 files of random bytes, every IPv6 match in the file text showed one
+# or two groups. An address written in full shows eight; "2001:db8::1" shows three.
+_FILE_TEXT_IPV6_MIN_GROUPS = 3
 
 
 def _decode_base64(chunk: str, urlsafe: bool) -> Optional[bytes]:

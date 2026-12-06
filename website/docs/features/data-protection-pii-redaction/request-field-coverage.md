@@ -97,8 +97,11 @@ whatever followed the comma. Now:
   page text) with the structured detectors (email, SSN, MRN, IP address, API keys, card,
   phone and the like). A card counts only with a valid issuer and checksum, a phone only
   written like one (`415-555-0134`), an IPv4 address only as four octets standing alone,
-  so the numbers inside a PDF do not trip it. A hit replaces the whole file with the marker;
-  otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
+  so the numbers inside a PDF do not trip it. An IPv6 address counts only with an IPv4 tail
+  that passes the same IPv4 check (`::ffff:192.0.2.5`), or with at least three groups
+  (`2001:db8::1`, or all eight written out). Shorter forms such as `2024::`, `::1234` or
+  `1:2::` do not count there: compressed image data holds them by chance. A hit replaces
+  the whole file with the marker; otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
   with an author email in its metadata. To forward such attachments unchanged, name the
   field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
   check that the rest of the payload is really that format, so text behind a file signature
