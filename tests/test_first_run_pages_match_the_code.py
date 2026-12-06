@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 from llm_shield_proxy.cli import SUBCOMMANDS
 from llm_shield_proxy.core.config import Settings
 from llm_shield_proxy.engines.masking import MaskingMode
@@ -55,3 +57,20 @@ def test_cli_page_lists_every_subcommand_and_is_in_the_sidebar():
     for name in SUBCOMMANDS:
         assert f"`{name}`" in page or f"## {name}\n" in page, name
     assert "'cli'," in (REPO / "website" / "sidebars.ts").read_text(encoding="utf-8")
+
+
+# --- README compose path -------------------------------------------------------------------
+
+
+def test_compose_stops_when_openai_key_is_unset_instead_of_sending_a_mock_key():
+    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text(encoding="utf-8"))
+    env = dict(line.split("=", 1) for line in compose["services"]["llm-shield-proxy"]["environment"])
+    assert re.fullmatch(r"\$\{OPENAI_API_KEY:\?[^}]+\}", env["OPENAI_API_KEY"]), env["OPENAI_API_KEY"]
+    assert "llm-shield-proxy demo" in env["OPENAI_API_KEY"]
+
+
+def test_readme_compose_block_installs_openai_before_the_example():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    block = readme[readme.index("docker compose up -d"):]
+    block = block[: block.index("```")]
+    assert block.index("pip install openai") < block.index("python examples/demo.py")

@@ -130,13 +130,21 @@ For another provider, set `UPSTREAM_BASE_URL` and that provider's key. The commo
 list. The [quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
 
 To build the image from this checkout instead of pulling it, `docker-compose.yml` sets both keys
-for you. Put your OpenAI key in `OPENAI_API_KEY` first; the demo sends the client key `demo-key`:
+for you. Put your OpenAI key in `OPENAI_API_KEY` first: without it, `docker compose` stops and
+names the missing variable. The example script needs the `openai` package and sends the client
+key `demo-key`:
 
 ```bash
+export OPENAI_API_KEY=sk-your-openai-key
 docker compose up -d
 curl http://localhost:8000/healthz
+pip install openai
 python examples/demo.py
 ```
+
+Stop it with `docker compose down` while `OPENAI_API_KEY` is still set (compose checks the
+variable for every command), or with `docker rm -f llm-shield-proxy`. To try the proxy with no
+OpenAI key, use `llm-shield-proxy demo` above instead.
 
 <img src="website/docs/LLM-Shield-Proxy-paper-v2.gif" width="600" alt="Terminal demonstration of LLM-Shield-Proxy masking and streaming rehydration" />
 

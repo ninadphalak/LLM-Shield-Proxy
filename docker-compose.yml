@@ -12,8 +12,9 @@ services:
       - HOST=0.0.0.0
       - PORT=8000
       - UPSTREAM_BASE_URL=https://api.openai.com
-      # The key the proxy sends to OpenAI. Clients never see it.
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-sk-mock-key}
+      # The key the proxy sends to OpenAI. Clients never see it. Required: with no key
+      # every request would fail at OpenAI, so compose stops and says so instead.
+      - OPENAI_API_KEY=${OPENAI_API_KEY:?Set OPENAI_API_KEY to your OpenAI key. To try the proxy with no key, run llm-shield-proxy demo}
       # The key clients send to the proxy. examples/demo.py sends demo-key.
       - VALID_VIRTUAL_KEYS=${SHIELD_VIRTUAL_KEY:-demo-key}
     restart: unless-stopped
