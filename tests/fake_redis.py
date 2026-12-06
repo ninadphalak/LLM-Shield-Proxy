@@ -7,12 +7,18 @@ clients with the redis-py call shapes the proxy uses (`decode_responses=True`), 
 
 Only the commands the proxy calls are implemented. An unknown command raises
 AttributeError, so a test notices when the code starts using a new one.
+
+A command that raises a redis-py `ResponseError` inside a pipeline gets the message
+redis-py gives it there, which quotes the command and its arguments.
 """
 
 from __future__ import annotations
 
 import threading
 from typing import Any, Dict, List, Optional, Tuple
+
+from redis import client as redis_client
+from redis import exceptions as redis_exceptions
 
 
 class FakeRedisServer:
@@ -159,9 +165,21 @@ class _SyncPipeline:
         return queue
 
     def execute(self) -> List[Any]:
+        queued, self._queued = self._queued, []
+        results: List[Any] = []
         with self._server.lock:
-            results = [getattr(self._server, name)(*args, **kwargs) for name, args, kwargs in self._queued]
-        self._queued = []
+            for name, args, kwargs in queued:
+                try:
+                    results.append(getattr(self._server, name)(*args, **kwargs))
+                except redis_exceptions.ResponseError as error:
+                    results.append(error)
+        # What redis-py does with a server error inside a pipeline: every command runs,
+        # then the first error is raised with its message rewritten to quote the failed
+        # command and its arguments.
+        for number, (result, (name, args, _)) in enumerate(zip(results, queued), start=1):
+            if isinstance(result, redis_exceptions.ResponseError):
+                redis_client.Pipeline.annotate_exception(None, result, number, (name.upper(), *args))  # type: ignore[arg-type]
+                raise result
         return results
 
     def __enter__(self) -> "_SyncPipeline":

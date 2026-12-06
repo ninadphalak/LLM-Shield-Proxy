@@ -339,7 +339,9 @@ class Vault:
             try:
                 self.save_callback(self)
             except Exception as exc:
-                logger.debug("Vault save_callback execution failed: %s", exc)
+                # Type name only: a callback that stores the vault can fail with an error
+                # that quotes what it was storing.
+                logger.debug("Vault save_callback execution failed: %s", type(exc).__name__)
 
     def _allocate(self, original_val: str, entity_type: str, one_way: bool) -> str:
         """A new token for `original_val`, not used by any other value. Caller holds the lock.

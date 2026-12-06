@@ -157,7 +157,9 @@ class ExtProcService(ExternalProcessorBase):
                         await stream.send_message(proc_res)
 
         except Exception as exc:
-            logger.error(f"Error in ext_proc stream: {exc}", exc_info=True)
+            # Type name only, no traceback: the stream carries request and reply text,
+            # and an exception raised while handling it can quote that text.
+            logger.error("Error in ext_proc stream: %s", type(exc).__name__)
 
     def _process_request_body(self, raw_body: bytes, vault: Any) -> bytes:
         """Executes the 3-Tier cascade on the request body (Runs in threadpool)."""
@@ -173,7 +175,8 @@ class ExtProcService(ExternalProcessorBase):
             # CRITICAL: Do not fail open! Return safe sanitized error to prevent smuggling.
             return json.dumps({"error": "Malformed JSON payload blocked by LLM-Shield"}).encode("utf-8")
         except Exception as e:
-            logger.error(f"Failed to redact request payload: {e}")
+            # Type name only: the message of an error raised by the walk can quote the body.
+            logger.error("Failed to redact request payload: %s", type(e).__name__)
             # Failsafe drop
             return b'{"error": "Internal Shield Processing Error"}'
 

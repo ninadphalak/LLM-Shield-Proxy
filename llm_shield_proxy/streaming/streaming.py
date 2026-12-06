@@ -335,10 +335,13 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
 
     try:
         spans = pii_engine.detect_spans(probe, metered=False)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         # Same fail-open posture as `redact_model_originated_text`, and for the same
         # reason: a scanner error must not blank the client's response. Logged, not silent.
-        logger.warning("Cross-event sibling scan failed; forwarding fragment unscanned", exc_info=True)
+        # Type name only: a traceback renders the exception message, which can quote the text.
+        logger.warning(
+            "Cross-event sibling scan failed (%s); forwarding fragment unscanned", type(exc).__name__
+        )
         return fragment
 
     known = getattr(vault, "token_to_original", None) or {}
