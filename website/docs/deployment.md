@@ -2,11 +2,12 @@
 
 # Deployment Configuration
 
-LLM-Shield-Proxy is configured entirely via environment variables, following 12-factor app principles. Configuration governs upstream routing, cryptographic keys, performance thresholds, and security policies.
+LLM-Shield-Proxy is configured with environment variables, and optionally with the [settings files](#settings-files) below. Configuration governs upstream routing, cryptographic keys, performance thresholds, and security policies.
 
 ## Minimum configuration
 
-The proxy answers every request with a 401 until it has both of these:
+The proxy needs both of these before it forwards a request. Without a client key it answers
+401; without a provider key it answers 500.
 
 1. **A client key.** `VALID_VIRTUAL_KEYS` lists the keys your clients send as their bearer
    token. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.

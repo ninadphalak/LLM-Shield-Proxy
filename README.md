@@ -125,9 +125,9 @@ docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
 "entity_breakdown": {"EMAIL": 1}
 ```
 
-For another provider, set `UPSTREAM_BASE_URL` and that provider's key; every setting is described
-in [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md). The
-[quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
+For another provider, set `UPSTREAM_BASE_URL` and that provider's key. The common settings are in
+[`.env.example`](.env.example); the [deployment guide](website/docs/deployment.md) has a longer
+list. The [quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
 
 To build the image from this checkout instead of pulling it, `docker-compose.yml` sets both keys
 for you. Put your OpenAI key in `OPENAI_API_KEY` first; the demo sends the client key `demo-key`:
