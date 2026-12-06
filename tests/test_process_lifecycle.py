@@ -241,6 +241,20 @@ def test_store_down_is_not_ready_but_alive(proxy, monkeypatch):
         fake.close()
 
 
+def test_readyz_says_draining_once_shutdown_is_requested(proxy, monkeypatch):
+    """The state SIGTERM sets, set directly: this runs on Windows too. One open connection,
+    as a load balancer's probe keeps, so the answer comes from /readyz, not a closed port."""
+    with httpx.Client(base_url=proxy.url, timeout=5) as client:
+        assert client.get("/readyz").status_code == 200  # also fills the 2 s result cache
+        monkeypatch.setattr(main_module.app_state, "shutdown_requested", True)
+        ready = client.get("/readyz")
+        assert ready.status_code == 503
+        assert ready.json()["status"] == "draining"
+        assert client.get("/healthz").status_code == 200
+        monkeypatch.setattr(main_module.app_state, "shutdown_requested", False)
+        assert client.get("/readyz").status_code == 200
+
+
 def test_missing_detector_model_is_not_ready_but_alive(proxy, monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_TIER3_ONNX_NER", True)
     monkeypatch.setattr(settings, "ONNX_MODEL_PATH", "/nonexistent/model.onnx")
