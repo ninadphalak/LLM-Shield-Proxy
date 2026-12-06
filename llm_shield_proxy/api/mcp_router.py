@@ -42,6 +42,7 @@ import orjson
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
 
+from llm_shield_proxy.api import upstream_io
 from llm_shield_proxy.engines.masking import ScrubVault
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -103,6 +104,11 @@ JSONRPC_PARSE_ERROR = -32700
 JSONRPC_INVALID_REQUEST = -32600
 JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_UPSTREAM_ERROR = -32000
+
+# How much of an MCP server's error reply is read. Its text is never relayed (the client
+# gets JSONRPC_UPSTREAM_ERROR), so a little is enough to let the connection go cleanly.
+_MCP_ERROR_BODY_LIMIT = 1024
+
 JSONRPC_UNAUTHORIZED = -32001
 JSONRPC_TOOL_FORBIDDEN = -32003
 # Same reserved code as JSONRPC_TOOL_FORBIDDEN (both are server-error range policy
@@ -644,15 +650,24 @@ async def _process_single_call(
         # `upstream.url` holds the IP that cleared the egress check, with the real
         # hostname carried in Host/sni_hostname, so httpx cannot re-resolve the name
         # and land somewhere the policy rejected.
-        upstream_res = await http_client.post(
-            upstream.url,
-            content=orjson.dumps(forward_payload),
-            headers={"content-type": "application/json", **upstream.headers},
-            extensions=upstream.extensions,
-            timeout=30.0,
+        #
+        # Read like a provider reply: 30 s between two pieces as before, the attempt limit
+        # for the whole reply (HTTP_TIMEOUT_SECONDS, or UPSTREAM_ATTEMPT_TIMEOUT_SECONDS),
+        # at most MAX_UPSTREAM_RESPONSE_BYTES, and stopped when the proxy drains.
+        upstream_res, upstream_body = await upstream_io.send_bounded(
+            http_client,
+            http_client.build_request(
+                "POST",
+                upstream.url,
+                content=orjson.dumps(forward_payload),
+                headers={"content-type": "application/json", **upstream.headers},
+                extensions=upstream.extensions,
+                timeout=30.0,
+            ),
+            _MCP_ERROR_BODY_LIMIT,
         )
         upstream_res.raise_for_status()
-        upstream_json = orjson.loads(upstream_res.content)
+        upstream_json = orjson.loads(upstream_body)
     except Exception as exc:
         AuditLogger.log_security_event(
             event_type="mcp_upstream_failure",

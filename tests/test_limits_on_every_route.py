@@ -1,0 +1,412 @@
+"""The provider time and size limits hold on every route that reads from a provider.
+
+`/v1/mcp` forwards tool calls to an MCP server and reads its reply; a streamed request
+reads the provider's error body before the stream starts; Gemini and Bedrock streams
+carry no `"stream"` field, so the proxy reads them as one reply. Each of these reads is
+bounded like a non-streamed provider reply, and each is stopped when the proxy drains.
+Over real sockets: the app under uvicorn, a localhost stub for the provider and the
+MCP server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any, Iterator
+
+import httpx
+import pytest
+
+from llm_shield_proxy.api import mcp_router as mcp_router_module
+from llm_shield_proxy.api import upstream_io
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.security.egress_guard import PinnedTarget
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
+from tests.fault_harness import (
+    ProxyServer,
+    StubConnection,
+    StubProvider,
+    chat_chunk,
+    chat_reply,
+    sse_events,
+    wait_until,
+)
+
+EMAIL = "jane.doe@example.com"
+KEY = "sk-proj-reliability-test-key"
+VIRTUAL_KEY = "vk-reliability-limits-test"
+TIMEOUT = 1.0  # HTTP_TIMEOUT_SECONDS in these tests
+SLACK = 2.5
+
+
+@pytest.fixture(scope="module")
+def stub() -> Iterator[StubProvider]:
+    server = StubProvider()
+    yield server
+    server.close()
+
+
+@pytest.fixture(scope="module")
+def proxy() -> Iterator[ProxyServer]:
+    settings.ENABLE_EXT_PROC = False
+    server = ProxyServer(app)
+    yield server
+    server.stop()
+
+
+@pytest.fixture(autouse=True)
+def configured(monkeypatch, stub):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", stub.url)
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", TIMEOUT)
+    monkeypatch.setattr(settings, "HTTP_CONNECT_TIMEOUT_SECONDS", TIMEOUT)
+    monkeypatch.setattr(settings, "MAX_RETRIES", 0)
+    monkeypatch.setattr(settings, "FALLBACK_BASE_URL", None)
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", False)
+    monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", False)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({VIRTUAL_KEY}))
+
+
+# --- /v1/mcp: the MCP server's reply -------------------------------------------------
+
+
+class _AllowAll(BasePolicyResolver):
+    async def resolve_policy(self, virtual_key: str) -> dict:
+        return {"allowed_tools": ["lookup"], "blocked_tools": []}
+
+
+@pytest.fixture
+def mcp_to_stub(monkeypatch, stub) -> Iterator[None]:
+    """Routes /v1/mcp to the stub. The egress gate refuses loopback by design, so the
+    check is replaced by one that pins the stub's own address."""
+
+    async def pinned(url: str, policy: Any = None, **_: Any) -> PinnedTarget:
+        return PinnedTarget(url=stub.url + "/mcp", headers={}, extensions={}, host="127.0.0.1", ip="127.0.0.1")
+
+    monkeypatch.setattr(mcp_router_module, "resolve_pinned_target", pinned)
+    app.dependency_overrides[get_mcp_policy_resolver] = lambda: _AllowAll()
+    yield
+    app.dependency_overrides.pop(get_mcp_policy_resolver, None)
+
+
+def _mcp_call(proxy: ProxyServer, timeout: float = 30.0) -> httpx.Response:
+    return httpx.post(
+        proxy.url + "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+        json={"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+              "params": {"name": "lookup", "arguments": {"q": "status"}}},
+        timeout=timeout,
+    )
+
+
+def _mcp_result(text: str) -> dict:
+    return {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": text}]}}
+
+
+def test_mcp_reply_larger_than_the_cap_is_refused(proxy, stub, monkeypatch, mcp_to_stub):
+    monkeypatch.setattr(settings, "MAX_UPSTREAM_RESPONSE_BYTES", 1024 * 1024)
+    total = 32 * 1024 * 1024
+    sent = {"bytes": 0}
+
+    async def huge_reply(conn: StubConnection) -> None:
+        await conn.head(200, {"content-type": "application/json", "content-length": str(total)})
+        await conn.send(b'{"jsonrpc": "2.0", "id": 7, "result": {"pad": "')
+        block = b"p" * 65536
+        while sent["bytes"] < total:
+            await conn.send(block)
+            sent["bytes"] += len(block)
+
+    stub.reset(huge_reply)
+    response = _mcp_call(proxy)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == 7 and "result" not in body
+    assert body["error"]["message"]
+    assert wait_until(stub.all_closed, 10)
+    # The proxy stopped reading at the cap; the socket buffers hold the rest.
+    assert sent["bytes"] < total // 4, sent["bytes"]
+
+
+def test_mcp_reply_trickled_past_the_total_timeout_is_cut(proxy, stub, mcp_to_stub):
+    """Each byte arrives inside the read timeout, so only a total deadline stops it."""
+
+    async def trickle(conn: StubConnection) -> None:
+        body = json.dumps(_mcp_result("x" * 200)).encode()
+        await conn.head(200, {"content-type": "application/json", "content-length": str(len(body))})
+        for i in range(len(body)):
+            await conn.send(body[i : i + 1])
+            await asyncio.sleep(TIMEOUT / 3)
+
+    stub.reset(trickle)
+    started = time.monotonic()
+    response = _mcp_call(proxy)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    body = response.json()
+    assert "result" not in body and body["error"]["message"]
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_mcp_reply_under_the_limits_is_unchanged(proxy, stub, monkeypatch, mcp_to_stub):
+    """Control: an ordinary MCP reply, scrubbed as before."""
+    monkeypatch.setattr(settings, "MAX_UPSTREAM_RESPONSE_BYTES", 1024 * 1024)
+
+    async def reply(conn: StubConnection) -> None:
+        await conn.json_reply(_mcp_result(f"Owner: {EMAIL}"))
+
+    stub.reset(reply)
+    response = _mcp_call(proxy)
+    assert response.status_code == 200
+    text = response.json()["result"]["content"][0]["text"]
+    assert text.startswith("Owner: ")
+    assert EMAIL not in text  # tool output is scrubbed one way, as before
+    assert stub.requests[0]["path"] == "/mcp"
+
+
+def test_mcp_call_waiting_at_drain_is_stopped(proxy, stub, monkeypatch, mcp_to_stub):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+
+    async def never(conn: StubConnection) -> None:
+        await asyncio.sleep(60)
+
+    stub.reset(never)
+    started = time.monotonic()
+    results: dict = {}
+
+    async def call() -> None:
+        async with httpx.AsyncClient() as client:
+            results["response"] = await client.post(
+                proxy.url + "/v1/mcp",
+                headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+                json={"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                      "params": {"name": "lookup", "arguments": {}}},
+                timeout=30,
+            )
+
+    async def scenario() -> None:
+        task = asyncio.ensure_future(call())
+        while not stub.requests:
+            await asyncio.sleep(0.05)
+        proxy.loop.call_soon_threadsafe(upstream_io.stop_all_exchanges)
+        await task
+
+    asyncio.run(scenario())
+    assert time.monotonic() - started < 5.0
+    body = results["response"].json()
+    assert "result" not in body and body["error"]["message"]
+
+
+# --- a streamed request whose provider answers with an error ------------------------
+
+
+def _chat(proxy: ProxyServer, stream: bool, timeout: float = 30.0) -> httpx.Response:
+    body = {"model": "gpt-test", "stream": stream,
+            "messages": [{"role": "user", "content": f"Write to {EMAIL} please"}]}
+    return httpx.post(proxy.url + "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"},
+                      json=body, timeout=timeout)
+
+
+def test_stream_error_body_trickled_past_the_total_timeout_is_cut(proxy, stub):
+    """The error body of a streamed request is read before the stream starts. Each byte
+    arrives inside the read timeout, so only the attempt's total deadline stops it."""
+
+    async def trickle(conn: StubConnection) -> None:
+        body = json.dumps({"error": {"message": "overloaded " + "x" * 200}}).encode()
+        await conn.head(500, {"content-type": "application/json", "content-length": str(len(body))})
+        for i in range(len(body)):
+            await conn.send(body[i : i + 1])
+            await asyncio.sleep(TIMEOUT / 3)
+
+    stub.reset(trickle)
+    started = time.monotonic()
+    response = _chat(proxy, stream=True)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    assert response.status_code == 503
+    assert "HTTP_TIMEOUT_SECONDS" in response.json()["error"]["message"]
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_stream_error_body_sent_at_once_is_still_relayed(proxy, stub):
+    """Control: the provider's reason still reaches the client, with its status."""
+
+    async def overloaded(conn: StubConnection) -> None:
+        await conn.json_reply({"error": {"message": "model overloaded, retry"}}, status=529)
+
+    stub.reset(overloaded)
+    response = _chat(proxy, stream=True)
+    assert response.status_code == 529
+    assert "model overloaded" in response.json()["error"]["message"]
+
+
+def test_stream_waiting_for_headers_at_drain_is_stopped(proxy, stub, monkeypatch):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+
+    async def never(conn: StubConnection) -> None:
+        await asyncio.sleep(60)
+
+    stub.reset(never)
+    results: dict = {}
+
+    async def scenario() -> None:
+        async def call() -> None:
+            async with httpx.AsyncClient() as client:
+                body = {"model": "gpt-test", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+                results["response"] = await client.post(
+                    proxy.url + "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"},
+                    json=body, timeout=30,
+                )
+
+        task = asyncio.ensure_future(call())
+        while not stub.requests:
+            await asyncio.sleep(0.05)
+        proxy.loop.call_soon_threadsafe(upstream_io.stop_all_exchanges)
+        await task
+
+    started = time.monotonic()
+    asyncio.run(scenario())
+    assert time.monotonic() - started < 5.0
+    response = results["response"]
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "proxy_shutting_down"
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_client_that_leaves_before_the_stream_starts_releases_the_provider(proxy, stub, monkeypatch):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+
+    async def slow(conn: StubConnection) -> None:
+        await asyncio.sleep(15)
+
+    stub.reset(slow)
+    with pytest.raises(httpx.ReadTimeout):
+        body = {"model": "gpt-test", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+        httpx.post(proxy.url + "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"},
+                   json=body, timeout=1.0)
+    assert wait_until(lambda: len(stub.connections) == 1, 5)
+    # Closed soon after the client left, not when the provider answers 15 s later.
+    assert wait_until(stub.all_closed, 5)
+
+
+def test_non_streamed_request_and_open_stream_at_drain_are_stopped(proxy, stub, monkeypatch):
+    """The drain stop on the paths the SIGTERM test covers on Linux, without a signal."""
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+
+    async def behave(conn: StubConnection) -> None:
+        if conn.json.get("stream"):
+            await conn.sse_head()
+            await conn.chunk(chat_chunk(conn.json["messages"][-1]["content"]))
+        await asyncio.sleep(60)
+
+    stub.reset(behave)
+    results: dict = {}
+
+    async def scenario() -> None:
+        async def call(stream: bool) -> None:
+            async with httpx.AsyncClient() as client:
+                body = {"model": "gpt-test", "stream": stream,
+                        "messages": [{"role": "user", "content": f"mail {EMAIL}"}]}
+                results[stream] = await client.post(
+                    proxy.url + "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"},
+                    json=body, timeout=30,
+                )
+
+        tasks = [asyncio.ensure_future(call(flag)) for flag in (True, False)]
+        while len(stub.requests) < 2:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)
+        proxy.loop.call_soon_threadsafe(upstream_io.stop_all_exchanges)
+        await asyncio.gather(*tasks)
+
+    started = time.monotonic()
+    asyncio.run(scenario())
+    assert time.monotonic() - started < 5.0
+    assert results[False].status_code == 503
+    assert results[False].json()["error"]["code"] == "proxy_shutting_down"
+    events = sse_events(results[True].text)
+    assert EMAIL in results[True].text
+    assert [e["error"]["code"] for e in events if isinstance(e, dict) and "error" in e] == ["proxy_shutting_down"]
+    assert events[-1] == "[DONE]"
+
+
+# --- Gemini and Bedrock streams, which the proxy reads as one reply ------------------
+
+GEMINI_STREAM = "/v1beta/models/gemini-test:streamGenerateContent?alt=sse"
+
+
+def _gemini_stream(proxy: ProxyServer) -> httpx.Response:
+    body = {"contents": [{"role": "user", "parts": [{"text": f"Write to {EMAIL} please"}]}]}
+    return httpx.post(proxy.url + GEMINI_STREAM, headers={"Authorization": f"Bearer {KEY}"}, json=body, timeout=30)
+
+
+async def _slow_gemini_stream(conn: StubConnection) -> None:
+    """Four events, TIMEOUT / 2 apart: each gap is inside the read timeout, the whole
+    stream is not inside one HTTP_TIMEOUT_SECONDS."""
+    echoed = conn.json["contents"][0]["parts"][0]["text"]
+    await conn.sse_head()
+    for text in ("Sure. ", echoed, " Done", "."):
+        event = {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
+        await conn.chunk(f"data: {json.dumps(event)}\r\n\r\n".encode())
+        await asyncio.sleep(TIMEOUT / 2)
+    await conn.end_chunks()
+
+
+def test_gemini_stream_longer_than_the_attempt_limit_is_cut_by_default(proxy, stub):
+    stub.reset(_slow_gemini_stream)
+    started = time.monotonic()
+    response = _gemini_stream(proxy)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    assert response.status_code == 503
+    assert "HTTP_TIMEOUT_SECONDS" in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("limit", [0.0, 10.0], ids=["no-total-limit", "own-limit"])
+def test_upstream_attempt_timeout_lets_a_long_gemini_stream_finish(proxy, stub, monkeypatch, limit):
+    """UPSTREAM_ATTEMPT_TIMEOUT_SECONDS=0 is the 1.8.0 behaviour: only the read timeout
+    (HTTP_TIMEOUT_SECONDS between two pieces) applies. A positive value is its own limit."""
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", limit, raising=False)
+    stub.reset(_slow_gemini_stream)
+    response = _gemini_stream(proxy)
+    assert response.status_code == 200, response.text
+    assert EMAIL in response.text
+    assert EMAIL not in stub.all_received()
+
+
+def test_upstream_attempt_timeout_names_itself_when_it_cuts(proxy, stub, monkeypatch):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", TIMEOUT, raising=False)
+    stub.reset(_slow_gemini_stream)
+    started = time.monotonic()
+    response = _gemini_stream(proxy)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    assert response.status_code == 503
+    assert "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS" in response.json()["error"]["message"]
+
+
+def test_upstream_attempt_timeout_zero_still_has_the_read_timeout(proxy, stub, monkeypatch):
+    """With no total limit a provider that stops sending is still cut by the read timeout."""
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", 0.0, raising=False)
+
+    async def stall(conn: StubConnection) -> None:
+        await conn.sse_head()
+        await conn.chunk(b'data: {"candidates": []}\r\n\r\n')
+        await asyncio.sleep(60)
+
+    stub.reset(stall)
+    started = time.monotonic()
+    response = _gemini_stream(proxy)
+    assert time.monotonic() - started < TIMEOUT + SLACK
+    assert response.status_code == 503
+
+
+def test_ordinary_reply_is_unchanged_with_any_attempt_limit(proxy, stub, monkeypatch):
+    """Control."""
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", 0.0, raising=False)
+
+    async def reply(conn: StubConnection) -> None:
+        await conn.json_reply(chat_reply(f"Sure, {conn.json['messages'][-1]['content']}"))
+
+    stub.reset(reply)
+    response = _chat(proxy, stream=False)
+    assert response.status_code == 200
+    assert EMAIL in response.json()["choices"][0]["message"]["content"]

@@ -2117,10 +2117,18 @@ async def _proxy_catch_all_internal(
                         content=redacted_bytes,
                         extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                     )
+                    # The start of an error reply's body, read within the attempt's time limit.
+                    attempt_error_body: Optional[bytes] = None
                     try:
-                        upstream_res = await upstream_io.send_stream_bounded(http_client, req)
+                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
+                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                        )
                         upstream_res.raise_for_status()
                         break
+                    except upstream_io.ClientGone:
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream streaming attempt failed: {err}")
                         if isinstance(err, httpx.RequestError):
@@ -2128,8 +2136,8 @@ async def _proxy_catch_all_internal(
 
                         if isinstance(err, httpx.HTTPStatusError):
                             upstream_res = err.response
-                            # The provider's reason, read before the stream is closed below.
-                            upstream_error_body = await _read_error_body(upstream_res)
+                            # The provider's reason; send_stream_bounded read it, then closed the reply.
+                            upstream_error_body = attempt_error_body or None
                             upstream_error_headers = dict(current_headers)
                             # MUST explicitly close the leaked stream to free the HTTP/2 connection pool
                             await upstream_res.aclose()

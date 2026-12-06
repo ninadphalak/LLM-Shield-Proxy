@@ -19,7 +19,7 @@ import json
 import math
 import weakref
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 import anyio
 import httpx
@@ -28,6 +28,7 @@ from starlette.types import Receive
 from llm_shield_proxy.core.config import settings
 
 _Piece = TypeVar("_Piece", bytes, str)
+_Result = TypeVar("_Result")
 
 # Fixed client-facing messages, one per way the provider can fail.
 UPSTREAM_UNREACHABLE = "Could not connect to the upstream provider."
@@ -50,8 +51,29 @@ def upstream_timeout_message() -> str:
     )
 
 
+def attempt_limit() -> Tuple[float, str]:
+    """The total time one attempt may take, and the setting that sets it.
+
+    UPSTREAM_ATTEMPT_TIMEOUT_SECONDS when set; otherwise HTTP_TIMEOUT_SECONDS. 0 or less
+    means no total limit: only the read timeout applies, as in 1.8.0.
+    """
+    own = getattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", None)
+    if own is None:
+        return settings.HTTP_TIMEOUT_SECONDS, "HTTP_TIMEOUT_SECONDS"
+    return own, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS"
+
+
+class AttemptTimeout(httpx.ReadTimeout):
+    """One attempt passed its total time limit (see `attempt_limit`)."""
+
+
 def message_for_request_error(error: BaseException) -> str:
     """The client's message for a request that got no complete reply."""
+    if isinstance(error, AttemptTimeout):
+        limit, name = attempt_limit()
+        if name != "HTTP_TIMEOUT_SECONDS":
+            return f"The upstream provider did not finish its reply within {name} ({limit:g} s)."
+        return upstream_timeout_message()
     if isinstance(error, httpx.TimeoutException) and not isinstance(error, httpx.ConnectTimeout):
         return upstream_timeout_message()
     if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
@@ -89,15 +111,16 @@ async def read_capped(response: httpx.Response, limit: int) -> Tuple[bytes, bool
 
 @asynccontextmanager
 async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[None]:
-    """HTTP_TIMEOUT_SECONDS for one attempt, counted from when the request starts to go out.
+    """The total limit for one attempt (`attempt_limit`), counted from when the request
+    starts to go out.
 
     The clock starts when the request headers are sent, not before: opening the connection
     is bounded by HTTP_CONNECT_TIMEOUT_SECONDS, and cancelling a TLS handshake from outside
-    leaves its socket open. Past the limit, `httpx.ReadTimeout` is raised, as for a
-    provider that stops answering. An anyio cancel scope, like httpx's own timeouts, so
-    httpcore can still close the connection when the limit cuts a read.
+    leaves its socket open. Past the limit, `AttemptTimeout` (an `httpx.ReadTimeout`) is
+    raised, as for a provider that stops answering. An anyio cancel scope, like httpx's
+    own timeouts, so httpcore can still close the connection when the limit cuts a read.
     """
-    timeout = settings.HTTP_TIMEOUT_SECONDS
+    timeout, _ = attempt_limit()
     if not timeout or timeout <= 0:
         yield
         return
@@ -113,7 +136,7 @@ async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[None]:
         request.extensions["trace"] = start_clock
         yield
     if scope.cancelled_caught:
-        raise httpx.ReadTimeout("total time limit reached", request=request)
+        raise AttemptTimeout("total time limit reached", request=request)
 
 
 class ClientGone(Exception):
@@ -129,23 +152,14 @@ async def _until_disconnect(receive: Receive, scope: anyio.CancelScope) -> None:
             return
 
 
-async def send_bounded(
-    client: httpx.AsyncClient,
-    request: httpx.Request,
-    error_body_limit: int,
-    client_receive: Optional[Receive] = None,
-) -> Tuple[httpx.Response, bytes]:
-    """Sends a non-streamed request and reads its reply with a total time and size limit.
+async def _run_guarded(work: Callable[[], Awaitable[_Result]], client_receive: Optional[Receive]) -> _Result:
+    """Runs one provider exchange so that it can be stopped from outside.
 
-    One attempt, from sending to the last byte of the reply, takes at most
-    HTTP_TIMEOUT_SECONDS (see `_attempt_deadline`). A successful body larger than
-    MAX_UPSTREAM_RESPONSE_BYTES raises `UpstreamReplyTooLarge`; an error body (status 400
-    or more) is cut at `error_body_limit`, because only its start is relayed. With
-    `client_receive` (the ASGI receive of a request whose body was already read), a client
-    that disconnects stops the exchange and `ClientGone` is raised. The connection to the
-    provider is closed before this returns.
+    `stop_all_exchanges()` (the drain) stops it with `UpstreamStreamStopped`. With
+    `client_receive` (the ASGI receive of a request whose body was already read), a
+    client that disconnects stops it with `ClientGone`.
     """
-    result: Optional[Tuple[httpx.Response, bytes]] = None
+    result: Optional[_Result] = None
     guard = _Guard()
     _active.add(guard)
     try:
@@ -153,7 +167,7 @@ async def send_bounded(
             guard.scope = scope
             watcher = asyncio.ensure_future(_until_disconnect(client_receive, scope)) if client_receive else None
             try:
-                result = await _send_bounded(client, request, error_body_limit)
+                result = await work()
             finally:
                 if watcher is not None:
                     watcher.cancel()
@@ -164,6 +178,24 @@ async def send_bounded(
             raise guard.stopped
         raise ClientGone()
     return result
+
+
+async def send_bounded(
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    error_body_limit: int,
+    client_receive: Optional[Receive] = None,
+) -> Tuple[httpx.Response, bytes]:
+    """Sends a non-streamed request and reads its reply with a total time and size limit.
+
+    One attempt, from sending to the last byte of the reply, takes at most the attempt
+    limit (see `_attempt_deadline`). A successful body larger than
+    MAX_UPSTREAM_RESPONSE_BYTES raises `UpstreamReplyTooLarge`; an error body (status 400
+    or more) is cut at `error_body_limit`, because only its start is relayed. The drain
+    and, with `client_receive`, a client that disconnects stop the exchange (see
+    `_run_guarded`). The connection to the provider is closed before this returns.
+    """
+    return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit), client_receive)
 
 
 async def _send_bounded(
@@ -191,14 +223,41 @@ async def _send_bounded(
             await response.aclose()
 
 
-async def send_stream_bounded(client: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
-    """Sends a streamed request; its response headers must arrive within HTTP_TIMEOUT_SECONDS.
+async def send_stream_bounded(
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    error_body_limit: int,
+    client_receive: Optional[Receive] = None,
+) -> Tuple[httpx.Response, Optional[bytes]]:
+    """Sends a streamed request; returns the open response, or a closed error response and
+    the start of its body.
 
-    The read timeout alone restarts on every byte, so a provider that sent its headers
-    one byte at a time could hold the request open without limit.
+    The response headers, and for a status of 400 or more the first `error_body_limit`
+    bytes of the error body, must arrive within the attempt limit (see
+    `_attempt_deadline`): the read timeout alone restarts on every byte, so a provider
+    that sent its headers or its error one byte at a time could hold the request open
+    without limit. The drain and a client that disconnects stop the wait (see
+    `_run_guarded`). A successful response is returned open, for the caller to stream.
     """
-    async with _attempt_deadline(request):
-        return await client.send(request, stream=True)
+    return await _run_guarded(lambda: _send_stream(client, request, error_body_limit), client_receive)
+
+
+async def _send_stream(
+    client: httpx.AsyncClient, request: httpx.Request, error_body_limit: int
+) -> Tuple[httpx.Response, Optional[bytes]]:
+    response: Optional[httpx.Response] = None
+    keep_open = False
+    try:
+        async with _attempt_deadline(request):
+            response = await client.send(request, stream=True)
+            if response.status_code < 400:
+                keep_open = True
+                return response, None
+            body, _ = await read_capped(response, error_body_limit)
+            return response, body
+    finally:
+        if response is not None and not keep_open:
+            await response.aclose()
 
 
 class UpstreamStreamStopped(Exception):

@@ -445,8 +445,17 @@ class Settings(BaseSettings):
         default=120.0,
         description=(
             "Upstream time limit in seconds. One attempt at a non-streamed reply takes at most "
-            "this long from sending to its last byte. A stream gets this long for its headers, "
-            "and then this long between two pieces of it."
+            "this long from sending to its last byte (unless UPSTREAM_ATTEMPT_TIMEOUT_SECONDS "
+            "is set). A stream gets this long for its headers, and then this long between two "
+            "pieces of it."
+        ),
+    )
+    UPSTREAM_ATTEMPT_TIMEOUT_SECONDS: Optional[float] = Field(
+        default=None,
+        description=(
+            "Total time for one attempt at a non-streamed reply (and for a stream's headers), "
+            "in seconds. Unset: HTTP_TIMEOUT_SECONDS. 0: no total limit, only "
+            "HTTP_TIMEOUT_SECONDS between two pieces of the reply, as 1.8.0 did."
         ),
     )
     MAX_UPSTREAM_RESPONSE_BYTES: int = Field(
