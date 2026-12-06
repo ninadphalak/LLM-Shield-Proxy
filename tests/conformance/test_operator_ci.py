@@ -152,7 +152,7 @@ def test_a_capture_that_cannot_be_opened_never_starts_the_gateway(tmp_path):
 def test_startup_failure_has_a_summary_and_is_not_a_leak(tmp_path):
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1",
                     "--start-command", f'"{sys.executable}" -c "raise SystemExit(3)"',
-                    "--readiness-timeout", "2", "--out", str(tmp_path / "failed")]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "2", "--out", str(tmp_path / "failed")]) == 2
     assert "NOT MEASURED" in (tmp_path / "failed/summary.md").read_text()
 
 
@@ -166,7 +166,7 @@ def test_a_startup_command_that_dies_names_its_exit_code_and_keeps_its_output(tm
     out = tmp_path / "died"
     command = f'"{sys.executable}" -c "import sys; print(\'bind: address in use\'); sys.exit(126)"'
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--readiness-timeout", "5", "--startup-log", "--out", str(out)]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "5", "--startup-log", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "exited with code 126" in reason
     assert "not executable" in reason, "126 has one usual meaning, and the message says it"
@@ -182,7 +182,7 @@ def test_what_a_dying_command_printed_is_not_kept_unless_asked(tmp_path):
     out = tmp_path / "quiet"
     command = f'"{sys.executable}" -c "print(\'UPSTREAM_API_KEY=sk-would-be-published\'); raise SystemExit(126)"'
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--readiness-timeout", "5", "--out", str(out)]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "5", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "exited with code 126" in reason and "--startup-log" in reason
     assert not list(out.glob("*.gateway.log"))
@@ -196,7 +196,7 @@ def test_only_the_tail_of_a_talkative_start_command_is_kept(tmp_path):
     command = (f'"{sys.executable}" -c "import sys; sys.stdout.write(chr(65) * 300000); '
                f'sys.stdout.write(chr(10) + chr(90) * 20 + chr(10)); sys.exit(3)"')
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--readiness-timeout", "10", "--startup-log", "--out", str(out)]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "10", "--startup-log", "--out", str(out)]) == 2
     kept = (out / "current.gateway.log").read_bytes()
     assert len(kept) <= ci.STARTUP_LOG_TAIL_BYTES
     assert kept.rstrip(b"\r\n").endswith(b"Z" * 20), "the end of the output, where the reason is"
@@ -207,7 +207,7 @@ def test_nothing_listening_and_no_start_command_says_to_start_the_gateway(tmp_pa
     was never started. Say that nothing is listening and name both ways out."""
     out = tmp_path / "nothing"
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1",
-                    "--readiness-timeout", "1", "--out", str(out)]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "no --start-command was given" in reason
     assert "Start your gateway first" in reason
@@ -218,7 +218,7 @@ def test_a_started_gateway_that_never_listens_is_told_apart_from_a_missing_one(t
     out = tmp_path / "silent"
     command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
     assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--readiness-timeout", "1", "--out", str(out)]) == 2
+                    "--capture-port", str(_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "Gateway started but nothing answered" in reason
     assert "--target-base-url" in reason
