@@ -191,6 +191,15 @@ def _provider_key_state(settings: Any) -> str:
     return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else "no"
 
 
+def _open_admission(settings: Any) -> str:
+    """A setting that lets a client in without a listed key, so "0" does not read as "all 401"."""
+    if settings.OVERRIDE_CLIENT_AUTH:
+        return " (OVERRIDE_CLIENT_AUTH is on: any caller is accepted)"
+    if settings.ENABLE_OPEN_BYOK_PASSTHROUGH:
+        return " (ENABLE_OPEN_BYOK_PASSTHROUGH is on: provider keys are accepted too)"
+    return ""
+
+
 def startup_summary(settings: Any, engine: Any) -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value."""
     names_on = bool(engine.name_redaction_active)
@@ -207,7 +216,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
     lines += [
-        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}",
+        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
         f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",

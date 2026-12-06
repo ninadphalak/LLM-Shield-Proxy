@@ -92,3 +92,17 @@ def test_summary_never_prints_a_url_credential_or_query(tmp_path, stub):
 )
 def test_url_for_log_keeps_only_parts_that_cannot_hold_a_key(url, shown):
     assert url_for_log(url) == shown
+
+
+@pytest.mark.parametrize(
+    "setting, shown",
+    [
+        ("OVERRIDE_CLIENT_AUTH", "0 (OVERRIDE_CLIENT_AUTH is on: any caller is accepted)"),
+        ("ENABLE_OPEN_BYOK_PASSTHROUGH", "0 (ENABLE_OPEN_BYOK_PASSTHROUGH is on: provider keys are accepted too)"),
+    ],
+)
+def test_summary_says_when_a_setting_admits_clients_without_a_listed_key(tmp_path, stub, setting, shown):
+    """"Client keys accepted: 0" alone read as "every request gets a 401" while these settings
+    let clients in."""
+    output = _start_up_output(tmp_path, UPSTREAM_BASE_URL=stub.url, **{setting: "true"})
+    assert _value(output, "Client keys accepted:") == [shown]
