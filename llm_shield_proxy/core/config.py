@@ -62,6 +62,60 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
+    return frozenset(k.strip() for k in (value or "").split(",") if k.strip())
+
+
+def _existing_files(paths: list[str]) -> list[str]:
+    """Absolute paths of the files that exist, in order, without repeats."""
+    found = [os.path.abspath(path) for path in paths if path and os.path.isfile(path)]
+    return list(dict.fromkeys(found))
+
+
+def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str]) -> str:
+    """The file a setting came from: config.yaml, else the last .env that names it.
+
+    Only the names in each file are compared; no value is kept.
+    """
+    if config_path:
+        return os.path.abspath(config_path)
+    try:
+        from dotenv import dotenv_values
+    except ImportError:  # pragma: no cover - python-dotenv is a dependency
+        return ""
+    for path in reversed(_existing_files(env_files)):
+        try:
+            names = {key.upper() for key in dotenv_values(path)}
+        except Exception:  # nosec B112 noqa: S112 - an unreadable file names nothing
+            continue
+        if name.upper() in names:
+            return path
+    return ""
+
+
+def _not_applied(path: str) -> str:
+    return f"Settings file {path} was not applied" if path else "A settings file was not applied"
+
+
+def _rejected_file_line(
+    errors: Any, source: Any, has_yaml: bool, config_path: str, env_files: list[str], base_files: list[str]
+) -> str:
+    """One line for a load pydantic rejected: the file, the setting and why, never the value."""
+    first = errors[0]
+    location = first.get("loc") or ()
+    message = str(first.get("msg", "invalid value")).rstrip(".")
+    more = f" ({len(errors) - 1} more problem(s) after this one)" if len(errors) > 1 else ""
+    if location:
+        name = str(location[0])
+        return (
+            f"{_not_applied(source(name))}: setting {name} is not valid: {message}{more}. "
+            f"Fix {name} in that file or remove it from the file."
+        )
+    # A rule across several settings: name the files this load added to the first one.
+    added = [f for f in _existing_files(env_files + ([config_path] if has_yaml else [])) if f not in base_files]
+    return f"{_not_applied(', '.join(added))}: {message}{more}. Fix the settings it names in that file."
+
+
 class Settings(BaseSettings):
     """Centralized, validated runtime configuration schema for LLM-Shield-Proxy."""
 
@@ -302,6 +356,14 @@ class Settings(BaseSettings):
             "What the llm-shield-proxy command does when UPSTREAM_BASE_URL, FALLBACK_BASE_URL, "
             "REDIS_URL or EGRESS_GATEWAY_URL has no scheme and host: refuse to start (exit "
             "status 2), or warn and start, as 1.8.0 did."
+        ),
+    )
+    STARTUP_SETTINGS_FILE_CHECK: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does at start-up when config.yaml or a .env file from a parent "
+            "folder has a value it rejects: refuse to start (exit status 2), or warn, ignore "
+            "that file and start, as 1.8.0 did. Read from the environment or ./.env only."
         ),
     )
     DRAIN_TIMEOUT_SECONDS: int = Field(
@@ -593,6 +655,8 @@ class Settings(BaseSettings):
     _policies_path: str = ""  # Track last-seen path to invalidate the change cache on path change
     _policies_digest: str = ""  # SHA-256 of the last loaded policies file content
     _canary_token_generated: bool = False
+    _settings_files_read: tuple[str, ...] = ()  # paths only, for the start-up summary
+    _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
 
     # Assignment validation is intentionally disabled. Configuration-file values
     # are validated as one complete candidate in reload() before the live state is
@@ -604,6 +668,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def compute_valid_virtual_keys_set(self) -> "Settings":
+        # Every Settings object carries the key set of its own VALID_VIRTUAL_KEYS. It used
+        # to be filled only by a successful reload(), so a reload rejected at import left
+        # it empty and every request was answered 401 although the keys were set.
+        self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+        return self
 
     @model_validator(mode="after")
     def validate_watermark_secret(self) -> "Settings":
@@ -706,19 +778,26 @@ class Settings(BaseSettings):
         """Allows direct mutation of valid virtual keys set for testing/dynamic configuration."""
         self._valid_virtual_keys_set = frozenset(keys)
 
-    def reload(self) -> None:
+    def reload(self, *, initial: bool = False) -> None:
         """Rebuild configuration from its sources as one validated, all-or-nothing swap.
 
         The candidate is built the way a fresh start builds it (defaults, then .env,
         then process env, then config.yaml), never from the live state. Overlaying
         files onto the live state kept values whose line had been deleted, so a
         revoked VALID_VIRTUAL_KEYS or OVERRIDE_CLIENT_AUTH stayed in force.
+
+        A rejected candidate leaves the live state as it was. With ``initial`` (the load
+        at import) the rejection is not logged: one line naming the file and the setting,
+        never the value, is kept in ``initial_load_problem``, and the start-up checks
+        refuse to start with it (see core/startup_checks.py).
         """
         with _config_reload_lock:
             yaml_overrides: dict[str, Any] = {}
             field_names = type(self).model_fields
             config_path = "config.yaml"
             has_yaml = os.path.exists(config_path)
+            # The files the first Settings() reads; a rejected reload keeps only these.
+            base_files = _existing_files([_ENV_FILE_PATH, ".env"])
             if has_yaml:
                 try:
                     import yaml
@@ -727,7 +806,14 @@ class Settings(BaseSettings):
                         yaml_config = yaml.safe_load(f)
                 except Exception as exc:
                     # Do not log the exception text: it may quote raw operator values.
-                    logger.warning("Rejected configuration reload: config.yaml is unreadable (%s)", type(exc).__name__)
+                    self._rejected(
+                        initial,
+                        base_files,
+                        f"Settings file {os.path.abspath(config_path)} could not be read "
+                        f"({type(exc).__name__}). Fix the file or remove it.",
+                        "Rejected configuration reload: config.yaml is unreadable (%s)",
+                        type(exc).__name__,
+                    )
                     return
                 if yaml_config is None:
                     yaml_config = {}  # An empty file means no overrides.
@@ -753,19 +839,24 @@ class Settings(BaseSettings):
                 except Exception:  # nosec B110 noqa: S110
                     pass
 
+            def source(name: str) -> str:
+                return _file_that_sets(name, config_path if name in yaml_overrides else None, env_files)
+
             try:
                 candidate = type(self)(_env_file=tuple(env_files), **yaml_overrides)  # type: ignore[call-arg]
             except Exception as exc:
                 # Keep the last-known-good live state. Log field names only, never input.
                 locs = ""
+                line = f"Settings were not applied ({type(exc).__name__})."
                 errors = getattr(exc, "errors", None)
                 if callable(errors):
                     try:
                         error_list: Any = errors(include_input=False)
                         locs = ", ".join(".".join(map(str, e.get("loc", ()))) for e in error_list)
+                        line = _rejected_file_line(error_list, source, has_yaml, config_path, env_files, base_files)
                     except Exception:  # nosec B110 noqa: S110
                         locs = ""
-                logger.warning("Rejected configuration reload (%s) %s", type(exc).__name__, locs)
+                self._rejected(initial, base_files, line, "Rejected configuration reload (%s) %s", type(exc).__name__, locs)
                 return
 
             # A reload never installs a key the startup check would refuse. The running key
@@ -775,7 +866,14 @@ class Settings(BaseSettings):
 
                 reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
                 if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
-                    logger.warning("Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s", reason)
+                    self._rejected(
+                        initial,
+                        base_files,
+                        f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
+                        "Fix SHIELD_ENCRYPTION_KEY in that file or remove it from the file.",
+                        "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
+                        reason,
+                    )
                     return
 
             # A token generated at startup stays stable across reloads unless one is configured.
@@ -787,12 +885,27 @@ class Settings(BaseSettings):
             # state and preserves the Settings object's identity for importers.
             object.__setattr__(self, "__dict__", candidate.__dict__)
             self._canary_token_generated = candidate._canary_token_generated
+            self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+            self._settings_files_read = tuple(
+                _existing_files(env_files + ([config_path] if has_yaml else []))
+            )
 
-            if self.VALID_VIRTUAL_KEYS:
-                keys = [k.strip() for k in self.VALID_VIRTUAL_KEYS.split(",") if k.strip()]
-                self._valid_virtual_keys_set = frozenset(keys)
-            else:
-                self._valid_virtual_keys_set = frozenset()
+    def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
+        if initial:
+            self._initial_load_problem = line
+            self._settings_files_read = tuple(base_files)
+        else:
+            logger.warning(log_text, *log_args)
+
+    @property
+    def initial_load_problem(self) -> str:
+        """The settings file the load at import rejected, as one line; empty when none."""
+        return self._initial_load_problem
+
+    @property
+    def settings_files_read(self) -> tuple[str, ...]:
+        """The .env and config.yaml files the live settings were built from (paths only)."""
+        return self._settings_files_read
 
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.
@@ -918,5 +1031,5 @@ class DynamicSettingsProxy:
         setattr(self._base, name, value)
 
 _global_settings = Settings()
-_global_settings.reload()
+_global_settings.reload(initial=True)
 settings = DynamicSettingsProxy(_global_settings)

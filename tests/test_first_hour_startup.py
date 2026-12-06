@@ -1,0 +1,194 @@
+"""Start-up of the proxy process: settings files, refusals, custom patterns.
+
+Each test starts the proxy as its own process, from a folder the test prepares, with a
+localhost stub provider behind it. No outside network is used.
+
+* A config.yaml or a parent-folder .env with a value the proxy rejects stops start-up with
+  one line naming the file and the setting, never the value. On 1.8.0 the file was skipped
+  and the accepted client keys were left empty, so every request was answered 401.
+* Every start-up refusal is one line and a non-zero exit, not a traceback.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, Iterator, List, Optional, Tuple
+
+import httpx
+import pytest
+
+from llm_shield_proxy.core.config import Settings
+from tests.fault_harness import StubConnection, StubProvider, chat_reply, free_port, wait_until
+
+REPO = Path(__file__).resolve().parent.parent
+# Built at run time: a client key and a weak encryption key are never one literal here.
+CLIENT_KEY = "first-hour-" + "client-key"
+WEAK_KEY = "a" * 64
+MARKER = "VALUE" + "MUSTNOTPRINT"
+
+
+def _env(**extra: str) -> Dict[str, str]:
+    """The parent environment minus every proxy setting, plus what the test sets."""
+    names = set(Settings.model_fields)
+    env = {k: v for k, v in os.environ.items() if k.upper() not in names}
+    env.update(
+        PYTHONPATH=str(REPO),
+        ENABLE_EXT_PROC="false",
+        TELEMETRY_ENABLED="false",
+        ANONYMOUS_USAGE_TRACKING="false",
+        MAX_RETRIES="0",
+    )
+    env.update(extra)
+    return env
+
+
+def _start(cwd: Path, port: int, argv: Optional[List[str]] = None, **extra: str) -> subprocess.Popen:
+    command = argv or [sys.executable, "-m", "llm_shield_proxy.cli", "--host", "127.0.0.1", "--port", str(port)]
+    return subprocess.Popen(
+        command, cwd=cwd, env=_env(**extra), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+
+
+def _refused(cwd: Path, argv: Optional[List[str]] = None, **extra: str) -> Tuple[int, str]:
+    proc = _start(cwd, free_port(), argv, **extra)
+    try:
+        out, err = proc.communicate(timeout=90)
+    finally:
+        proc.kill()
+    return proc.returncode, out + err
+
+
+def _serving(proc: subprocess.Popen, port: int) -> bool:
+    def up() -> bool:
+        if proc.poll() is not None:
+            return True
+        try:
+            return httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=2).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    return wait_until(up, 90, 0.2) and proc.poll() is None
+
+
+def _stop(proc: subprocess.Popen) -> str:
+    proc.terminate()
+    try:
+        out, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+    return out + err
+
+
+def _chat(port: int, key: str) -> int:
+    return httpx.post(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "stub", "messages": [{"role": "user", "content": "hello"}]},
+        timeout=30,
+    ).status_code
+
+
+def _lines_naming(output: str, *needles: str) -> List[str]:
+    return [line for line in output.splitlines() if all(n.lower() in line.lower() for n in needles)]
+
+
+@pytest.fixture
+def stub() -> Iterator[StubProvider]:
+    server = StubProvider()
+
+    async def answer(conn: StubConnection) -> None:
+        await conn.json_reply(chat_reply("hi"))
+
+    server.reset(answer)
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def app_dir(tmp_path: Path) -> Path:
+    """The folder the proxy starts from, one level below tmp_path."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    return folder
+
+
+# --- item 1: a settings file the proxy rejects --------------------------------------
+
+
+def test_the_key_set_is_built_with_the_settings_object():
+    settings = Settings(VALID_VIRTUAL_KEYS=" k1, k2 ,,")
+    assert settings.valid_virtual_keys_set == frozenset({"k1", "k2"})
+
+
+def test_a_bad_value_in_config_yaml_stops_start_up_naming_file_and_setting(app_dir):
+    (app_dir / "config.yaml").write_text(f"port: eighty-{MARKER}\n", encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code == 2, output[-2000:]
+    assert "Traceback" not in output
+    naming = _lines_naming(output, str(app_dir / "config.yaml"), "PORT")
+    assert len(naming) == 1, output[-2000:]
+    assert "STARTUP_SETTINGS_FILE_CHECK=warn" in naming[0]
+    assert MARKER not in output
+
+
+def test_a_weak_key_in_a_parent_env_stops_start_up_naming_file_and_setting(app_dir):
+    parent_env = app_dir.parent / ".env"
+    parent_env.write_text(f"SHIELD_ENCRYPTION_KEY={WEAK_KEY}\n", encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code == 2, output[-2000:]
+    assert "Traceback" not in output
+    naming = _lines_naming(output, str(parent_env), "SHIELD_ENCRYPTION_KEY")
+    assert len(naming) == 1, output[-2000:]
+    assert WEAK_KEY not in output
+
+
+def test_the_same_refusal_under_plain_uvicorn_is_one_line(app_dir):
+    """Starting the app with uvicorn directly: the app's own start-up check refuses."""
+    (app_dir / "config.yaml").write_text(f"port: eighty-{MARKER}\n", encoding="utf-8")
+    port = free_port()
+    argv = [sys.executable, "-m", "uvicorn", "llm_shield_proxy.api.main:app", "--port", str(port)]
+    code, output = _refused(app_dir, argv, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code != 0
+    assert "Traceback" not in output, output[-3000:]
+    assert len(_lines_naming(output, "config.yaml", "PORT")) == 1, output[-2000:]
+    assert MARKER not in output
+
+
+def test_a_good_config_yaml_starts_and_lets_the_key_through(app_dir, stub):
+    (app_dir / "config.yaml").write_text("max_retries: 0\n", encoding="utf-8")
+    port = free_port()
+    proc = _start(app_dir, port, VALID_VIRTUAL_KEYS=CLIENT_KEY, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="unused")
+    try:
+        assert _serving(proc, port)
+        assert _chat(port, CLIENT_KEY) == 200
+        assert _chat(port, CLIENT_KEY + "-wrong") == 401
+    finally:
+        output = _stop(proc)
+    assert "VALID_VIRTUAL_KEYS is empty" not in output
+
+
+def test_warn_starts_without_the_file_and_the_key_still_works(app_dir, stub):
+    """STARTUP_SETTINGS_FILE_CHECK=warn is the 1.8.0 behaviour (start, skip the file),
+    without its bug: on 1.8.0 this request was answered 401."""
+    parent_env = app_dir.parent / ".env"
+    parent_env.write_text(f"SHIELD_ENCRYPTION_KEY={WEAK_KEY}\n", encoding="utf-8")
+    port = free_port()
+    proc = _start(
+        app_dir,
+        port,
+        VALID_VIRTUAL_KEYS=CLIENT_KEY,
+        UPSTREAM_BASE_URL=stub.url,
+        UPSTREAM_API_KEY="unused",
+        STARTUP_SETTINGS_FILE_CHECK="warn",
+    )
+    try:
+        assert _serving(proc, port)
+        assert _chat(port, CLIENT_KEY) == 200
+    finally:
+        output = _stop(proc)
+    assert len(_lines_naming(output, str(parent_env), "SHIELD_ENCRYPTION_KEY")) == 1, output[-2000:]
+    assert WEAK_KEY not in output

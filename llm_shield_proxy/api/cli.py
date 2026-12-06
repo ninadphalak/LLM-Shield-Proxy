@@ -113,7 +113,19 @@ def main() -> None:
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
 
-    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, URL_CHECK_WARN_HINT, url_setting_problems
+    from llm_shield_proxy.core.startup_checks import (
+        EXIT_BAD_SETTING,
+        URL_CHECK_WARN_HINT,
+        refused_at_startup,
+        settings_file_refusal,
+        url_setting_problems,
+    )
+
+    # A config.yaml or parent-folder .env the load at import rejected (see Settings.reload).
+    refusal = settings_file_refusal(settings)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(EXIT_BAD_SETTING)
 
     problems = url_setting_problems(settings)
     if problems:
@@ -135,7 +147,13 @@ def main() -> None:
     if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters and settings.DRAIN_TIMEOUT_SECONDS > 0:
         kwargs["timeout_graceful_shutdown"] = settings.DRAIN_TIMEOUT_SECONDS
 
-    uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
+    try:
+        uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
+    except SystemExit:
+        # The app refused to start and the server has printed the one line saying why.
+        if refused_at_startup():
+            sys.exit(EXIT_BAD_SETTING)
+        raise
 
 
 if __name__ == "__main__":

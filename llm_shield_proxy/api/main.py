@@ -46,6 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.core.startup_checks import StartupRefusalReporter, check_before_serving
 from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -386,6 +387,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_state.shutdown_requested = False
     app_state.shutdown_event = asyncio.Event()
 
+    # A settings file rejected at import, custom patterns that did not load: stop here.
+    check_before_serving(settings)
+
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
     if not enable_ext_proc:
@@ -567,6 +571,8 @@ app = FastAPI(
     version=APP_VERSION,
     lifespan=lifespan,
 )
+# A start-up refusal is reported as one line instead of a traceback.
+app.add_middleware(StartupRefusalReporter)
 
 
 app.include_router(health_router)

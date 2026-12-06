@@ -47,6 +47,14 @@ and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 
 that need that URL then fail. The default is `refuse`; its line for a URL setting also names
 `STARTUP_URL_CHECK=warn`.
 
+A settings file the proxy rejects also stops the start: a `config.yaml` or `.env` file with a
+value that is not valid, or with a weak
+`SHIELD_ENCRYPTION_KEY`. One line names the file and the setting, never the value, and the exit
+status is 2. Starting the app with `uvicorn` directly refuses the same way. With
+`STARTUP_SETTINGS_FILE_CHECK=warn` the proxy logs the same line as a warning and starts without
+that file, as 1.8.0 did. Set it in the environment or in `./.env`. Unlike 1.8.0, the client keys
+in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request with 401.
+
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
 | Environment Variable | Description |

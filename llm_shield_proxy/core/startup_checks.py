@@ -52,3 +52,77 @@ def url_setting_problems(settings: Any) -> List[str]:
         checks.append(("EGRESS_GATEWAY_URL", settings.EGRESS_GATEWAY_URL, ("https", "http")))
     problems = [_url_problem(name, value or "", schemes) for name, value, schemes in checks]
     return [problem for problem in problems if problem]
+
+
+# --- Refusals raised while the app starts (its lifespan) ---------------------------------
+
+SETTINGS_FILE_WARN_HINT = "Or set STARTUP_SETTINGS_FILE_CHECK=warn to start without that file."
+
+
+class StartupRefusal(RuntimeError):
+    """A start-up check refused to start. Its text is the one line to print, with the fix.
+
+    It never carries a setting's value. The app's lifespan raises it; StartupRefusalReporter
+    turns the server's traceback for it into that one line.
+    """
+
+
+# Set when a refusal reached the server, so the `llm-shield-proxy` command can exit with
+# EXIT_BAD_SETTING instead of the server's own start-up failure status.
+_refused: List[str] = []
+
+
+def refused_at_startup() -> bool:
+    return bool(_refused)
+
+
+def settings_file_refusal(settings: Any) -> str:
+    """The refusal line for a settings file the load at import rejected, or ""."""
+    problem = settings.initial_load_problem
+    if not problem or settings.STARTUP_SETTINGS_FILE_CHECK == "warn":
+        return ""
+    return f"{problem} {SETTINGS_FILE_WARN_HINT}"
+
+
+def check_before_serving(settings: Any) -> None:
+    """Checks the app runs first in its lifespan, whichever server starts it."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    refusal = settings_file_refusal(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if settings.initial_load_problem:
+        logger.warning("%s Starting without that file (STARTUP_SETTINGS_FILE_CHECK=warn).", settings.initial_load_problem)
+
+
+class StartupRefusalReporter:
+    """ASGI middleware: a StartupRefusal is reported as its one line, not a traceback.
+
+    Starlette reports a lifespan error to the server with the whole traceback, and uvicorn
+    logs it at ERROR: 40 to 50 lines in which the reason is the last one. For a
+    StartupRefusal the message becomes that line. The traceback is kept when the server
+    logs at debug level. Every other scope passes through unchanged.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_one_line(message: Any) -> None:
+            if message.get("type") == "lifespan.startup.failed":
+                import logging
+                import sys
+
+                error = sys.exc_info()[1]
+                if isinstance(error, StartupRefusal):
+                    _refused.append(str(error))
+                    if not logging.getLogger("uvicorn.error").isEnabledFor(logging.DEBUG):
+                        message = {**message, "message": str(error)}
+            await send(message)
+
+        await self.app(scope, receive, send_one_line)
