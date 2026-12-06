@@ -249,6 +249,8 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         re.compile(
             _ASCII_LEFT_BOUNDARY
             + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
+            # An extension is part of the number: "x204", "ext. 204", "extension 204".
+            + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
             + _ASCII_RIGHT_BOUNDARY
         ),
     ),

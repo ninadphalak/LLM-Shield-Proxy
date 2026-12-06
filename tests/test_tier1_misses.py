@@ -96,3 +96,23 @@ def test_digits_after_an_ssn_that_were_part_of_a_card_match_stay_redacted(httpx_
 
     assert "1234" not in sent and "5678" not in sent, sent
     assert re.fullmatch(r"ssn \[SSN_\d+\]\[CREDIT_CARD_\d+\] and \[SSN_\d+\]\[CREDIT_CARD_\d+\] end", sent), sent
+
+
+# --- Phone extensions ------------------------------------------------------------------
+#
+# "415-555-2671x204" was not redacted at all: the letter after the last digit failed the
+# right boundary. With " ext. 204" the number was redacted and the extension was left.
+
+
+@pytest.mark.parametrize("number", ["415-555-2671x204", "(415) 555-2671 ext. 204", "+1 415 555 2671 Ext 204"])
+def test_a_phone_number_with_an_extension_is_redacted_whole(number, httpx_mock):
+    sent = _forwarded(f"call {number} today", httpx_mock)
+
+    assert re.fullmatch(r"call \[PHONE_\d+\] today", sent), sent
+
+
+def test_screen_sizes_are_not_phone_numbers(httpx_mock):
+    text = "a 1920x1080 or 3840x2160 display, 1024x768 fallback"
+
+    assert _forwarded(text, httpx_mock) == text
+
