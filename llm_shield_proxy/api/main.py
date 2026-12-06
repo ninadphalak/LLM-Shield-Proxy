@@ -1864,7 +1864,9 @@ async def _proxy_catch_all_internal(
                 return _uninspectable_body_response()
             except Exception as e:
                 if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-                    logger.error(f"PII Engine failure (FAIL_CLOSED): {e}")
+                    # Type name only: a redis-py pipeline error quotes the failed command,
+                    # and the command that records a new value holds the value.
+                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
                     return JSONResponse(
                         status_code=503,
                         content={

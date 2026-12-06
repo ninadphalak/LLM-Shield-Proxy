@@ -327,11 +327,14 @@ async def guard_redact(
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except VaultEntryLimitExceeded as limit_error:
         return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
-    except Exception:
+    except Exception as exc:
         # Fail closed (invariant 3). Returning the input unchanged on a redaction
         # error would hand the caller raw PII to forward upstream, which is the
         # exact failure this proxy exists to prevent.
-        logger.exception("guard.redact failed")
+        #
+        # Type name only, no traceback: a redis-py pipeline error quotes the failed
+        # command, and the command that records a new value holds the value.
+        logger.error("guard.redact failed: %s", type(exc).__name__)
         return _error(500, "Redaction failed", "redaction_error")
 
     return JSONResponse(content={"texts": redacted})
@@ -371,8 +374,10 @@ async def guard_rehydrate(
     except ValueError:
         logger.warning("guard.rehydrate refused a batch: output limit")
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
-    except Exception:
-        logger.exception("guard.rehydrate failed")
+    except Exception as exc:
+        # Type name only: the batch holds restored values, and an error raised while
+        # handling it can quote one.
+        logger.error("guard.rehydrate failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
     return JSONResponse(content={"texts": restored})
@@ -450,8 +455,9 @@ async def guard_rehydrate_stream(
             "guard.rehydrate_stream refused a delta: %s", type(ve).__name__
         )
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
-    except Exception:
-        logger.exception("guard.rehydrate_stream failed")
+    except Exception as exc:
+        # Type name only, as for the ValueError above.
+        logger.error("guard.rehydrate_stream failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
     return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
