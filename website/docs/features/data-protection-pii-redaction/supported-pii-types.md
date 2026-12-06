@@ -15,8 +15,8 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 3. **`EMAIL`**: Standard email addresses. Domains are not validated against public-suffix lists, so non-routable domains will still match.
 4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes. International numbers written with a leading `+`, a country code and groups of digits separated by a space or a dash (e.g., `+44 20 7946 0958`, `+33 1 42 68 53 07`, `+49 30 901820`, `+91 98765 43210`), 8 to 15 digits in all, are redacted whole. Before 1.9.0 they reached the provider, whole or with the country and area code left in. Numbers in other countries' domestic groupings without the `+` (e.g., `01 42 68 53 07`) are not detected. An extension written after the number (`x204`, `ext. 204`, `extension 204`) is redacted with it. Before 1.9.0 a number followed directly by `x204` was not redacted at all, and with ` ext. 204` the extension was left in the text.
 5. **`IP_ADDRESS`**: Standard IPv4 network addresses.
-6. **`AWS_API_KEY`**: AWS `AKIA`/`ASIA` access-key shapes, and standard `sk-` API keys.
-7. **`GITHUB_PAT`**: GitHub Personal Access Tokens (e.g., `ghp_...`).
+6. **`AWS_API_KEY`**: AWS `AKIA`/`ASIA` access-key shapes, standard `sk-` API keys, OpenAI project, service-account and admin keys (`sk-proj-`, `sk-svcacct-`, `sk-admin-`), and Anthropic keys (`sk-ant-api03-...`), with up to 256 characters after the prefix. Before 1.9.0 the prefixed keys were found only by the Tier 2 entropy check, when it was on.
+7. **`GITHUB_PAT`**: GitHub tokens: classic personal access tokens (`ghp_`), OAuth (`gho_`), user-to-server (`ghu_`), server-to-server (`ghs_`) and refresh (`ghr_`) tokens, and fine-grained personal access tokens (`github_pat_`). Before 1.9.0 only `ghp_` and `github_pat_` were Tier 1 formats.
 8. **`SLACK_TOKEN`**: Slack bot, user, app, refresh, and legacy tokens (e.g., `xoxb-...`).
 9. **`SSH_PRIVATE_KEY`**: Private-key PEM/OpenSSH header boundaries.
 10. **`JWT_TOKEN`**: Three-segment JWT-shaped strings (signatures/claims are not cryptographically validated).

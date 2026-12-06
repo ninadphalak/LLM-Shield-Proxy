@@ -180,3 +180,64 @@ def test_a_policy_profile_that_lists_phone_gets_the_international_format_too(tmp
 
     assert phones == "call [PHONE_2] or [PHONE_1]", phones
     assert email == "mail a@example.com or [EMAIL_1]", email
+
+
+# --- Provider keys and GitHub tokens with newer prefixes -----------------------------
+#
+# Tier 1 knew only the legacy "sk-" key and the classic "ghp_" GitHub token. OpenAI project,
+# service-account and admin keys, Anthropic keys, and GitHub OAuth, app and refresh tokens
+# reached the provider unless the Tier 2 entropy check happened to flag them.
+
+_BODY = "Ab3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3"
+_GH_BODY = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+TOKENS = {
+    "openai project key": "sk-" + "proj-" + _BODY + "_rS5tU7vW9xY1zA3",
+    "openai service account key": "sk-" + "svcacct-" + _BODY + "_rS5",
+    "openai admin key": "sk-" + "admin-" + _BODY + "-rS5tU7",
+    "anthropic key": "sk-" + "ant-api03-" + _BODY + "-rS5tU7-AAAA",
+    "github oauth token": "gh" + "o_" + _GH_BODY,
+    "github server token": "gh" + "s_" + _GH_BODY,
+    "github user token": "gh" + "u_" + _GH_BODY,
+    "github refresh token": "gh" + "r_" + _GH_BODY,
+}
+
+
+@pytest.mark.parametrize("name", sorted(TOKENS))
+def test_a_provider_key_or_github_token_never_reaches_the_provider_with_tier1_alone(name, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    sent = _forwarded(f'export TOKEN="{TOKENS[name]}"', httpx_mock)
+
+    assert TOKENS[name] not in sent
+    assert re.fullmatch(r'export TOKEN="\[(AWS_API_KEY|GITHUB_PAT)_\d+\]"', sent), sent
+
+
+def test_words_with_the_same_prefixes_are_not_tokens(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    text = "see sk-proj-readme, sk-ant-docs, gho_short and the ghs_ prefix"
+
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_key_rule_stops_within_a_bounded_length(httpx_mock, monkeypatch):
+    """The key body has an upper bound, so the rule cannot run on through the text after it."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    key = "sk-" + "proj-" + "u7x2" * 10
+    tail = "-".join(["note"] * 200)
+    text = f"key {key}-{tail} end"
+
+    sent = _forwarded(text, httpx_mock)
+
+    assert key not in sent and sent.startswith("key [AWS_API_KEY_1]-note-note"), sent
+    assert sent.endswith("-note end") and len(sent) > len(text) - 300, sent
+
+
+def test_an_email_after_a_key_is_redacted_whatever_the_key_rule_covers(httpx_mock):
+    cells = "-".join(f"{1000 + 37 * i:04d}" for i in range(30))
+    key = "sk-" + "proj-" + "u7x2" * 10
+    text = f"key {key}-{cells}+alice.smith@example.com end"
+
+    sent = _forwarded(text, httpx_mock)
+
+    assert "alice" not in sent and "smith" not in sent and "example.com" not in sent, sent
+    assert key not in sent and "[AWS_API_KEY_" in sent, sent

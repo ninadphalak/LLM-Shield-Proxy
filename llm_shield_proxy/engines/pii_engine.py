@@ -303,10 +303,27 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
+        # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
+        # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
+        # characters) so the rule cannot run on through a long run of text after a key.
+        "AWS_API_KEY",
+        re.compile(
+            _ASCII_LEFT_BOUNDARY
+            + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)[A-Za-z0-9_-]{20,256}"
+            + _ASCII_RIGHT_BOUNDARY
+        ),
+    ),
+    (
         "GITHUB_PAT",
         re.compile(
             _ASCII_LEFT_BOUNDARY + r"(?:ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
         ),
+    ),
+    (
+        # GitHub OAuth (gho_), user-to-server (ghu_), server-to-server (ghs_) and refresh
+        # (ghr_) tokens, in the same form as the classic personal token above.
+        "GITHUB_PAT",
+        re.compile(_ASCII_LEFT_BOUNDARY + r"gh[ousr]_[a-zA-Z0-9]{36}" + _ASCII_RIGHT_BOUNDARY),
     ),
     (
         "SLACK_TOKEN",
