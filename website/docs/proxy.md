@@ -67,9 +67,10 @@ The made-up values differ on each run. Below the three blocks it lists each type
 the time the proxy added (the median of 5 requests on your machine), and a line saying that
 people's names are not caught with the default settings. Try your own text with
 `llm-shield-proxy demo --text "..."`, a streamed reply with `--stream`, and JSON output with
-`--json`. Exit status 0 means every value the default settings catch was replaced before the
-provider and restored for your app. The demo needs llm-shield-proxy 1.9.0 or newer. Every
-command is on the [command line](cli.md) page.
+`--json`. Exit status 0 means every value in the sample was replaced before the provider and
+restored for your app. With `--text`, it covers only the values the default settings found.
+The demo needs llm-shield-proxy 1.9.0 or newer. Every command is on the
+[command line](cli.md) page.
 
 ## Run a leak check, with no API key
 
@@ -166,7 +167,7 @@ llm-shield-proxy --host 127.0.0.1 --port 8000
 ```powershell
 $env:VALID_VIRTUAL_KEYS = "sk-shield-demo"
 $env:OPENAI_API_KEY = "sk-your-openai-key"
-llm-shield-proxy --host 127.0.0.1 --port 8000
+.\shield-venv\Scripts\llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
 </TabItem>
