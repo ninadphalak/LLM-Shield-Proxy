@@ -863,7 +863,7 @@ _FILE_SIGNATURES: tuple[bytes, ...] = (
     b"\x00asm",  # WebAssembly
     b"SQLite format 3\x00",
 )
-_FILE_HEAD_CHARS = 64  # base64 characters decoded to read a signature: 48 bytes
+_FILE_HEAD_CHARS = 352  # base64 characters decoded to read a signature: 264 bytes (tar)
 
 
 def _starts_with_file_signature(head: bytes) -> bool:
@@ -873,6 +873,8 @@ def _starts_with_file_signature(head: bytes) -> bool:
     if head[:4] == b"RIFF" and head[8:12] in (b"WAVE", b"AVI ", b"WEBP"):
         return True
     if head[4:8] == b"ftyp":  # MP4, MOV, M4A, HEIC, AVIF, 3GP
+        return True
+    if head[257:262] == b"ustar":  # tar
         return True
     if head[:3] == b"ID3" and len(head) >= 5 and head[3] in (2, 3, 4) and head[4] < 0xFF:
         return True
@@ -2355,11 +2357,13 @@ class PIIEngine:
         """A base64 data: URI outside a known media field, by what _classify_data_uri finds.
 
         - A payload that is not valid base64 is text and is scanned as it stands.
-        - A file is forwarded byte for byte; only its prefix (type and parameters) is
-          scanned. In an `unclaimed` field (one with blob handling) UNMAPPED_BLOB_POLICY
-          applies: refused under block, recorded under warn without an edge check.
-        - Other binary is a blob in an `unclaimed` field (_handle_unmapped_blob). Where there
-          is no blob handling (tool definitions, replayed text) it is scanned as text.
+        - Where there is no blob handling (tool definitions, replayed text), anything that is
+          not text is scanned as before: decoded if UTF-8, else as it stands. A file can be
+          rewritten there, as on 1.7.3.
+        - In an `unclaimed` field (one with blob handling), a file is forwarded byte for byte
+          and only its prefix (type and parameters) is scanned. UNMAPPED_BLOB_POLICY applies:
+          refused under block, recorded under warn without an edge check.
+        - Other binary there is a blob (_handle_unmapped_blob).
         - Text is decoded and scanned in full. If anything is found the URI is rebuilt around
           the redacted text, in the same encoding; otherwise it goes out unchanged. Under
           UNMAPPED_BLOB_POLICY=block it is refused in an `unclaimed` field, as an attachment
@@ -2369,20 +2373,25 @@ class PIIEngine:
         kind, decoded, codec = _classify_data_uri(prefix, payload)
         if kind == "plain":
             return self.redact_text(value, vault, active_profile, restorable=restorable)
-        if kind == "binary":
-            if not unclaimed:
-                # No blob handling here (tool definitions, replayed text): scanned as text,
-                # as before. Not a known file, so nothing a provider could open is lost.
+        if not unclaimed and kind != "text":
+            # No blob handling here (tool definitions, replayed text): scanned as before, a
+            # file too. UTF-8 bytes are decoded and scanned; anything else is scanned as it
+            # stands. Text with a file signature in front is still found.
+            urlsafe = bool(_base64_alphabet(payload))
+            try:
+                decoded = (_decode_base64(payload, urlsafe) or b"\xff").decode("utf-8")
+            except UnicodeDecodeError:
                 return self.redact_text(value, vault, active_profile, restorable=restorable)
+            kind, codec = "text", "utf-8"
+        if kind == "binary":
             return self._handle_unmapped_blob(value, json_path, active_profile)
         policy = settings.UNMAPPED_BLOB_POLICY
         if unclaimed and policy == "block":
             raise UnmappedBlobError(json_path or "<root>", len(value))
         if kind == "file":
-            if unclaimed:
-                if policy == "skip":
-                    return value
-                AuditLogger.log_unmapped_blob(json_path=json_path or "<root>", size_bytes=len(value), edge_scan="not_run")
+            if policy == "skip":
+                return value
+            AuditLogger.log_unmapped_blob(json_path=json_path or "<root>", size_bytes=len(value), edge_scan="not_run")
             redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
             if redacted_prefix == normalize_and_desmuggle(prefix):
                 return value

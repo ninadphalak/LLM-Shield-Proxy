@@ -406,36 +406,41 @@ def test_utf16_text_declared_as_text_is_scanned(httpx_mock, vk):
 
 
 # Where the walk has no blob handling (tool definitions, replayed text such as a nested
-# `text`), a file is kept too, and UNMAPPED_BLOB_POLICY does not apply.
+# `text`), a data: URI is scanned as on 1.7.3, whatever its first bytes. Text hidden behind a
+# file signature there is found, and UNMAPPED_BLOB_POLICY does not apply.
 NO_BLOB_HANDLING = {
     "tool definition": (
         lambda v: _chat_part(
             {"type": "text", "text": "x"},
-            tools=[{"type": "function", "function": {"name": "f", "description": "d", "parameters": {"type": "object", "default": v}}}],
+            tools=[{"type": "function", "function": {"name": "f", "description": v, "parameters": {"type": "object"}}}],
         ),
-        lambda b: b["tools"][0]["function"]["parameters"]["default"],
+        lambda b: b["tools"][0]["function"]["description"],
     ),
     "nested text key": (
         lambda v: _chat_part({"type": "text", "text": "x", "extra": {"text": v}}),
         lambda b: b["messages"][0]["content"][1]["extra"]["text"],
     ),
 }
+SSN = "123-45-6789"
 
 
 @pytest.mark.parametrize("placement", list(NO_BLOB_HANDLING))
-@pytest.mark.parametrize("policy", ["warn", "block"])
-@pytest.mark.parametrize("name", ["pdf-reportlab-compressed", "pdf-ascii-no-personal-data", "png"])
-def test_a_file_where_there_is_no_blob_handling_is_forwarded_byte_for_byte(
-    httpx_mock, vk, monkeypatch, placement, policy, name
+@pytest.mark.parametrize("policy", ["skip", "warn", "block"])
+def test_text_behind_a_file_signature_is_scanned_where_there_is_no_blob_handling(
+    httpx_mock, vk, monkeypatch, placement, policy
 ):
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
     build, read = NO_BLOB_HANDLING[placement]
-    uri = _uri(*FILES[name])
+    uri = _uri("application/pdf", f"%PDF-1.7\nContact {EMAIL} SSN {SSN}".encode())
 
     status, sent, logged = _forward(httpx_mock, vk, CHAT, build(uri))
 
     assert status == 200
-    assert read(sent) == uri
+    forwarded = read(sent)
+    decoded = base64.b64decode(forwarded.split(",", 1)[1]).decode()
+    assert decoded.startswith("%PDF-1.7\nContact ")
+    for value in (EMAIL, SSN):
+        assert value not in forwarded and value not in decoded
     assert logged == []
 
 
@@ -471,6 +476,7 @@ SIGNATURE_HEADS = {
     "webm, mkv": b"\x1a\x45\xdf\xa3\x01\x00",
     "wasm": b"\x00asm\x01\x00\x00\x00",
     "sqlite": b"SQLite format 3\x00",
+    "tar": b"notes.txt".ljust(100, b"\x00") + b"0000644\x00".ljust(157, b"\x00") + b"ustar\x0000",
 }
 
 
