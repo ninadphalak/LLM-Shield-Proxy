@@ -327,6 +327,55 @@ def test_fail_open_request_vault_keeps_the_session_entry_cap(proxy, stub, redis,
     assert OTHER_EMAIL not in stub.all_received()
 
 
+# --- other checks that read the store ------------------------------------------------
+
+
+def test_store_down_mcp_tool_policy_denies_with_a_clear_error(proxy, stub, redis, monkeypatch):
+    """With REDIS_URL and no OPA or Vault, the MCP route reads each key's tool policy from
+    the store. A policy that cannot be read denies: HTTP 503, nothing sent to the MCP
+    server, never a bare 500."""
+    import llm_shield_proxy.engines.vault as vault_module
+
+    monkeypatch.setattr(vault_module, "vault_store", main_module.vault_store)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-store-test"}))
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", stub.url)
+    redis.stop_listening()
+    stub.reset(_reply_echo)
+    response = httpx.post(
+        proxy.url + "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": "vk-store-test"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}},
+        timeout=30,
+    )
+    assert response.status_code == 503, response.text
+    assert "session store" in response.json()["error"]["message"]
+    assert stub.requests == []
+
+
+def test_store_down_rate_limit_still_limits(proxy, stub, redis, monkeypatch):
+    """The rate limiter keeps its buckets in the store. With the store down it counts in
+    this process instead, so the limit still holds and nothing is a 500."""
+    import llm_shield_proxy.security.rate_limit as rate_limit_module
+
+    monkeypatch.setattr(rate_limit_module, "vault_store", main_module.vault_store)
+    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_RPM", 1)
+    monkeypatch.setattr(settings, "RATE_LIMIT_BURST", 1)
+    redis.stop_listening()
+    stub.reset(_reply_echo)
+    key = "sk-proj-reliability-rate-limit-key"
+    statuses = [
+        httpx.post(
+            proxy.url + "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": "m", "messages": [{"role": "user", "content": "hello"}]},
+            timeout=30,
+        ).status_code
+        for _ in range(2)
+    ]
+    assert statuses == [200, 429]
+
+
 # --- slow store ---------------------------------------------------------------------
 
 
