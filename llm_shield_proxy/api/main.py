@@ -417,8 +417,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
             raise StartupRefusal(
                 "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
-                "Reinstall the cryptography package, or set FIPS_STRICT_MODE=false to start "
-                "without a passing self-test."
+                "Reinstall the cryptography package and its OpenSSL, then start again."
             )
         else:
             logging.getLogger("llm_shield.audit").critical(

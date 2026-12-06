@@ -85,7 +85,7 @@ def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
         except OSError as exc:
             raise StartupRefusal(
                 f"Could not read AUDIT_SIGNING_KEY_FILE {key_file} ({type(exc).__name__}). "
-                "Fix the path or the file's permissions, or unset AUDIT_SIGNING_KEY_FILE."
+                "Fix the path or the file's permissions."
             ) from exc
     if raw:
         try:
@@ -94,7 +94,7 @@ def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
             if key_file:
                 raise StartupRefusal(
                     f"AUDIT_SIGNING_KEY_FILE {key_file} does not hold an Ed25519 private key (PEM, or a "
-                    "32-byte seed in base64 or hex). Fix the file, or unset AUDIT_SIGNING_KEY_FILE."
+                    "32-byte seed in base64 or hex). Put the audit signing key in that file."
                 ) from exc
             logger.warning(
                 "Failed to parse AUDIT_SIGNING_PRIVATE_KEY (%s); falling back to an ephemeral Ed25519 key.", exc

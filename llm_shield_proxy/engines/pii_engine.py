@@ -1174,14 +1174,14 @@ def _why_custom_patterns_failed(exc: Exception) -> str:
         return f"could not be read ({type(exc).__name__})"
     if isinstance(exc, TypeError):
         return "the top level is not a mapping"
-    errors = getattr(exc, "errors", None)
-    if callable(errors):
-        first = errors(include_input=False)[0]
-        loc = [str(part) for part in first.get("loc", ())]
-        if len(loc) >= 2 and loc[0] == "custom_patterns" and loc[1].isdigit():
-            loc = [f"entry {int(loc[1]) + 1}"] + loc[2:]
-        return f"{' '.join(loc) or 'the file'}: {str(first.get('msg', 'not valid')).rstrip('.')}"
-    return f"could not be loaded ({type(exc).__name__})"
+    try:
+        first = exc.errors(include_input=False)[0]  # type: ignore[attr-defined]
+    except Exception:  # nosec B110 noqa: S110 - not a validation error: name its type only
+        return f"could not be loaded ({type(exc).__name__})"
+    loc = [str(part) for part in first.get("loc", ())]
+    if len(loc) >= 2 and loc[0] == "custom_patterns" and loc[1].isdigit():
+        loc = [f"entry {int(loc[1]) + 1}"] + loc[2:]
+    return f"{' '.join(loc) or 'the file'}: {str(first.get('msg', 'not valid')).rstrip('.')}"
 
 
 class PIIEngine:

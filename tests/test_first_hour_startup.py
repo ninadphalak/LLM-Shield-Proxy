@@ -188,6 +188,14 @@ def test_warn_starts_without_the_file_and_the_key_still_works(app_dir, stub):
     try:
         assert _serving(proc, port)
         assert _chat(port, CLIENT_KEY) == 200
+        # The guard API (what a gateway's guardrail calls) reads the same key set.
+        guard = httpx.post(
+            f"http://127.0.0.1:{port}/v1/guard/redact",
+            headers={"Authorization": f"Bearer {CLIENT_KEY}", "X-Session-ID": "first-hour"},
+            json={"texts": ["hello"]},
+            timeout=30,
+        )
+        assert guard.status_code == 200, guard.text
     finally:
         output = _stop(proc)
     assert len(_lines_naming(output, str(parent_env), "SHIELD_ENCRYPTION_KEY")) == 1, output[-2000:]
@@ -283,7 +291,7 @@ def _refusal_cases(tmp: Path) -> Dict[str, Tuple[str, Dict[str, str], str]]:
             },
             "ENABLE_VAULT_SECRETS=false",
         ),
-        "fips self-test": (_FIPS_FAILS, {}, "FIPS_STRICT_MODE=false"),
+        "fips self-test": (_FIPS_FAILS, {}, "FIPS_STRICT_MODE is on"),
         "ext_proc without libraries": (_NO_GRPC, {"ENABLE_EXT_PROC": "true"}, "llm-shield-proxy[ext-proc]"),
         "ext_proc socket": (_SOCKET_REFUSED, {"ENABLE_EXT_PROC": "true"}, "EXT_PROC_SOCK_PATH"),
         "audit key file missing": ("", {"AUDIT_SIGNING_KEY_FILE": str(tmp / "missing.pem")}, "AUDIT_SIGNING_KEY_FILE"),

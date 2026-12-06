@@ -60,8 +60,10 @@ a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but
 run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
 `AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
 be used. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
-traceback and exited with status 3. Plain `uvicorn` still exits with its own status. Start with
-`--log-level debug` to see the traceback as well.
+traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
+Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the two
+`AUDIT_SIGNING_KEY_FILE` refusals and the audit-log one still print a traceback, because they
+happen while the app is loaded.
 
 ## Settings files
 
