@@ -265,26 +265,36 @@ def _host_prepared_for_ext_proc() -> bool:
 def _load_ext_proc() -> Any:
     """The ext_proc server entry point, or None when its libraries are not installed.
 
-    Missing libraries are a startup error when anything says the listener is wanted: an
-    explicit ext_proc setting, or a host prepared for it. Otherwise ENABLE_EXT_PROC is only
-    on by default, nothing uses the listener, and a plain `pip install` must still start:
-    the state is then reported on /healthz, /readyz and the llm_shield_ext_proc_listener
-    metric, and logged once at WARNING.
+    Missing libraries are a startup error when a setting asks for the listener
+    (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
+    Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
+    start: the state is then reported on /healthz, /readyz and the
+    llm_shield_ext_proc_listener metric, and logged once at WARNING. The default socket
+    directory existing is not a setting: up to 1.8.0 it also stopped the start, and a
+    directory left by an earlier run refused a plain pip install. It is named in the warning.
     """
     try:
         from llm_shield_proxy.api.grpc_service import serve_ext_proc
     except ModuleNotFoundError as exc:
         if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
             raise
-        if _ext_proc_explicitly_configured() or _host_prepared_for_ext_proc():
+        if _ext_proc_explicitly_configured():
             raise RuntimeError(
                 "The Envoy ext_proc listener is configured but its gRPC libraries are not "
                 f"installed. {_EXT_PROC_FIX}"
             ) from exc
+        prepared = ""
+        if _host_prepared_for_ext_proc():
+            prepared = (
+                f" The socket directory {os.path.dirname(settings.EXT_PROC_SOCK_PATH)} exists (an earlier "
+                "run or a container may have made it); if Envoy uses it, set ENABLE_EXT_PROC=true "
+                "to make this a startup error."
+            )
         logger.warning(
             "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
-            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s",
+            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s%s",
             _EXT_PROC_FIX,
+            prepared,
         )
         _set_ext_proc_state("not_installed")
         return None
