@@ -170,3 +170,37 @@ def test_every_masking_mode_is_recorded(records, monkeypatch, mode):
     assert len(events) == 1
     assert events[0]["entity_breakdown"] == {"EMAIL": 1}
     assert EMAIL not in "\n".join(records.lines)
+
+
+async def test_two_redacts_at_once_on_one_session_count_only_their_own_values(records, monkeypatch):
+    """Each record holds the values its own call stored, also when two calls on one
+    session overlap. Before, each call counted the other call's values as well."""
+    import asyncio
+
+    import httpx
+
+    from llm_shield_proxy.api.main import app as shield_app
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    real_redact = pii_engine.redact_text
+
+    def slow_redact(text, vault, active_profile=None):
+        time.sleep(0.2)
+        return real_redact(text, vault, active_profile=active_profile)
+
+    monkeypatch.setattr(pii_engine, "redact_text", slow_redact)
+    session = "audit-" + uuid.uuid4().hex
+    headers = {"X-Session-ID": session}
+    first = [f"mail a{i}." + EMAIL for i in range(3)]
+    second = [f"mail b{i}." + EMAIL for i in range(2)]
+    before = _emails_counted()
+    transport = httpx.ASGITransport(app=shield_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as http:
+        answers = await asyncio.gather(
+            http.post("/v1/guard/redact", headers=headers, json={"texts": first}),
+            http.post("/v1/guard/redact", headers=headers, json={"texts": second}),
+        )
+    assert [a.status_code for a in answers] == [200, 200]
+    events = _wait_for(records, session, 2)
+    assert sorted(e["total_entities_redacted"] for e in events) == [2, 3]
+    assert _emails_counted() - before == 5
