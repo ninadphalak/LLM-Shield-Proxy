@@ -744,37 +744,6 @@ def _one_named_group(source: str, name: str) -> str:
     return source.replace("\\1", f"(?P={name})")
 
 
-# Where a value other than an email can end right before an underscore: an uppercase letter
-# or a digit; the lowercase end of an MRN; and the lowercase hex group, "::" or zone id an
-# IPv6 address can end with. Each alternative starts with a character or a class that a scan
-# skips ahead to, so the many underscores after lowercase words in source code cost nothing.
-_UNDERSCORE_ENDS = (
-    re.compile(r"[0-9A-Z](?=_)"),
-    re.compile(r"-\d{2}[a-z](?=_)"),
-    re.compile(r":[0-9A-Fa-f]{0,3}[a-f](?=_)|:(?=_)|%[0-9A-Za-z]{0,14}[a-z](?=_)"),
-)
-
-
-def _may_end_before(entity_type: str, text: str, end: int) -> bool:
-    """Whether a value of `entity_type` can end at `end`, right before an underscore.
-
-    A cheap test, implied by the type's anchor (_UNDERSCORE_ANCHORS), so that most of the
-    underscores in source code are passed over without running a pattern.
-    """
-    last = text[end - 1]
-    if entity_type in ("SSN", "CREDIT_CARD", "PHONE"):
-        return last.isdigit()
-    if entity_type == "IBAN":
-        return last.isdigit() or "A" <= last <= "Z"
-    if entity_type == "UK_NINO":
-        return last in "ABCD"
-    if entity_type == "MRN":
-        return end >= 4 and text[end - 4] == "-"
-    if entity_type == "IP_ADDRESS":
-        return ":" in text[max(0, end - 5) : end] or "." in text[max(0, end - 4) : end] or "%" in text[max(0, end - 16) : end]
-    return True
-
-
 class _UnderscoreForms(_Gated):
     """Every _UnderscoreForm of a profile, scanned together: one regex scan per side.
 
