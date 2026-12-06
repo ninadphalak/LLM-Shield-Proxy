@@ -9,7 +9,7 @@
 By default, the OpenAI API does not return `prompt_tokens` and `completion_tokens` statistics on SSE streaming requests unless explicitly instructed to do so.
 
 1. **Request Interception:** The proxy detects when an inbound payload requests a stream (`stream: true`).
-2. **FinOps Injection:** If FinOps metering is enabled, the proxy injects `stream_options: {"include_usage": true}` into the JSON body before forwarding it upstream. 
+2. **FinOps Injection:** If FinOps metering is enabled and the request path ends in `completions` (OpenAI chat or legacy completions), the proxy injects `stream_options: {"include_usage": true}` into the JSON body before forwarding it upstream. Other routes, such as `/v1/messages` and `/v1/responses`, are forwarded without it, because those APIs do not define `include_usage`.
 3. **Usage Extraction:** When the final SSE event arrives containing the `usage` object, the proxy extracts it and routes it to the asynchronous metrics queue.
 
 ```mermaid
@@ -29,10 +29,12 @@ flowchart LR
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `ENABLE_FINOPS_METERING` | Toggles the automatic injection and metrics collection. | [View in deployment.md](/docs/deployment) |
+| `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | Default `False`. `True` injects the field on every streamed JSON request, as 1.8.0 did. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Non-Destructive Merge:** If the client application already explicitly provides a `stream_options` dictionary, the proxy safely merges the dictionaries to ensure `include_usage` is true without overwriting other user-defined parameters.
-* **Anthropic Normalization:** Anthropic Claude returns streaming usage data by default without requiring this injection. The proxy simply normalizes Anthropic's output labels to match the OpenAI standard format.
+* **Other routes keep the client's value:** On a route other than a completions path, a `stream_options` object the client sent is forwarded unchanged. A client can still ask a provider for usage itself.
+* **What metering counts:** Metering reads the OpenAI usage fields `prompt_tokens`, `completion_tokens` and `total_tokens`. Anthropic Messages replies report `input_tokens` and `output_tokens`, so they are not counted, streamed or not, whatever the upstream. A non-streamed Responses API reply is counted by `total_tokens` only. A streamed Responses API reply carries its usage inside the `response.completed` event, which metering does not read, so it is not counted.
 
 ## FAQ
 

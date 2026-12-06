@@ -1813,7 +1813,9 @@ async def _proxy_catch_all_internal(
             is_streaming = bool(payload.get("stream", False))
 
             # Inject stream_options for FinOps usage extraction, only where the API defines it
-            if is_streaming and enable_finops_metering and accepts_stream_options(path):
+            if is_streaming and enable_finops_metering and (
+                accepts_stream_options(path) or settings.FINOPS_STREAM_OPTIONS_ALL_ROUTES
+            ):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -1991,7 +1993,9 @@ async def _proxy_catch_all_internal(
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic" and not is_openai_chat_path(path):
+                if target_provider == "anthropic" and not (
+                    is_openai_chat_path(path) or settings.ANTHROPIC_ADAPTER_ALL_ROUTES
+                ):
                     # Already in the Messages format (a native /v1/messages or count_tokens
                     # call): body, path and reply shape stay the client's. Only the
                     # credential and the version header are made right for Anthropic.

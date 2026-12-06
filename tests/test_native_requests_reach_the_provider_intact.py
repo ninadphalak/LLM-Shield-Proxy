@@ -435,3 +435,35 @@ def test_a_value_in_any_native_field_is_redacted_before_it_reaches_anthropic(htt
     client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json=body)
 
     assert EMAIL not in httpx_mock.get_requests()[0].content.decode()
+
+
+# 3. The 1.8.0 behaviour stays one setting away.
+
+
+def test_stream_options_on_every_route_is_a_setting(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "FINOPS_STREAM_OPTIONS_ALL_ROUTES", True)
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}/v1/responses", headers={"content-type": "text/event-stream"}, content=b"data: [DONE]\n\n")
+
+    client.post("/v1/responses", headers={"Authorization": "Bearer sk-proj-test"}, json={"model": "gpt-4.1", "input": "hi", "stream": True})
+
+    assert _sent_json(httpx_mock.get_requests()[0])["stream_options"] == {"include_usage": True}
+
+
+def test_converting_every_anthropic_route_is_a_setting(httpx_mock, anthropic_upstream, monkeypatch):
+    """ANTHROPIC_ADAPTER_ALL_ROUTES=true: a /v1/messages call is converted and answered in OpenAI shape, as in 1.8.0."""
+    monkeypatch.setattr(settings, "ANTHROPIC_ADAPTER_ALL_ROUTES", True)
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, json={**_native_reply(_token_in(request)), "stop_reason": "end_turn"}),
+        method="POST",
+        url=f"{ANTHROPIC}/v1/messages",
+    )
+
+    response = client.post(
+        "/v1/messages",
+        headers={"x-api-key": CALLER_KEY, **STRUCTURAL},
+        json={"model": "claude-sonnet-4-5", "max_tokens": 10, "tools": [{"name": "f", "input_schema": {"type": "object"}}], "messages": [{"role": "user", "content": f"Mail {EMAIL}"}]},
+    )
+
+    sent = httpx_mock.get_requests()[0]
+    assert "tools" not in _sent_json(sent)
+    assert response.json()["object"] == "chat.completion"

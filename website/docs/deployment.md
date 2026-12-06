@@ -33,6 +33,8 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 | `WORKERS` | `1` | Number of Uvicorn worker processes. |
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
+| `ANTHROPIC_ADAPTER_ALL_ROUTES` | `False` | With the upstream at an Anthropic host, only `chat/completions` requests are converted from the OpenAI format. A native `/v1/messages` or `/v1/messages/count_tokens` request goes up in its own format and its reply keeps the Anthropic shape. `True` converts every request and answers in the OpenAI shape, as 1.8.0 did. |
+| `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `False` | With `ENABLE_FINOPS_METERING` on, `stream_options.include_usage` is added only to streamed requests whose path ends in `completions`. `True` adds it to every streamed JSON request, as 1.8.0 did. Only the OpenAI chat and legacy completions APIs define that field: the Anthropic Messages API answers an unknown field with HTTP 400, and the OpenAI Responses API defines `stream_options` with `include_obfuscation` only. |
 
 `HOST`, `PORT`, `WORKERS`, `LOG_LEVEL` and the `TLS_*` settings are read by the
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
