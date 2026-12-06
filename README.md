@@ -11,7 +11,21 @@ data and secrets it detects (emails, card numbers, SSNs, API keys and more) befo
 to the model provider, and puts the original values back into the streamed response before your
 application sees it.
 
-## Try it in a minute, with no API key
+## See it work in one minute, with no API key
+
+```bash
+pip install llm-shield-proxy
+llm-shield-proxy demo
+```
+
+The demo starts the proxy and a stub model provider on your machine, with the default settings,
+and sends one chat request through the proxy. It prints what your app sent, what the provider
+received (made-up values in place of the email, phone number, card number and key) and what your
+app got back (the real values again), and the time the proxy added. Nothing leaves your machine.
+Install it in a virtual environment; to uninstall, delete the virtual environment. The demo needs
+llm-shield-proxy 1.9.0 or newer.
+
+## Run a leak check, with no API key
 
 With Docker:
 
