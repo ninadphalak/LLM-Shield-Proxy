@@ -360,6 +360,8 @@ async def guard_redact(
     if mode_error is not None:
         return mode_error
     profile = pii_engine.get_profile(virtual_key_id)
+    # Counts before this call, so the audit record holds the values this call added.
+    counts_before = dict(getattr(vault, "type_counters", {}))
 
     def _redact_batch() -> List[str]:
         return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
@@ -388,6 +390,32 @@ async def guard_redact(
         # command, and the command that records a new value holds the value.
         logger.error("guard.redact failed: %s", type(exc).__name__)
         return _error(500, "Redaction failed", "redaction_error")
+
+    # The same record and metric as the provider routes: counts by entity type only.
+    counts = {
+        entity_type: count - counts_before.get(entity_type, 0)
+        for entity_type, count in dict(getattr(vault, "type_counters", {})).items()
+        if count > counts_before.get(entity_type, 0)
+    }
+    from llm_shield_proxy.observability.audit import AuditLogger
+
+    try:
+        # Off the event loop: a durable audit mode waits for the write.
+        await asyncio.to_thread(
+            AuditLogger.log_redaction_event,
+            x_session_id,
+            counts,
+            "v1/guard/redact",
+            virtual_key_id,
+            200,
+            getattr(request.state, "request_id", None),
+            applied_role_name=getattr(request.state, "applied_role_name", "global_env"),
+        )
+    except Exception as exc:
+        # A durable audit mode could not record the redaction: refuse rather than hand
+        # back text whose redaction is not on record. Type name only.
+        logger.error("guard.redact: audit record not written (%s)", type(exc).__name__)
+        return _error(500, "Audit record could not be written", "audit_error")
 
     return JSONResponse(content={"texts": redacted})
 
