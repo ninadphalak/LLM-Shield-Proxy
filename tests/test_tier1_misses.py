@@ -345,6 +345,48 @@ def test_a_truncated_private_key_is_redacted_and_the_question_after_it_is_not(ht
     assert re.fullmatch(r"\[SSH_PRIVATE_KEY_\d+\]\nWhy does ssh reject it\?", sent), sent
 
 
+def _wrapped(width: int, end: str = "", newline: str = "\n") -> str:
+    return newline.join(_KEY_BODY[i : i + width] + end for i in range(0, len(_KEY_BODY), width))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _wrapped(64),
+        _wrapped(70),
+        _wrapped(128),
+        _wrapped(129),
+        _KEY_BODY,
+        _wrapped(76, end=" "),
+        _wrapped(64, end="\t"),
+        _wrapped(64, newline="\r\n"),
+        "  " + _wrapped(64).replace("\n", "\n  "),
+    ],
+    ids=[
+        "lines of 64",
+        "lines of 70",
+        "lines of 128",
+        "lines of 129",
+        "one line of 1,600",
+        "lines of 76 with a trailing space",
+        "lines with a trailing tab",
+        "CRLF line breaks",
+        "indented lines",
+    ],
+)
+def test_every_line_of_a_truncated_private_key_is_redacted(body, httpx_mock, monkeypatch):
+    """A key without its END line: the lines after BEGIN that hold only base64, of any length,
+    with blanks before or after, are part of the key."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    newline = "\r\n" if "\r\n" in body else "\n"
+
+    sent = _forwarded(f"{_BEGIN} PRIVATE KEY-----{newline}{body}{newline}why?", httpx_mock)
+
+    pieces = [_KEY_BODY[i : i + 16] for i in range(0, len(_KEY_BODY) - 16, 16)]
+    assert not [piece for piece in pieces if piece in sent], sent
+    assert re.fullmatch(r"\[SSH_PRIVATE_KEY_\d+\]\r?\nwhy\?", sent), sent
+
+
 def test_public_keys_and_certificates_are_forwarded_unchanged(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
     text = (

@@ -573,9 +573,10 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         # The whole key, not just its first line. A complete block runs from BEGIN to the
         # matching END line; the body may hold base64, the encrypted-PEM header lines and
         # literal "\n" escapes from JSON text, and is capped at 16 KiB. Without an END line
-        # the span takes the BEGIN line and the lines after it that are pure base64, so a
-        # truncated key is covered and the prose after it is not. Linear: no part of the
-        # pattern can match "-----". The 1.8.0 pattern still runs, so whatever it matched
+        # the span takes the BEGIN line and the lines after it that are pure base64, of any
+        # length and with blanks before or after, so a truncated key is covered and the prose
+        # after it is not. Linear: no part of the pattern can match "-----", and the line
+        # repeat is possessive. The 1.8.0 pattern still runs, so whatever it matched
         # (the BEGIN line, or a block before the key) is still replaced.
         "SSH_PRIVATE_KEY",
         _Gated(
@@ -584,7 +585,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
                 r"(?:"
                 r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
                 r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
-                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{1,128}(?=[ \t]*(?:\r?\n|\\r\\n|\\n|$)))*"
+                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n|$))*"
                 r")"
             ),
             ("PRIVATE KEY",),
