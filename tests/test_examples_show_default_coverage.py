@@ -14,10 +14,13 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List
+
+import pytest
 
 from llm_shield_proxy.core.config import Settings
 
@@ -103,3 +106,36 @@ def test_playground_masks_names_only_when_the_name_model_box_is_ticked():
     assert "const nameMatches = names ? findNameMatches(text) : [];" in engine
     assert "const [names, setNames] = useState(false);" in page
     assert "Only with the name model, which is off by default" in page
+
+
+def _bash() -> str:
+    found = shutil.which("bash")
+    # On Windows `bash` may be the WSL launcher, which does not run a script from this tree.
+    if not found or (sys.platform == "win32" and "system32" in found.lower()):
+        pytest.skip("needs bash")
+    return found
+
+
+@pytest.mark.parametrize("with_key", [False, True])
+def test_quickstart_script_stops_instead_of_waiting_forever(tmp_path, with_key):
+    """docker-compose.yml now stops when OPENAI_API_KEY is unset. The script did not stop on
+    an error and then waited for the health check with no end. It now says what to do, and
+    stops when a step fails."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # Stand-ins: compose fails, and curl must not be reached.
+    (tools / "docker-compose").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (tools / "curl").write_text("#!/usr/bin/env bash\necho reached > \"$0.ran\"\nexit 7\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "OPENAI_API_KEY"}
+    env["PATH"] = str(tools) + os.pathsep + env.get("PATH", "")
+    if with_key:
+        env["OPENAI_API_KEY"] = "test-" + "not-a-key"
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    result = subprocess.run(
+        [_bash(), "examples/quickstart.sh"], cwd=REPO, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert not (tools / "curl.ran").exists()
+    if not with_key:
+        assert "llm-shield-proxy demo" in result.stderr
