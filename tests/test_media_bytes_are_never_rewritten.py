@@ -514,3 +514,42 @@ def test_every_listed_file_signature_keeps_the_bytes(httpx_mock, vk, fmt):
     assert status == 200
     assert read(sent) == uri
     assert logged == ["clean"]
+
+
+def _jpeg_with_comment(comment: str) -> bytes:
+    body = comment.encode()
+    return b"\xff\xd8\xff\xfe" + struct.pack(">H", len(body) + 2) + body + b"\xff\xd9"
+
+
+# An MRN or an IPv4 address in a file's readable text counts like an email. The first text
+# is the review's: its "123-45-6A" is not an MRN shape, the address alone is caught.
+@pytest.mark.parametrize(
+    "comment",
+    ["Patient MRN: 123-45-6A, imaged from 10.0.5.23", "Patient MRN: 123-45-67A, imaged at ward 4"],
+    ids=["ip", "mrn"],
+)
+@pytest.mark.parametrize(("policy", "status"), [("warn", 200), ("block", 413)])
+def test_an_mrn_or_ip_address_in_a_jpeg_comment_does_not_reach_the_provider(
+    httpx_mock, vk, monkeypatch, comment, policy, status
+):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    path, build, read = URI_PLACEMENTS["metadata"]
+
+    got, sent, logged = _forward(httpx_mock, vk, path, build(_uri("image/jpeg", _jpeg_with_comment(comment))))
+
+    assert got == status
+    if status == 200:
+        assert read(sent) == MARKER
+        assert logged == ["pii_found"]
+    else:
+        assert sent is None
+
+
+def test_version_numbers_in_a_file_are_not_ip_addresses(httpx_mock, vk):
+    path, build, read = URI_PLACEMENTS["metadata"]
+    uri = _uri("image/jpeg", _jpeg_with_comment("Made with tool v10.0.5.23, schema 1.2.3.4.5"))
+
+    _, sent, logged = _forward(httpx_mock, vk, path, build(uri))
+
+    assert read(sent) == uri
+    assert logged == ["clean"]

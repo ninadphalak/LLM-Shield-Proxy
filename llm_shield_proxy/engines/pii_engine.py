@@ -893,6 +893,7 @@ def _starts_with_file_signature(head: bytes) -> bool:
 _FILE_SCAN_BYTES = 4096
 _PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t]{6,}")
 _FILE_TEXT_PHONE = re.compile(r"(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}")
+_FILE_TEXT_IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)")
 _FILE_TEXT_CARD = re.compile(r"\d{13,19}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?")
 
 
@@ -913,15 +914,27 @@ def _file_text(payload: str) -> Optional[str]:
     return "\n".join(run.decode("ascii") for run in _PRINTABLE_RUN.findall(head + b"\n" + tail))
 
 
-def _file_text_span_counts(span: Tuple[int, int, str, str]) -> bool:
-    """A Tier 1 span in a file's text that is worth replacing the file for.
+# Tier 1 types not counted in a file's text: digit runs are everywhere in a file, and the
+# decoders read a PDF's numbers as encoded values. SECRET_KEY and PERSON come only from the
+# tiers this check does not run.
+_FILE_TEXT_IGNORED_ENTITIES: frozenset[str] = frozenset(
+    {"LONG_DIGIT_RUN", "SECRET_KEY", "PERSON", "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII"}
+)
+
+
+def _file_text_span_counts(span: Tuple[int, int, str, str], text: str) -> bool:
+    """A Tier 1 span in a file's text (`text`) that is worth replacing the file for.
 
     A file's text is full of numbers: cross-reference offsets, dates, coordinates, number
-    arrays. So only the trusted detectors count (see _LOW_CONFIDENCE_KEY_ENTITIES), a card
-    only written as one run or in groups of four, with a payment IIN and a valid Luhn digit,
-    and a phone only written like one: 555-0134 after an area code, with a separator.
+    arrays. So a card counts only written as one run or in groups of four, with a payment
+    IIN and a valid Luhn digit; a phone only written like one (555-0134 after an area code,
+    with a separator); an IPv4 address only as exactly four octets of 0-255 that no dot or
+    digit touches and no `v` precedes (not a longer dotted run or a version). Every other Tier 1
+    type counts as the detector matches it, MRN included.
     """
-    entity_type, matched = span[2], span[3].strip()
+    start, end, entity_type, matched = span[0], span[1], span[2], span[3].strip()
+    if entity_type in _FILE_TEXT_IGNORED_ENTITIES:
+        return False
     if entity_type == "PHONE":
         return _FILE_TEXT_PHONE.fullmatch(matched) is not None
     if entity_type == "CREDIT_CARD":
@@ -929,7 +942,12 @@ def _file_text_span_counts(span: Tuple[int, int, str, str]) -> bool:
             _FILE_TEXT_CARD.fullmatch(matched) is not None
             and classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
         )
-    return entity_type not in _LOW_CONFIDENCE_KEY_ENTITIES
+    if entity_type == "IP_ADDRESS" and "." in matched:
+        before, after = text[max(0, start - 1) : start], text[end : end + 1]
+        if before in (".", "v", "V") or before.isdigit() or after == "." or after.isdigit():
+            return False
+        return _FILE_TEXT_IPV4.fullmatch(matched) is not None
+    return True
 
 
 def _decode_base64(chunk: str, urlsafe: bool) -> Optional[bytes]:
@@ -2495,7 +2513,7 @@ class PIIEngine:
         try:
             spans = self.detect_spans(probe, active_profile, tier1_only=True)
             if file_text is not None:
-                spans = [span for span in spans if _file_text_span_counts(span)]
+                spans = [span for span in spans if _file_text_span_counts(span, probe)]
             edge_scan = "pii_found" if spans else "clean"
         except ScanBudgetExceeded:
             raise  # a deliberate limit: the request is refused, not forwarded past it
