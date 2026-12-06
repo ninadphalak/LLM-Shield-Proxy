@@ -1165,6 +1165,24 @@ def _custom_patterns_problem(path: str, detail: str) -> str:
     return f"Custom patterns file {path} (CUSTOM_REGEX_PATH): {detail}."
 
 
+def _custom_patterns_sections_problem(path: str, data: Any) -> str:
+    """An empty file, a top level that is not a mapping, or a section name the file can't have."""
+    sections = ", ".join(CustomRegexConfig.model_fields)
+    if data is None:
+        return _custom_patterns_problem(path, f"the file is empty; it needs one of {sections}")
+    if not isinstance(data, dict):
+        return _custom_patterns_problem(path, "the top level is not a mapping")
+    for number, key in enumerate(data, start=1):
+        if key in CustomRegexConfig.model_fields:
+            continue
+        # A section name is not a pattern, but name it only when it looks like a name.
+        shown = f"'{key}'" if isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,39}", key) else f"number {number}"
+        return _custom_patterns_problem(path, f"top-level key {shown} is not one of {sections}")
+    if not data:
+        return _custom_patterns_problem(path, f"the file has none of {sections}")
+    return ""
+
+
 def _why_custom_patterns_failed(exc: Exception) -> str:
     """Where the file is wrong, by line or entry, never quoting it."""
     if isinstance(exc, yaml.MarkedYAMLError):
@@ -1263,9 +1281,14 @@ class PIIEngine:
             else:
                 try:
                     with open(path, "r", encoding="utf-8") as f:
-                        yaml_data = yaml.safe_load(f) or {}
+                        yaml_data = yaml.safe_load(f)
 
-                    config = CustomRegexConfig(**yaml_data)
+                    # An empty file or a misspelt section name used to load as "no patterns"
+                    # with no line at all. Unknown sections are reported, the known ones load.
+                    self.custom_regex_problem = _custom_patterns_sections_problem(path, yaml_data)
+                    if isinstance(yaml_data, dict):
+                        yaml_data = {k: v for k, v in yaml_data.items() if k in CustomRegexConfig.model_fields}
+                    config = CustomRegexConfig(**(yaml_data or {}))  # not a mapping: TypeError below
                     # RE2's defaults, except that it does not print a rejected pattern to stderr.
                     options = re2.Options()
                     options.log_errors = False

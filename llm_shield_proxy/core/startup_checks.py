@@ -109,9 +109,10 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
-    names = pii_engine.custom_pattern_names
-    if names:
-        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names))
+    if settings.CUSTOM_REGEX_PATH:
+        # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
+        names = pii_engine.custom_pattern_names
+        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
 
 
 class StartupRefusalReporter:

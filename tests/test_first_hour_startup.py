@@ -443,3 +443,39 @@ def test_warn_starts_with_the_patterns_that_did_load(app_dir, stub):
     assert len(_lines_naming(output, str(path), "entry 2", "SECRET_CODES")) == 1, output[-2000:]
     assert MARKER not in output
     assert CODENAME not in stub.all_received()
+
+
+@pytest.mark.parametrize(
+    "body, names",
+    [
+        ("", "is empty"),
+        ("# nothing here yet\n", "is empty"),
+        ("custom_pattern:\n" + GOOD_ENTRY, "custom_pattern"),
+        ("{}\n", "custom_patterns"),
+    ],
+    ids=["empty", "comments only", "misspelt top-level key", "empty mapping"],
+)
+def test_a_patterns_file_with_no_patterns_section_stops_start_up(app_dir, body, names):
+    """1.8.0 and the first 1.9.0 code started with no custom patterns and no line at all, and
+    the codename reached the provider."""
+    path = app_dir / "custom_regex.yaml"
+    path.write_text(body, encoding="utf-8")
+    code, output = _refused(app_dir, CUSTOM_REGEX_PATH=str(path))
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(path), names, "CUSTOM_REGEX_ON_ERROR=warn")) == 1, output[-2000:]
+
+
+def test_a_patterns_file_with_only_profiles_starts_and_says_zero_patterns(app_dir, stub):
+    path = app_dir / "custom_regex.yaml"
+    path.write_text("profiles:\n  - name: strict\n    tier1_regex: [EMAIL]\n", encoding="utf-8")
+    output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path))
+    assert len(_lines_naming(output, "Loaded 0 custom patterns")) == 1, output[-2000:]
+
+
+def test_warn_keeps_the_patterns_next_to_an_unknown_top_level_key(app_dir, stub):
+    path = _patterns_file(app_dir, GOOD_ENTRY)
+    path.write_text(path.read_text(encoding="utf-8") + "tenant_mapping:\n  k1: strict\n", encoding="utf-8")
+    output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path), CUSTOM_REGEX_ON_ERROR="warn")
+    assert len(_lines_naming(output, str(path), "tenant_mapping")) == 1, output[-2000:]
+    assert len(_lines_naming(output, "Loaded 1 custom patterns: PROJECT_CODE")) == 1, output[-2000:]
+    assert CODENAME not in stub.all_received()
