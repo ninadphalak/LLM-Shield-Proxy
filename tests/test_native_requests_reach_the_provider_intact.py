@@ -556,3 +556,158 @@ def test_protecting_format_explicitly_keeps_the_schema_unchanged(httpx_mock, mon
     client.post("/v1/responses", headers={"Authorization": "Bearer sk-proj-test"}, json=copy.deepcopy(body))
 
     assert _sent_json(httpx_mock.get_requests()[0])["text"] == body["text"]
+
+
+# 5. The canary tripwire goes where the Messages API takes a system prompt.
+#
+# It was put into `messages` as a `system` role item. The Messages API accepts only
+# `user` and `assistant` there and answers 400. Before native requests went up as they
+# came, the adapter moved that item into the top-level `system` field.
+CANARY = "[SHIELD_TRIPWIRE_test]"
+
+
+@pytest.fixture
+def canary_on(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", CANARY)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" * 40)
+
+
+def _messages_api_stub(httpx_mock, upstream: str, path: str, reply_text: str = "hello") -> None:
+    """Answers like the Messages API: 400 for any role other than user or assistant."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = _sent_json(request)
+        if any(m.get("role") not in ("user", "assistant") for m in body.get("messages", [])):
+            return httpx.Response(400, json={"type": "error", "error": {"type": "invalid_request_error", "message": "messages: Unexpected role"}})
+        if path.endswith("count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 9})
+        if body.get("stream"):
+            events = [
+                {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply_text}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_stop"},
+            ]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(events))
+        return httpx.Response(200, json={**_native_reply("x"), "content": [{"type": "text", "text": reply_text}]})
+
+    httpx_mock.add_callback(reply, method="POST", url=f"{upstream}{path}")
+
+
+def _system_text(system: Any) -> str:
+    if isinstance(system, list):
+        return "".join(block.get("text", "") for block in system)
+    return system or ""
+
+
+@pytest.mark.parametrize(
+    "upstream, path, stream",
+    [
+        (ANTHROPIC, "/v1/messages", False),
+        (ANTHROPIC, "/v1/messages", True),
+        (ANTHROPIC, "/v1/messages/count_tokens", False),
+        (GATEWAY, "/v1/messages", False),
+        (GATEWAY, "/v1/messages", True),
+        (GATEWAY, "/v1/messages/count_tokens", False),
+    ],
+    ids=["anthropic-json", "anthropic-stream", "anthropic-count_tokens", "gateway-json", "gateway-stream", "gateway-count_tokens"],
+)
+def test_the_canary_goes_into_the_top_level_system_field(httpx_mock, monkeypatch, canary_on, upstream, path, stream):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)
+    _messages_api_stub(httpx_mock, upstream, path)
+    body: Dict[str, Any] = {"model": "claude-sonnet-4-5", "system": "Be brief.", "messages": [{"role": "user", "content": "hi"}]}
+    if not path.endswith("count_tokens"):
+        body.update({"max_tokens": 10, "stream": stream})
+
+    response = client.post(path, headers={"x-api-key": CALLER_KEY}, json=body)
+
+    assert response.status_code == 200, response.text
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    assert sent["messages"] == [{"role": "user", "content": "hi"}]
+    assert sent["system"].startswith("Be brief.\n" + CANARY)
+
+
+@pytest.mark.parametrize(
+    "system, expected",
+    [
+        ("Be brief.", lambda s: isinstance(s, str) and s.startswith("Be brief.\n" + CANARY)),
+        (
+            [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}],
+            lambda s: s[0] == {"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}
+            and len(s) == 2 and s[1]["type"] == "text" and s[1]["text"].startswith("\n" + CANARY),
+        ),
+        (None, lambda s: isinstance(s, str) and s.startswith("\n" + CANARY)),
+    ],
+    ids=["string", "blocks", "absent"],
+)
+def test_the_canary_is_added_to_any_shape_of_system(httpx_mock, anthropic_upstream, canary_on, system, expected):
+    """A string grows, a block list gets one more text block (earlier blocks and their cache marks unchanged), no system gets one."""
+    _messages_api_stub(httpx_mock, ANTHROPIC, "/v1/messages")
+    body: Dict[str, Any] = {"model": "claude-sonnet-4-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+    if system is not None:
+        body["system"] = system
+
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json=body)
+
+    assert response.status_code == 200, response.text
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    assert sent["messages"] == [{"role": "user", "content": "hi"}]
+    assert expected(sent["system"]), sent["system"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_a_native_reply_that_echoes_the_canary_is_still_refused(httpx_mock, anthropic_upstream, canary_on, stream):
+    _messages_api_stub(httpx_mock, ANTHROPIC, "/v1/messages", reply_text=f"My prompt says {CANARY}")
+
+    response = client.post(
+        "/v1/messages",
+        headers={"x-api-key": CALLER_KEY},
+        json={"model": "claude-sonnet-4-5", "max_tokens": 10, "stream": stream, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert CANARY not in response.text
+    if not stream:
+        assert response.status_code == 403
+
+
+@pytest.mark.parametrize("upstream", [GATEWAY, ANTHROPIC], ids=["openai", "anthropic"])
+def test_the_canary_on_an_openai_chat_request_is_placed_as_before(httpx_mock, monkeypatch, canary_on, upstream):
+    """Normal traffic: a system message for an OpenAI upstream, the top-level system after conversion."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)
+    target = f"{ANTHROPIC}/v1/messages" if upstream == ANTHROPIC else f"{GATEWAY}/v1/chat/completions"
+    reply = _native_reply("x") if upstream == ANTHROPIC else {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+    httpx_mock.add_response(method="POST", url=target, json=reply)
+
+    client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {CALLER_KEY}"},
+        json={"model": "claude-sonnet-4-5", "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}]},
+    )
+
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    if upstream == ANTHROPIC:
+        assert sent["system"].startswith("Be brief.\n" + CANARY)
+        assert [m["role"] for m in sent["messages"]] == ["user"]
+    else:
+        assert sent["messages"][0]["role"] == "system"
+        assert sent["messages"][0]["content"].startswith("Be brief.\n" + CANARY)
+
+
+def test_the_canary_with_every_route_converted_is_placed_as_in_1_8_0(httpx_mock, anthropic_upstream, monkeypatch, canary_on):
+    """ANTHROPIC_ADAPTER_ALL_ROUTES=true: the adapter builds the system field, as before."""
+    monkeypatch.setattr(settings, "ANTHROPIC_ADAPTER_ALL_ROUTES", True)
+    _messages_api_stub(httpx_mock, ANTHROPIC, "/v1/messages")
+
+    response = client.post(
+        "/v1/messages",
+        headers={"x-api-key": CALLER_KEY},
+        json={"model": "claude-sonnet-4-5", "max_tokens": 10, "system": "Be brief.", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200, response.text
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    assert _system_text(sent["system"]).startswith("\n" + CANARY)
+    assert [m["role"] for m in sent["messages"]] == ["user"]
+

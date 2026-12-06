@@ -911,6 +911,49 @@ def _prepare_native_anthropic_headers(headers: Dict[str, Any], target_provider: 
         headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
 
 
+def sends_messages_format(path: str, converted: bool) -> bool:
+    """True when the body goes up in the Anthropic Messages format as the client sent it.
+
+    That is a native `v1/messages` or `v1/messages/count_tokens` call, to Anthropic or to
+    a gateway that speaks the same format. A request the adapter converts is not: the
+    adapter builds the system field from the system messages.
+    """
+    route = path.strip("/")
+    return not converted and (route.endswith("v1/messages") or route.endswith("v1/messages/count_tokens"))
+
+
+def _add_canary(payload: Dict[str, Any], directive: str, messages_format: bool) -> None:
+    """Puts the canary directive into the request body's system prompt.
+
+    A Messages-format body takes it in its top-level system prompt and never in
+    `messages`, which accepts only user and assistant roles: a string grows, a list of
+    blocks gets one more text block (earlier blocks and their cache marks stay as they
+    are), and a body with messages and no system prompt gets one. Any other body takes it
+    as before: at the end of a leading string system message, or as a new one in front.
+    A body with neither messages nor system (a legacy completions prompt) is left alone.
+    """
+    system = payload.get("system")
+    if messages_format:
+        if isinstance(system, str):
+            payload["system"] = system + directive
+        elif isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+        elif system is None and isinstance(payload.get("messages"), list):
+            payload["system"] = directive
+        return
+    if "messages" in payload and isinstance(payload["messages"], list):
+        first = payload["messages"][0] if payload["messages"] else None
+        if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+            payload["messages"][0]["content"] += directive
+        else:
+            payload["messages"].insert(0, {"role": "system", "content": directive})
+    elif "system" in payload:
+        if isinstance(system, str):
+            payload["system"] += directive
+        elif isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+
+
 def adds_stream_options(path: str, metering: bool) -> bool:
     """True when FinOps metering adds `stream_options.include_usage` to a streamed request.
 
@@ -1973,11 +2016,17 @@ async def _proxy_catch_all_internal(
                             headers={"Retry-After": "60"},
                         )
 
+                # target_provider is refined with payload
+                target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
+                converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
+
                 # Inject the canary after PII redaction, so redaction cannot rewrite it. The
                 # response check looks for CANARY_TOKEN, so CANARY_TOKEN is what goes in: the
                 # invisible watermark alone could never be matched, and the tripwire never
                 # fired. The watermark still follows it when a secret is set, so an echoed
-                # prompt also says which key and session it came from.
+                # prompt also says which key and session it came from. A body that goes up
+                # in the Messages format takes it in its top-level system field: that API
+                # accepts only user and assistant roles in messages.
                 if enable_canary_tripwire and settings.CANARY_TOKEN:
                     directive = f"\n{settings.CANARY_TOKEN}"
                     if settings.SHIELD_WATERMARK_SECRET:
@@ -1987,21 +2036,8 @@ async def _proxy_catch_all_internal(
                             virtual_key_id=virtual_key_id,
                         )
                     if isinstance(redacted_payload, dict):
-                        if "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
-                            first = redacted_payload["messages"][0] if redacted_payload["messages"] else None
-                            if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
-                                redacted_payload["messages"][0]["content"] += directive
-                            else:
-                                redacted_payload["messages"].insert(0, {"role": "system", "content": directive})
-                        elif "system" in redacted_payload:
-                            if isinstance(redacted_payload["system"], str):
-                                redacted_payload["system"] += directive
-                            elif isinstance(redacted_payload["system"], list):
-                                redacted_payload["system"].append({"type": "text", "text": directive})
+                        _add_canary(redacted_payload, directive, sends_messages_format(path, converted_to_anthropic))
 
-                # target_provider is refined with payload
-                target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
                 if converted_to_anthropic:
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)

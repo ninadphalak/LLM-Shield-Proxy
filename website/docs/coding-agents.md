@@ -49,7 +49,8 @@ cache does not match.
   Cline, and Continue with `useResponsesApi: false`.
 - **The Anthropic Messages API, for Claude Code and the Anthropic SDKs.** A request to
   `/v1/messages` or `/v1/messages/count_tokens` reaches the provider as the agent sent it, with
-  only the detected values replaced. That holds for system blocks with `cache_control`, tools,
+  only the detected values replaced. With `ENABLE_CANARY_TRIPWIRE` on, the marker is also added
+  to the end of the top-level `system` prompt. That holds for system blocks with `cache_control`, tools,
   tool calls and tool results, images, documents, thinking blocks with their signatures,
   `redacted_thinking` blocks and `metadata`. The reply keeps the Anthropic shape, streamed and not
   streamed, and values are put back in text, tool-call input and thinking. This works with
