@@ -190,6 +190,54 @@ def test_a_body_sent_at_normal_speed_is_unaffected(proxy, stub, monkeypatch):
     assert EMAIL not in stub.all_received()
 
 
+@pytest.fixture(scope="module")
+def webhook_server() -> Iterator[ProxyServer]:
+    """The Kubernetes admission webhook, mounted only with ENABLE_K8S_WEBHOOK."""
+    from fastapi import FastAPI
+
+    from llm_shield_proxy.api.webhook import webhook_router
+
+    webhook_app = FastAPI()
+    webhook_app.include_router(webhook_router)
+    server = ProxyServer(webhook_app)
+    yield server
+    server.stop()
+
+
+def _admission_review() -> bytes:
+    return json.dumps({"request": {"uid": "u-1", "object": {
+        "metadata": {"labels": {"llm-shield.io/inject": "true"}, "annotations": {"pad": "p" * 400}},
+        "spec": {"containers": [{"name": "app"}]},
+    }}}).encode()
+
+
+def test_slow_body_on_the_admission_webhook_is_cut_at_the_body_deadline(webhook_server, monkeypatch):
+    monkeypatch.setattr(settings, "REQUEST_BODY_TIMEOUT_SECONDS", 2.0, raising=False)
+    monkeypatch.setattr(settings, "K8S_WEBHOOK_AUTH_TOKEN", None)
+    started = time.monotonic()
+    sock = _post_raw(webhook_server.port, "/v1/k8s/mutate", {"Content-Type": "application/json"},
+                     _admission_review(), pause=0.5, piece=10)
+    assert _status(sock) == 408
+    assert time.monotonic() - started < 6.0
+
+
+def test_admission_webhook_body_has_a_size_limit(webhook_server, monkeypatch):
+    monkeypatch.setattr(settings, "K8S_WEBHOOK_AUTH_TOKEN", None)
+    response = httpx.post(webhook_server.url + "/v1/k8s/mutate", content=b"{" + b" " * (17 * 1024 * 1024) + b"}",
+                          headers={"Content-Type": "application/json"}, timeout=30)
+    assert response.status_code == 413
+
+
+def test_admission_webhook_at_normal_speed_is_unchanged(webhook_server, monkeypatch):
+    """Control: a review sent in pieces within the deadline still gets its patch."""
+    monkeypatch.setattr(settings, "REQUEST_BODY_TIMEOUT_SECONDS", 5.0, raising=False)
+    monkeypatch.setattr(settings, "K8S_WEBHOOK_AUTH_TOKEN", None)
+    response = httpx.post(webhook_server.url + "/v1/k8s/mutate", content=_admission_review(),
+                          headers={"Content-Type": "application/json"}, timeout=30)
+    assert response.status_code == 200
+    assert response.json()["response"]["patchType"] == "JSONPatch"
+
+
 # --- bodies at the size limit -------------------------------------------------------
 
 _CONTENT_TYPES = [
