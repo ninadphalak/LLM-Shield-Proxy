@@ -47,7 +47,13 @@ from fastapi.responses import JSONResponse, Response
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
-from llm_shield_proxy.engines.vault import Vault, VaultEntryLimitExceeded, vault_entry_limit_message, vault_store
+from llm_shield_proxy.engines.vault import (
+    Vault,
+    VaultEntryLimitExceeded,
+    VaultStore,
+    vault_entry_limit_message,
+    vault_store,
+)
 from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
@@ -123,24 +129,46 @@ def _limit_error(route: str, setting: str, limit: int, actual: Optional[int], se
     """
     size = str(actual) if actual is not None else f"more than {limit}"
     message = f"{sentence} (this request: {size}). Raise {setting} (now {limit}) on the proxy to accept more."
-    key = (route, setting)
+    _warn_rate_limited(
+        (route, setting),
+        "%s refused a request with 413: %s is %d, this request has %s. Raise %s to accept it.",
+        route,
+        setting,
+        limit,
+        size,
+        setting,
+    )
+    return _error(413, message, "invalid_request_error")
+
+
+def _warn_rate_limited(key: Tuple[str, str], fmt: str, *args: Any) -> None:
+    """One WARNING per key per LIMIT_LOG_INTERVAL_SECONDS; the next says how many were skipped.
+
+    The keys are a fixed set (route, setting), so the two dicts stay small.
+    """
     now = time.monotonic()
     last = _limit_log_last.get(key)
     if last is not None and now - last < LIMIT_LOG_INTERVAL_SECONDS:
         _limit_log_suppressed[key] = _limit_log_suppressed.get(key, 0) + 1
-    else:
-        quiet = _limit_log_suppressed.pop(key, 0)
-        _limit_log_last[key] = now
-        logger.warning(
-            "%s refused a request with 413: %s is %d, this request has %s. Raise %s to accept it.%s",
-            route,
-            setting,
-            limit,
-            size,
-            setting,
-            f" {quiet} more refusals like this were not logged." if quiet else "",
-        )
-    return _error(413, message, "invalid_request_error")
+        return
+    quiet = _limit_log_suppressed.pop(key, 0)
+    _limit_log_last[key] = now
+    logger.warning(fmt + "%s", *args, f" {quiet} more like this were not logged." if quiet else "")
+
+
+def _note_restore_without_vault(route: str) -> None:
+    """A restore found no stored values for its session in this process: count and warn."""
+    from llm_shield_proxy.observability.metrics import llm_shield_guard_restore_without_vault_total
+
+    llm_shield_guard_restore_without_vault_total.labels(route=route).inc()
+    _warn_rate_limited(
+        (route, "no-stored-values"),
+        "%s found no stored values for its session in this process and returned the text "
+        "unchanged. The X-Session-ID was missing, or the values were stored by another worker "
+        "or replica, before a restart, or evicted. Set REDIS_URL when the proxy runs more than "
+        "one process or can restart.",
+        route,
+    )
 
 
 def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
@@ -213,12 +241,17 @@ async def _resolve_vault(
     virtual_key_id: str,
     masking_mode_header: Optional[str],
     create: bool = True,
+    restore_route: Optional[str] = None,
 ) -> Tuple[Any, Optional[Response]]:
     """Selects the vault for this session, mirroring the proxy path's selection.
 
     ``create=False`` (rehydration, or a redact with nothing to redact) never
     allocates a store slot: a missing session gets an empty, unstored vault, so
     cheap requests cannot fill the store and evict other sessions.
+
+    ``restore_route`` names a restore. When the in-process store has no vault for it,
+    the restore cannot give back any value, so it is counted and logged. With REDIS_URL
+    a redact that stored nothing leaves no key, so a missing vault is not a signal there.
 
     Returns ``(vault, None)``, or ``(None, response)`` when the role does not allow
     the requested masking mode.
@@ -254,6 +287,8 @@ async def _resolve_vault(
     except session_vaults.SessionStoreUnavailable:
         return None, _error(503, session_vaults.STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
     if vault is None:
+        if restore_route is not None and isinstance(vault_store, VaultStore):
+            _note_restore_without_vault(restore_route)
         vault = Vault(virtual_key_id=virtual_key_id)
     vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG
     return vault, None
@@ -443,7 +478,7 @@ async def guard_rehydrate(
     assert texts is not None
 
     vault, mode_error = await _resolve_vault(
-        x_session_id, virtual_key_id, x_shield_masking_mode, create=False
+        x_session_id, virtual_key_id, x_shield_masking_mode, create=False, restore_route="/v1/guard/rehydrate"
     )
     if mode_error is not None:
         return mode_error
@@ -512,7 +547,11 @@ async def guard_rehydrate_stream(
         )
 
     vault, mode_error = await _resolve_vault(
-        x_session_id, virtual_key_id, x_shield_masking_mode, create=False
+        x_session_id,
+        virtual_key_id,
+        x_shield_masking_mode,
+        create=False,
+        restore_route="/v1/guard/rehydrate/stream",
     )
     if mode_error is not None:
         return mode_error
