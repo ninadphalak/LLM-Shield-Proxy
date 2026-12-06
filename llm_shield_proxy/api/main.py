@@ -881,6 +881,30 @@ def client_api_format(path: str) -> str:
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
+def is_openai_chat_path(path: str) -> bool:
+    """True when the client called OpenAI chat completions, the one route the Anthropic adapter converts.
+
+    A native Messages call (`v1/messages`, `v1/messages/count_tokens`) is already in the
+    provider's format and goes up as it came, after redaction.
+    """
+    return path.strip("/").endswith("chat/completions")
+
+
+def _prepare_native_anthropic_headers(headers: Dict[str, Any]) -> None:
+    """Credential and version headers for a native Messages request bound for Anthropic.
+
+    A bearer credential (the proxy's injected key, or a caller's own) moves into
+    `x-api-key`, as on the converted route. The client's own `anthropic-version` is kept,
+    since its body is written for that version; ANTHROPIC_API_VERSION fills in a missing one.
+    """
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+    if not headers.get("anthropic-version"):
+        headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
+
+
 def accepts_stream_options(path: str) -> bool:
     """True for the OpenAI completions APIs (chat and legacy), which define `stream_options.include_usage`.
 
@@ -1803,6 +1827,9 @@ async def _proxy_catch_all_internal(
             # without the assignment having run. None falls through to the default
             # OpenAI-shaped branch, which is the safe answer when the provider is unknown.
             target_provider = None
+            # True only when an OpenAI chat request was rewritten into the Messages format,
+            # so the reply is rewritten back. A native Messages request keeps its reply shape.
+            converted_to_anthropic = False
             try:
                 is_json_rpc = isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
                 # The stateless branch is restorable by design: a SCRUB or HMAC mode must
@@ -1964,7 +1991,14 @@ async def _proxy_catch_all_internal(
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic":
+                if target_provider == "anthropic" and not is_openai_chat_path(path):
+                    # Already in the Messages format (a native /v1/messages or count_tokens
+                    # call): body, path and reply shape stay the client's. Only the
+                    # credential and the version header are made right for Anthropic.
+                    _prepare_native_anthropic_headers(headers)
+                    redacted_bytes = orjson.dumps(redacted_payload)
+                elif target_provider == "anthropic":
+                    converted_to_anthropic = True
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
                     # Swap the path, never the destination. This used to hardcode
@@ -2451,7 +2485,7 @@ async def _proxy_catch_all_internal(
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if target_provider == "anthropic":
+                        if converted_to_anthropic:
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:

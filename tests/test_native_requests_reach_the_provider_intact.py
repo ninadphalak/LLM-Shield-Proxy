@@ -5,10 +5,15 @@
    The Anthropic Messages API answers an unknown field with 400, and the OpenAI Responses
    API defines `stream_options` with `include_obfuscation` only, so streamed
    `/v1/messages` and `/v1/responses` calls were refused.
+2. With the upstream at api.anthropic.com, a native `/v1/messages` request went through
+   the OpenAI-to-Anthropic adapter: tools, system blocks, documents, tool results and the
+   thinking config were dropped, and a non-streamed reply came back as an OpenAI
+   chat.completion. The adapter now runs only for an OpenAI chat-completions request.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any, Dict, List
@@ -254,3 +259,154 @@ def test_a_clients_own_stream_options_are_kept(httpx_mock, path, body, sent_opti
         assert received == {**sent_options, "include_usage": True}
     else:
         assert received == sent_options
+
+
+# 2. A native Messages request to api.anthropic.com keeps its body, path and reply shape.
+
+
+@pytest.fixture
+def anthropic_upstream(monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", ANTHROPIC)
+
+
+def test_every_field_of_a_native_request_reaches_anthropic(httpx_mock, anthropic_upstream):
+    original = _rich_native_request()
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, json=_native_reply(_token_in(request))),
+        method="POST",
+        url=f"{ANTHROPIC}/v1/messages",
+    )
+
+    response = client.post(
+        "/v1/messages",
+        headers={"x-api-key": CALLER_KEY, "anthropic-beta": "interleaved-thinking-2025-05-14", **STRUCTURAL},
+        json=copy.deepcopy(original),
+    )
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert str(sent.url) == f"{ANTHROPIC}/v1/messages"
+    token = _token_in(sent)
+    assert _sent_json(sent) == _expected_upstream_body(original, token)
+    assert sent.headers["x-api-key"] == CALLER_KEY
+    assert sent.headers["anthropic-beta"] == "interleaved-thinking-2025-05-14"
+
+
+def test_a_native_reply_keeps_the_anthropic_shape_with_values_restored(httpx_mock, anthropic_upstream):
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, json=_native_reply(_token_in(request))),
+        method="POST",
+        url=f"{ANTHROPIC}/v1/messages",
+    )
+
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, **STRUCTURAL}, json=_rich_native_request())
+
+    assert response.status_code == 200, response.text
+    assert response.json() == _native_reply(EMAIL)
+
+
+def test_a_streamed_native_request_reaches_anthropic_intact_and_streams_back_native_events(httpx_mock, anthropic_upstream):
+    original = _rich_native_request(stream=True)
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(_native_stream(_token_in(request)))),
+        method="POST",
+        url=f"{ANTHROPIC}/v1/messages",
+    )
+
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, **STRUCTURAL}, json=copy.deepcopy(original))
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _sent_json(sent) == _expected_upstream_body(original, _token_in(sent))
+    events = _events(response.text)
+    assert all("choices" not in e for e in events)
+    thinking = "".join(e["delta"].get("thinking", "") for e in events if e["type"] == "content_block_delta" and e["index"] == 0)
+    tool_json = "".join(e["delta"].get("partial_json", "") for e in events if e["type"] == "content_block_delta" and e["index"] == 1)
+    assert thinking == f"Mail {EMAIL}"
+    assert json.loads(tool_json) == {"to": EMAIL}
+
+
+def test_count_tokens_goes_to_its_own_route(httpx_mock, anthropic_upstream):
+    """It was sent to /v1/messages as a full, billed generation and answered in OpenAI shape."""
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages/count_tokens", json={"input_tokens": 57})
+    original = _rich_native_request()
+    original.pop("max_tokens")
+
+    response = client.post("/v1/messages/count_tokens", headers={"x-api-key": CALLER_KEY, **STRUCTURAL}, json=original)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"input_tokens": 57}
+    sent = httpx_mock.get_requests()[0]
+    assert _sent_json(sent) == _expected_upstream_body(original, _token_in(sent))
+
+
+def test_a_bearer_on_a_native_request_moves_into_x_api_key(httpx_mock, anthropic_upstream):
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+
+    client.post("/v1/messages", headers={"Authorization": f"Bearer {CALLER_KEY}"}, json=_rich_native_request())
+
+    sent = httpx_mock.get_requests()[0].headers
+    assert sent["x-api-key"] == CALLER_KEY
+    assert "authorization" not in sent
+
+
+def test_a_virtual_key_on_a_native_request_sends_the_proxy_key_in_x_api_key(httpx_mock, anthropic_upstream, monkeypatch):
+    proxy_key = "sk-" + "ant-" + "proxy-held-test-key"
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", "vk-agent")
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-agent"}))
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", proxy_key)
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+
+    client.post("/v1/messages", headers={"x-api-key": "vk-agent"}, json=_rich_native_request())
+
+    sent = httpx_mock.get_requests()[0].headers
+    assert sent["x-api-key"] == proxy_key
+    assert "authorization" not in sent
+
+
+@pytest.mark.parametrize("client_version, expected", [("2023-06-01", "2023-06-01"), (None, "2099-01-01")])
+def test_a_native_request_keeps_its_own_anthropic_version(httpx_mock, anthropic_upstream, monkeypatch, client_version, expected):
+    """The SDK names the version its body is written for; the setting fills in a missing one."""
+    monkeypatch.setattr(settings, "ANTHROPIC_API_VERSION", "2099-01-01")
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+    headers = {"x-api-key": CALLER_KEY}
+    if client_version:
+        headers["anthropic-version"] = client_version
+
+    client.post("/v1/messages", headers=headers, json=_rich_native_request())
+
+    assert httpx_mock.get_requests()[0].headers["anthropic-version"] == expected
+
+
+def test_an_openai_chat_request_to_anthropic_is_still_converted(httpx_mock, anthropic_upstream, monkeypatch):
+    """The adapter's own route is unchanged: OpenAI body in, Messages body up, OpenAI reply out."""
+    monkeypatch.setattr(settings, "ANTHROPIC_API_VERSION", "2099-01-01")
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, json={**_native_reply(_token_in(request)), "stop_reason": "end_turn"}),
+        method="POST",
+        url=f"{ANTHROPIC}/v1/messages",
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {CALLER_KEY}", "anthropic-version": "2023-06-01", **STRUCTURAL},
+        json={
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": f"Mail {EMAIL}"}],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    body = _sent_json(sent)
+    assert body == {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 4096,
+        "system": "Be brief.",
+        "messages": [{"role": "user", "content": f"Mail {_token_in(sent)}"}],
+    }
+    assert sent.headers["anthropic-version"] == "2099-01-01"
+    assert sent.headers["x-api-key"] == CALLER_KEY
+    reply = response.json()
+    assert reply["object"] == "chat.completion"
+    assert reply["choices"][0]["message"]["content"] == f"Sending the report to {EMAIL} now."
