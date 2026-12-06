@@ -13,6 +13,9 @@ yet? `--target-base-url capture://self` is a direct connection with no gateway i
 shows what a leak looks like. The flat command further down records a vendor's claim and
 writes the report a published row needs; start with `selfcheck`.
 
+Just started the gateway? `--wait 60` makes `selfcheck` wait up to 60 seconds for it to answer.
+If it never answers, the check stops with one line and exit status 2 instead of waiting forever.
+
 Standard library plus `httpx`. You should not have to install one gateway to measure another.
 
 This package installs on its own and does not install any gateway. How it relates to the

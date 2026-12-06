@@ -15,6 +15,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
 - Custom rules inherit the quality and scope of the supplied patterns.
+- Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
+  as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced
+  together with that digit, and the reply does not get the original back.
 
 ## The privacy boundary is configured, not universal
 
@@ -69,6 +72,19 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Provider adapters cover documented subsets. Tool calls, structured output, multimodal blocks,
   streaming events, errors, retries, cancellation, and model semantics require pinned integration
   tests.
+- Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
+  client sees the stand-in, not the original.
+- Replies on the OpenAI Responses API (`/v1/responses`), the Gemini native route
+  (`:generateContent`) and the Ollama native route (`/api/chat`) are not restored. The client
+  receives the stand-ins, with no error.
+- Query strings are not forwarded to the provider, on any route.
+- Thinking text sent back by a client is scanned like any other text. A value the model wrote in
+  its own thinking reaches the client unchanged, and is replaced when the client sends that
+  block back, so the provider receives text that differs from what it wrote.
+- `multipart/form-data` requests, such as file uploads, are refused with HTTP 400.
+- On an upstream 429, `retry-after` and `x-should-retry` are not passed to the client.
+- [Coding agents](website/docs/coding-agents.md) lists these limits for Claude Code, Codex CLI,
+  Aider, Continue and Cline.
 
 ## A session id is a secret within a virtual key
 

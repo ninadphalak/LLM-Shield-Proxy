@@ -13,6 +13,7 @@ const sidebars: SidebarsConfig = {
     'proxy',
     'deployment',
     'integrations',
+    'coding-agents',
     'features-overview',
     'architecture',
     'security',

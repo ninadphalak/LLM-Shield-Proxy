@@ -33,14 +33,14 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 
-until curl -sf http://127.0.0.1:8000/healthz >/dev/null; do sleep 0.2; done
-
-docker exec shield pii-leak-benchmark selfcheck \
+docker exec shield pii-leak-benchmark selfcheck --wait 60 \
   --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
 ```
 
-The image already contains the check, so there is nothing else to install. The middle line
-waits until the proxy answers.
+The image already contains the check, so there is nothing else to install. With `--wait 60` the
+check waits up to 60 seconds for the proxy to answer. If the proxy does not start, the check
+stops with one line and exit status 2, and the proxy's log says why. `--wait` needs
+pii-leak-benchmark 0.8.0 or newer.
 
 ### With pip
 
@@ -49,9 +49,7 @@ pip install llm-shield-proxy
 
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
 
-until curl -sf http://127.0.0.1:4000/healthz >/dev/null; do sleep 0.2; done
-
-pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
 Needs Python 3.11 or later. On Windows PowerShell, use the
@@ -145,7 +143,8 @@ message says which key is wrong:
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
 For another provider, set `UPSTREAM_BASE_URL` and that provider's key:
-[Deployment](deployment.md).
+[Deployment](deployment.md). For Claude Code and other coding agents, see
+[Coding agents](coding-agents.md).
 
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
@@ -174,4 +173,5 @@ without the proxy. `pip install llm-shield-proxy` also installs `pii-leak-benchm
 | Understand the design | [Architecture](architecture.md) |
 | Know what it does not do | [Limitations](limitations.md) |
 | Put it in front of LiteLLM, Open WebUI or LangChain | [Integrations](integrations.md) |
+| Put it in front of a coding agent: Claude Code, Codex CLI, Aider, Continue or Cline | [Coding agents](coding-agents.md) |
 | Check it yourself | [Leak benchmark](conformance/index.md) |
