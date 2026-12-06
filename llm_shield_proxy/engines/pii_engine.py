@@ -107,8 +107,13 @@ INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
     r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
 )
 
+# Characters written as the dash in a number: hyphen-minus, the Unicode hyphens and dashes
+# U+2010 to U+2015, modifier-letter minus, hyphen bullet, minus sign, and the katakana
+# prolonged sound mark that Japanese input methods often produce for a dash. NFKC has
+# already folded the small and full-width hyphen forms to "-".
+_DASH = r"[-\u02d7\u2010-\u2015\u2043\u2212\u30fc]"
+
 # ASCII-only boundary assertions.
-_DASH = r"[-\u2010-\u2014\u2212]"
 
 _ASCII_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_])"
 _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
