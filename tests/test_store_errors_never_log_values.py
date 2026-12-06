@@ -70,8 +70,9 @@ ROUTES: Dict[str, Any] = {
     "guard": ("/v1/guard/redact", {"texts": [f"Write to {VALUE} please"]}),
 }
 
-# What each route answers today when the store fails (unchanged by this fix).
-EXPECTED_STATUS = {"chat": 503, "messages": 503, "guard": 500}
+# What each route answers when the store fails: 503 session_store_unavailable on every
+# route (the guard API answered a bare 500 before the store-failure handling).
+EXPECTED_STATUS = {"chat": 503, "messages": 503, "guard": 503}
 
 
 class ClaimRefusingRedis(FakeRedisServer):
