@@ -885,39 +885,45 @@ def test_every_path_redacts_the_new_formats(path, httpx_mock, monkeypatch):
     assert not leaked, f"{path}: {leaked}"
 
 
-def test_underscores_in_source_code_cost_no_pattern_runs_per_underscore():
-    """The underscore forms look for a value only next to a character that can start or end
-    one. Source code full of snake_case names and free of values must not run any form's
-    pattern at an underscore; counted, not timed."""
+# Text dense in underscores and free of values. Each underscore used to cost a Python loop
+# over the forms that could end there: 16 to 21 times the 1.8.0 work per MB.
+_UNDERSCORE_DENSE = {
+    "digits": "1_1_1_1_1_1_1_1_1_1_ ",
+    "colons": "a:b:_",
+    "capitals": "A_A_A_A_A_A_A_A_A_A_ ",
+    "digit groups": "1234_1234_1234_1234_ ",
+    "letters and digits": "AB12_AB12_AB12_ ",
+    "a digit and a capital": "1D_1D_1D_1D_ ",
+    "constants": "MAX_RETRY_COUNT = DEFAULT_TIMEOUT_MS + HTTP_STATUS_OK; ",
+    "source code": "def load_user_profile(user_id, max_retries=3):\n    cache_key = f'user_profile_{user_id}'\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_UNDERSCORE_DENSE))
+def test_underscore_dense_text_costs_about_what_1_8_0_costs(shape, monkeypatch):
+    """Python calls of one detect_spans run, with the underscore forms and without (the 1.8.0
+    rule); counted, not timed. The forms are two regex scans, whatever the underscores."""
+    import sys
+
     from llm_shield_proxy.engines import pii_engine as module
 
-    engine = module.PIIEngine(enable_tier2=False, enable_tier3=False)
-    (combined,) = [p for _n, p in engine._global_strict_profile.tier1_patterns if isinstance(p, module._UnderscoreForms)]
-    calls = []
+    text = (_UNDERSCORE_DENSE[shape] * 4000)[:64 * 1024]
+    counts = {}
+    for separator in (True, False):
+        monkeypatch.setattr(settings, "TIER1_UNDERSCORE_IS_SEPARATOR", separator)
+        engine = module.PIIEngine(enable_tier2=True, enable_tier3=False)
+        calls = [0]
 
-    class Counting:
-        def __init__(self, regex):
-            self.regex = regex
+        def profile(_frame, event, _arg, calls=calls):
+            if event in ("call", "c_call"):
+                calls[0] += 1
 
-        def match(self, *args):
-            calls.append("body")
-            return self.regex.match(*args)
+        sys.setprofile(profile)
+        try:
+            spans = engine.detect_spans(text, metered=False)
+        finally:
+            sys.setprofile(None)
+        assert spans == [], spans[:3]
+        counts[separator] = calls[0]
 
-        def finditer(self, *args):
-            calls.append("right")
-            return self.regex.finditer(*args)
-
-        def search(self, *args):
-            calls.append("anchor")
-            return self.regex.search(*args)
-
-    for _name, form in combined.forms + [("EMAIL", form) for form in combined.emails]:
-        form.body, form.right, form.anchor_at_end = Counting(form.body), Counting(form.right), Counting(form.anchor_at_end)
-    code = "def load_user_profile(user_id, max_retries=3):\n    cache_key = f'user_profile_{user_id}'\n" * 500
-    assert code.count("_") >= 4000
-
-    assert engine.detect_spans(code, metered=False) == []
-    assert calls == [], f"{len(calls)} pattern runs at underscores"
-
-    spans = engine.detect_spans("w2_536-22-8147.pdf and " + code[:2000], metered=False)
-    assert [span[2] for span in spans] == ["SSN"] and 0 < len(calls) < 20, (spans, len(calls))
+    assert counts[True] <= 1.3 * counts[False] + 1000, counts

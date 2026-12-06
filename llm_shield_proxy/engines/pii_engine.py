@@ -776,53 +776,76 @@ def _may_end_before(entity_type: str, text: str, end: int) -> bool:
 
 
 class _UnderscoreForms(_Gated):
-    """Every _UnderscoreForm of a profile, scanned together.
+    """Every _UnderscoreForm of a profile, scanned together: one regex scan per side.
 
-    One scan finds the underscores that some value follows. A value that ends right before
-    an underscore is looked for only where _UNDERSCORE_ENDS finds a character that can end
-    one, and there only for the types that can end that way (_may_end_before); an email at
-    the "@...domain" its anchor finds. Matches carry their entity type. Text with many
-    underscores and few values (source code) costs a few short scans in all, rather than
-    two scans per form.
+    The left scan stops at each underscore that some value follows; the right scan stops at
+    each position where a value starts that ends right before an underscore. In both, each
+    form is an optional lookahead with a capture group, so one match says which forms match
+    there and where they end, with no Python work per form or per underscore. An email that
+    ends before an underscore is looked for at the "@...domain" its anchor finds instead: its
+    local part may start at almost any character. The cost is one or two scans of the text
+    whatever the number of underscores, so text dense in underscores ("1_1_1_", "a:b:_")
+    costs what any other text does.
     """
 
-    __slots__ = ("forms", "left_any", "emails")
+    __slots__ = ("left_scan", "left_names", "right_scan", "right_names", "emails")
 
     def __init__(self, forms: List[Tuple[str, "_UnderscoreForm"]]) -> None:
-        self.forms = [(name, form) for name, form in forms if name != "EMAIL"]
         self.emails = [form for name, form in forms if name == "EMAIL"]
-        bodies = [_one_named_group(form.body.pattern, f"g{index}") for index, (_name, form) in enumerate(forms)]
-        self.left_any = re.compile("_(?=" + "|".join(f"(?:{body})" for body in bodies) + ")")
-        super().__init__(self.left_any, ("_",))
+        right_forms = [(name, form) for name, form in forms if name != "EMAIL"]
+        self.left_names = [name for name, _form in forms]
+        self.right_names = [name for name, _form in right_forms]
+        self.left_scan = self._scan("_", [form.body.pattern for _name, form in forms])
+        self.right_scan = (
+            self._scan("", [form.right.pattern for _name, form in right_forms]) if right_forms else None
+        )
+        super().__init__(self.left_scan, ("_",))
         self.regex = self  # type: ignore[assignment]
         self.pattern = " | ".join(form.pattern for _name, form in forms)
 
-    def _matches(self, text: str) -> List[_Found]:
-        found: List[_Found] = []
-        every = [(name, form) for name, form in self.forms] + [("EMAIL", form) for form in self.emails]
-        for underscore in self.left_any.finditer(text):
-            for name, form in every:
-                value = form.body.match(text, underscore.end())
-                if value is not None:
-                    found.append(_Found(value.start(), value.end(), value.group(0), name))
-        ends = sorted({match.end() for scan in _UNDERSCORE_ENDS for match in scan.finditer(text)})
-        for end in ends:
-            for name, form in self.forms:
-                if _may_end_before(name, text, end):
-                    self._ending_at(text, end, name, form, found)
-        for form in self.emails:
-            for anchor in form.anchor.finditer(text):
-                self._ending_at(text, anchor.end(), "EMAIL", form, found)
-        return found
+    @staticmethod
+    def _scan(lead: str, sources: List[str]) -> re.Pattern[str]:
+        """`lead`, then a position where at least one of `sources` matches, each captured.
+
+        The left boundary every right-hand form starts with is checked once, before the
+        forms, so a position inside a word costs one test.
+        """
+        if not lead and all(source.startswith(_UNDERSCORE_LEFT) for source in sources):
+            lead = _UNDERSCORE_LEFT
+            tried = [source[len(_UNDERSCORE_LEFT) :] for source in sources]
+        else:
+            tried = sources
+        any_form = "|".join(f"(?:{_one_named_group(source, f'a{index}')})" for index, source in enumerate(tried))
+        each_form = "".join(
+            f"(?:(?=(?P<v{index}>{_one_named_group(source, f'b{index}')})))?" for index, source in enumerate(sources)
+        )
+        return re.compile(f"{lead}(?={any_form}){each_form}")
 
     @staticmethod
-    def _ending_at(text: str, end: int, name: str, form: "_UnderscoreForm", found: List[_Found]) -> None:
-        tail = form.anchor_at_end.search(text, max(0, end - form.anchor_width), end)
-        if tail is None:
-            return
-        for match in form.right.finditer(text, max(0, tail.start() - form.back), end + 1):
-            if match.end() == end:
-                found.append(_Found(match.start(), end, match.group(0), name))
+    def _collect(scan: re.Pattern[str], names: List[str], text: str, found: List[_Found]) -> None:
+        groups = [f"v{index}" for index in range(len(names))]
+        for match in scan.finditer(text):
+            values = match.group(*groups) if len(groups) > 1 else (match.group(groups[0]),)
+            for index, value in enumerate(values):
+                if value is not None:
+                    start = match.start(groups[index])
+                    found.append(_Found(start, start + len(value), value, names[index]))
+
+    def _matches(self, text: str) -> List[_Found]:
+        found: List[_Found] = []
+        self._collect(self.left_scan, self.left_names, text, found)
+        if self.right_scan is not None:
+            self._collect(self.right_scan, self.right_names, text, found)
+        for form in self.emails:
+            for anchor in form.anchor.finditer(text):
+                end = anchor.end()
+                tail = form.anchor_at_end.search(text, max(0, end - form.anchor_width), end)
+                if tail is None:
+                    continue
+                for match in form.right.finditer(text, max(0, tail.start() - form.back), end + 1):
+                    if match.end() == end:
+                        found.append(_Found(match.start(), end, match.group(0), "EMAIL"))
+        return found
 
     def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
         return iter(self._matches(text)) if "_" in text else iter(())
@@ -840,7 +863,7 @@ def _combine_underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str
     The entry's entity type is "": each of its matches carries its own (see detect_spans).
     """
     forms = [(name, pattern) for name, pattern in patterns if isinstance(pattern, _UnderscoreForm)]
-    if len(forms) < 2:
+    if not forms:
         return patterns
     rest = [(name, pattern) for name, pattern in patterns if not isinstance(pattern, _UnderscoreForm)]
     return [("", _UnderscoreForms(forms))] + rest
