@@ -99,3 +99,19 @@ def test_without_wait_the_check_starts_at_once(monkeypatch):
     began = time.monotonic()
     assert selfcheck.main(["--target-base-url", f"http://127.0.0.1:{port}/v1"]) == selfcheck.EXIT_NOT_MEASURED
     assert calls and calls[0] - began < 1.0
+
+
+def test_a_url_without_a_scheme_is_not_waited_for(monkeypatch):
+    """Waiting cannot make such a URL work: the check runs at once and names the problem.
+    It used to be retried until --wait ran out, then reported as no answer."""
+    calls: List[float] = []
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        calls.append(time.monotonic())
+        raise ValueError("stopped by the test")
+
+    monkeypatch.setattr(http_profile, "run_http_conformance", run)
+    began = time.monotonic()
+    url = f"127.0.0.1:{_free_port()}/v1"
+    assert selfcheck.main(["--wait", "20", "--target-base-url", url]) == selfcheck.EXIT_NOT_MEASURED
+    assert calls and calls[0] - began < 5.0

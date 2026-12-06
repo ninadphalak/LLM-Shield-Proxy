@@ -503,6 +503,10 @@ def wait_for_gateway(base_url: str, seconds: float) -> bool:
             try:
                 client.get(base_url, timeout=min(5.0, remaining))
                 return True
+            except httpx.UnsupportedProtocol:
+                # No scheme, or one httpx cannot dial: waiting cannot help. The check
+                # runs at once and names the problem.
+                return True
             except httpx.TransportError:
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
