@@ -744,3 +744,63 @@ def test_the_watermark_still_goes_on_a_first_text_block(httpx_mock, anthropic_up
     text = response.json()["content"][0]["text"]
     assert text.startswith("Answer") and len(text) > len("Answer")
 
+
+def test_a_schema_under_format_inside_a_message_or_block_is_redacted(httpx_mock, anthropic_upstream):
+    """The walk over messages and content blocks scans an object under `format` too."""
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+    body = {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 10,
+        "messages": [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "hi", "format": {"description": f"Reply to {EMAIL}"}}],
+                "format": {"description": f"Owner {EMAIL}"},
+            }
+        ],
+    }
+
+    client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, **STRUCTURAL}, json=copy.deepcopy(body))
+
+    sent = httpx_mock.get_requests()[0]
+    assert EMAIL not in sent.content.decode()
+    assert _sent_json(sent) == _expected_upstream_body(body, _token_in(sent))
+
+
+@pytest.fixture
+def policies(tmp_path, monkeypatch):
+    import yaml
+
+    from llm_shield_proxy.core.config import request_policy_ctx
+
+    saved = (settings._flattened_policies, getattr(settings, "_policies_loaded", False), settings._policies_mtime)
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", str(tmp_path / "policies.yaml"))
+
+    def load(doc: dict) -> None:
+        (tmp_path / "policies.yaml").write_text(yaml.safe_dump(doc))
+        settings.reload_policies(force=True)
+
+    yield load
+    settings._flattened_policies, settings._policies_loaded, settings._policies_mtime = saved
+    request_policy_ctx.set({})
+
+
+@pytest.mark.parametrize("skip_keys", [["format"], []], ids=["format-skipped", "no-skip-keys"])
+def test_a_roles_payload_skip_keys_keeps_a_schema_under_format_unchanged(httpx_mock, monkeypatch, policies, skip_keys):
+    """A role that lists `format` in payload_skip_keys gets the 1.8.0 behaviour; a role without it does not."""
+    key = "vk-format-role"
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-" + "proj-" + "proxy-held-test-key")
+    policies({"roles": {"schemas": {"payload_skip_keys": skip_keys}}, "virtual_keys": {key: "schemas"}})
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}/v1/responses", json={"output": []})
+    body = {"model": "gpt-4.1", "input": "hi", "text": {"format": {"type": "json_schema", "name": "r", "schema": _SCHEMA_WITH_EMAIL}}}
+
+    response = client.post("/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=copy.deepcopy(body))
+
+    assert response.status_code == 200, response.text
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    if skip_keys:
+        assert sent["text"] == body["text"]
+    else:
+        assert EMAIL not in json.dumps(sent)
