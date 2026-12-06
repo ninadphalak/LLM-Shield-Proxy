@@ -28,6 +28,7 @@ from fastapi import APIRouter
 
 from llm_shield_proxy.compliance.evidence import load_ed25519_private_key_material
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.observability.audit_sink import AuditPersistenceError, JSONLFileAuditSink
 
 logger = logging.getLogger(__name__)
@@ -82,13 +83,19 @@ def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
         try:
             raw = Path(key_file).read_text(encoding="utf-8")
         except OSError as exc:
-            raise RuntimeError(f"Unable to read AUDIT_SIGNING_KEY_FILE: {key_file}") from exc
+            raise StartupRefusal(
+                f"Could not read AUDIT_SIGNING_KEY_FILE {key_file} ({type(exc).__name__}). "
+                "Fix the path or the file's permissions, or unset AUDIT_SIGNING_KEY_FILE."
+            ) from exc
     if raw:
         try:
             return load_ed25519_private_key_material(raw)
         except Exception as exc:
             if key_file:
-                raise RuntimeError(f"Invalid Ed25519 key in AUDIT_SIGNING_KEY_FILE: {key_file}") from exc
+                raise StartupRefusal(
+                    f"AUDIT_SIGNING_KEY_FILE {key_file} does not hold an Ed25519 private key (PEM, or a "
+                    "32-byte seed in base64 or hex). Fix the file, or unset AUDIT_SIGNING_KEY_FILE."
+                ) from exc
             logger.warning(
                 "Failed to parse AUDIT_SIGNING_PRIVATE_KEY (%s); falling back to an ephemeral Ed25519 key.", exc
             )
@@ -711,9 +718,16 @@ class AuditLogger:
 
 # Configure once at import/startup. The default remains the historical,
 # non-blocking best-effort stdout behavior.
-AuditLogger.configure_durability(
-    settings.AUDIT_DURABILITY,
-    settings.AUDIT_DURABLE_PATH,
-    fsync=settings.AUDIT_DURABLE_FSYNC,
-)
+try:
+    AuditLogger.configure_durability(
+        settings.AUDIT_DURABILITY,
+        settings.AUDIT_DURABLE_PATH,
+        fsync=settings.AUDIT_DURABLE_FSYNC,
+    )
+except (ValueError, OSError, AuditPersistenceError) as _exc:
+    # These texts name settings and the file path, never a record.
+    raise StartupRefusal(
+        f"The audit log could not be set up: {' '.join(str(_exc).split())}. "
+        "Fix AUDIT_DURABILITY and AUDIT_DURABLE_PATH."
+    ) from _exc
 

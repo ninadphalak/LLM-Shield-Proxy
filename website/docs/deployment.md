@@ -55,6 +55,14 @@ status is 2. Starting the app with `uvicorn` directly refuses the same way. With
 that file, as 1.8.0 did. Set it in the environment or in `./.env`. Unlike 1.8.0, the client keys
 in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request with 401.
 
+The other start-up refusals also print one line that says what is wrong and what to change:
+a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but that cannot
+run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
+`AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
+be used. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
+traceback and exited with status 3. Plain `uvicorn` still exits with its own status. Start with
+`--log-level debug` to see the traceback as well.
+
 ## Settings files
 
 Besides the environment, the proxy reads settings from files. When two places set the same

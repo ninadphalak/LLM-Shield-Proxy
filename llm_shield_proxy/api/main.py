@@ -46,7 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
-from llm_shield_proxy.core.startup_checks import StartupRefusalReporter, check_before_serving
+from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
 from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -279,7 +279,7 @@ def _load_ext_proc() -> Any:
         if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
             raise
         if _ext_proc_explicitly_configured():
-            raise RuntimeError(
+            raise StartupRefusal(
                 "The Envoy ext_proc listener is configured but its gRPC libraries are not "
                 f"installed. {_EXT_PROC_FIX}"
             ) from exc
@@ -415,7 +415,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 Cryptographic Integrity Self-Test Failed. Halting."
             )
-            raise RuntimeError("FIPS 140-3 Cryptographic Integrity Self-Test Failed")
+            raise StartupRefusal(
+                "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
+                "Reinstall the cryptography package, or set FIPS_STRICT_MODE=false to start "
+                "without a passing self-test."
+            )
         else:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 KAT Failed, but FIPS_STRICT_MODE=False. Continuing."
@@ -461,8 +465,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await vault_provider.fetch_secrets()
             vault_provider.start_background_refresh()
         except Exception as e:
-            logger.error(f"Failed to fetch initial secrets from Vault: {e}")
-            raise RuntimeError(f"Vault initialization failed: {e}")
+            # The client's own setting errors are fixed texts; for anything else only the type,
+            # as the client logs it, so no reply from Vault is printed.
+            reason = type(e).__name__
+            if isinstance(e, ValueError):
+                reason += ": " + " ".join(str(e).split())
+            raise StartupRefusal(
+                f"Could not load the secrets from Vault at start-up ({reason}). "
+                "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
+            ) from e
 
     # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
     # which can supply the key).
@@ -521,7 +532,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # serving a request. An operator who set ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH
             # still gets the error.
             if _ext_proc_explicitly_configured():
-                raise
+                raise StartupRefusal(
+                    f"The Envoy ext_proc listener could not start at {sock_path} ({type(exc).__name__}). "
+                    "Set EXT_PROC_SOCK_PATH to a path this user can write, or ENABLE_EXT_PROC=false "
+                    "if no Envoy uses it."
+                ) from exc
             _set_ext_proc_state("not_started")
             logger.warning(
                 "Envoy ext_proc listener not started (%s at %s). The HTTP proxy is unaffected. "

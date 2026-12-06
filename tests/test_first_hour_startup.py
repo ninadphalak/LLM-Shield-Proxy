@@ -231,3 +231,89 @@ def test_a_parent_folder_env_is_still_read_and_named(app_dir, stub):
 def test_no_settings_file_says_so(app_dir, stub):
     output = _start_and_stop(app_dir, stub)
     assert len(_lines_naming(output, "Settings files read: none")) == 1, output[-2000:]
+
+
+# --- item 4: every start-up refusal is one line and a non-zero exit -----------------------
+#
+# The refusals, by where they happen:
+#   before the server starts (llm-shield-proxy command): a setting that is not valid and a URL
+#     setting without scheme and host (tests/test_upstream_failures.py), a rejected settings
+#     file (above);
+#   while the app module loads: AUDIT_SIGNING_KEY_FILE unreadable or not a key, the audit log
+#     settings;
+#   in the app's start-up: ext_proc wanted without its libraries, ext_proc wanted but its
+#     socket cannot be made, the FIPS self-test, Vault, a weak SHIELD_ENCRYPTION_KEY, custom
+#     patterns that do not load (item 5 below).
+
+
+def _launcher(port: int, patch: str) -> List[str]:
+    """Runs the llm-shield-proxy command after `patch`, Python run in the same process."""
+    code = (
+        "import sys\n"
+        f"{patch}\n"
+        "from llm_shield_proxy.cli import main\n"
+        f"sys.argv = ['llm-shield-proxy', '--host', '127.0.0.1', '--port', '{port}']\n"
+        "sys.exit(main())\n"
+    )
+    return [sys.executable, "-c", code]
+
+
+_NO_GRPC = "sys.modules['grpclib'] = None\nsys.modules['betterproto'] = None"
+_SOCKET_REFUSED = (
+    "import llm_shield_proxy.api.main as m\n"
+    "async def _refused(serve, path):\n"
+    "    raise PermissionError(13, 'Permission denied')\n"
+    "m._start_ext_proc = _refused"
+)
+_FIPS_FAILS = "import llm_shield_proxy.security.fips_kat as f\nf.run_fips_kat_self_test = lambda: False"
+
+
+def _refusal_cases(tmp: Path) -> Dict[str, Tuple[str, Dict[str, str], str]]:
+    not_a_key = tmp / "not-a-key.pem"
+    not_a_key.write_text("not a key\n", encoding="utf-8")
+    return {
+        "weak encryption key": ("", {"SHIELD_ENCRYPTION_KEY": "0" * 64}, "SHIELD_ENCRYPTION_KEY"),
+        "vault unreachable": (
+            "",
+            {
+                "ENABLE_VAULT_SECRETS": "true",
+                "VAULT_ADDR": f"http://127.0.0.1:{free_port()}",
+                "VAULT_SECRET_PATH": "secret/data/shield",
+                "VAULT_TOKEN": "vault-" + "test-token",
+            },
+            "ENABLE_VAULT_SECRETS=false",
+        ),
+        "fips self-test": (_FIPS_FAILS, {}, "FIPS_STRICT_MODE=false"),
+        "ext_proc without libraries": (_NO_GRPC, {"ENABLE_EXT_PROC": "true"}, "llm-shield-proxy[ext-proc]"),
+        "ext_proc socket": (_SOCKET_REFUSED, {"ENABLE_EXT_PROC": "true"}, "EXT_PROC_SOCK_PATH"),
+        "audit key file missing": ("", {"AUDIT_SIGNING_KEY_FILE": str(tmp / "missing.pem")}, "AUDIT_SIGNING_KEY_FILE"),
+        "audit key file not a key": ("", {"AUDIT_SIGNING_KEY_FILE": str(not_a_key)}, "AUDIT_SIGNING_KEY_FILE"),
+        "audit log settings": ("", {"AUDIT_DURABILITY": "durable"}, "AUDIT_DURABLE_PATH"),
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "weak encryption key",
+        "vault unreachable",
+        "fips self-test",
+        "ext_proc without libraries",
+        "ext_proc socket",
+        "audit key file missing",
+        "audit key file not a key",
+        "audit log settings",
+    ],
+)
+def test_each_refusal_is_one_line_and_exit_2(app_dir, case):
+    patch, extra, names = _refusal_cases(app_dir)[case]
+    code, output = _refused(app_dir, _launcher(free_port(), patch), **extra)
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output, output[-3000:]
+    assert len(_lines_naming(output, names)) == 1, output[-3000:]
+
+
+def test_the_traceback_is_kept_at_debug_level(app_dir):
+    code, output = _refused(app_dir, LOG_LEVEL="debug", SHIELD_ENCRYPTION_KEY="0" * 64)
+    assert code == 2
+    assert "Traceback" in output and "SHIELD_ENCRYPTION_KEY" in output
