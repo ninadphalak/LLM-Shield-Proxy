@@ -350,14 +350,19 @@ def test_a_bearer_on_a_native_request_moves_into_x_api_key(httpx_mock, anthropic
     assert "authorization" not in sent
 
 
-def test_a_virtual_key_on_a_native_request_sends_the_proxy_key_in_x_api_key(httpx_mock, anthropic_upstream, monkeypatch):
+@pytest.mark.parametrize(
+    "client_headers",
+    [{"x-api-key": "vk-agent"}, {"Authorization": "Bearer vk-agent"}],
+    ids=["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+)
+def test_a_virtual_key_on_a_native_request_sends_the_proxy_key_in_x_api_key(httpx_mock, anthropic_upstream, monkeypatch, client_headers):
     proxy_key = "sk-" + "ant-" + "proxy-held-test-key"
     monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", "vk-agent")
     monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-agent"}))
     monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", proxy_key)
     httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
 
-    client.post("/v1/messages", headers={"x-api-key": "vk-agent"}, json=_rich_native_request())
+    client.post("/v1/messages", headers=client_headers, json=_rich_native_request())
 
     sent = httpx_mock.get_requests()[0].headers
     assert sent["x-api-key"] == proxy_key
@@ -467,3 +472,32 @@ def test_converting_every_anthropic_route_is_a_setting(httpx_mock, anthropic_ups
     sent = httpx_mock.get_requests()[0]
     assert "tools" not in _sent_json(sent)
     assert response.json()["object"] == "chat.completion"
+
+
+def test_thinking_signatures_and_redacted_thinking_reach_anthropic_unchanged(httpx_mock, anthropic_upstream):
+    """Anthropic checks these opaque values; a changed byte would fail the agent's next turn."""
+    import base64
+    import random
+
+    rnd = random.Random(7)
+    signature = base64.b64encode(bytes(rnd.getrandbits(8) for _ in range(300))).decode()
+    data = base64.b64encode(bytes(rnd.getrandbits(8) for _ in range(600))).decode()
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+    assistant = [
+        {"type": "thinking", "thinking": "Plan the call.", "signature": signature},
+        {"type": "redacted_thinking", "data": data},
+        {"type": "tool_use", "id": "toolu_1", "name": "sh", "input": {"cmd": "git log -1"}},
+    ]
+    body = {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 10,
+        "messages": [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": assistant},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+        ],
+    }
+
+    client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json=copy.deepcopy(body))
+
+    assert _sent_json(httpx_mock.get_requests()[0])["messages"][1]["content"] == assistant
