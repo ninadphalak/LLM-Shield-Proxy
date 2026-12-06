@@ -110,8 +110,12 @@ INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
 # Characters written as the dash in a number: hyphen-minus, the Unicode hyphens and dashes
 # U+2010 to U+2015, modifier-letter minus, hyphen bullet, minus sign, and the katakana
 # prolonged sound mark that Japanese input methods often produce for a dash. NFKC has
-# already folded the small and full-width hyphen forms to "-".
+# already folded the small and full-width hyphen forms to "-". The 1.8.0 patterns keep the
+# 1.8.0 set (_DASH_1_8); the four characters added since are read by forms of their own
+# (_wide_dash_forms).
+_DASH_1_8 = r"[-\u2010-\u2014\u2212]"
 _DASH = r"[-\u02d7\u2010-\u2015\u2043\u2212\u30fc]"
+_DASHES_ADDED = ("\u02d7", "\u2015", "\u2043", "\u30fc")
 
 # ASCII-only boundary assertions.
 
@@ -230,6 +234,10 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
+_PHONE_1_8 = r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH_1_8 + r"?(?:\d{3}[.\s]?" + _DASH_1_8 + r"?)?\d{4}"
+# An extension is part of the number: "x204", "ext. 204", "extension 204".
+_PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
+
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
@@ -244,20 +252,14 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         ),
     ),
     ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH_1_8 + r"\d{2}" + _DASH_1_8 + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
     )),
     (
         "PHONE",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
-            # An extension is part of the number: "x204", "ext. 204", "extension 204".
-            + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
-            + _ASCII_RIGHT_BOUNDARY
-        ),
+        re.compile(_ASCII_LEFT_BOUNDARY + _PHONE_1_8 + _ASCII_RIGHT_BOUNDARY),
     ),
     ("CREDIT_CARD", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH_1_8 + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
     )),
     (
         # A digit run longer than any card.
@@ -423,29 +425,39 @@ _IPV6_IPV4_TAIL = "|".join(
     ]
 )
 
+_IPV6_PATTERN = _Gated(
+    re.compile(
+        _ASCII_LEFT_BOUNDARY
+        + _IPV6_PREFILTER
+        + r"(?:(?<=/)" + _IPV6_JAVA_PORT
+        + r"|(?<!:)(?:" + _IPV6_HEX + r")" + _IPV6_ZONE + _ASCII_RIGHT_BOUNDARY + r"(?!:|\.[0-9])"
+        + r"|(?=[0-9A-Fa-f:]{0,33}+\.)(?:" + _IPV6_IPV4_TAIL + r")" + _IPV6_ZONE
+        + _ASCII_RIGHT_BOUNDARY + r"(?!\.[0-9]))"
+    ),
+    (":",),
+)
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
-        # IPv6 (see above). The 1.8.0 IPv4 pattern still runs on its own, so an IPv4 address,
-        # and the IPv4 tail of an IPv6 one, is found as before.
-        "IP_ADDRESS",
+        # A phone number with its extension ("415-555-2671x204", "(415) 555-2671 ext. 204").
+        # The number was not redacted at all with "x204" glued to it, and with " ext. 204"
+        # after it the extension was left.
+        "PHONE",
         _Gated(
-            re.compile(
-                _ASCII_LEFT_BOUNDARY
-                + _IPV6_PREFILTER
-                + r"(?:(?<=/)" + _IPV6_JAVA_PORT
-                + r"|(?<!:)(?:" + _IPV6_HEX + r")" + _IPV6_ZONE + _ASCII_RIGHT_BOUNDARY + r"(?!:|\.[0-9])"
-                + r"|(?=[0-9A-Fa-f:]{0,33}+\.)(?:" + _IPV6_IPV4_TAIL + r")" + _IPV6_ZONE
-                + _ASCII_RIGHT_BOUNDARY + r"(?!\.[0-9]))"
-            ),
-            (":",),
+            re.compile(_ASCII_LEFT_BOUNDARY + _PHONE_1_8 + _PHONE_EXTENSION + _ASCII_RIGHT_BOUNDARY),
+            ("x", "X"),
         ),
     ),
+    # IPv6 (see above). The 1.8.0 IPv4 pattern still runs on its own, so an IPv4 address,
+    # and the IPv4 tail of an IPv6 one, is found as before.
+    ("IP_ADDRESS", _IPV6_PATTERN),
     # With single spaces. This shape also matches tables of ordinary numbers, so it must
     # pass the SSA's structural rules: no area 000, 666 or 900-999, no group 00, no serial
     # 0000.
-    ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
+    ("SSN", _Gated(
+        re.compile(_ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY),
+        (" ",),
     )),
     (
         # International format: "+", a country code, then groups of digits with one space
@@ -462,7 +474,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
                 _ASCII_LEFT_BOUNDARY
                 + r"\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
                 + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
-                + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+                + r"(?:" + _PHONE_EXTENSION + r")?"
                 + _ASCII_RIGHT_BOUNDARY
             ),
             ("+",),
@@ -541,7 +553,7 @@ _UNDERSCORE_GROUPED: Dict[str, str] = {
         + r"|(?:\+?1" + _GROUP_SEP + r")?\(?\d{3}\)?" + _GROUP_SEP + r"?\d{3}" + _GROUP_SEP + r"\d{4}"
         + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
         + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
-        + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+        + r"(?:" + _PHONE_EXTENSION + r")?"
     ),
 }
 
@@ -566,6 +578,17 @@ def _underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
     return forms
 
 
+def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
+    """A form of each 1.8.0 SSN, PHONE and card pattern that also reads the dash characters
+    added since (U+2015, U+2043, U+02D7, U+30FC), scanned only in text holding one."""
+    forms: List[Tuple[str, Any]] = []
+    for name, pattern in patterns:
+        if isinstance(pattern, _Gated) or _DASH_1_8 not in pattern.pattern:
+            continue
+        forms.append((name, _Gated(re.compile(pattern.pattern.replace(_DASH_1_8, _DASH)), _DASHES_ADDED)))
+    return forms
+
+
 def tier1_patterns(underscore_is_separator: bool = True) -> List[Tuple[str, Any]]:
     """Every Tier 1 pattern, as (entity type, compiled pattern).
 
@@ -576,7 +599,7 @@ def tier1_patterns(underscore_is_separator: bool = True) -> List[Tuple[str, Any]
     """
     defined = _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
     underscore = _underscore_forms(defined) if underscore_is_separator else []
-    return underscore + defined
+    return underscore + _wide_dash_forms(defined) + defined
 
 
 TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
@@ -1680,6 +1703,7 @@ class PIIEngine:
         *,
         metered: bool = True,
         tier1_only: bool = False,
+        formats_of_1_8: bool = False,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1696,6 +1720,10 @@ class PIIEngine:
                 only, not the entropy tier or NER. For text where those two fire on what
                 is not personal data: request headers (ids, hashes) and the edges of an
                 encoded attachment (random base64).
+            formats_of_1_8: True finds exactly what 1.8.0 found: the 1.8.0 Tier 1 patterns
+                only, and a span that overlaps an earlier one is dropped. For decisions
+                about encoded data that must not change (see _handle_unmapped_blob and the
+                media-field check in redact_payload).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -1713,6 +1741,11 @@ class PIIEngine:
 
         if active_profile is None:
             active_profile = self._global_strict_profile
+        # The formats of 1.8.0 are the patterns that are not _Gated (custom patterns
+        # included). The decoders below read encoded text with these only: a format added
+        # since is found in text, and encoded data is judged as 1.8.0 judged it.
+        patterns_of_1_8 = [entry for entry in active_profile.tier1_patterns if not isinstance(entry[1], _Gated)]
+        tier1_patterns = patterns_of_1_8 if formats_of_1_8 else active_profile.tier1_patterns
 
         # Locate encoded bodies once.
         base64_candidates: List[Tuple[int, int, str]] = []
@@ -1754,7 +1787,7 @@ class PIIEngine:
 
         # Tier 1: Structured DFA Regex Scanning (including Tier 1.5 Custom Patterns)
         with tracer.start_as_current_span("regex_tier"):
-            for entity_type, pattern in active_profile.tier1_patterns:
+            for entity_type, pattern in tier1_patterns:
                 for offset, segment in scan_segments:
                     for match in pattern.finditer(segment):
                         matched_text = match.group(0)
@@ -1769,7 +1802,7 @@ class PIIEngine:
             if len(folded) == len(text) and folded != text:
                 for offset, segment in scan_segments:
                     folded_segment = folded[offset:offset + len(segment)]
-                    for entity_type, pattern in active_profile.tier1_patterns:
+                    for entity_type, pattern in tier1_patterns:
                         for match in pattern.finditer(folded_segment):
                             start = offset + match.start()
                             end = offset + match.end()
@@ -1809,7 +1842,7 @@ class PIIEngine:
 
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     # The span stays the whole source run, as it was.
                     raw_spans.append((start, end, "BASE64_OBFUSCATED_PII", token))
@@ -1847,7 +1880,7 @@ class PIIEngine:
                     continue
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     raw_spans.append((start, end, "PERCENT_OBFUSCATED_PII", token))
                     break
@@ -1884,7 +1917,7 @@ class PIIEngine:
                     continue
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     raw_spans.append((start, end, "ENTITY_OBFUSCATED_PII", token))
                     break
@@ -1953,7 +1986,7 @@ class PIIEngine:
         # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
         # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
         # covered: they are the part past a kept span.
-        ssn_starts = {span[0] for span in raw_spans if span[2] == "SSN"}
+        ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
         raw_spans.sort(
             key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
         )
@@ -1968,7 +2001,7 @@ class PIIEngine:
                 last_end = end
             elif end > last_end:
                 dropped.append(span)
-        if dropped:
+        if dropped and not formats_of_1_8:
             non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
         # A span that ends on a digit while the run continues is a partial match.
@@ -2630,7 +2663,7 @@ class PIIEngine:
                         value, vault, active_profile, depth + 1, max_depth, f"{json_path}.{key}", restorable
                     )
                 continue
-            if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile))):
+            if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True))):
                 # A file's name is the one text field in a media payload.
                 if key == "file" and isinstance(value.get("filename"), str):
                     node[key] = {
@@ -2723,7 +2756,7 @@ class PIIEngine:
                     or (
                         not keys_are_names
                         and key in _INLINE_MEDIA_KEYS
-                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile)))
+                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True)))
                     )
                 ):
                     new_value = value
@@ -2890,7 +2923,10 @@ class PIIEngine:
         # so with it a real image or PDF was always replaced by the marker below; the name
         # model is trained on prose, not on base64.
         try:
-            spans = self.detect_spans(probe, active_profile, tier1_only=True)
+            # What 1.8.0 found, and an IPv6 address: no other format added since changes
+            # what happens to a blob.
+            spans = self.detect_spans(probe, active_profile, tier1_only=True, formats_of_1_8=True)
+            spans += self._ipv6_spans(probe, active_profile)
             if file_text is not None:
                 spans = [span for span in spans if _file_text_span_counts(span, probe)]
             edge_scan = "pii_found" if spans else "clean"
@@ -2915,6 +2951,17 @@ class PIIEngine:
             return "[UNMAPPED_BLOB_PII_REDACTED]"
 
         return blob
+
+    def _ipv6_spans(self, text: str, active_profile: Optional[CompiledProfile]) -> List[Tuple[int, int, str, str]]:
+        """IPv6 matches in `text`, for a profile that redacts IP_ADDRESS (see _handle_unmapped_blob)."""
+        if active_profile is None:
+            active_profile = self._global_strict_profile
+        return [
+            (match.start(), match.end(), "IP_ADDRESS", match.group(0))
+            for entity_type, pattern in active_profile.tier1_patterns
+            if entity_type == "IP_ADDRESS" and pattern is _IPV6_PATTERN
+            for match in pattern.finditer(text)
+        ]
 
     def _redact_nested_content(
         self,

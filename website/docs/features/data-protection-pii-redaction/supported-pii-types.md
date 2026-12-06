@@ -28,6 +28,8 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 
 **Underscores.** An underscore next to a value is read as a separator, as a space is. An SSN, email, IP address, IBAN, National Insurance number or MRN, and a card or phone number written in groups or with a leading `+`, is redacted inside a snake_case name or a file name (`w2_219-09-1000.pdf`, `voicemail_+14155552671.wav`). A bare run of digits after an underscore (`report_20240115.csv`) is not, because it is far more often a date, a timestamp or an id. Before 1.9.0 an underscore counted as part of a word and these values reached the provider. `TIER1_UNDERSCORE_IS_SEPARATOR=false` restores the 1.8.0 rule.
 
+**Formats added in 1.9.0 and encoded data.** The formats added in 1.9.0 (the dash characters, spaced SSNs, phone extensions and international numbers, the newer key and token prefixes, whole private keys, underscores and IPv6) are found in text. Base64, percent-encoded and HTML-entity text that the proxy decodes is checked for the 1.8.0 formats only, as before. The edge check of an attachment or a `data:` URI file outside a media field decides as in 1.8.0, and also counts an IPv6 address (see [request field coverage](request-field-coverage.md)). Whether a field holds media is decided as in 1.8.0. So encoded data goes out as 1.8.0 sent it, apart from a file whose text holds an IPv6 address.
+
 ### Validation is a Signal, Not a Gate
 Tier 1 structural checks are confidence signals, not definitive gates. A ledger code formatted as `ddd-dd-dddd` will trigger the SSN redaction rule. A 16-digit order number will trigger the Credit Card rule. The pattern alone cannot safely distinguish them.
 

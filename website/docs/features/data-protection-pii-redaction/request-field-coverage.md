@@ -97,7 +97,8 @@ whatever followed the comma. Now:
   page text) with the structured detectors (email, SSN, MRN, IP address, API keys, card,
   phone and the like). A card counts only with a valid issuer and checksum, a phone only
   written like one (`415-555-0134`), an IPv4 address only as four octets standing alone,
-  so the numbers inside a PDF do not trip it. An IPv6 address counts only with an IPv4 tail
+  so the numbers inside a PDF do not trip it. These are the formats of 1.8.0; of the formats
+  added in 1.9.0 only IPv6 is counted here. An IPv6 address counts only with an IPv4 tail
   that passes the same IPv4 check (`::ffff:192.0.2.5`), or with at least three groups
   (`2001:db8::1`, or all eight written out). Shorter forms such as `2024::`, `::1234` or
   `1:2::` do not count there: compressed image data holds them by chance. A hit replaces
