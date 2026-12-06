@@ -15,8 +15,10 @@ Both print values only to this terminal. Neither writes a log line with a value 
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import contextlib
+import importlib.util
 import io
 import json
 import logging
@@ -27,7 +29,8 @@ import statistics
 import sys
 import tempfile
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Set, Tuple
 
 QUICK_START_URL = "https://llmshieldproxy.com/docs/proxy"
 NAMES_OFF_LINE = (
@@ -43,13 +46,20 @@ EXIT_CHECK_FAILED = 1
 EXIT_COULD_NOT_RUN = 2
 
 
+def sample_values() -> List[Tuple[str, str]]:
+    """The values in the built-in sample and their types. The key is built at run time."""
+    return [
+        ("EMAIL", "jane.doe@example.com"),
+        ("PHONE", "+1 415 555 0123"),
+        ("CREDIT_CARD", "4111 1111 1111 1111"),
+        ("AWS_API_KEY", "AKIA" + "IOSFODNN7" + "EXAMPLE"),
+    ]
+
+
 def sample_text() -> str:
-    """The built-in sample. The key-shaped value is built here, never stored as one literal."""
-    key = "AKIA" + "IOSFODNN7" + "EXAMPLE"
-    return (
-        "Please reply to jane.doe@example.com or call +1 415 555 0123. "
-        f"My card is 4111 1111 1111 1111 and the deploy key is {key}."
-    )
+    """The built-in sample, holding every value of sample_values()."""
+    email, phone, card, key = (value for _type, value in sample_values())
+    return f"Please reply to {email} or call {phone}. My card is {card} and the deploy key is {key}."
 
 
 def _quiet_logging() -> None:
@@ -62,19 +72,46 @@ def _quiet_logging() -> None:
     root.setLevel(logging.ERROR)
 
 
-def _use_default_settings(overrides: Dict[str, Any]) -> Dict[str, str]:
+def _setting_names() -> Set[str]:
+    """The names of the proxy's settings, read from the source of the settings model.
+
+    Read without importing the model: the import reads and checks the environment, so a
+    setting the demo does not use could stop it.
+    """
+    spec = importlib.util.find_spec("llm_shield_proxy.core.config")
+    if spec is None or not spec.origin or not spec.origin.endswith(".py"):
+        return set()
+    tree = ast.parse(Path(spec.origin).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Settings":
+            return {
+                stmt.target.id.upper()
+                for stmt in node.body
+                if isinstance(stmt, ast.AnnAssign)
+                and isinstance(stmt.target, ast.Name)
+                and not stmt.target.id.startswith("_")
+            }
+    return set()
+
+
+def _pop_settings(names: Set[str]) -> Dict[str, str]:
+    return {key: os.environ.pop(key) for key in list(os.environ) if key.upper() in names}
+
+
+def _use_default_settings(overrides: Dict[str, Any], removed: Dict[str, str]) -> None:
     """Replace the live settings with the built-in defaults plus `overrides`.
 
-    The environment's proxy settings are taken out of this process's environment and
-    returned, so nothing that reads the environment later sees them either.
+    The environment's proxy settings are taken out of this process's environment and put
+    in `removed`, so nothing that reads the environment later sees them either. They are
+    taken out before the settings model is first imported, so one that is not valid cannot
+    stop the demo.
     """
+    removed.update(_pop_settings(_setting_names()))
     from llm_shield_proxy.core import config
 
-    names = {name.upper() for name in config.Settings.model_fields}
-    removed = {key: os.environ.pop(key) for key in list(os.environ) if key.upper() in names}
+    removed.update(_pop_settings({name.upper() for name in config.Settings.model_fields}))
     fresh = config.Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
     config._global_settings.use_settings_of(fresh)
-    return removed
 
 
 def _local_no_proxy() -> None:
@@ -90,6 +127,13 @@ def _printable_output() -> None:
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(errors="replace")
+
+
+def _print_validation_error(error: ValueError) -> None:
+    from llm_shield_proxy.core.startup_checks import validation_error_lines
+
+    for line in validation_error_lines(error):
+        print(line, file=sys.stderr)
 
 
 def _bind_free_port() -> socket.socket:
@@ -242,7 +286,8 @@ def build_demo_parser() -> argparse.ArgumentParser:
             "Send one chat request through the proxy to a stub provider on this machine, and show "
             "what the app sent, what the provider received and what the app got back. Uses the "
             "default settings. Needs no provider key and sends nothing off this machine. "
-            "Exit status 0 means every value the defaults catch was replaced and restored."
+            "Exit status 0 means every value in the sample was replaced and restored; with "
+            "--text, every value the defaults found."
         ),
     )
     parser.add_argument("--text", default=None, help="Your own sentence to send instead of the sample.")
@@ -272,14 +317,14 @@ def demo_main(argv: Optional[Sequence[str]] = None) -> int:
             # The proxy reads policies.yaml and watches for settings files in its working folder.
             os.chdir(work_dir)
             try:
-                removed = _use_default_settings({
+                _use_default_settings({
                     "VALID_VIRTUAL_KEYS": client_key,
                     "UPSTREAM_BASE_URL": "http://127.0.0.1:%d" % stub_sock.getsockname()[1],
                     "UPSTREAM_API_KEY": "demo-provider-" + secrets.token_hex(8),
                     "ENABLE_EXT_PROC": False,
                     "ANONYMOUS_USAGE_TRACKING": False,
                     "TELEMETRY_ENABLED": False,
-                })
+                }, removed)
                 # The app prints its start-up block and audit records to stdout: keep them
                 # out of this command's output.
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -299,18 +344,22 @@ def demo_main(argv: Optional[Sequence[str]] = None) -> int:
         # it loads, before the demo can set the defaults: one line per setting, no value.
         if not hasattr(exc, "errors"):
             raise
-        from llm_shield_proxy.core.startup_checks import validation_error_lines
-
-        for line in validation_error_lines(exc):
-            print(line, file=sys.stderr)
+        _print_validation_error(exc)
         return EXIT_COULD_NOT_RUN
     finally:
         os.environ.update(removed)
         proxy_sock.close()
         stub_sock.close()
 
+    # The sample's values are known, so each is checked by itself: a broken default pattern
+    # must fail the demo, not shorten the list it checks. For the user's own text only what
+    # the defaults found can be checked.
+    if args.text is None:
+        expected = sample_values()
+    else:
+        expected = [(entity_type, value) for _start_at, _end, entity_type, value in found]
     checks = []
-    for _start_at, _end, entity_type, value in found:
+    for entity_type, value in expected:
         checks.append({
             "type": entity_type,
             "absent_at_provider": not _reached(value, result["provider_bodies"]),
@@ -422,7 +471,14 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_COULD_NOT_RUN
 
     _quiet_logging()
-    from llm_shield_proxy.core.config import settings
+    try:
+        from llm_shield_proxy.core.config import settings
+    except ValueError as exc:
+        # As the proxy's start-up does: one line per setting, never a value or a traceback.
+        if not hasattr(exc, "errors"):
+            raise
+        _print_validation_error(exc)
+        return EXIT_COULD_NOT_RUN
     from llm_shield_proxy.core.startup_checks import settings_file_refusal
 
     refusal = settings_file_refusal(settings)

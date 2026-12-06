@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Dict, List
 
@@ -136,6 +138,124 @@ def test_demo_rejects_an_empty_text(tmp_path):
     assert "--text" in result.stderr
 
 
+# Loaded first by the demo's interpreter (via PYTHONPATH). When the demo imports the detector
+# the proxy and the demo share, it drops the spans of one type, or all of them, as a broken
+# default pattern would. The import order of the command is unchanged.
+_BROKEN_DETECTOR = '''
+import importlib.abc
+import os
+import sys
+
+_drop = os.environ["DEMO_TEST_DROP_TYPE"]
+
+
+class _Breaker(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name != "llm_shield_proxy.engines.pii_engine":
+            return None
+        sys.meta_path.remove(self)
+        from importlib.util import find_spec
+
+        spec = find_spec(name)
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            detect = module.PIIEngine.detect_spans
+
+            def broken(self, *args, **kwargs):
+                return [s for s in detect(self, *args, **kwargs) if _drop != "*" and s[2] != _drop]
+
+            module.PIIEngine.detect_spans = broken
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+sys.meta_path.insert(0, _Breaker())
+'''
+
+
+@pytest.mark.parametrize("drop", ["EMAIL", "*"])
+def test_demo_exits_1_when_a_default_pattern_is_broken(tmp_path, drop):
+    """Up to this fix the check was built from what the detector found. With a broken pattern
+    the value went to the provider, the check list was short or empty, and the demo exited 0.
+    The sample's values are now checked by themselves."""
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(_BROKEN_DETECTOR, encoding="utf-8")
+    result = _run(
+        tmp_path, ["demo", "--json"], PYTHONPATH=os.pathsep.join([str(hook), str(REPO)]), DEMO_TEST_DROP_TYPE=drop
+    )
+    assert result.returncode == 1, result.stdout[-2000:] + result.stderr[-2000:]
+    report = json.loads(result.stdout)
+    assert report["passed"] is False
+    failed = {check["type"] for check in report["values"] if not check["absent_at_provider"]}
+    assert failed == ({"EMAIL"} if drop == "EMAIL" else {"EMAIL", "PHONE", "CREDIT_CARD", "AWS_API_KEY"})
+    text = _run(
+        tmp_path, ["demo"], PYTHONPATH=os.pathsep.join([str(hook), str(REPO)]), DEMO_TEST_DROP_TYPE=drop
+    )
+    assert text.returncode == 1
+    assert "EMAIL          CHECK FAILED: reached the provider" in text.stdout
+    assert "caught nothing" not in text.stdout
+
+
+def test_demo_traffic_never_goes_through_a_proxy_set_in_the_environment(tmp_path):
+    """The proxy's own client to the provider follows HTTP_PROXY and the like. The demo's
+    traffic must stay on 127.0.0.1 even when they are set: a listener standing in for an
+    HTTP proxy counts every connection it gets."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    listener.settimeout(0.2)
+    connections: List[int] = []
+    stop = threading.Event()
+
+    def accept() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                continue
+            connections.append(1)
+            conn.close()
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    proxy_url = "http://127.0.0.1:%d" % listener.getsockname()[1]
+    try:
+        for args in (["demo", "--json"], ["demo", "--stream", "--json"]):
+            result = _run(
+                tmp_path, args, HTTP_PROXY=proxy_url, HTTPS_PROXY=proxy_url, ALL_PROXY=proxy_url, NO_PROXY=""
+            )
+            assert result.returncode == 0, result.stderr[-2000:]
+    finally:
+        stop.set()
+        thread.join(5)
+        listener.close()
+    assert connections == []
+
+
+@pytest.mark.parametrize(
+    "setting, value",
+    [("PAYLOAD_MAX_SCAN_CHARS", "abc"), ("ENABLE_WATERMARKING", "true"), ("AUDIT_LOG_FORMAT", "bogus")],
+)
+def test_demo_is_not_stopped_by_a_setting_it_does_not_use(tmp_path, setting, value):
+    """The demo runs on the built-in defaults. A setting in the environment that is not valid
+    used to stop it, because the settings were read before the demo set them aside."""
+    result = _run(tmp_path, ["demo", "--json"], **{setting: value})
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout)["passed"] is True
+
+
+def test_demo_sets_aside_every_setting_of_the_settings_model():
+    """The demo reads the setting names from the settings model's source, so it can set them
+    aside before the model reads the environment. The two lists must not drift apart."""
+    from llm_shield_proxy import demo
+
+    assert demo._setting_names() == {name.upper() for name in Settings.model_fields}
+
+
 def test_demo_exits_1_when_a_value_reaches_the_provider(monkeypatch, capsys):
     """The exit status is a smoke test: a value the provider received fails it."""
     from llm_shield_proxy import demo
@@ -147,7 +267,7 @@ def test_demo_exits_1_when_a_value_reaches_the_provider(monkeypatch, capsys):
         return {"provider_received": text, "app_got": text, "provider_bodies": [body], "added_ms": 1.0}
 
     monkeypatch.setattr(demo, "_run", leaky_run)
-    monkeypatch.setattr(demo, "_use_default_settings", lambda overrides: {})
+    monkeypatch.setattr(demo, "_use_default_settings", lambda overrides, removed: None)
     monkeypatch.setattr(demo, "_quiet_logging", lambda: None)
     monkeypatch.setenv("NO_PROXY", "")
     assert demo.demo_main([]) == 1
@@ -215,6 +335,22 @@ def test_text_the_terminal_cannot_show_does_not_crash_the_command(tmp_path, comm
     assert "Traceback" not in result.stderr
     provider_view = result.stdout.split("The provider received:")[-1].split("Your app got back")[0]
     assert "zoe@example.com" not in provider_view and "?" in provider_view
+
+
+@pytest.mark.parametrize(
+    "setting, value, named",
+    [("ENABLE_WATERMARKING", "true", "SHIELD_WATERMARK_SECRET"), ("PAYLOAD_MAX_SCAN_CHARS", "abc", "PAYLOAD_MAX_SCAN_CHARS")],
+)
+def test_redact_names_a_setting_that_is_not_valid_without_a_traceback(tmp_path, setting, value, named):
+    """redact used to stop with a pydantic traceback whose last line showed the first
+    characters of the settings in the environment. It now prints one line per setting, as the
+    proxy does, and exits 2."""
+    seeded = "SEED" + "VALUEMUSTNOTPRINT"
+    result = _run(tmp_path, ["redact", "mail a@example.com"], UPSTREAM_API_KEY=seeded, **{setting: value})
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert "Traceback" not in result.stderr
+    assert named in result.stderr
+    assert "SEED" not in result.stdout + result.stderr
 
 
 def test_redact_text_over_the_scan_budget_is_one_line_not_a_traceback(tmp_path):

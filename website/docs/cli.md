@@ -48,9 +48,11 @@ value with its type, the time the proxy added (the median of 5 requests), and wh
   folder, which it removes at the end.
 - `--text` sends your own sentence (up to 20,000 characters). `--stream` asks for a streamed
   reply. `--json` prints one JSON object.
-- Exit status 0 means every value the default settings found was absent from what the provider
-  received and present in what your app got back. 1 means at least one was not. 2 means the
-  demo could not run. So the command also works as a smoke test of an install.
+- Exit status 0 means every value in the sample was absent from what the provider received
+  and present in what your app got back. 1 means at least one was not. 2 means the demo could
+  not run. So `llm-shield-proxy demo` with no `--text` also works as a smoke test of an
+  install. With `--text`, exit status 0 covers only the values the default settings found: a
+  value they miss is sent unchanged and does not fail the check.
 
 ## redact
 
