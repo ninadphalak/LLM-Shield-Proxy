@@ -145,7 +145,11 @@ def test_response_redaction_leaves_a_stand_in_whole_and_still_replaces_what_the_
     from llm_shield_proxy.streaming.streaming import redact_model_originated_text
 
     vault = Vault(synthetic=True)
-    stand_in = vault.get_or_create_token("+1" + "4155552671", "PHONE")
+    # A phone stand-in Faker writes with a "001-" prefix and an extension: after "_", the
+    # phone pattern matches it only from "275", so the match is part of the stand-in.
+    stand_in = "001-275-391-7163x226"
+    original = "+1" + "4155552671"
+    vault.load_state({"original_to_token": {original: stand_in}, "token_to_original": {stand_in: original}})
     other = "536-22" + "-8147"
 
     redacted = redact_model_originated_text(f"Play voicemail_{stand_in}.wav, then call about {other}.", vault)
