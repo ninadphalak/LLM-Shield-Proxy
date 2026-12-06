@@ -45,6 +45,12 @@ REPO = Path(__file__).resolve().parent.parent
 EMAIL = "jane.doe@example.com"
 DRAIN = 4
 
+# On Windows, Popen.send_signal(SIGTERM) calls TerminateProcess: the process ends at once,
+# with no handler and no drain, so there is nothing to observe.
+needs_posix_sigterm = pytest.mark.skipif(
+    sys.platform == "win32", reason="SIGTERM ends a Windows process at once, without a drain"
+)
+
 
 def _proxy_env(**extra: str) -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SHIELD_", "LLM_SHIELD"))}
@@ -128,6 +134,7 @@ def stub() -> Iterator[StubProvider]:
     server.close()
 
 
+@needs_posix_sigterm
 def test_sigterm_finishes_requests_ends_streams_and_exits(tmp_path, stub):
     async def behave(conn: StubConnection) -> None:
         text = f"Noted: {conn.json['messages'][-1]['content']}"
@@ -232,6 +239,7 @@ def test_missing_detector_model_is_not_ready_but_alive(proxy, monkeypatch):
     assert health.json()["name_redaction"] == "unavailable"
 
 
+@needs_posix_sigterm
 def test_drain_timeout_zero_keeps_waiting_for_open_streams(tmp_path, stub):
     """DRAIN_TIMEOUT_SECONDS=0 is the 1.7.3 behaviour: no limit, the stream is not stopped."""
 
