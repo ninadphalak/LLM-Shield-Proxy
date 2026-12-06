@@ -81,11 +81,11 @@ setting, the later one in this list wins:
 6. `config.yaml` in the working folder. Its keys are setting names, in any case
    (`max_retries: 0`). A key with no value leaves the setting as the steps above set it.
 
-At start-up the proxy logs one line, `Settings files read:`, with the paths of the files it
-read, or `none`. It never logs what the files contain. To keep a parent folder's `.env` out,
-put a `.env` file (it can be empty) or a `config.yaml` in the working folder. A setting made in
-any of these files counts as set, the same as in the environment (for example
-`ENABLE_EXT_PROC=true`, below).
+At start-up the proxy logs a short summary at INFO level. Its last line, `Settings files read:`,
+gives the paths of the files it read, or `none`. It never logs what the files contain. To keep
+a parent folder's `.env` out, put a `.env` file (it can be empty) or a `config.yaml` in the
+working folder. A setting made in any of these files counts as set, the same as in the
+environment (for example `ENABLE_EXT_PROC=true`, below).
 
 The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
 refuse. They log a settings file or a custom patterns file they could not use as one warning
