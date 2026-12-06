@@ -501,3 +501,58 @@ def test_thinking_signatures_and_redacted_thinking_reach_anthropic_unchanged(htt
     client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json=copy.deepcopy(body))
 
     assert _sent_json(httpx_mock.get_requests()[0])["messages"][1]["content"] == assistant
+
+
+# 4. A structured-output schema under `format` is data, not a structural word.
+#
+# `format` is a built-in protected key because it usually holds a word ("json", "float").
+# Anthropic's output_config.format, the Responses API's text.format and Ollama's format hold
+# a whole JSON schema there, and it went to the provider unscanned. Native /v1/messages
+# requests to api.anthropic.com now carry output_config, so this is reachable there too.
+_SCHEMA_WITH_EMAIL = {"type": "object", "description": f"Reply to {EMAIL}", "properties": {"to": {"type": "string", "enum": [EMAIL]}}}
+
+
+@pytest.mark.parametrize(
+    "upstream, path, body",
+    [
+        (ANTHROPIC, "/v1/messages", {"model": "claude-sonnet-4-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}], "output_config": {"format": {"type": "json_schema", "schema": _SCHEMA_WITH_EMAIL}}}),
+        (GATEWAY, "/v1/messages", {"model": "claude-x", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}], "output_config": {"format": {"type": "json_schema", "schema": _SCHEMA_WITH_EMAIL}}}),
+        (GATEWAY, "/v1/responses", {"model": "gpt-4.1", "input": "hi", "text": {"format": {"type": "json_schema", "name": "r", "schema": _SCHEMA_WITH_EMAIL}}}),
+        ("http://ollama.internal:11434", "/api/chat", {"model": "llama3", "messages": [{"role": "user", "content": "hi"}], "format": _SCHEMA_WITH_EMAIL}),
+    ],
+    ids=["messages-anthropic", "messages-gateway", "responses", "ollama"],
+)
+def test_a_schema_under_format_is_redacted(httpx_mock, monkeypatch, upstream, path, body):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)
+    target = f"{upstream}/v1/messages" if upstream == ANTHROPIC else f"{upstream}{path}"
+    httpx_mock.add_response(method="POST", url=target, json=_native_reply("x"))
+
+    response = client.post(path, headers={"x-api-key": CALLER_KEY, **STRUCTURAL}, json=copy.deepcopy(body))
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert EMAIL not in sent.content.decode()
+    # Only the value changed: the schema keeps its shape.
+    assert _sent_json(sent) == _expected_upstream_body(body, _token_in(sent))
+
+
+def test_a_word_under_format_is_unchanged(httpx_mock):
+    """Normal traffic: a string under a structural key still goes out as it came."""
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}/v1/embeddings", json={"data": []})
+    body = {"model": "text-embedding-3-small", "input": "hi", "encoding_format": "float", "format": "json"}
+
+    client.post("/v1/embeddings", headers={"Authorization": "Bearer sk-proj-test"}, json=body)
+
+    sent = _sent_json(httpx_mock.get_requests()[0])
+    assert sent["format"] == "json" and sent["encoding_format"] == "float"
+
+
+def test_protecting_format_explicitly_keeps_the_schema_unchanged(httpx_mock, monkeypatch):
+    """PAYLOAD_PROTECTED_KEYS=format is the way back to the 1.8.0 behaviour."""
+    monkeypatch.setattr(settings, "PAYLOAD_PROTECTED_KEYS", "format")
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}/v1/responses", json={"output": []})
+    body = {"model": "gpt-4.1", "input": "hi", "text": {"format": {"type": "json_schema", "name": "r", "schema": _SCHEMA_WITH_EMAIL}}}
+
+    client.post("/v1/responses", headers={"Authorization": "Bearer sk-proj-test"}, json=copy.deepcopy(body))
+
+    assert _sent_json(httpx_mock.get_requests()[0])["text"] == body["text"]
