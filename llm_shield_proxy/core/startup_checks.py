@@ -115,6 +115,39 @@ def check_before_serving(settings: Any) -> None:
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
 
 
+# --- Commands that serve no traffic ------------------------------------------------------
+#
+# The subcommands (assess, benchmark, compliance-report, ...) have no start-up check that
+# refuses with the lines above, so they log each one at WARNING, once, and carry on, as
+# 1.8.0 did. The server does not: its start-up check prints the line itself.
+_load_problems_reported: List[str] = []
+_report_load_problems: List[bool] = []
+
+
+def report_load_problems() -> None:
+    """Log the settings file and custom patterns problems found so far, and later ones."""
+    import sys
+
+    _report_load_problems.append(True)
+    config = sys.modules.get("llm_shield_proxy.core.config")
+    live = getattr(config, "_global_settings", None)
+    if live is not None:
+        load_problem_found(live.initial_load_problem)
+    engine = getattr(sys.modules.get("llm_shield_proxy.engines.pii_engine"), "pii_engine", None)
+    if engine is not None:
+        load_problem_found(engine.custom_regex_problem)
+
+
+def load_problem_found(line: str) -> None:
+    """Called where a settings file or a custom patterns file is rejected."""
+    if not line or not _report_load_problems or line in _load_problems_reported:
+        return
+    import logging
+
+    _load_problems_reported.append(line)
+    logging.getLogger(__name__).warning("%s Continuing without the part that was not applied.", line)
+
+
 class StartupRefusalReporter:
     """ASGI middleware: a StartupRefusal is reported as its one line, not a traceback.
 

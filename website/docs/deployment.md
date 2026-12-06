@@ -81,7 +81,13 @@ setting, the later one in this list wins:
 
 At start-up the proxy logs one line, `Settings files read:`, with the paths of the files it
 read, or `none`. It never logs what the files contain. To keep a parent folder's `.env` out,
-put a `.env` file (it can be empty) or a `config.yaml` in the working folder.
+put a `.env` file (it can be empty) or a `config.yaml` in the working folder. A setting made in
+any of these files counts as set, the same as in the environment (for example
+`ENABLE_EXT_PROC=true`, below).
+
+The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
+refuse. They log a settings file or a custom patterns file they could not use as one warning
+line, and carry on without it.
 
 While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
 the settings again. A new set with a value it rejects is logged as a warning and not applied.

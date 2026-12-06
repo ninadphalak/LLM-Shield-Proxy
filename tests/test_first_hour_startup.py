@@ -479,3 +479,30 @@ def test_warn_keeps_the_patterns_next_to_an_unknown_top_level_key(app_dir, stub)
     assert len(_lines_naming(output, str(path), "tenant_mapping")) == 1, output[-2000:]
     assert len(_lines_naming(output, "Loaded 1 custom patterns: PROJECT_CODE")) == 1, output[-2000:]
     assert CODENAME not in stub.all_received()
+
+
+# --- commands that serve no traffic still say what they skipped --------------------------
+
+
+def _assess(app_dir: Path, **extra: str) -> Tuple[int, str]:
+    records = app_dir / "records.jsonl"
+    records.write_text('{"messages": [{"role": "user", "content": "hello"}]}\n', encoding="utf-8")
+    argv = [sys.executable, "-m", "llm_shield_proxy.cli", "assess", "--input", str(records), "--out", str(app_dir / "out")]
+    proc = subprocess.run(argv, cwd=app_dir, env=_env(**extra), capture_output=True, text=True, timeout=180)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_assess_names_a_settings_file_it_did_not_apply(app_dir):
+    (app_dir / "config.yaml").write_text(f"port: eighty-{MARKER}\n", encoding="utf-8")
+    code, output = _assess(app_dir)
+    assert code == 0, output[-2000:]
+    assert len(_lines_naming(output, str(app_dir / "config.yaml"), "PORT")) == 1, output[-2000:]
+    assert MARKER not in output
+
+
+def test_assess_names_custom_patterns_it_could_not_load(app_dir):
+    path = _patterns_file(app_dir, GOOD_ENTRY + f'  - name: SECRET_CODES\n    pattern: "({MARKER}"\n')
+    code, output = _assess(app_dir, CUSTOM_REGEX_PATH=str(path))
+    assert code == 0, output[-2000:]
+    assert len(_lines_naming(output, str(path), "entry 2", "SECRET_CODES")) == 1, output[-2000:]
+    assert MARKER not in output

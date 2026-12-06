@@ -904,8 +904,11 @@ class Settings(BaseSettings):
 
     def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
         if initial:
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
             self._initial_load_problem = line
             self._settings_files_read = tuple(base_files)
+            load_problem_found(line)  # logged only by commands that serve no traffic
         else:
             logger.warning(log_text, *log_args)
 

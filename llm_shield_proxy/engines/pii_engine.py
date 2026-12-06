@@ -1324,6 +1324,10 @@ class PIIEngine:
                     )
                 except Exception as exc:
                     self.custom_regex_problem = _custom_patterns_problem(path, _why_custom_patterns_failed(exc))
+        if self.custom_regex_problem:
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
+            load_problem_found(self.custom_regex_problem)  # logged only by commands that serve no traffic
 
         self._global_strict_profile = CompiledProfile(
             name="global_strict", tier1_patterns=all_tier1, tier3_ner_entities=all_tier3

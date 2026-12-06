@@ -41,6 +41,9 @@ leave all custom patterns out, so the values they should protect reached the pro
 When `CUSTOM_REGEX_PATH` is set, the start-up log says `Loaded N custom patterns:` followed by
 their names, or `none`. `Loaded 0` means no custom pattern protects anything.
 
+The `assess` and `benchmark` subcommands do not refuse: they log the same line as a warning
+and run without the patterns that did not load.
+
 ### Configuration Example
 ```yaml
 custom_patterns:
