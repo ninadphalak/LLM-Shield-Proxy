@@ -881,22 +881,28 @@ def client_api_format(path: str) -> str:
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
-def is_openai_chat_path(path: str) -> bool:
-    """True when the client called OpenAI chat completions, the one route the Anthropic adapter converts.
+def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
+    """True when the request is converted from the OpenAI format into the Messages format.
 
-    A native Messages call (`v1/messages`, `v1/messages/count_tokens`) is already in the
-    provider's format and goes up as it came, after redaction.
+    Only an OpenAI chat-completions call is. A native Messages call (`v1/messages`,
+    `v1/messages/count_tokens`) is already in the provider's format and goes up as it came,
+    after redaction. ANTHROPIC_ADAPTER_ALL_ROUTES converts every route, as 1.8.0 did.
     """
-    return path.strip("/").endswith("chat/completions")
+    if target_provider != "anthropic":
+        return False
+    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
 
 
-def _prepare_native_anthropic_headers(headers: Dict[str, Any]) -> None:
+def _prepare_native_anthropic_headers(headers: Dict[str, Any], target_provider: Optional[str]) -> None:
     """Credential and version headers for a native Messages request bound for Anthropic.
 
     A bearer credential (the proxy's injected key, or a caller's own) moves into
     `x-api-key`, as on the converted route. The client's own `anthropic-version` is kept,
     since its body is written for that version; ANTHROPIC_API_VERSION fills in a missing one.
+    Any other provider's headers are left as they are.
     """
+    if target_provider != "anthropic":
+        return
     bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
     if bearer:
         headers["x-api-key"] = bearer
@@ -905,13 +911,17 @@ def _prepare_native_anthropic_headers(headers: Dict[str, Any]) -> None:
         headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
 
 
-def accepts_stream_options(path: str) -> bool:
-    """True for the OpenAI completions APIs (chat and legacy), which define `stream_options.include_usage`.
+def adds_stream_options(path: str, metering: bool) -> bool:
+    """True when FinOps metering adds `stream_options.include_usage` to a streamed request.
 
-    The Anthropic Messages API answers an unknown field with 400; the OpenAI Responses API
-    defines `stream_options` with `include_obfuscation` only.
+    Only the OpenAI completions APIs (chat and legacy) define that field. The Anthropic
+    Messages API answers an unknown field with 400; the OpenAI Responses API defines
+    `stream_options` with `include_obfuscation` only. FINOPS_STREAM_OPTIONS_ALL_ROUTES adds
+    it everywhere, as 1.8.0 did.
     """
-    return path.strip("/").endswith("completions")
+    if not metering:
+        return False
+    return settings.FINOPS_STREAM_OPTIONS_ALL_ROUTES or path.strip("/").endswith("completions")
 
 
 def build_target_url(upstream_base: str, path: str) -> str:
@@ -1813,9 +1823,7 @@ async def _proxy_catch_all_internal(
             is_streaming = bool(payload.get("stream", False))
 
             # Inject stream_options for FinOps usage extraction, only where the API defines it
-            if is_streaming and enable_finops_metering and (
-                accepts_stream_options(path) or settings.FINOPS_STREAM_OPTIONS_ALL_ROUTES
-            ):
+            if is_streaming and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -1993,16 +2001,8 @@ async def _proxy_catch_all_internal(
 
                 # target_provider is refined with payload
                 target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic" and not (
-                    is_openai_chat_path(path) or settings.ANTHROPIC_ADAPTER_ALL_ROUTES
-                ):
-                    # Already in the Messages format (a native /v1/messages or count_tokens
-                    # call): body, path and reply shape stay the client's. Only the
-                    # credential and the version header are made right for Anthropic.
-                    _prepare_native_anthropic_headers(headers)
-                    redacted_bytes = orjson.dumps(redacted_payload)
-                elif target_provider == "anthropic":
-                    converted_to_anthropic = True
+                converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
+                if converted_to_anthropic:
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
                     # Swap the path, never the destination. This used to hardcode
@@ -2022,6 +2022,9 @@ async def _proxy_catch_all_internal(
                         headers["x-api-key"] = bearer
                     headers.pop("authorization", None)
                 else:
+                    # A native Messages call keeps its body, path and reply shape; only the
+                    # credential and version headers are made right for Anthropic.
+                    _prepare_native_anthropic_headers(headers, target_provider)
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
                 # Includes ScanBudgetExceeded from any engine on this path (the stateless
