@@ -130,21 +130,20 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
   without `REDIS_URL`. The Shield counts each such restore in
   `llm_shield_guard_restore_without_vault_total` and logs it at most once a minute.
 - **Size the two guard limits.** One request may carry 4096 texts and 8,000,000 characters
-  (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). On a busy laptop, one
-  1,000,000-character request took about 2 s of CPU to redact, and one 8,000,000-character
-  request about 12 s. A restore costs more when the session holds many values: 8,000,000
-  characters against about 10,000 stored values took 19 to 42 s of CPU in two runs.
+  (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). The time a call takes grows
+  with its size. A restore also grows with the number of values stored for the session.
   LiteLLM waits at most 10 s for each Shield call; this is fixed in its code. A slower call
-  shows as `LLM Shield Proxy is unreachable`, not as `413`. One 8,000,000-character request
-  took about 9 s, so it can pass that. Lower the limits if no real request is that large.
-- **Large batches queue; ordinary ones do not.** One process works on at most two batches of
-  more than 1,000,000 characters at a time (`GUARD_MAX_CONCURRENT_BATCHES`,
-  `GUARD_SMALL_BATCH_MAX_CHARS`) and queues the other large ones. A batch of up to 1,000,000
-  characters, the most 1.8.0 accepted, never waits for a slot. With two 8,000,000-character
-  requests running, a one-text redact was answered in about 2 s. A large batch that waits
-  behind others can pass LiteLLM's 10 s; LiteLLM then blocks that request. In one test, 20
-  requests of 8,000,000 characters sent at once all succeeded at the Shield, and the last
-  answer came after about 2.5 minutes.
+  shows as `LLM Shield Proxy is unreachable`, not as `413`. Set both limits to the largest
+  request you really send, and time that request against your own Shield: a request over
+  the limits then gets a clear `413` instead of a timeout.
+- **Large batches queue; ordinary ones do not.** One process works on at most
+  `GUARD_MAX_CONCURRENT_BATCHES` (2) batches of more than `GUARD_SMALL_BATCH_MAX_CHARS`
+  (1,000,000) characters at a time and queues the other large ones. A stream step counts
+  the same way, by its carry plus its text. A batch or stream step of up to 1,000,000
+  characters, the most 1.8.0 accepted, never waits for a slot. A large batch waits for the
+  large ones queued before it, so its answer can come after LiteLLM's 10 s even when its
+  own work is shorter; LiteLLM then blocks that request. If large requests often arrive
+  together, add processes or replicas with `REDIS_URL`.
 - **A 413 means one request was over a limit.** LiteLLM shows only `returned 413`. The
   Shield's log has a WARNING line naming the limit, the setting to raise and its current
   value. It can be `GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`,
