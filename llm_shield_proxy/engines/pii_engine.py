@@ -230,7 +230,13 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
-# Tier 1 Pre-Compiled Regex Patterns
+# Tier 1 Pre-Compiled Regex Patterns.
+#
+# An entity type may have more than one pattern. A format added after 1.8.0 is a pattern of
+# its own, next to the 1.8.0 pattern for the same type, rather than a new branch inside it:
+# each pattern is scanned on its own and the resolver keeps every character either one
+# finds, so whatever 1.8.0 matched is still matched. A policy profile that lists a type gets
+# all of its patterns.
 TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         # The repetition limits stop a denial of service.
@@ -250,6 +256,24 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             _ASCII_LEFT_BOUNDARY
             + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
             # An extension is part of the number: "x204", "ext. 204", "extension 204".
+            + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+            + _ASCII_RIGHT_BOUNDARY
+        ),
+    ),
+    (
+        # International format: "+", a country code, then groups of digits with one space
+        # or dash between groups, as other countries write them: "+44 20 7946 0958",
+        # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
+        # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No country
+        # code starts with 0, and a dot is not a separator here, so a list of signed
+        # decimals ("+0.25 0.5 0.75") is not a phone number. The separator between groups is
+        # mandatory, so a digit run has one parse and a failed match costs time linear in
+        # its length. A pattern of its own (see the note above TIER1_PATTERNS).
+        "PHONE",
+        re.compile(
+            _ASCII_LEFT_BOUNDARY
+            + r"\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+            + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
             + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
             + _ASCII_RIGHT_BOUNDARY
         ),
@@ -1313,18 +1337,26 @@ class PIIEngine:
 
                     config = CustomRegexConfig(**yaml_data)
 
+                    custom_compiled = []
                     for custom_pattern in config.custom_patterns:
                         # Compile with RE2 to avoid backtracking-based regular-expression behavior.
                         compiled = re2.compile(custom_pattern.pattern)
                         all_tier1.append((custom_pattern.name, compiled))
+                        custom_compiled.append((custom_pattern, compiled))
 
-                    tier1_lookup = {name: pattern for name, pattern in all_tier1}
+                    # Every pattern of a built-in type; a custom pattern with the same name
+                    # replaces them, and of two custom patterns with one name the last wins.
+                    tier1_lookup: Dict[str, List[Any]] = {}
+                    for name, pattern in TIER1_PATTERNS:
+                        tier1_lookup.setdefault(name, []).append(pattern)
+                    for custom_pattern, compiled in custom_compiled:
+                        tier1_lookup[custom_pattern.name] = [compiled]
 
                     for profile_config in config.profiles:
                         profile = CompiledProfile(name=profile_config.name)
                         for t1_name in profile_config.tier1_regex:
-                            if t1_name in tier1_lookup:
-                                profile.tier1_patterns.append((t1_name, tier1_lookup[t1_name]))
+                            for pattern in tier1_lookup.get(t1_name, []):
+                                profile.tier1_patterns.append((t1_name, pattern))
                         profile.tier3_ner_entities = set(profile_config.tier2_ner)
                         self._compiled_profiles[profile.name] = profile
 

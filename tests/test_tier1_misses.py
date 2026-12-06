@@ -116,3 +116,67 @@ def test_screen_sizes_are_not_phone_numbers(httpx_mock):
 
     assert _forwarded(text, httpx_mock) == text
 
+
+
+# --- International phone numbers -------------------------------------------------------
+#
+# The PHONE pattern knew only the 3-3-4 grouping. A number written the way most countries
+# write it reached the provider whole ("+33 1 42 68 53 07", "+49 30 901820",
+# "+91 98765 43210") or with its country and area code left in ("+44 20" of
+# "+44 20 7946 0958").
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+44 20 7946 0958",
+        "+44 (0)20 7946 0958",
+        "+33 1 42 68 53 07",
+        "+49 30 901820",
+        "+91 98765 43210",
+        "+61 4 1234 5678",
+        "+81 3-1234-5678",
+        "+55 11 91234-5678",
+        "+86 138 0013 8000",
+        "+7 495 123-45-67",
+    ],
+)
+def test_an_international_phone_number_is_redacted_whole(number, httpx_mock):
+    sent = _forwarded(f"call {number} today", httpx_mock)
+
+    assert re.fullmatch(r"call \[PHONE_\d+\] today", sent), sent
+
+
+def test_short_signed_numbers_are_not_phone_numbers(httpx_mock):
+    text = "diff +12 -3, score +5 points, C++ 17, x +1 2 3, offsets +0.25 0.5 0.75 and +1.5 2.0 3.25 4.75"
+
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_policy_profile_that_lists_phone_gets_the_international_format_too(tmp_path, monkeypatch):
+    """A type may have more than one pattern; a profile that lists the type gets all of them,
+    and a custom pattern with a built-in type's name still replaces the built-in ones."""
+    pytest.importorskip("re2")
+    import yaml
+
+    from llm_shield_proxy.engines.pii_engine import PIIEngine
+    from llm_shield_proxy.engines.vault import Vault
+
+    config = {
+        "custom_patterns": [{"name": "EMAIL", "pattern": r"corp-mail-\d{3}"}],
+        "profiles": [
+            {"name": "phones", "tier1_regex": ["PHONE"], "tier2_ner": []},
+            {"name": "own_email", "tier1_regex": ["EMAIL"], "tier2_ner": []},
+        ],
+        "tenant_mappings": {"t_phones": "phones", "t_email": "own_email"},
+    }
+    path = tmp_path / "custom.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(path))
+    engine = PIIEngine(enable_tier2=False, enable_tier3=False)
+
+    phones = engine.redact_text("call +33 1 42 68 53 07 or 415-555-2671", Vault(synthetic=False), engine.get_profile("t_phones"))
+    email = engine.redact_text("mail a@example.com or corp-mail-123", Vault(synthetic=False), engine.get_profile("t_email"))
+
+    assert phones == "call [PHONE_2] or [PHONE_1]", phones
+    assert email == "mail a@example.com or [EMAIL_1]", email
