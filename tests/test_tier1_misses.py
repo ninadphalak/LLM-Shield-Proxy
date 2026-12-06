@@ -9,7 +9,9 @@ run time, so the source holds no credential-shaped string.
 
 from __future__ import annotations
 
+import base64
 import json
+import random
 import re
 
 import pytest
@@ -241,3 +243,76 @@ def test_an_email_after_a_key_is_redacted_whatever_the_key_rule_covers(httpx_moc
 
     assert "alice" not in sent and "smith" not in sent and "example.com" not in sent, sent
     assert key not in sent and "[AWS_API_KEY_" in sent, sent
+
+
+# --- Private keys ----------------------------------------------------------------------
+#
+# SSH_PRIVATE_KEY matched only the BEGIN line. The key itself, the base64 body, reached the
+# provider unless Tier 2 flagged its lines by entropy.
+
+# Built from parts at run time, so the source holds no key-shaped string.
+_BEGIN = "-----" + "BEGIN"
+_KEY_BODY = base64.b64encode(random.Random(3).randbytes(1190)).decode()
+_KEY_LINES = "\n".join(_KEY_BODY[i : i + 64] for i in range(0, len(_KEY_BODY), 64))
+RSA_KEY = f"{_BEGIN} RSA PRIVATE KEY-----\n{_KEY_LINES}\n-----END RSA PRIVATE KEY-----"
+ENCRYPTED_KEY = (
+    f"{_BEGIN} RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
+    f"DEK-Info: AES-128-CBC,2B3C4D5E6F708192A3B4C5D6E7F80912\n\n{_KEY_LINES}\n-----END RSA PRIVATE KEY-----"
+)
+
+
+def _any_key_line_in(text: str) -> bool:
+    return any(line in text for line in _KEY_LINES.splitlines())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"my key:\n{RSA_KEY}\nthanks",
+        f"my key:\n{ENCRYPTED_KEY}\nthanks",
+        f"my key:\n{RSA_KEY.replace('RSA PRIVATE', 'OPENSSH PRIVATE')}\nthanks",
+        f"my key:\n{RSA_KEY.replace('RSA PRIVATE KEY', 'PGP PRIVATE KEY BLOCK')}\nthanks",
+    ],
+    ids=["rsa", "encrypted", "openssh", "pgp"],
+)
+def test_a_private_key_never_reaches_the_provider_with_tier1_alone(text, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    sent = _forwarded(text, httpx_mock)
+
+    assert re.fullmatch(r"my key:\n\[SSH_PRIVATE_KEY_\d+\]\nthanks", sent), sent
+
+
+def test_a_private_key_inside_json_tool_arguments_never_reaches_the_provider(httpx_mock, monkeypatch):
+    """Tool arguments are JSON text, so the key's line breaks arrive as literal \\n."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    call = {"id": "c", "type": "function", "function": {"name": "save", "arguments": json.dumps({"key": RSA_KEY})}}
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers=BYOK,
+        json={"model": "gpt-4o", "messages": [{"role": "assistant", "content": None, "tool_calls": [call]}]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert not _any_key_line_in(httpx_mock.get_requests()[0].content.decode())
+
+
+def test_a_truncated_private_key_is_redacted_and_the_question_after_it_is_not(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    partial = "\n".join(_KEY_LINES.splitlines()[:5])
+
+    sent = _forwarded(f"{_BEGIN} PRIVATE KEY-----\n{partial}\nWhy does ssh reject it?", httpx_mock)
+
+    assert re.fullmatch(r"\[SSH_PRIVATE_KEY_\d+\]\nWhy does ssh reject it\?", sent), sent
+
+
+def test_public_keys_and_certificates_are_forwarded_unchanged(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    text = (
+        f"{_BEGIN} PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----\n"
+        f"{_BEGIN} CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----"
+    )
+
+    assert _forwarded(text, httpx_mock) == text
