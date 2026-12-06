@@ -88,10 +88,27 @@ def test_summary_never_prints_a_url_credential_or_query(tmp_path, stub):
         ("https://u:p@gw.example:8443/v1", "https://gw.example:8443 (rest of the URL not shown)"),
         ("http://[::1]:9000/v1?api_key=x", "http://[::1]:9000 (rest of the URL not shown)"),
         ("https://gw.example/v1#frag", "https://gw.example (rest of the URL not shown)"),
+        # No scheme: urlparse reads "u" as the scheme and the password as the path.
+        ("u:pw9876@h.io", "(not shown: not an http or https URL with a host)"),
+        ("h.io:8443/v1", "(not shown: not an http or https URL with a host)"),
+        ("ftp://h.io/v1", "(not shown: not an http or https URL with a host)"),
+        ("http://:pw9876@", "(not shown: not an http or https URL with a host)"),
+        ("", "(not set)"),
+        ("https://gw.example/u:pw9876", "https://gw.example (rest of the URL not shown)"),
+        ("https://gw.example/pw9876@x", "https://gw.example (rest of the URL not shown)"),
     ],
 )
 def test_url_for_log_keeps_only_parts_that_cannot_hold_a_key(url, shown):
     assert url_for_log(url) == shown
+
+
+def test_summary_never_prints_a_password_from_a_url_without_a_scheme(tmp_path):
+    """A URL with no scheme has no user name or password to parse: the password was read as
+    the path and printed. Such a URL starts only with STARTUP_URL_CHECK=warn."""
+    url = "u:" + MARKER + "@h.io"
+    output = _start_up_output(tmp_path, UPSTREAM_BASE_URL=url, STARTUP_URL_CHECK="warn")
+    assert _value(output, "Forwarding to:") == ["(not shown: not an http or https URL with a host)"]
+    assert MARKER not in output
 
 
 @pytest.mark.parametrize(

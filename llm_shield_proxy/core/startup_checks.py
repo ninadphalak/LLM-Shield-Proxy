@@ -164,9 +164,15 @@ def url_for_log(url: str) -> str:
     """`url` without anything that can hold a credential: never userinfo, query or fragment.
 
     The path is kept only when every segment is short; otherwise only scheme, host and port.
+    Anything but an http or https URL with a host is not shown at all: without a scheme,
+    `user:password@host` parses as scheme `user` and path `password@host`.
     """
-    parsed = urlparse(url or "")
+    if not url:
+        return "(not set)"
+    parsed = urlparse(url)
     host = parsed.hostname or ""
+    if parsed.scheme not in ("http", "https") or not host:
+        return "(not shown: not an http or https URL with a host)"
     if ":" in host:
         host = f"[{host}]"
     try:
@@ -176,6 +182,8 @@ def url_for_log(url: str) -> str:
     shown = f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
     path = parsed.path.rstrip("/")
     risky = parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.params
+    # `@` or `:` in the path can be a user name and password written in the wrong place.
+    risky = risky or "@" in path or ":" in path
     if path and not risky and all(len(part) <= _SHOWN_PATH_SEGMENT for part in path.split("/")):
         return shown + path
     return shown + (" (rest of the URL not shown)" if path or risky else "")

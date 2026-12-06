@@ -21,9 +21,11 @@ The options are `--host`, `--port`, `--workers`, `--reload`, `--log-level`, and 
 is a setting: see [Deployment configuration](deployment.md).
 
 At start-up the proxy logs a short summary at INFO level. It says where the proxy listens, the
-provider URL it forwards to (never a user name, password, query or long path part, which could hold a key), how many client keys it accepts, whether a provider key is set
+provider URL it forwards to, how many client keys it accepts, whether a provider key is set
 (yes or no, never the key), which detector tiers are on, whether names are detected, how many
-custom patterns it loaded, and which settings files it read.
+custom patterns it loaded, and which settings files it read. The URL never shows a user name,
+password, query or long path part, which could hold a key. A URL that is not `http://` or
+`https://` with a host is not shown at all.
 
 ## demo
 
