@@ -94,10 +94,7 @@ INFO:     172.17.0.1:41468 - "POST /v1/guard/redact HTTP/1.1" 200 OK
 INFO:     172.17.0.1:41468 - "POST /v1/guard/rehydrate HTTP/1.1" 200 OK
 ```
 
-One `redact` line and one `rehydrate` line for the request mean it is on. Each redact also
-writes a `PII_REDACTION_EVENT` audit line with `"path": "v1/guard/redact"` and a count, by
-type, of the values that call stored. (On the provider routes the count is the session's
-running total.) It never holds the values. A streamed reply
+One `redact` line and one `rehydrate` line for the request mean it is on. A streamed reply
 shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 
 | What you see | What it means | What to do |
@@ -150,8 +147,12 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
   `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS` or `VAULT_MAX_ENTRIES_PER_SESSION`. A
   restore over its 16 MiB output limit has no setting; the line says so.
 - **Check that it ran** with one line: `docker logs --since 1m shield 2>&1 | grep guard/redact`
-  shows a `POST /v1/guard/redact` line and a `PII_REDACTION_EVENT` audit line for each redact
-  call. A request with a system prompt can make two redact calls, so two lines.
+  shows a `POST /v1/guard/redact` line for each redact call. A request with a system prompt
+  can make two redact calls, so two lines.
+- **The guard API writes no audit record and no redaction metric yet.** The guard routes
+  write no `PII_REDACTION_EVENT` line and do not count `llm_shield_pii_redacted_total`; only
+  the provider routes do. Behind a gateway, the record of each request is in the gateway's
+  own logs.
 - **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
   cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
   other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket
