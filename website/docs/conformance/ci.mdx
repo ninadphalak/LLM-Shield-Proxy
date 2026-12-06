@@ -104,7 +104,7 @@ pip install llm-shield-proxy
 
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
 
-pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
 On Windows PowerShell, where per-command environment variables and `&` do not work:
@@ -116,7 +116,7 @@ $env:UPSTREAM_BASE_URL = "http://127.0.0.1:8765"; $env:UPSTREAM_API_KEY = "unuse
 Start-Process -NoNewWindow llm-shield-proxy -ArgumentList "--port 4000"
 Remove-Item Env:UPSTREAM_BASE_URL, Env:UPSTREAM_API_KEY, Env:VALID_VIRTUAL_KEYS
 
-pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
 `VALID_VIRTUAL_KEYS` is the key your client must send, and `UPSTREAM_API_KEY` is the key the

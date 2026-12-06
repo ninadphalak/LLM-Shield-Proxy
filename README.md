@@ -22,9 +22,7 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 
-until curl -sf http://127.0.0.1:8000/healthz >/dev/null; do sleep 0.2; done
-
-docker exec shield pii-leak-benchmark selfcheck \
+docker exec shield pii-leak-benchmark selfcheck --wait 60 \
   --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
 ```
 
@@ -35,9 +33,7 @@ pip install llm-shield-proxy
 
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
 
-until curl -sf http://127.0.0.1:4000/healthz >/dev/null; do sleep 0.2; done
-
-pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
 Both start the proxy, wait until it answers, and send prompts full of synthetic emails, SSNs, card
