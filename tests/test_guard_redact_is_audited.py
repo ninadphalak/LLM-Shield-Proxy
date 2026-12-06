@@ -204,3 +204,106 @@ async def test_two_redacts_at_once_on_one_session_count_only_their_own_values(re
     events = _wait_for(records, session, 2)
     assert sorted(e["total_entities_redacted"] for e in events) == [2, 3]
     assert _emails_counted() - before == 5
+
+
+async def test_redacts_paused_half_way_on_one_session_count_only_their_own_values(records, monkeypatch):
+    """Four redacts on one session each store one value, pause inside the engine, and
+    store a second one after a fifth redact on the same session has finished. Every
+    record holds its own call's values only: 2 each and 1 for the fifth. The calls do
+    not wait for each other: the fifth is answered while the four are paused."""
+    import asyncio
+    import threading
+
+    import httpx
+
+    from llm_shield_proxy.api.main import app as shield_app
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    real_redact = pii_engine.redact_text
+    release = threading.Event()
+    paused = []
+    paused_lock = threading.Lock()
+
+    def pausing_redact(text, vault, active_profile=None):
+        if "pause-here" in text:
+            with paused_lock:
+                paused.append(text)
+            release.wait(20)
+        return real_redact(text, vault, active_profile=active_profile)
+
+    monkeypatch.setattr(pii_engine, "redact_text", pausing_redact)
+    session = "audit-" + uuid.uuid4().hex
+    headers = {"X-Session-ID": session}
+    before = _emails_counted()
+    transport = httpx.ASGITransport(app=shield_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as http:
+        paused_calls = [
+            asyncio.create_task(
+                http.post(
+                    "/v1/guard/redact",
+                    headers=headers,
+                    json={"texts": [f"mail p{i}." + EMAIL, f"pause-here then mail q{i}." + EMAIL]},
+                )
+            )
+            for i in range(4)
+        ]
+        try:
+            for _ in range(500):
+                with paused_lock:
+                    if len(paused) == 4:
+                        break
+                await asyncio.sleep(0.01)
+            assert len(paused) == 4
+            fifth = await asyncio.wait_for(
+                http.post("/v1/guard/redact", headers=headers, json={"texts": ["mail r." + EMAIL]}),
+                timeout=10,
+            )
+            assert fifth.status_code == 200
+        finally:
+            release.set()
+        assert [r.status_code for r in await asyncio.gather(*paused_calls)] == [200] * 4
+    events = _wait_for(records, session, 5)
+    assert sorted(e["total_entities_redacted"] for e in events) == [1, 2, 2, 2, 2]
+    assert all(set(e["entity_breakdown"]) == {"EMAIL"} for e in events)
+    assert _emails_counted() - before == 9
+
+
+def test_one_value_twice_in_one_call_is_counted_once(records):
+    session = "audit-" + uuid.uuid4().hex
+    before = _emails_counted()
+    response = client.post(
+        "/v1/guard/redact", headers={"X-Session-ID": session}, json={"texts": [EMAIL, f"again {EMAIL}", EMAIL]}
+    )
+    assert response.status_code == 200
+    events = _wait_for(records, session, 1)
+    assert [e["entity_breakdown"] for e in events] == [{"EMAIL": 1}]
+    assert _emails_counted() - before == 1
+
+
+def test_a_redact_that_fails_half_way_writes_no_record_and_the_next_call_counts_its_own(records, monkeypatch):
+    """A call that stored a value and then failed writes no record. The value stays in
+    the session, so the next call that sends it again does not count it either."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    real_redact = pii_engine.redact_text
+
+    def failing_redact(text, vault, active_profile=None):
+        if "fail-here" in text:
+            raise RuntimeError("engine stopped")
+        return real_redact(text, vault, active_profile=active_profile)
+
+    monkeypatch.setattr(pii_engine, "redact_text", failing_redact)
+    session = "audit-" + uuid.uuid4().hex
+    headers = {"X-Session-ID": session}
+    before = _emails_counted()
+    failed = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"to {EMAIL}", "fail-here"]})
+    assert failed.status_code == 500
+    assert failed.json()["error"]["type"] == "redaction_error"
+    time.sleep(0.2)
+    assert records.events(session) == []
+    assert _emails_counted() == before
+    response = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"to {EMAIL} and {OTHER}"]})
+    assert response.status_code == 200
+    events = _wait_for(records, session, 1)
+    assert [e["entity_breakdown"] for e in events] == [{"EMAIL": 1}]
+    assert _emails_counted() - before == 1

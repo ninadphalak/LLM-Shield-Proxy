@@ -38,7 +38,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import threading
 import time
 import weakref
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -55,6 +54,7 @@ from llm_shield_proxy.engines.vault import (
     Vault,
     VaultEntryLimitExceeded,
     VaultStore,
+    counting_stored_values,
     vault_entry_limit_message,
     vault_store,
 )
@@ -118,26 +118,6 @@ async def _batch_slot(texts: List[str]) -> AsyncIterator[None]:
         _batch_slots[loop] = entry
     async with entry[1]:
         yield
-
-
-# Redacts on one session vault object (the in-process store hands every request of a
-# session the same object) run one at a time, so each call counts only its own values.
-# Held in the worker thread, never across an await. Other vaults are new per request.
-_vault_redact_locks: "weakref.WeakKeyDictionary[Any, threading.Lock]" = weakref.WeakKeyDictionary()
-_vault_redact_locks_guard = threading.Lock()
-
-
-def _vault_redact_lock(vault: Any) -> "contextlib.AbstractContextManager[Any]":
-    with _vault_redact_locks_guard:
-        try:
-            lock = _vault_redact_locks.get(vault)
-            if lock is None:
-                lock = threading.Lock()
-                _vault_redact_locks[vault] = lock
-        except TypeError:
-            # Not weakly referable or not hashable: nothing shares it, so no lock is needed.
-            return contextlib.nullcontext()
-    return lock
 
 
 def _rehydrate_bounded(vault: Any, texts: List[str], budget: int) -> List[str]:
@@ -469,18 +449,12 @@ async def guard_redact(
     profile = pii_engine.get_profile(virtual_key_id)
 
     def _redact_batch() -> Tuple[List[str], Dict[str, int]]:
-        # The audit record holds the values this call added: counted before and after,
-        # with other redacts on the same session vault held off in between.
-        with _vault_redact_lock(vault):
-            before = dict(getattr(vault, "type_counters", {}))
+        # The audit record holds the values this call stored. Counted by the call itself,
+        # not as a change in the session vault's totals, so other redacts on the same
+        # session can run at the same time without their values being counted here.
+        with counting_stored_values() as stored:
             out = [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
-            after = dict(getattr(vault, "type_counters", {}))
-        added = {
-            entity_type: count - before.get(entity_type, 0)
-            for entity_type, count in after.items()
-            if count > before.get(entity_type, 0)
-        }
-        return out, added
+        return out, dict(stored)
 
     try:
         # Charged to the request's scan budget, opened by the HTTP middleware: the batch
