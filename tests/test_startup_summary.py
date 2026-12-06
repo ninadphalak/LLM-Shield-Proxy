@@ -19,6 +19,10 @@ from tests.test_first_hour_startup import _chat, _lines_naming, _serving, _start
 CLIENT_KEYS = "summary-" + "key-one," + "summary-" + "key-two"
 # Built at run time: a credential-shaped value is never one literal here.
 MARKER = "VALUE" + "MUSTNOTPRINT"
+# A 16-character and an 8-character token, built at run time.
+TOKEN16 = "tok" + "en0123456789" + "ab"
+TOKEN8 = "tk" + "123456"
+HIDDEN = " (rest of the URL not shown)"
 
 
 @pytest.fixture
@@ -96,6 +100,24 @@ def test_summary_never_prints_a_url_credential_or_query(tmp_path, stub):
         ("", "(not set)"),
         ("https://gw.example/u:pw9876", "https://gw.example (rest of the URL not shown)"),
         ("https://gw.example/pw9876@x", "https://gw.example (rest of the URL not shown)"),
+        # A short token in a path is hidden: the path is shown only when every segment is on
+        # the allow-list.
+        ("https://gw.internal/" + TOKEN16 + "/v1", "https://gw.internal" + HIDDEN),
+        ("https://hooks.example.com/services/T0000/B0000/" + TOKEN16, "https://hooks.example.com" + HIDDEN),
+        ("https://gw.example/v1/" + TOKEN16, "https://gw.example" + HIDDEN),
+        ("https://gw.example/v1/" + TOKEN8, "https://gw.example" + HIDDEN),
+        ("https://gw.example/" + TOKEN8, "https://gw.example" + HIDDEN),
+        ("https://gw.example/" + TOKEN16 + "/v1", "https://gw.example" + HIDDEN),
+        ("https://gw.example/v1/deployments/" + TOKEN8, "https://gw.example" + HIDDEN),
+        ("https://gw.example/v1//x", "https://gw.example" + HIDDEN),
+        ("https://gw.example/v1", "https://gw.example/v1"),
+        ("https://gw.example/V1", "https://gw.example/V1"),
+        ("https://gw.example/v1beta", "https://gw.example/v1beta"),
+        ("https://gw.example/v1beta1", "https://gw.example/v1beta1"),
+        ("https://gw.example/api/v1", "https://gw.example/api/v1"),
+        ("https://gw.example/openai/v1", "https://gw.example/openai/v1"),
+        ("http://localhost:11434/v1", "http://localhost:11434/v1"),
+        ("https://u:" + TOKEN8 + "@gw.example/v1?key=" + TOKEN8, "https://gw.example" + HIDDEN),
     ],
 )
 def test_url_for_log_keeps_only_parts_that_cannot_hold_a_key(url, shown):
@@ -123,3 +145,18 @@ def test_summary_says_when_a_setting_admits_clients_without_a_listed_key(tmp_pat
     let clients in."""
     output = _start_up_output(tmp_path, UPSTREAM_BASE_URL=stub.url, **{setting: "true"})
     assert _value(output, "Client keys accepted:") == [shown]
+
+
+@pytest.mark.parametrize("setting", ["UPSTREAM_BASE_URL", "EGRESS_GATEWAY_URL"])
+def test_summary_never_prints_a_token_in_a_url_path(tmp_path, stub, setting):
+    """A short token in the path of a provider or gateway URL used to be printed in full."""
+    settings = {"UPSTREAM_BASE_URL": stub.url}
+    url = f"{stub.url}/{TOKEN8}/v1"
+    if setting == "EGRESS_GATEWAY_URL":
+        settings.update(AIR_GAPPED_MODE="true", EGRESS_GATEWAY_URL=url)
+    else:
+        settings["UPSTREAM_BASE_URL"] = url
+    output = _start_up_output(tmp_path, **settings)
+    label = "Through the egress gateway:" if setting == "EGRESS_GATEWAY_URL" else "Forwarding to:"
+    assert _value(output, label) == [stub.url + HIDDEN]
+    assert TOKEN8 not in output

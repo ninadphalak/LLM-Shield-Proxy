@@ -6,6 +6,7 @@ fix, and exit status 2. The value itself is never printed: it may be a key.
 
 from __future__ import annotations
 
+import re
 from typing import Any, List, Tuple
 from urllib.parse import urlparse
 
@@ -156,14 +157,23 @@ def check_before_serving(settings: Any) -> None:
 # "running on" line says it then.
 LISTEN_ADDRESS = ""
 
-# A path segment longer than this may be a key, so the summary leaves the path out.
-_SHOWN_PATH_SEGMENT = 16
+# Path segments the summary may show. It is an allow-list because a secret can be any
+# string: a short token in a path (a gateway or webhook URL) cannot be told from a word by
+# its length or its characters. A segment not on the list, such as a deployment name or a
+# token, hides the whole path.
+_SHOWN_PATH_WORDS = frozenset({"api", "openai", "anthropic", "v1", "inference", "compatible-mode"})
+_API_VERSION_SEGMENT = re.compile(r"^v[0-9]+((alpha|beta)[0-9]*)?$", re.IGNORECASE)
+
+
+def _segment_is_shown(segment: str) -> bool:
+    return segment.lower() in _SHOWN_PATH_WORDS or bool(_API_VERSION_SEGMENT.match(segment))
 
 
 def url_for_log(url: str) -> str:
     """`url` without anything that can hold a credential: never userinfo, query or fragment.
 
-    The path is kept only when every segment is short; otherwise only scheme, host and port.
+    The path is kept only when every segment is on the allow-list (API version words and a
+    few fixed names); otherwise only scheme, host and port are shown.
     Anything but an http or https URL with a host is not shown at all: without a scheme,
     `user:password@host` parses as scheme `user` and path `password@host`.
     """
@@ -182,9 +192,7 @@ def url_for_log(url: str) -> str:
     shown = f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
     path = parsed.path.rstrip("/")
     risky = parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.params
-    # `@` or `:` in the path can be a user name and password written in the wrong place.
-    risky = risky or "@" in path or ":" in path
-    if path and not risky and all(len(part) <= _SHOWN_PATH_SEGMENT for part in path.split("/")):
+    if path and not risky and all(_segment_is_shown(part) for part in path.split("/")[1:]):
         return shown + path
     return shown + (" (rest of the URL not shown)" if path or risky else "")
 
