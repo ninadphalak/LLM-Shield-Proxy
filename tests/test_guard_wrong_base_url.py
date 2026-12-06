@@ -26,6 +26,14 @@ WRONG_PATHS = [
     "/api/v1/guard/redact",
     "/v1/guard/redact/",
     "/v1/guard/unknown",
+    # A stray slash or another letter case is the same mistake.
+    "//v1/guard/redact",
+    "/v1//guard/redact",
+    "/v1/v1//guard/redact",
+    "/v1//v1/guard/redact",
+    "/V1/guard/redact",
+    "/v1/Guard/rehydrate",
+    "/V1/V1/GUARD/REDACT",
 ]
 
 
@@ -54,7 +62,8 @@ def test_a_wrong_guard_path_is_a_404_that_names_the_base_url(provider, monkeypat
         monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
         monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
     client = TestClient(app)
-    response = client.request(method, path, headers=HEADERS, json={"texts": [f"mail {EMAIL}"]})
+    # A full URL, so a path that starts with // is not read as a host name.
+    response = client.request(method, "http://testserver" + path, headers=HEADERS, json={"texts": [f"mail {EMAIL}"]})
     assert response.status_code == 404, response.text
     body = response.json()["error"]
     assert body["type"] == "not_found_error"
@@ -73,17 +82,18 @@ def test_the_real_guard_routes_are_unchanged(provider):
     assert provider == []
 
 
-def test_a_provider_path_still_reaches_the_provider(provider, monkeypatch):
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/guardrails", "/v1/models/guard/v1/chat"])
+def test_a_provider_path_still_reaches_the_provider(provider, monkeypatch, path):
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "stub-" + "provider-key")
     client = TestClient(app)
     response = client.post(
-        "/v1/chat/completions",
+        path,
         headers=HEADERS,
         json={"model": "m", "messages": [{"role": "user", "content": f"mail {EMAIL}"}]},
     )
     assert response.status_code == 200, response.text
     assert len(provider) == 1
-    assert provider[0].startswith("/v1/chat/completions ")
+    assert provider[0].startswith(path + " ")
     assert EMAIL not in provider[0]
 
 

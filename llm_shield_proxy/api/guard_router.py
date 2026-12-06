@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
@@ -636,8 +637,9 @@ async def guard_rehydrate_stream(
 
 # The real guard routes. Any other path under /v1/guard/, or one that ends in a guard
 # route behind a prefix (a gateway whose base URL wrongly ends in /v1 calls
-# /v1/v1/guard/redact), is answered here and never reaches the provider catch-all,
-# which would forward the guard body upstream or fail with a confusing 500.
+# /v1/v1/guard/redact), with a doubled slash or in another letter case, is answered
+# here and never reaches the provider catch-all, which would forward the guard body
+# upstream or fail with a confusing 500.
 _GUARD_ROUTES = frozenset({"/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream"})
 _ALL_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
 WRONG_GUARD_PATH_MESSAGE = (
@@ -647,8 +649,24 @@ WRONG_GUARD_PATH_MESSAGE = (
 )
 
 
-@guard_router.api_route("/v1/guard/{rest:path}", methods=_ALL_METHODS, include_in_schema=False)
-@guard_router.api_route("/{prefix:path}/v1/guard/{rest:path}", methods=_ALL_METHODS, include_in_schema=False)
+class _GuardPathConvertor(Convertor[str]):
+    """Any path that ends in v1/guard/<something>, behind any prefix, in any letter case
+    and with doubled slashes (/v1//guard/redact, //v1/guard/redact, /V1/guard/redact).
+    The possessive ``/++`` keeps the match linear in the path length."""
+
+    regex = r"(?i:(?:.*/)?v1/++guard/.*)"
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("shield_guard_path", _GuardPathConvertor())
+
+
+@guard_router.api_route("/{guard_path:shield_guard_path}", methods=_ALL_METHODS, include_in_schema=False)
 async def guard_wrong_path(request: Request) -> Response:
     """404 (405 for a real guard route called with another method); never forwarded."""
     if request.url.path in _GUARD_ROUTES:
