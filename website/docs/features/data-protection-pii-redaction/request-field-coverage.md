@@ -91,12 +91,15 @@ whatever followed the comma. Now:
   is scanned in full;
 - a payload that starts like a known file format (PDF, PostScript, PNG, JPEG, GIF, BMP, TIFF,
   WebP, ZIP and Office files, tar, gzip, 7z, RAR, WAV, MP3, Ogg, FLAC, MP4, WebM, SQLite and
-  others) is a file and is never rewritten. `UNMAPPED_BLOB_POLICY` and the audit record apply
-  to it, but not the edge inspection, and only the prefix before the comma is scanned. The
-  proxy does not check that the rest of the payload is really that format, so a caller can
-  put text behind a file signature and it goes out unscanned under `warn` and `skip`. If
-  callers you do not trust can write these fields, use `UNMAPPED_BLOB_POLICY=block`: it
-  refuses such a payload with `HTTP 413`;
+  others) is a file. It is a blob whatever share of its bytes is printable, so it is never
+  scanned as text. Like any blob it goes out unchanged, or is replaced whole by the marker
+  when the edge inspection finds something. The end of a PDF often trips it: of 510 PDFs
+  from a Linux system, 415 were replaced. To forward such attachments unchanged, name the
+  field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
+  check that the rest of the payload is really that format, so text behind a file signature
+  gets only the edge inspection under `warn` and none under `skip`. If callers you do not
+  trust can write these fields, use `UNMAPPED_BLOB_POLICY=block`: it refuses such a payload
+  with `HTTP 413`;
 - a payload that is base64 of text is decoded and the text is scanned in full. Text is a
   `text/*` type (or no type), or bytes that are mostly printable and valid UTF-8 whatever
   the type says. So text-like images such as SVG are scanned as text, and a value the

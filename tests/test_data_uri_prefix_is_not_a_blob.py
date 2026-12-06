@@ -151,10 +151,7 @@ def test_a_clean_text_data_uri_is_forwarded_unchanged(httpx_mock, vk, monkeypatc
 
 @pytest.mark.parametrize("uri", [PNG_URI, PDF_URI], ids=["png", "pdf"])
 @pytest.mark.parametrize(
-    ("policy", "status", "scans"),
-    # block: the route writes the record. warn: a PNG or PDF signature makes it a file, which is
-    # never rewritten, so no edge check runs (test_media_bytes_are_never_rewritten.py).
-    [("skip", 200, []), ("warn", 200, ["not_run"]), ("block", 413, [None])],
+    ("policy", "status", "scans"), [("skip", 200, []), ("warn", 200, ["clean"]), ("block", 413, [None])]  # block: the route writes the record
 )
 def test_a_binary_data_uri_in_an_unclaimed_field_follows_the_blob_policy(
     httpx_mock, vk, monkeypatch, uri, policy, status, scans

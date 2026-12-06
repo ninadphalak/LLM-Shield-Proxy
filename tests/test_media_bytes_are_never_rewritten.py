@@ -8,9 +8,10 @@ the whole URI as one string: the entropy tier replaced the base64 as a secret. A
 `input_file` PDF reached the provider as `data:application/pdf;base64,ref_...`, and an
 ASCII-only PDF had its byte offsets replaced by card and phone placeholders.
 
-Now a payload that starts with a known file signature is a file and is never rewritten; a
-payload that is not proven to be text is never scanned as a string. Text behind a `data:`
-prefix is still decoded, scanned and rebuilt.
+Now a payload that starts with a known file signature is a file: it is never scanned as text.
+Outside a media field it is a blob, like other binary: UNMAPPED_BLOB_POLICY, the edge check
+and the audit record apply, so a value at its edges still replaces it with a marker, as on
+8f0507a. Text behind a `data:` prefix is still decoded, scanned and rebuilt.
 """
 
 from __future__ import annotations
@@ -241,19 +242,43 @@ def _forward(httpx_mock, vk, path: str, body: dict) -> tuple:
     return response.status_code, sent, [call.kwargs.get("edge_scan") for call in logged.call_args_list]
 
 
+MARKER = "[UNMAPPED_BLOB_PII_REDACTED]"
+# Placements the media shapes claim: no blob handling, the bytes always go out unchanged.
+MEDIA_PLACEMENTS = {"responses input_image.image_url", "chat file.file_data", "chat image_url.url"}
+# Files whose first or last 256 base64 characters hold what the edge check reports: the JPEG's
+# comment carries an email; the QDF and ASCII PDFs end in a cross-reference table whose digit
+# runs match as card or phone numbers. Outside a media field they are replaced by the marker,
+# as on 8f0507a. Never rewritten in part.
+EDGE_HITS = {"jpeg-email-in-comment", "pdf-qpdf-qdf", "pdf-ascii-no-personal-data"}
+
+
+def _expected(placement: str, name: str, value: str) -> str:
+    return MARKER if placement not in MEDIA_PLACEMENTS and name in EDGE_HITS else value
+
+
 @pytest.mark.parametrize("placement", list(URI_PLACEMENTS))
 @pytest.mark.parametrize("name", list(FILES))
-def test_a_file_in_a_data_uri_is_forwarded_byte_for_byte(httpx_mock, vk, placement, name):
+def test_a_file_in_a_data_uri_is_forwarded_whole_or_replaced_whole(httpx_mock, vk, placement, name):
     media_type, raw = FILES[name]
     path, build, read = URI_PLACEMENTS[placement]
     uri = _uri(media_type, raw)
     body = build(uri)
-    expected = read(body)
 
     status, sent, _ = _forward(httpx_mock, vk, path, body)
 
     assert status == 200
-    assert read(sent) == expected
+    assert read(sent) == _expected(placement, name, read(body))
+
+
+@pytest.mark.parametrize("placement", sorted(set(URI_PLACEMENTS) - MEDIA_PLACEMENTS))
+def test_an_email_in_a_jpeg_comment_does_not_reach_the_provider_outside_a_media_field(httpx_mock, vk, placement):
+    path, build, read = URI_PLACEMENTS[placement]
+
+    _, sent, logged = _forward(httpx_mock, vk, path, build(_uri(*FILES["jpeg-email-in-comment"])))
+
+    assert EMAIL not in json.dumps(sent)
+    assert read(sent) == MARKER
+    assert logged == ["pii_found"]
 
 
 @pytest.mark.parametrize("placement", list(RAW_PLACEMENTS))
@@ -289,18 +314,15 @@ def test_a_file_in_a_data_uri_is_forwarded_byte_for_byte_through_ext_proc(name):
     asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
 
     sent = json.loads(stream.responses[0].request_body.response.body_mutation.body)
-    assert sent["input"][0]["content"][1]["file_data"] == uri
+    assert sent["input"][0]["content"][1]["file_data"] == _expected("responses input_file.file_data", name, uri)
 
 
 @pytest.mark.parametrize(
-    ("policy", "status", "scans"), [("skip", 200, []), ("warn", 200, ["not_run"]), ("block", 413, [None])]
+    ("policy", "status", "scans"), [("skip", 200, []), ("warn", 200, ["clean"]), ("block", 413, [None])]
 )
-def test_a_file_outside_a_media_field_follows_the_blob_policy_without_an_edge_check(
-    httpx_mock, vk, monkeypatch, policy, status, scans
-):
-    """The edge check matched the cross-reference table of a 900 KB PDF and replaced it."""
+def test_a_file_outside_a_media_field_follows_the_blob_policy(httpx_mock, vk, monkeypatch, policy, status, scans):
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
-    uri = _uri("application/pdf", _ascii_pdf())
+    uri = _uri(*FILES["pdf-reportlab-compressed"])
     path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
 
     got, sent, logged = _forward(httpx_mock, vk, path, build(uri))
@@ -311,16 +333,15 @@ def test_a_file_outside_a_media_field_follows_the_blob_policy_without_an_edge_ch
     assert logged == scans
 
 
-def test_personal_data_in_a_file_uri_prefix_is_redacted_and_the_bytes_are_kept(httpx_mock, vk):
+def test_personal_data_in_a_file_uri_prefix_does_not_reach_the_provider(httpx_mock, vk):
     raw = FILES["pdf-reportlab-compressed"][1]
     payload = base64.b64encode(raw).decode()
     path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
 
     _, sent, _ = _forward(httpx_mock, vk, path, build(f"data:application/pdf;name={EMAIL};base64,{payload}"))
 
-    forwarded = read(sent)
-    assert EMAIL not in forwarded
-    assert forwarded.startswith("data:application/pdf;name=") and forwarded.endswith(";base64," + payload)
+    assert EMAIL not in json.dumps(sent)
+    assert read(sent) == MARKER
 
 
 # Text behind a data: prefix is still found, in every shape 1.8.0 catches.
@@ -444,8 +465,9 @@ def test_text_behind_a_file_signature_is_scanned_where_there_is_no_blob_handling
     assert logged == []
 
 
-# Every signature the docs list. The tail is ASCII text with an email, so without the
-# signature rule the payload is scanned as text or edge-checked, and rewritten either way.
+# Every signature the docs list. The tail is ASCII text, so without the signature rule the
+# payload is text: scanned, with no blob audit record. As a file it is a blob: edge-checked
+# (clean) and recorded.
 SIGNATURE_HEADS = {
     "pdf": b"%PDF-1.7\n",
     "postscript": b"%!PS-Adobe-3.0\n",
@@ -476,13 +498,13 @@ SIGNATURE_HEADS = {
     "webm, mkv": b"\x1a\x45\xdf\xa3\x01\x00",
     "wasm": b"\x00asm\x01\x00\x00\x00",
     "sqlite": b"SQLite format 3\x00",
-    "tar": b"notes.txt".ljust(100, b"\x00") + b"0000644\x00".ljust(157, b"\x00") + b"ustar\x0000",
+    "tar": b"notes.txt".ljust(257, b"\x00") + b"ustar\x0000",
 }
 
 
 @pytest.mark.parametrize("fmt", list(SIGNATURE_HEADS))
 def test_every_listed_file_signature_keeps_the_bytes(httpx_mock, vk, fmt):
-    raw = SIGNATURE_HEADS[fmt] + f" author {EMAIL} offsets 0000000015 00000 n\n".encode() * 40
+    raw = SIGNATURE_HEADS[fmt] + b" lorem ipsum dolor sit amet, consectetur adipiscing elit\n" * 40
     uri = _uri("application/octet-stream", raw)
     path, build, read = URI_PLACEMENTS["metadata"]
 
@@ -490,4 +512,4 @@ def test_every_listed_file_signature_keeps_the_bytes(httpx_mock, vk, fmt):
 
     assert status == 200
     assert read(sent) == uri
-    assert logged == ["not_run"]
+    assert logged == ["clean"]

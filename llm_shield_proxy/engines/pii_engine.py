@@ -837,7 +837,7 @@ def _is_binary_data_uri(value: str) -> bool:
 
 
 # The first bytes of common file formats. A payload that starts with one is a file and is
-# never rewritten: a PDF's structure and cross-reference table are ASCII, so a small PDF is
+# never scanned as text: a PDF's structure and cross-reference table are ASCII, so a small PDF is
 # mostly printable, and scanning it as text turned byte offsets into card and phone matches.
 # Signatures made only of printable characters are as long as the format allows, so ordinary
 # text rarely starts with one.
@@ -906,7 +906,7 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
     """What a base64 data: URI holds: (kind, decoded text, codec).
 
     - "plain": the payload is not valid base64. The string is the only content; it is text.
-    - "file": the payload starts with a known file signature. Never rewritten.
+    - "file": the payload starts with a known file signature. Never scanned as text; a blob.
     - "text": a text/* type (or none) whose bytes are UTF-8, UTF-16 with a byte order mark,
       or else Latin-1, which decodes any bytes; or any other type whose bytes are mostly
       printable and valid UTF-8.
@@ -2360,10 +2360,9 @@ class PIIEngine:
         - Where there is no blob handling (tool definitions, replayed text), anything that is
           not text is scanned as before: decoded if UTF-8, else as it stands. A file can be
           rewritten there, as on 1.7.3.
-        - In an `unclaimed` field (one with blob handling), a file is forwarded byte for byte
-          and only its prefix (type and parameters) is scanned. UNMAPPED_BLOB_POLICY applies:
-          refused under block, recorded under warn without an edge check.
-        - Other binary there is a blob (_handle_unmapped_blob).
+        - In an `unclaimed` field (one with blob handling), a file and other binary are blobs
+          (_handle_unmapped_blob): the policy, the edge check and the audit record. A file is
+          forwarded byte for byte unless the edge check finds a value.
         - Text is decoded and scanned in full. If anything is found the URI is rebuilt around
           the redacted text, in the same encoding; otherwise it goes out unchanged. Under
           UNMAPPED_BLOB_POLICY=block it is refused in an `unclaimed` field, as an attachment
@@ -2383,19 +2382,12 @@ class PIIEngine:
             except UnicodeDecodeError:
                 return self.redact_text(value, vault, active_profile, restorable=restorable)
             kind, codec = "text", "utf-8"
-        if kind == "binary":
+        if kind in ("file", "binary"):
+            # A blob: the policy, the edge check and the audit record, as for any other blob.
+            # A file is never scanned whole as text.
             return self._handle_unmapped_blob(value, json_path, active_profile)
-        policy = settings.UNMAPPED_BLOB_POLICY
-        if unclaimed and policy == "block":
+        if unclaimed and settings.UNMAPPED_BLOB_POLICY == "block":
             raise UnmappedBlobError(json_path or "<root>", len(value))
-        if kind == "file":
-            if policy == "skip":
-                return value
-            AuditLogger.log_unmapped_blob(json_path=json_path or "<root>", size_bytes=len(value), edge_scan="not_run")
-            redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
-            if redacted_prefix == normalize_and_desmuggle(prefix):
-                return value
-            return redacted_prefix + value[len(prefix) :]
         redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
         redacted_text, found = self.redact_text_counted(decoded or "", vault, active_profile, restorable)
         if not found:
@@ -2416,7 +2408,7 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
-        Only blobs arrive here: a base64 `data:` URI of binary data that is not a known file
+        Only blobs arrive here: a base64 `data:` URI of binary data or of a known file
         format (see _redact_data_uri), or a base64 run longer than the ceiling (_is_blob). Text
         of any length is scanned in full instead.
 
