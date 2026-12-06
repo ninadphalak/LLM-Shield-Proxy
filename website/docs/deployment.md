@@ -134,6 +134,8 @@ settings against each other rather than as an end-to-end latency figure.
 | `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
+| `GUARD_STREAM_RATE_LIMIT_RPM` | unset | Calls per minute per virtual key to `/v1/guard/rehydrate/stream`, which a gateway makes once per streamed chunk. These calls have their own bucket and do not use up `RATE_LIMIT_RPM`. Unset means ten times `RATE_LIMIT_RPM`. In 1.8.0 each call took a request token, so a long stream was cut part-way; to hold stream calls to the request numbers again, set this and the burst below to the values of `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` (they still use their own bucket). |
+| `GUARD_STREAM_RATE_LIMIT_BURST` | unset | Burst size of that bucket. Unset means ten times `RATE_LIMIT_BURST`. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |
 | `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. |
 

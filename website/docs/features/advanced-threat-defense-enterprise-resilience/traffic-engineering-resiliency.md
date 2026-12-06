@@ -30,6 +30,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | `RATE_LIMIT_RPM` | Requests per minute per virtual key (default 6000 when enabled). | [View in deployment.md](/docs/deployment) |
 | `RATE_LIMIT_BURST` | Token-bucket burst capacity (default 200 when enabled). | [View in deployment.md](/docs/deployment) |
+| `GUARD_STREAM_RATE_LIMIT_RPM`, `GUARD_STREAM_RATE_LIMIT_BURST` | Separate bucket for `/v1/guard/rehydrate/stream` calls (one per streamed chunk). Unset: ten times the two settings above. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Burst Allowances:** The token-bucket allows for short bursts up to the configured capacity. Actual admission behavior depends on refill rates and Redis availability.

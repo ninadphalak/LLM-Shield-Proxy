@@ -214,12 +214,14 @@ def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optio
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
-async def _authorize(request: Request) -> Tuple[Optional[str], Optional[Response]]:
+async def _authorize(request: Request, stream_step: bool = False) -> Tuple[Optional[str], Optional[Response]]:
     """Authenticates the caller, then runs the same per-key policy layer as the proxy.
 
     enforce_key_policy applies the role lookup (FAIL_CLOSED 403 for an unmapped key),
     sets request_policy_ctx so the role's settings apply here, verifies the agent
-    identity (JWT/DPoP) and takes a rate-limit token.
+    identity (JWT/DPoP) and takes a rate-limit token. A stream step (one call per streamed
+    chunk) takes its token from the key's own stream bucket instead, so a long stream that
+    was admitted does not use up the request limit; that bucket is bounded too.
     """
     virtual_key_id, matched_key, auth_error = _authenticate(request)
     if auth_error is not None:
@@ -230,9 +232,23 @@ async def _authorize(request: Request) -> Tuple[Optional[str], Optional[Response
     # Imported here: api.main imports this module.
     from llm_shield_proxy.api.main import enforce_key_policy
 
-    _, policy_error = await enforce_key_policy(request, virtual_key_id, matched_key)
+    _, policy_error = await enforce_key_policy(
+        request, virtual_key_id, matched_key, take_rate_token=not stream_step
+    )
     if policy_error is not None:
         return None, policy_error
+    if stream_step:
+        from llm_shield_proxy.security.rate_limit import rate_limiter
+
+        # Read after enforce_key_policy, so a role's own rate settings apply.
+        rpm = settings.GUARD_STREAM_RATE_LIMIT_RPM or 10 * settings.RATE_LIMIT_RPM
+        burst = settings.GUARD_STREAM_RATE_LIMIT_BURST or 10 * settings.RATE_LIMIT_BURST
+        if not await rate_limiter.acquire(f"{virtual_key_id}:guard-stream", rpm=rpm, burst_size=burst):
+            return None, JSONResponse(
+                status_code=429,
+                content={"error": {"message": "Rate limit exceeded", "type": "rate_limit_error"}},
+                headers={"Retry-After": "1"},
+            )
     return virtual_key_id, None
 
 
@@ -519,7 +535,7 @@ async def guard_rehydrate_stream(
         client immediately; ``carry`` must be sent back on the next delta. When
         ``final`` is true the carry is flushed and comes back empty.
     """
-    virtual_key_id, auth_error = await _authorize(request)
+    virtual_key_id, auth_error = await _authorize(request, stream_step=True)
     if auth_error is not None:
         return auth_error
     assert virtual_key_id is not None

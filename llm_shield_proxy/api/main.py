@@ -1127,6 +1127,7 @@ async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
     matched_key: Optional[str] = None,
+    take_rate_token: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Response]]:
     """The per-key policy layer every route that accepts a virtual key must run.
 
@@ -1139,7 +1140,8 @@ async def enforce_key_policy(
          overrides from here on; a lowercase `upstream_api_key` is exposed as
          `UPSTREAM_API_KEY`. Call this BEFORE choosing any upstream credential.
       4. verify_agent_identity(request, role): raises HTTPException(401) on failure.
-      5. The per-key rate limiter: a 429 response when exhausted.
+      5. The per-key rate limiter: a 429 response when exhausted. Skipped when
+         `take_rate_token` is False: the caller then takes a token from its own bucket.
 
     Args:
         request: the incoming request. Sets request.state.applied_role_name (a role
@@ -1187,7 +1189,7 @@ async def enforce_key_policy(
 
     from llm_shield_proxy.security.rate_limit import rate_limiter
 
-    if not await rate_limiter.acquire(virtual_key_id):
+    if take_rate_token and not await rate_limiter.acquire(virtual_key_id):
         return resolved_role, JSONResponse(
             status_code=429,
             content={"error": {"message": "Rate limit exceeded", "type": "rate_limit_error"}},

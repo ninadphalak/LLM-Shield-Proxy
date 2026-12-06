@@ -283,6 +283,24 @@ class Settings(BaseSettings):
     ENABLE_RATE_LIMITING: bool = Field(default=False, description="Enable distributed Token Bucket rate limiter")
     RATE_LIMIT_RPM: int = Field(default=6000, description="Requests per minute per virtual key")
     RATE_LIMIT_BURST: int = Field(default=200, description="Maximum burst size for rate limiter")
+    GUARD_STREAM_RATE_LIMIT_RPM: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Rate of /v1/guard/rehydrate/stream calls per minute per virtual key, under "
+            "ENABLE_RATE_LIMITING. A gateway makes one such call per streamed chunk, so these "
+            "calls have their own bucket and do not use up RATE_LIMIT_RPM. Unset: ten times "
+            "RATE_LIMIT_RPM. In 1.8.0 they took tokens from the request bucket."
+        ),
+    )
+    GUARD_STREAM_RATE_LIMIT_BURST: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Burst size of the /v1/guard/rehydrate/stream bucket per virtual key, under "
+            "ENABLE_RATE_LIMITING. Unset: ten times RATE_LIMIT_BURST."
+        ),
+    )
     RATE_LIMIT_LOCAL_CACHE_MAXSIZE: int = Field(
         default=50_000,
         description="Maximum local in-memory fallback tenant buckets cached per process before LRU eviction (used when REDIS_URL is unset)",
