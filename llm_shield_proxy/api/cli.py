@@ -18,22 +18,17 @@ from llm_shield_proxy.core.config import settings
 
 def main() -> None:
     """Parses command-line arguments and launches the Uvicorn server (or a subcommand)."""
-    operator_commands = {
-        "assess",
-        "audit-verify",
-        "audit-checkpoint",
-        "audit-checkpoint-verify",
-        "compliance-report",
-        "benchmark",
-    }
-    if len(sys.argv) > 1 and sys.argv[1] in operator_commands:
-        from llm_shield_proxy.cli import operator_main
+    from llm_shield_proxy.cli import OPERATOR_COMMANDS, operator_main, subcommand_help
 
+    if len(sys.argv) > 1 and sys.argv[1] in OPERATOR_COMMANDS:
         sys.exit(operator_main(sys.argv[1:]))
 
     parser = argparse.ArgumentParser(
         prog="llm-shield-proxy",
         description="LLM-Shield-Proxy: streaming privacy transformation proxy",
+        # The subcommands, so `--help` shows them as well as the server options.
+        epilog=subcommand_help(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--host",
