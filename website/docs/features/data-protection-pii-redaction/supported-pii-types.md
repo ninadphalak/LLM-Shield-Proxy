@@ -11,7 +11,7 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 
 **Native Tier 1 Catalog:**
 1. **`CREDIT_CARD`**: 13-19 digits with optional spaces or hyphens. Every matching run is redacted. While Luhn checksums and issuer prefixes are evaluated, they are only used for internal confidence scoring-a typo in a real card could fail Luhn, so we redact the shape regardless to prevent leaks. Note: a redaction span is never allowed to stop mid-way through a run of digits; it grows to cover the whole identifier.
-2. **`SSN`**: US Social Security Number shapes (e.g., `XXX-XX-XXXX`).
+2. **`SSN`**: US Social Security Number shapes (e.g., `XXX-XX-XXXX`). SSNs written one after another, joined by a dash or a space, are each redacted as an SSN. Before 1.9.0 two of them were redacted together as one `CREDIT_CARD`. Digits that follow an SSN and that the card rule also matched are still redacted, as `CREDIT_CARD`.
 3. **`EMAIL`**: Standard email addresses. Domains are not validated against public-suffix lists, so non-routable domains will still match.
 4. **`PHONE`**: Standard 7- or 10-digit domestic shapes with optional country codes.
 5. **`IP_ADDRESS`**: Standard IPv4 network addresses.

@@ -68,3 +68,31 @@ def test_japanese_text_with_the_prolonged_sound_mark_is_forwarded_unchanged(http
     text = "コーヒーを 2 杯、チーム 10 人"
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- SSNs joined by a dash or a space -------------------------------------------------
+#
+# The card pattern accepts a dash or a space between any two digits, so two SSNs joined that
+# way (18 digits) were redacted as one CREDIT_CARD. Nothing leaked, but the provider was told
+# a card number was there, and with synthetic masking it received a fake card.
+
+
+@pytest.mark.parametrize("separator", ["-", " "], ids=["dash", "space"])
+def test_ssns_joined_by_a_dash_or_space_are_each_redacted_as_an_ssn(separator, httpx_mock):
+    sent = _forwarded(separator.join(["219-09-1000", "219-09-1001", "219-09-1002"]), httpx_mock)
+
+    assert re.fullmatch(re.escape(separator).join([r"\[SSN_\d+\]"] * 3), sent), sent
+
+
+def test_a_card_number_written_in_groups_is_still_a_card(httpx_mock):
+    sent = _forwarded("pay with 4556-7375-8689-9855 or 4556 7375 8689 9855", httpx_mock)
+
+    assert re.fullmatch(r"pay with \[CREDIT_CARD_\d+\] or \[CREDIT_CARD_\d+\]", sent), sent
+
+
+def test_digits_after_an_ssn_that_were_part_of_a_card_match_stay_redacted(httpx_mock):
+    """The SSN is typed first; the card's digits past it are still replaced."""
+    sent = _forwarded("ssn 536-22-8147-1234 and 536-22-8147 1234 5678 end", httpx_mock)
+
+    assert "1234" not in sent and "5678" not in sent, sent
+    assert re.fullmatch(r"ssn \[SSN_\d+\]\[CREDIT_CARD_\d+\] and \[SSN_\d+\]\[CREDIT_CARD_\d+\] end", sent), sent

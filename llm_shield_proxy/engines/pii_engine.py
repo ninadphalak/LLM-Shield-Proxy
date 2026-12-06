@@ -1662,7 +1662,16 @@ class PIIEngine:
         # kept span reached the provider: an entropy token ending inside an email
         # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
         # (see _with_uncovered_parts).
-        raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+        #
+        # One exception to "the longest first": where an SSN and a card start at the same
+        # character, the SSN goes first. The card pattern allows a dash or a space between
+        # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
+        # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
+        # covered: they are the part past a kept span.
+        ssn_starts = {span[0] for span in raw_spans if span[2] == "SSN"}
+        raw_spans.sort(
+            key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+        )
         non_overlapping: List[Tuple[int, int, str, str]] = []
         dropped: List[Tuple[int, int, str, str]] = []
         last_end = -1
