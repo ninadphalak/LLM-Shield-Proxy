@@ -431,11 +431,18 @@ class Vault:
             self.max_token_length = state.get("max_token_length", 0)
 
     def _is_word_char(self, c: str) -> bool:
-        """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
+        """Determines if character is an alphanumeric word character, including NFKC normalized Unicode.
+
+        "_" is a word character only when TIER1_UNDERSCORE_IS_SEPARATOR is off. With it on, a
+        value next to "_" is detected ("w2_219-09-1000.pdf"), and its stand-in must come back
+        from "w2_<stand-in>.pdf" in the reply, so "_" separates here too.
+        """
         if not c:
             return False
         c = unicodedata.normalize("NFKC", c)
-        if not (c.isalnum() or c == "_"):
+        if c == "_":
+            return not settings.TIER1_UNDERSCORE_IS_SEPARATOR
+        if not c.isalnum():
             return False
 
         val = ord(c)

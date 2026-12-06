@@ -422,7 +422,8 @@ class Settings(BaseSettings):
             "phone number written in groups or with a leading '+', is found inside a "
             "snake_case name or a file name. false restores the 1.8.0 behaviour, where an "
             "underscore counted as part of a word and such values were not redacted. "
-            "Read at startup."
+            "With synthetic masking it also decides whether a stand-in next to an "
+            "underscore in the reply is restored. Read at startup."
         ),
     )
     ENABLE_TIER3_ONNX_NER: bool = Field(
