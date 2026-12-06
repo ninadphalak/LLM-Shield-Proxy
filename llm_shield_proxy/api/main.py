@@ -881,6 +881,15 @@ def client_api_format(path: str) -> str:
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
+def accepts_stream_options(path: str) -> bool:
+    """True for the OpenAI completions APIs (chat and legacy), which define `stream_options.include_usage`.
+
+    The Anthropic Messages API answers an unknown field with 400; the OpenAI Responses API
+    defines `stream_options` with `include_obfuscation` only.
+    """
+    return path.strip("/").endswith("completions")
+
+
 def build_target_url(upstream_base: str, path: str) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
@@ -1779,8 +1788,8 @@ async def _proxy_catch_all_internal(
 
             is_streaming = bool(payload.get("stream", False))
 
-            # Inject stream_options for FinOps usage extraction
-            if is_streaming and enable_finops_metering:
+            # Inject stream_options for FinOps usage extraction, only where the API defines it
+            if is_streaming and enable_finops_metering and accepts_stream_options(path):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
