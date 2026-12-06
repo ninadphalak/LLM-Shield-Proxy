@@ -1,0 +1,83 @@
+---
+slug: /cli
+title: Command line
+sidebar_label: Command line
+description: Every llm-shield-proxy command, including demo and redact, which show a redaction on your machine with no provider key.
+---
+
+# Command line
+
+`llm-shield-proxy` with no subcommand starts the proxy. `llm-shield-proxy --help` lists the
+server options and the subcommands below. Each subcommand has its own `--help`.
+
+## Start the proxy
+
+```bash
+llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+The options are `--host`, `--port`, `--workers`, `--reload`, `--log-level`, and the TLS files
+(`--tls-cert-file`, `--tls-key-file`, `--client-ca-file`, `--ca-bundle-file`). Everything else
+is a setting: see [Deployment configuration](deployment.md).
+
+At start-up the proxy logs a short summary at INFO level. It says where the proxy listens, the
+provider URL it forwards to, how many client keys it accepts, whether a provider key is set
+(yes or no, never the key), which detector tiers are on, whether names are detected, how many
+custom patterns it loaded, and which settings files it read. The URL never shows a user name,
+password, query or long path part, which could hold a key. A URL that is not `http://` or
+`https://` with a host is not shown at all.
+
+## demo
+
+```bash
+llm-shield-proxy demo
+llm-shield-proxy demo --stream
+llm-shield-proxy demo --text "Send the invoice to ana@example.com"
+llm-shield-proxy demo --json
+```
+
+Starts the proxy and a stub model provider inside one process on `127.0.0.1`, on free ports,
+and sends one chat request through the proxy over HTTP, as your application would. It prints
+what your app sent, what the provider received and what your app got back, then one line per
+value with its type, the time the proxy added (the median of 5 requests), and where to go next.
+
+- It uses the built-in default settings, not the environment or the settings files in the
+  folder, so it shows what a new install catches. People's names are not caught by default:
+  the name model is off. The demo says so in one line.
+- It needs no key, sends nothing off your machine, and writes files only to a temporary
+  folder, which it removes at the end.
+- `--text` sends your own sentence (up to 20,000 characters). `--stream` asks for a streamed
+  reply. `--json` prints one JSON object.
+- Exit status 0 means every value in the sample was absent from what the provider received
+  and present in what your app got back. 1 means at least one was not. 2 means the demo could
+  not run. So `llm-shield-proxy demo` with no `--text` also works as a smoke test of an
+  install. With `--text`, exit status 0 covers only the values the default settings found: a
+  value they miss is sent unchanged and does not fail the check.
+
+## redact
+
+```bash
+llm-shield-proxy redact "Call me at 415-555-0123"
+echo "Call me at 415-555-0123" | llm-shield-proxy redact
+llm-shield-proxy redact --json "Call me at 415-555-0123"
+```
+
+Prints the text as the provider would receive it, then a table of what was found: the type
+and how many. It runs the proxy's own redaction call with the profile a client key without its
+own profile gets, and the settings the proxy would read when started from this folder, so
+custom patterns show. It starts no server, needs no key and logs no value. With no text it
+reads standard input (up to 20,000 characters). `--json` prints one JSON object with `text`,
+`found` and `names_detected`.
+
+## Other subcommands
+
+| Subcommand | What it does | More |
+| :--- | :--- | :--- |
+| `benchmark` | Runs the local in-process conformance profile. | [Conformance](conformance/index.md) |
+| `assess` | Offline, aggregate-only pilot assessment of a traffic file. | [Pilot assessment](guides/pilot-assessment.md) |
+| `audit-verify` | Verifies a WORM audit log. | [Immutable retention](immutable-retention.md) |
+| `audit-checkpoint` | Checkpoints and signs closed audit chains. | [Immutable retention](immutable-retention.md) |
+| `audit-checkpoint-verify` | Verifies a signed checkpoint. | [Immutable retention](immutable-retention.md) |
+| `compliance-report` | Builds a compliance evidence pack. | [Compliance pack](features/enterprise-auditing-compliance/compliance-pack-cli-export.md) |
+| `subscribe` | Signs up for security announcements. It asks first. | [Security announcements](security-announcements.md) |
+| `adopters` | Says how to add yourself to the list of users. | [Who runs it](adopters.md) |

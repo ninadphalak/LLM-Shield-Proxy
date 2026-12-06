@@ -9,11 +9,11 @@ This guide explains common startup and traffic failures.
 LLM-Shield-Proxy defaults to a strict `FAIL_CLOSED` posture for core security dependencies. If a required dependency is unreachable, the proxy drops the request rather than bypassing the security check.
 
 ### 1. Redis Connection Drops
-If `SHIELD_DEFAULT_MASKING_MODE=STATEFUL` (the default) and the Redis server becomes unreachable, the proxy cannot safely map or retrieve synthetic entity mappings. It will block requests with a `503 Service Unavailable` or `429 Too Many Requests` error rather than allowing unmasked PII to egress.
-* **Fix:** Verify `REDIS_URL` and network connectivity. For local testing without Redis, set `SHIELD_DEFAULT_MASKING_MODE=STATELESS_CRYPTO`.
+If `REDIS_URL` is set and the Redis server becomes unreachable, the proxy cannot store or read the mappings from made-up values back to the real ones. It answers `503 Service Unavailable` rather than send unmasked data to the provider. This holds for the default masking mode, `SHIELD_DEFAULT_MASKING_MODE=SYNTHETIC`.
+* **Fix:** Verify `REDIS_URL` and network connectivity. For local testing without Redis, leave `REDIS_URL` unset: the proxy then keeps the mappings in its own memory.
 
 ### 2. Missing Upstream API Key
-The proxy does not route traffic if it cannot authenticate with the upstream provider. If `UPSTREAM_API_KEY` is not set in the environment, and the client does not provide an override in the Authorization header, the proxy immediately drops the request.
+The proxy does not route traffic if it has no key for the upstream provider. It answers HTTP 500 with `Upstream provider API Key is missing in proxy configuration.` followed by the setting to set. Set the provider's own key (`OPENAI_API_KEY` for `api.openai.com`) or `UPSTREAM_API_KEY`. The start-up summary line `Provider key set:` says `yes` or `no`.
 
 ### 3. Audit Logging Failures
 If `AUDIT_DURABILITY` is set to `required` (mandatory for strict compliance) and the local disk is full or the file path is unwritable, the proxy will fail the request.

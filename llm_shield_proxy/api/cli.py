@@ -109,6 +109,7 @@ def main() -> None:
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
 
+    from llm_shield_proxy.core import startup_checks
     from llm_shield_proxy.core.startup_checks import (
         EXIT_BAD_SETTING,
         URL_CHECK_WARN_HINT,
@@ -117,6 +118,11 @@ def main() -> None:
         settings_file_refusal,
         url_setting_problems,
     )
+
+    # For the start-up summary the app logs (one worker: the app runs in this process).
+    bind_host = f"[{args.host}]" if ":" in args.host else args.host
+    scheme = "https" if "ssl_certfile" in kwargs else "http"
+    startup_checks.LISTEN_ADDRESS = f"{scheme}://{bind_host}:{args.port}"
 
     # A config.yaml or parent-folder .env the load at import rejected (see Settings.reload).
     refusal = settings_file_refusal(settings)

@@ -6,6 +6,7 @@ fix, and exit status 2. The value itself is never printed: it may be a key.
 
 from __future__ import annotations
 
+import re
 from typing import Any, List, Tuple
 from urllib.parse import urlparse
 
@@ -131,11 +132,9 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(refusal)
     if settings.initial_load_problem:
         logger.warning("%s Starting without that file (STARTUP_SETTINGS_FILE_CHECK=warn).", settings.initial_load_problem)
-    # Paths only, never contents. Logged through the server's logger: the app's own loggers
-    # have no handler of their own, so an INFO line there would not show.
+    # Logged through the server's logger: the app's own loggers have no handler of their own,
+    # so an INFO line there would not show.
     server_log = logging.getLogger("uvicorn.error")
-    files = settings.settings_files_read
-    server_log.info("Settings files read: %s", ", ".join(files) if files else "none")
 
     # Custom patterns (CUSTOM_REGEX_PATH) that did not load: 1.8.0 started without them, so
     # values the operator meant to protect reached the provider.
@@ -150,6 +149,97 @@ def check_before_serving(settings: Any) -> None:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+# The address the `llm-shield-proxy` command binds, for the start-up summary. Empty when
+# another server starts the app, or with more than one worker: the server's own
+# "running on" line says it then.
+LISTEN_ADDRESS = ""
+
+# Path segments the summary may show. It is an allow-list because a secret can be any
+# string: a short token in a path (a gateway or webhook URL) cannot be told from a word by
+# its length or its characters. A segment not on the list, such as a deployment name or a
+# token, hides the whole path.
+_SHOWN_PATH_WORDS = frozenset({"api", "openai", "anthropic", "v1", "inference", "compatible-mode"})
+_API_VERSION_SEGMENT = re.compile(r"^v[0-9]+((alpha|beta)[0-9]*)?$", re.IGNORECASE)
+
+
+def _segment_is_shown(segment: str) -> bool:
+    return segment.lower() in _SHOWN_PATH_WORDS or bool(_API_VERSION_SEGMENT.match(segment))
+
+
+def url_for_log(url: str) -> str:
+    """`url` without anything that can hold a credential: never userinfo, query or fragment.
+
+    The path is kept only when every segment is on the allow-list (API version words and a
+    few fixed names); otherwise only scheme, host and port are shown.
+    Anything but an http or https URL with a host is not shown at all: without a scheme,
+    `user:password@host` parses as scheme `user` and path `password@host`.
+    """
+    if not url:
+        return "(not set)"
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme not in ("http", "https") or not host:
+        return "(not shown: not an http or https URL with a host)"
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    shown = f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
+    path = parsed.path.rstrip("/")
+    risky = parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.params
+    if path and not risky and all(_segment_is_shown(part) for part in path.split("/")[1:]):
+        return shown + path
+    return shown + (" (rest of the URL not shown)" if path or risky else "")
+
+
+def _provider_key_state(settings: Any) -> str:
+    if settings.ENABLE_VAULT_SECRETS:
+        return "from Vault (loaded after this summary)"
+    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+
+    host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
+    specific = PROVIDER_KEY_MAP.get(host)
+    return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else "no"
+
+
+def _open_admission(settings: Any) -> str:
+    """A setting that lets a client in without a listed key, so "0" does not read as "all 401"."""
+    if settings.OVERRIDE_CLIENT_AUTH:
+        return " (OVERRIDE_CLIENT_AUTH is on: any caller is accepted)"
+    if settings.ENABLE_OPEN_BYOK_PASSTHROUGH:
+        return " (ENABLE_OPEN_BYOK_PASSTHROUGH is on: provider keys are accepted too)"
+    return ""
+
+
+def startup_summary(settings: Any, engine: Any) -> str:
+    """One block saying where the proxy listens and forwards and what it protects. No value."""
+    names_on = bool(engine.name_redaction_active)
+    tiers = ["1 (patterns)"]
+    if engine.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
+        tiers.append("2 (entropy)")
+    if names_on:
+        tiers.append("3 (name model)")
+    files = settings.settings_files_read
+    lines = ["Start-up summary:"]
+    if LISTEN_ADDRESS:
+        lines.append(f"  Listening on: {LISTEN_ADDRESS}")
+    lines.append(f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}")
+    if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
+        lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
+    lines += [
+        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
+        f"  Provider key set: {_provider_key_state(settings)}",
+        f"  Detector tiers on: {', '.join(tiers)}",
+        f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
+        f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
+        f"  Settings files read: {', '.join(files) if files else 'none'}",
+    ]
+    return "\n".join(lines)
 
 
 # --- Commands that serve no traffic ------------------------------------------------------

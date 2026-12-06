@@ -964,6 +964,18 @@ class Settings(BaseSettings):
                 _existing_files(env_files + ([config_path] if has_yaml else []))
             )
 
+    def use_settings_of(self, other: "Settings") -> None:
+        """Take every value of `other` in one swap, as reload() does, and no settings file.
+
+        For the `demo` command, which runs the proxy on the built-in defaults.
+        """
+        with _config_reload_lock:
+            object.__setattr__(self, "__dict__", other.__dict__)
+            self._canary_token_generated = other._canary_token_generated
+            self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+            self._settings_files_read = ()
+            self._initial_load_problem = ""
+
     def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
         if initial:
             from llm_shield_proxy.core.startup_checks import load_problem_found

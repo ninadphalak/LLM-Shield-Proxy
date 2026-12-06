@@ -11,7 +11,21 @@ data and secrets it detects (emails, card numbers, SSNs, API keys and more) befo
 to the model provider, and puts the original values back into the streamed response before your
 application sees it.
 
-## Try it in a minute, with no API key
+## See it work in one minute, with no API key
+
+```bash
+pip install llm-shield-proxy
+llm-shield-proxy demo
+```
+
+The demo starts the proxy and a stub model provider on your machine, with the default settings,
+and sends one chat request through the proxy. It prints what your app sent, what the provider
+received (made-up values in place of the email, phone number, card number and key) and what your
+app got back (the real values again), and the time the proxy added. Nothing leaves your machine.
+Install it in a virtual environment; to uninstall, delete the virtual environment. The demo needs
+llm-shield-proxy 1.9.0 or newer.
+
+## Run a leak check, with no API key
 
 With Docker:
 
@@ -111,18 +125,26 @@ docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
 "entity_breakdown": {"EMAIL": 1}
 ```
 
-For another provider, set `UPSTREAM_BASE_URL` and that provider's key; every setting is described
-in [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md). The
-[quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
+For another provider, set `UPSTREAM_BASE_URL` and that provider's key. The common settings are in
+[`.env.example`](.env.example); the [deployment guide](website/docs/deployment.md) has a longer
+list. The [quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
 
 To build the image from this checkout instead of pulling it, `docker-compose.yml` sets both keys
-for you. Put your OpenAI key in `OPENAI_API_KEY` first; the demo sends the client key `demo-key`:
+for you. Put your OpenAI key in `OPENAI_API_KEY` first: without it, `docker compose` stops and
+names the missing variable. The example script needs the `openai` package and sends the client
+key `demo-key`:
 
 ```bash
+export OPENAI_API_KEY=sk-your-openai-key
 docker compose up -d
 curl http://localhost:8000/healthz
+pip install openai
 python examples/demo.py
 ```
+
+Stop it with `docker compose down` while `OPENAI_API_KEY` is still set (compose checks the
+variable for every command), or with `docker rm -f llm-shield-proxy`. To try the proxy with no
+OpenAI key, use `llm-shield-proxy demo` above instead.
 
 <img src="website/docs/LLM-Shield-Proxy-paper-v2.gif" width="600" alt="Terminal demonstration of LLM-Shield-Proxy masking and streaming rehydration" />
 

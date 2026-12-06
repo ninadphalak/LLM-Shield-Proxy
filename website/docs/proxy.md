@@ -7,6 +7,9 @@ description: LLM-Shield-Proxy is a self-hosted proxy for OpenAI-compatible LLM A
 keywords: [PII redaction proxy, LLM privacy gateway, OpenAI-compatible proxy, self-hosted, streaming, data masking]
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # LLM-Shield-Proxy
 
 LLM-Shield-Proxy is a self-hosted proxy for OpenAI-compatible LLM APIs. It replaces the
@@ -18,7 +21,58 @@ sends.
 Already running LiteLLM? The Shield is a built-in guardrail there:
 [Running behind LiteLLM](features/litellm-integration.md).
 
-## Try it in a minute, with no API key
+## See it work in one minute, with no API key
+
+Install it in a virtual environment, then run the demo. To uninstall, delete the virtual
+environment: that removes the proxy and every package it brought.
+
+<Tabs groupId="shell">
+<TabItem value="bash" label="bash">
+
+```bash
+python -m venv shield-venv
+. shield-venv/bin/activate
+pip install llm-shield-proxy
+llm-shield-proxy demo
+```
+
+</TabItem>
+<TabItem value="powershell" label="Windows PowerShell">
+
+```powershell
+python -m venv shield-venv
+.\shield-venv\Scripts\pip install llm-shield-proxy
+.\shield-venv\Scripts\llm-shield-proxy demo
+```
+
+</TabItem>
+</Tabs>
+
+The demo starts the proxy and a stub model provider on your machine, with the default
+settings, and sends one chat request through the proxy. It prints what your app sent, what the
+provider received and what your app got back:
+
+```
+Your app sent:
+  Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIA...
+
+The provider received:
+  Please reply to millermary@example.org or call +1-826-657-3938. My card is 213107784089506 and the deploy key is AKIA...
+
+Your app got back:
+  The provider read: Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIA...
+```
+
+The made-up values differ on each run. Below the three blocks it lists each type it replaced,
+the time the proxy added (the median of 5 requests on your machine), and a line saying that
+people's names are not caught with the default settings. Try your own text with
+`llm-shield-proxy demo --text "..."`, a streamed reply with `--stream`, and JSON output with
+`--json`. Exit status 0 means every value in the sample was replaced before the provider and
+restored for your app. With `--text`, it covers only the values the default settings found.
+The demo needs llm-shield-proxy 1.9.0 or newer. Every command is on the
+[command line](cli.md) page.
+
+## Run a leak check, with no API key
 
 Both ways start the proxy and run a leak check through it. The check sends synthetic emails,
 card numbers, SSNs and API keys, and plays the model provider itself, so it sees exactly
@@ -98,22 +152,56 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
 
 With pip:
 
+<Tabs groupId="shell">
+<TabItem value="bash" label="bash">
+
 ```bash
 export VALID_VIRTUAL_KEYS=sk-shield-demo
 export OPENAI_API_KEY=sk-your-openai-key
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
+</TabItem>
+<TabItem value="powershell" label="Windows PowerShell">
+
+```powershell
+$env:VALID_VIRTUAL_KEYS = "sk-shield-demo"
+$env:OPENAI_API_KEY = "sk-your-openai-key"
+.\shield-venv\Scripts\llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+</TabItem>
+</Tabs>
+
 `sk-shield-demo` is a made-up client key. It is acceptable while the proxy listens on
 `127.0.0.1` only, as it does above. Replace it before anything else can reach the port.
 
-Then send a request. Your application changes two things, the base URL and the key:
+Then send a request from a second terminal. Your application changes two things, the base URL
+and the key:
+
+<Tabs groupId="shell">
+<TabItem value="bash" label="bash">
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H "Authorization: Bearer sk-shield-demo" -H "Content-Type: application/json" \
   -d '{"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Repeat exactly: my email is sarah@example.com"}]}'
 ```
+
+</TabItem>
+<TabItem value="powershell" label="Windows PowerShell">
+
+```powershell
+$body = @{
+  model = "gpt-4o-mini"
+  messages = @(@{ role = "user"; content = "Repeat exactly: my email is sarah@example.com" })
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/chat/completions `
+  -Headers @{ Authorization = "Bearer sk-shield-demo" } -ContentType "application/json" -Body $body
+```
+
+</TabItem>
+</Tabs>
 
 ```python
 from openai import OpenAI
@@ -125,9 +213,22 @@ The model received a made-up address, and the proxy put `sarah@example.com` back
 the reply repeated it. To see that the swap happened, ask the proxy what it redacted. The
 line holds the type and the count, not the value:
 
+<Tabs groupId="shell">
+<TabItem value="bash" label="bash">
+
 ```bash
 docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
 ```
+
+</TabItem>
+<TabItem value="powershell" label="Windows PowerShell">
+
+```powershell
+docker logs shield 2>$null | Select-String -Pattern '"entity_breakdown": \{[^}]*\}' | ForEach-Object { $_.Matches.Value }
+```
+
+</TabItem>
+</Tabs>
 
 ```
 "entity_breakdown": {"EMAIL": 1}

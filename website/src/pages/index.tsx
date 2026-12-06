@@ -63,8 +63,8 @@ const PACKAGES: Package[] = [
 
 const STEPS = [
   {title: 'Your app sends a request', body: 'Same OpenAI client, pointed at the proxy.'},
-  {title: 'The provider sees placeholders', body: 'Emails, card numbers, SSNs and keys are replaced before the request leaves.'},
-  {title: 'Your app gets real values back', body: 'The streamed reply is restored as it arrives, even when a placeholder is split across events.'},
+  {title: 'The provider sees made-up values', body: 'Emails, card numbers, SSNs and keys are replaced with made-up values of the same kind before the request leaves.'},
+  {title: 'Your app gets real values back', body: 'The streamed reply is restored as it arrives, even when a made-up value is split across events.'},
 ];
 
 const FAQ = [
