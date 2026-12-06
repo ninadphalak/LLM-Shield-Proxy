@@ -1,0 +1,113 @@
+---
+slug: /coding-agents
+title: Coding agents behind the proxy
+sidebar_label: Coding agents
+description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at LLM-Shield-Proxy, which routes each one calls, what works, and what does not work yet.
+---
+
+# Coding agents behind the proxy
+
+This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
+and what works today. Every statement about the proxy on this page was checked against the
+proxy with a local stand-in provider. The agents themselves were not run. Their settings come
+from their own public documentation, so check it for your version.
+
+## Before you start
+
+Start the proxy with a client key, your provider key and an encryption key:
+
+```bash
+export VALID_VIRTUAL_KEYS=sk-my-agent-key
+export ANTHROPIC_API_KEY=your-anthropic-key          # or OPENAI_API_KEY
+export UPSTREAM_BASE_URL=https://api.anthropic.com   # or https://api.openai.com
+export SHIELD_ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+The agent sends `sk-my-agent-key`. The proxy replaces it with the provider key.
+
+Set `SHIELD_ENCRYPTION_KEY` yourself and keep it. Without it, each proxy process picks a
+random key, so the made-up values that stand in for your data change after a restart and
+differ between worker processes. A coding agent sends its whole conversation again on every
+turn. With changing stand-ins the provider sees a different prompt each time, and its prompt
+cache does not match.
+
+## Settings per agent
+
+| Agent | What to set | Routes it calls through the proxy |
+| --- | --- | --- |
+| Claude Code | `ANTHROPIC_BASE_URL=http://127.0.0.1:8000` and `ANTHROPIC_AUTH_TOKEN=sk-my-agent-key` (sent as `Authorization: Bearer`) or `ANTHROPIC_API_KEY=sk-my-agent-key` (sent as `x-api-key`) | `POST /v1/messages?beta=true` (streamed), `POST /v1/messages/count_tokens`, `HEAD /api/hello`, and `GET /v1/models` when `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
+| Codex CLI | In `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8000/v1"`, or a `[model_providers.<id>]` entry with `base_url`, `env_key` and `wire_api = "responses"` | `POST /v1/responses` (streamed) |
+| Aider | `OPENAI_API_BASE=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY=sk-my-agent-key`, and the model name with the `openai/` prefix | `POST /v1/chat/completions` |
+| Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key`. For o-series and gpt-5 models also `useResponsesApi: false` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
+| Cline | API Provider "OpenAI Compatible", Base URL `http://127.0.0.1:8000/v1`, API Key `sk-my-agent-key`, and a Model ID | `POST /v1/chat/completions` |
+
+## What works
+
+- **OpenAI Chat Completions**, streamed and not streamed, with tool calls. Values split across
+  stream chunks are put back, and tool-call arguments still parse as JSON. This covers Aider,
+  Cline, and Continue with `useResponsesApi: false`.
+- **The Anthropic Messages API, for Claude Code and the Anthropic SDKs.** A request to
+  `/v1/messages` or `/v1/messages/count_tokens` reaches the provider as the agent sent it, with
+  only the detected values replaced. That holds for system blocks with `cache_control`, tools,
+  tool calls and tool results, images, documents, thinking blocks with their signatures,
+  `redacted_thinking` blocks and `metadata`. The reply keeps the Anthropic shape, streamed and not
+  streamed, and values are put back in text, tool-call input and thinking. This works with
+  `UPSTREAM_BASE_URL=https://api.anthropic.com` and with another Anthropic-format gateway as the
+  upstream.
+- **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
+  provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
+  from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
+- **Streams on `/v1/messages` and `/v1/responses` are not refused.** With FinOps metering on,
+  the proxy adds `stream_options` only to OpenAI completions requests, so the provider does not
+  reject these streams for an unknown field.
+
+## What does not work yet
+
+- **Replies on the Responses API, Gemini native and Ollama native routes are not restored.**
+  On `/v1/responses`, `/v1beta/models/...:generateContent` and `/api/chat` the provider gets the
+  stand-ins, and the agent gets the stand-ins back, not your values. There is no error. This
+  affects Codex CLI, and Continue when it uses the Responses API. Use a chat-completions route
+  where the agent offers one.
+- **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
+  provider. For Claude Code inference this changes nothing, because its capabilities travel in
+  the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never
+  sees the cursor.
+- **Values in the system prompt are replaced one way.** The provider gets the stand-in, and if
+  the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
+  system prompt is treated as the application's own text, not the user's.
+- **Hashes in tool results can be replaced as secrets.** Long hex strings such as git commit
+  hashes can be detected as secret keys. A 40-character hash followed by a space and a digit,
+  as in `git log --format='%H %h'`, is replaced together with that digit, and the reply does
+  not get the original back.
+- **Thinking text the model wrote is checked again when the agent sends it back.** A value the
+  model wrote in its own thinking, such as an e-mail address it made up, reaches the agent
+  unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces
+  the value. The provider then receives thinking text that differs from what it wrote. Whether
+  the provider accepts that was not checked.
+- **A claude.ai login cannot pass through to `api.anthropic.com`.** The proxy moves a bearer
+  credential into `x-api-key`. Claude Code's documentation says a login token must reach
+  Anthropic in the `Authorization` header. Use an API key or a proxy key with
+  `VALID_VIRTUAL_KEYS`.
+- **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
+  `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
+- **Rate-limit replies lose their retry headers.** On a 429 the proxy does not pass on
+  `retry-after` or `x-should-retry`. With `ENABLE_RETRY_FAILOVER` on (the default), the proxy
+  retries the provider `MAX_RETRIES` times (3) before it answers.
+- **FinOps metering does not count these agents.** Metering reads the OpenAI usage fields.
+  Anthropic Messages replies and streamed Responses API replies are not counted. See
+  [FinOps stream_options injection](features/ultra-low-latency-streaming-traffic-engineering/automatic-finops-stream-options-injection.md).
+
+## Added time
+
+The proxy scans the whole request on every turn. A coding agent sends its whole conversation
+on every turn, so the time the proxy adds grows with the length of the session.
+
+## Settings that bring back 1.8.0 behaviour
+
+| Setting | Default | Set to `true` to |
+| --- | --- | --- |
+| `ANTHROPIC_ADAPTER_ALL_ROUTES` | `false` | Convert every request bound for an Anthropic host from the OpenAI format, and answer in the OpenAI shape, as 1.8.0 did. A native `/v1/messages` request then loses its tools, system blocks and other Messages fields. |
+| `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `false` | Add `stream_options.include_usage` to every streamed request, as 1.8.0 did. Anthropic-format and Responses API providers may then refuse streamed requests. |
+
+See [Deployment](deployment.md) and [Limitations](limitations.md).

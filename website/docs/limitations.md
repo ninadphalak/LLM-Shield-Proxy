@@ -11,4 +11,7 @@ It details the project's limits regarding:
 - Compatibility with upstream providers and MCP
 - Audit evidence maturity
 
+What works and what does not yet for coding agents such as Claude Code and Codex CLI is listed on
+[Coding agents](coding-agents.md).
+
 No feature documentation page should be interpreted as superseding or broadening the assurance boundaries defined in the root `LIMITATIONS.md` file.
