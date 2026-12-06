@@ -30,7 +30,7 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 | :--- | :--- | :--- |
 | `HOST` | `0.0.0.0` | IP address to bind the server. |
 | `PORT` | `8000` | Port to bind the server. |
-| `WORKERS` | `1` | Number of Uvicorn worker processes. |
+| `WORKERS` | `1` | Number of Uvicorn worker processes. Above 1, set `REDIS_URL` so the workers share stored values; without it a reply restored by another worker keeps the stand-ins, and the proxy prints a WARNING at start-up. |
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
 
