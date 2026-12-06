@@ -828,12 +828,176 @@ def _is_binary_data_uri(value: str) -> bool:
     """A base64 data: URI whose payload is strict base64 that encodes binary (an image, a PDF).
 
     Only that is an attachment. A data: prefix in front of text, or base64 of text, is text.
+    See _classify_data_uri for the rule.
     """
     parts = _data_uri_payload(value)
     if parts is None or not parts[1]:
         return False
-    urlsafe = _base64_alphabet(parts[1])
-    return urlsafe is not None and _encodes_binary(parts[1], urlsafe)
+    return _classify_data_uri(*parts)[0] in ("file", "binary")
+
+
+# The first bytes of common file formats. A payload that starts with one is a file and is
+# never scanned as text: a PDF's structure and cross-reference table are ASCII, so a small PDF is
+# mostly printable, and scanning it as text turned byte offsets into card and phone matches.
+# Signatures made only of printable characters are as long as the format allows, so ordinary
+# text rarely starts with one.
+_FILE_SIGNATURES: tuple[bytes, ...] = (
+    b"%PDF-",
+    b"%!PS",
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",  # JPEG
+    b"GIF87a",
+    b"GIF89a",
+    b"PK\x03\x04",  # ZIP, and so DOCX, XLSX, PPTX, ODF, EPUB, JAR
+    b"PK\x05\x06",  # empty ZIP
+    b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",  # OLE2: DOC, XLS, PPT, MSG
+    b"OggS\x00",
+    b"\x1a\x45\xdf\xa3",  # EBML: WebM, MKV
+    b"II*\x00",  # TIFF
+    b"MM\x00*",
+    b"\x1f\x8b",  # gzip
+    b"7z\xbc\xaf\x27\x1c",
+    b"Rar!\x1a\x07",
+    b"\xfd7zXZ\x00",  # xz
+    b"\x28\xb5\x2f\xfd",  # zstd
+    b"\x00asm",  # WebAssembly
+    b"SQLite format 3\x00",
+)
+_FILE_HEAD_CHARS = 352  # base64 characters decoded to read a signature: 264 bytes (tar)
+
+
+def _starts_with_file_signature(head: bytes) -> bool:
+    """True when `head`, the first bytes of a payload, start like a known file format."""
+    if head.startswith(_FILE_SIGNATURES):
+        return True
+    if head[:4] == b"RIFF" and head[8:12] in (b"WAVE", b"AVI ", b"WEBP"):
+        return True
+    if head[4:8] == b"ftyp":  # MP4, MOV, M4A, HEIC, AVIF, 3GP
+        return True
+    if head[257:262] == b"ustar":  # tar
+        return True
+    if head[:3] == b"ID3" and len(head) >= 5 and head[3] in (2, 3, 4) and head[4] < 0xFF:
+        return True
+    # MPEG audio frame sync (MP3, AAC ADTS). Layer I is left out: FF FE is a UTF-16 BOM.
+    if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and (head[1] >> 1) & 3 != 3:
+        return True
+    if head[:4] == b"fLaC" and len(head) >= 5 and head[4] & 0x7F == 0:  # STREAMINFO block first
+        return True
+    if head[:2] == b"BM" and len(head) >= 14 and head[6:10] == b"\x00\x00\x00\x00":  # BMP
+        return True
+    return head[:3] == b"BZh" and head[3:4].isdigit() and head[4:10] in (b"1AY&SY", b"\x17rE8P\x90")
+
+
+# A known file outside a media field is checked on the text in its first and last bytes, not
+# on its base64: decoding the end of a PDF read its cross-reference table as a card number.
+_FILE_SCAN_BYTES = 4096
+_PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t]{6,}")
+_FILE_TEXT_PHONE = re.compile(r"(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}")
+_FILE_TEXT_IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)")
+_FILE_TEXT_CARD = re.compile(r"\d{13,19}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?")
+
+
+def _file_text(payload: str) -> Optional[str]:
+    """Printable runs of 6 or more characters in the first and last 4 KB of a known file.
+
+    One run per line. None when `payload` is not base64 of a known file format.
+    """
+    urlsafe = _base64_alphabet(payload)
+    if urlsafe is None:
+        return None
+    window = (_FILE_SCAN_BYTES + 2) // 3 * 4
+    head = _decode_base64(payload[:window], urlsafe)
+    if head is None or not _starts_with_file_signature(head):
+        return None
+    start = max(0, len(payload) - window)
+    tail = _decode_base64(payload[start - start % 4 :], urlsafe) or b""
+    return "\n".join(run.decode("ascii") for run in _PRINTABLE_RUN.findall(head + b"\n" + tail))
+
+
+# Tier 1 types not counted in a file's text: digit runs are everywhere in a file, and the
+# decoders read a PDF's numbers as encoded values. SECRET_KEY and PERSON come only from the
+# tiers this check does not run.
+_FILE_TEXT_IGNORED_ENTITIES: frozenset[str] = frozenset(
+    {"LONG_DIGIT_RUN", "SECRET_KEY", "PERSON", "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII"}
+)
+
+
+def _file_text_span_counts(span: Tuple[int, int, str, str], text: str) -> bool:
+    """A Tier 1 span in a file's text (`text`) that is worth replacing the file for.
+
+    A file's text is full of numbers: cross-reference offsets, dates, coordinates, number
+    arrays. So a card counts only written as one run or in groups of four, with a payment
+    IIN and a valid Luhn digit; a phone only written like one (555-0134 after an area code,
+    with a separator); an IPv4 address only as exactly four octets of 0-255 that no dot or
+    digit touches and no `v` precedes (not a longer dotted run or a version). Every other Tier 1
+    type counts as the detector matches it, MRN included.
+    """
+    start, end, entity_type, matched = span[0], span[1], span[2], span[3].strip()
+    if entity_type in _FILE_TEXT_IGNORED_ENTITIES:
+        return False
+    if entity_type == "PHONE":
+        return _FILE_TEXT_PHONE.fullmatch(matched) is not None
+    if entity_type == "CREDIT_CARD":
+        return (
+            _FILE_TEXT_CARD.fullmatch(matched) is not None
+            and classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
+        )
+    if entity_type == "IP_ADDRESS" and "." in matched:
+        before, after = text[max(0, start - 1) : start], text[end : end + 1]
+        if before in (".", "v", "V") or before.isdigit() or after == "." or after.isdigit():
+            return False
+        return _FILE_TEXT_IPV4.fullmatch(matched) is not None
+    return True
+
+
+def _decode_base64(chunk: str, urlsafe: bool) -> Optional[bytes]:
+    """`chunk` decoded, padding added; None when it is not valid base64."""
+    try:
+        return base64.b64decode(chunk + "=" * (-len(chunk) % 4), altchars=b"-_" if urlsafe else None, validate=True)
+    except ValueError:
+        return None
+
+
+def _declares_text(prefix: str) -> bool:
+    """A data: URI prefix naming a text/* media type, or none (RFC 2397 then means text/plain)."""
+    media_type = prefix[5:].split(";", 1)[0].split(",", 1)[0].strip().lower()
+    return not media_type or media_type.startswith("text/")
+
+
+def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], str]:
+    """What a base64 data: URI holds: (kind, decoded text, codec).
+
+    - "plain": the payload is not valid base64. The string is the only content; it is text.
+    - "file": the payload starts with a known file signature. Never scanned as text; a blob.
+    - "text": a text/* type (or none) whose bytes are UTF-8, UTF-16 with a byte order mark,
+      or else Latin-1, which decodes any bytes; or any other type whose bytes are mostly
+      printable and valid UTF-8.
+    - "binary": anything else. Not proven to be text.
+    """
+    urlsafe = _base64_alphabet(payload)
+    if urlsafe is None:
+        return "plain", None, ""
+    head = _decode_base64(payload[:_FILE_HEAD_CHARS], urlsafe)
+    if head is not None and _starts_with_file_signature(head):
+        return "file", None, ""
+    declared_text = _declares_text(prefix)
+    if not declared_text and _encodes_binary(payload, urlsafe):
+        return "binary", None, ""
+    raw = _decode_base64(payload, urlsafe)
+    if raw is None:
+        return "plain", None, ""
+    try:
+        return "text", raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    if not declared_text:
+        return "binary", None, ""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return "text", raw.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError:
+            pass
+    return "text", raw.decode("latin-1"), "latin-1"
 
 
 def _uniform_lines(value: str) -> bool:
@@ -2161,12 +2325,12 @@ class PIIEngine:
             raise ValueError("Maximum payload nesting depth exceeded")
 
         if isinstance(node, str):
-            if max_string_length is not None and _is_blob(node, max_string_length):
-                return self._handle_unmapped_blob(node, json_path, active_profile)
-            if _is_base64_data_uri(node) and not _is_binary_data_uri(node):
-                return self._redact_text_data_uri(
+            if _is_base64_data_uri(node):
+                return self._redact_data_uri(
                     node, vault, active_profile, restorable, json_path, unclaimed=max_string_length is not None
                 )
+            if max_string_length is not None and _is_blob(node, max_string_length):
+                return self._handle_unmapped_blob(node, json_path, active_profile)
             return self.redact_text(node, vault, active_profile, restorable=restorable)
 
         if isinstance(node, dict):
@@ -2243,7 +2407,7 @@ class PIIEngine:
 
         return node
 
-    def _redact_text_data_uri(
+    def _redact_data_uri(
         self,
         value: str,
         vault: Vault,
@@ -2252,31 +2416,50 @@ class PIIEngine:
         json_path: str,
         unclaimed: bool = True,
     ) -> str:
-        """A base64 data: URI that is not binary: its decoded text is scanned in full.
+        """A base64 data: URI outside a known media field, by what _classify_data_uri finds.
 
-        Scanned as it stands, base64 hides its text from the detectors past the decoder's
-        edge window. When the payload decodes, the decoded text is scanned, and if anything
-        is found the URI is rebuilt around the redacted text. Unchanged when nothing is
-        found. Under UNMAPPED_BLOB_POLICY=block an encoded payload in an `unclaimed` field
-        (one with blob handling) is refused, as an attachment there is. A payload that is not base64 is plain text.
+        - A payload that is not valid base64 is text and is scanned as it stands.
+        - Where there is no blob handling (tool definitions, replayed text), anything that is
+          not text is scanned as before: decoded if UTF-8, else as it stands. A file can be
+          rewritten there, as on 1.7.3.
+        - In an `unclaimed` field (one with blob handling), a file and other binary are blobs
+          (_handle_unmapped_blob): the policy, the edge check and the audit record. A file is
+          forwarded byte for byte unless the edge check finds a value.
+        - Text is decoded and scanned in full. If anything is found the URI is rebuilt around
+          the redacted text, in the same encoding; otherwise it goes out unchanged. Under
+          UNMAPPED_BLOB_POLICY=block it is refused in an `unclaimed` field, as an attachment
+          there is.
         """
         prefix, payload = _data_uri_payload(value) or ("", "")
-        urlsafe = _base64_alphabet(payload)
-        try:
-            decoded = base64.b64decode(
-                payload + "=" * (-len(payload) % 4), altchars=b"-_" if urlsafe else None, validate=True
-            ).decode("utf-8")
-        except (ValueError, UnicodeDecodeError):
-            decoded = None
-        if urlsafe is None or decoded is None:
+        kind, decoded, codec = _classify_data_uri(prefix, payload)
+        if kind == "plain":
             return self.redact_text(value, vault, active_profile, restorable=restorable)
+        if not unclaimed and kind != "text":
+            # No blob handling here (tool definitions, replayed text): scanned as before, a
+            # file too. UTF-8 bytes are decoded and scanned; anything else is scanned as it
+            # stands. Text with a file signature in front is still found.
+            urlsafe = bool(_base64_alphabet(payload))
+            try:
+                decoded = (_decode_base64(payload, urlsafe) or b"\xff").decode("utf-8")
+            except UnicodeDecodeError:
+                return self.redact_text(value, vault, active_profile, restorable=restorable)
+            kind, codec = "text", "utf-8"
+        if kind in ("file", "binary"):
+            # A blob: the policy, the edge check and the audit record, as for any other blob.
+            # A file is never scanned whole as text.
+            return self._handle_unmapped_blob(value, json_path, active_profile)
         if unclaimed and settings.UNMAPPED_BLOB_POLICY == "block":
             raise UnmappedBlobError(json_path or "<root>", len(value))
         redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
-        redacted_text, found = self.redact_text_counted(decoded, vault, active_profile, restorable)
+        redacted_text, found = self.redact_text_counted(decoded or "", vault, active_profile, restorable)
         if not found:
             return value if redacted_prefix == normalize_and_desmuggle(prefix) else redacted_prefix + payload
-        encoded = base64.b64encode(redacted_text.encode("utf-8"), altchars=b"-_" if urlsafe else None)
+        # Latin-1 cannot hold every character NFKC can produce (µ becomes Greek mu); those
+        # become "?" in a file whose personal data was replaced anyway. UTF-16 is written
+        # back with a byte order mark, in this machine's byte order.
+        encoded = base64.b64encode(
+            redacted_text.encode(codec, errors="replace"), altchars=b"-_" if _base64_alphabet(payload) else None
+        )
         return redacted_prefix + encoded.decode("ascii")
 
     def _handle_unmapped_blob(
@@ -2287,8 +2470,9 @@ class PIIEngine:
     ) -> str:
         """Applies UNMAPPED_BLOB_POLICY to a blob in a field no policy claims.
 
-        Only strings _is_blob accepts arrive here: a base64 `data:` URI that encodes binary,
-        or a base64 run longer than the ceiling. Text of any length is scanned in full instead.
+        Only blobs arrive here: a base64 `data:` URI of binary data or of a known file
+        format (see _redact_data_uri), or a base64 run longer than the ceiling (_is_blob). Text
+        of any length is scanned in full instead.
 
         The blob's edges are inspected first to avoid skipping limits, which tells an
         attacker how much padding to add. Measured: a 12 KB base64 blob carrying an
@@ -2317,11 +2501,20 @@ class PIIEngine:
         # Joined with a newline so a match cannot straddle the seam.
         probe = prefix + "\n" + body[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + body[tail_offset:]
 
+        # A known file: the prefix and the text in its first and last 4 KB (a JPEG comment,
+        # PDF metadata), with the trusted Tier 1 patterns only (_file_text_span_counts).
+        file_text = _file_text(body) if parts is not None else None
+        if file_text is not None:
+            probe = prefix + "\n" + file_text
+
         # Tier 1 and the decoders only. The entropy tier fires on random base64 every time,
         # so with it a real image or PDF was always replaced by the marker below; the name
         # model is trained on prose, not on base64.
         try:
-            edge_scan = "pii_found" if self.detect_spans(probe, active_profile, tier1_only=True) else "clean"
+            spans = self.detect_spans(probe, active_profile, tier1_only=True)
+            if file_text is not None:
+                spans = [span for span in spans if _file_text_span_counts(span, probe)]
+            edge_scan = "pii_found" if spans else "clean"
         except ScanBudgetExceeded:
             raise  # a deliberate limit: the request is refused, not forwarded past it
         except Exception:  # noqa: BLE001  # nosec B110

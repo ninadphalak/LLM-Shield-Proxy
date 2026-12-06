@@ -3,3 +3,6 @@
 *.json   text eol=lf
 *.sha256 text eol=lf
 *.jsonl  text eol=lf
+
+# Media test fixtures are sent byte for byte and compared; never convert line endings.
+tests/fixtures/media/** binary

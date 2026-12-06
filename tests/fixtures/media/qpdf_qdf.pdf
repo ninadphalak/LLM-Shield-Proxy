@@ -1,0 +1,124 @@
+%PDF-1.3
+%¿÷¢þ
+%QDF-1.0
+
+%% Original object ID: 4 0
+1 0 obj
+<<
+  /PageMode /UseNone
+  /Pages 3 0 R
+  /Type /Catalog
+>>
+endobj
+
+%% Original object ID: 5 0
+2 0 obj
+<<
+  /Author (anonymous)
+  /CreationDate (D:20261206001124+00'00')
+  /Creator (anonymous)
+  /Keywords ()
+  /ModDate (D:20261206001124+00'00')
+  /Producer (ReportLab PDF Library - \(opensource\))
+  /Subject (unspecified)
+  /Title (untitled)
+  /Trapped /False
+>>
+endobj
+
+%% Original object ID: 6 0
+3 0 obj
+<<
+  /Count 1
+  /Kids [
+    4 0 R
+  ]
+  /Type /Pages
+>>
+endobj
+
+%% Page 1
+%% Original object ID: 3 0
+4 0 obj
+<<
+  /Contents 5 0 R
+  /MediaBox [
+    0
+    0
+    595.2756
+    841.8898
+  ]
+  /Parent 3 0 R
+  /Resources <<
+    /Font 7 0 R
+    /ProcSet [
+      /PDF
+      /Text
+      /ImageB
+      /ImageC
+      /ImageI
+    ]
+  >>
+  /Rotate 0
+  /Trans <<
+  >>
+  /Type /Page
+>>
+endobj
+
+%% Contents for page 1
+%% Original object ID: 7 0
+5 0 obj
+<<
+  /Length 6 0 R
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 72 720 Tm (Invoice for Lena Fischer, lena.fischer@example.com, +1 415-555-0134) Tj T* ET
+BT 1 0 0 1 72 700 Tm (Quarterly revenue table follows. Quarterly revenue table follows. Quarterly revenue table follows. ) Tj T* ET
+ 
+endstream
+endobj
+
+6 0 obj
+274
+endobj
+
+%% Original object ID: 1 0
+7 0 obj
+<<
+  /F1 8 0 R
+>>
+endobj
+
+%% Original object ID: 2 0
+8 0 obj
+<<
+  /BaseFont /Helvetica
+  /Encoding /WinAnsiEncoding
+  /Name /F1
+  /Subtype /Type1
+  /Type /Font
+>>
+endobj
+
+xref
+0 9
+0000000000 65535 f 
+0000000052 00000 n 
+0000000154 00000 n 
+0000000458 00000 n 
+0000000567 00000 n 
+0000000895 00000 n 
+0000001224 00000 n 
+0000001271 00000 n 
+0000001332 00000 n 
+trailer <<
+  /Info 2 0 R
+  /Root 1 0 R
+  /Size 9
+  /ID [<8827691434ce90776be4a8f50c2b2183><0f04b959ba8757b86578a2c349935365>]
+>>
+startxref
+1450
+%%EOF

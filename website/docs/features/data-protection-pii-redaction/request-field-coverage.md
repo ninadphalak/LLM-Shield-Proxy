@@ -89,12 +89,38 @@ whatever followed the comma. Now:
 
 - a payload that is not strict base64 (`data:text/plain;base64, call me at ...`) is text and
   is scanned in full;
-- a payload that is base64 of text (a `text/csv` or JSON file) is decoded and the text is
-  scanned in full. If anything is found, the URI is rebuilt around the redacted text; if not,
-  it goes out unchanged. Under `UNMAPPED_BLOB_POLICY=block` such a URI in an unclaimed field
-  is refused with `HTTP 413`;
-- a payload of binary data is a blob: `UNMAPPED_BLOB_POLICY`, the edge inspection and the
-  audit record apply to it like any other blob.
+- a payload that starts like a known file format (PDF, PostScript, PNG, JPEG, GIF, BMP, TIFF,
+  WebP, ZIP and Office files, tar, gzip, 7z, RAR, WAV, MP3, Ogg, FLAC, MP4, WebM, SQLite and
+  others) is a file. It is a blob whatever share of its bytes is printable, so it is never
+  scanned as text. Its edge inspection does not read the base64: it reads the printable
+  text in the first and last 4 KB of the file (a JPEG comment, PDF metadata, uncompressed
+  page text) with the structured detectors (email, SSN, MRN, IP address, API keys, card,
+  phone and the like). A card counts only with a valid issuer and checksum, a phone only
+  written like one (`415-555-0134`), an IPv4 address only as four octets standing alone,
+  so the numbers inside a PDF do not trip it. A hit replaces the whole file with the marker;
+  otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
+  with an author email in its metadata. To forward such attachments unchanged, name the
+  field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
+  check that the rest of the payload is really that format, so text behind a file signature
+  gets only the edge inspection under `warn` and none under `skip`. If callers you do not
+  trust can write these fields, use `UNMAPPED_BLOB_POLICY=block`: it refuses such a payload
+  with `HTTP 413`;
+- a payload that is base64 of text is decoded and the text is scanned in full. Text is a
+  `text/*` type (or no type), or bytes that are mostly printable and valid UTF-8 whatever
+  the type says. So text-like images such as SVG are scanned as text, and a value the
+  detectors find in them is replaced, which can break the image. A `text/*` payload that is
+  not UTF-8 is read as UTF-16 if it starts with a byte order mark, otherwise as Latin-1. If
+  anything is found, the URI is rebuilt around the redacted text: Latin-1 characters that
+  Unicode normalization turns into other characters (`µ`, `½`) become `?`, and UTF-16 comes
+  back little-endian. If nothing is found, it goes out unchanged. Under
+  `UNMAPPED_BLOB_POLICY=block` such a URI in an unclaimed field is refused with `HTTP 413`;
+- any other payload of binary data is a blob: `UNMAPPED_BLOB_POLICY`, the edge inspection
+  and the audit record apply to it like any other blob. It is not scanned as a string.
+
+Tool definitions and replayed text (`text`, `reasoning`, `thinking` and the like) have no
+blob handling. There a `data:` URI that is not text is scanned as it was in 1.7.3, whatever
+its first bytes: decoded if it is UTF-8, otherwise as it stands. A file there can be
+rewritten, and `UNMAPPED_BLOB_POLICY` does not apply.
 
 Media in known media fields is not affected.
 
