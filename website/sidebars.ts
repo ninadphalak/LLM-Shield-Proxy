@@ -12,6 +12,7 @@ const sidebars: SidebarsConfig = {
   proxySidebar: [
     'proxy',
     'deployment',
+    'cli',
     'integrations',
     'coding-agents',
     'features-overview',

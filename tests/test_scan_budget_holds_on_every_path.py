@@ -413,6 +413,8 @@ CALLERS = {
     ),
     ("assessment.py", "run_assessment", "redact_payload"): "charged: offline assess, per record",
     ("conformance/local.py", "_egress_conformance", "redact_payload"): "charged: offline conformance vectors",
+    ("demo.py", "demo_main", "detect_spans"): "charged: demo command text, own budget, 20,000 chars at most",
+    ("demo.py", "redact_main", "redact_text"): "charged: redact command text, own budget, 20,000 chars at most",
 }
 
 # Every scan that passes metered=False, which only reply-side text may do.
