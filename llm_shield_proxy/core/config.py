@@ -564,6 +564,17 @@ class Settings(BaseSettings):
             "Read at startup."
         ),
     )
+    GUARD_MAX_CONCURRENT_BATCHES: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "Most /v1/guard/redact and /v1/guard/rehydrate batches one process works on at the "
+            "same time; the others wait their turn. The work runs in threads that share one "
+            "Python interpreter lock with the event loop, so many large batches at once stall "
+            "every other request and let uploads time out. 0 means no bound, as in 1.8.0. "
+            "Read at startup."
+        ),
+    )
     MAX_SSE_LINE_LENGTH: int = Field(
         default=1024 * 1024,
         description="Maximum allowed SSE line length in bytes to prevent Slowloris buffer poisoning (1MB default)",

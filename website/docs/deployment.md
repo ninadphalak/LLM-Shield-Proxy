@@ -172,6 +172,7 @@ after the error event.
 | :--- | :--- | :--- |
 | `GUARD_MAX_TEXTS_PER_REQUEST` | `4096` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `256`. |
 | `GUARD_MAX_TOTAL_TEXT_CHARS` | `8000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `1000000`. |
+| `GUARD_MAX_CONCURRENT_BATCHES` | `2` | Most `/v1/guard/redact` and `/v1/guard/rehydrate` batches one process works on at the same time. The others wait their turn; none is refused for waiting. The work shares one Python interpreter lock with the server, so many large batches at once stall every other request and let uploads still in progress time out with `408`. Stream steps are not counted. `0` means no bound, as in 1.8.0. |
 
 `PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
 `GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
