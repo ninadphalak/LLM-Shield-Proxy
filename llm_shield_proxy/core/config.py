@@ -892,6 +892,10 @@ class Settings(BaseSettings):
             # field dictionary prevents requests from observing a partially applied
             # state and preserves the Settings object's identity for importers.
             object.__setattr__(self, "__dict__", candidate.__dict__)
+            # Which settings a source set (model_fields_set) is kept apart from __dict__.
+            # Without this it stayed the first load's, and a setting made only in
+            # config.yaml or a parent-folder .env did not count as set (ext_proc start-up).
+            object.__setattr__(self, "__pydantic_fields_set__", set(candidate.model_fields_set))
             self._canary_token_generated = candidate._canary_token_generated
             self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
             self._settings_files_read = tuple(

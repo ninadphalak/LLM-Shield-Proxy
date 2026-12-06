@@ -28,6 +28,8 @@ REPO = Path(__file__).resolve().parent.parent
 CLIENT_KEY = "first-hour-" + "client-key"
 WEAK_KEY = "a" * 64
 MARKER = "VALUE" + "MUSTNOTPRINT"
+# Passed as a setting's value: leave that setting out of the environment altogether.
+UNSET = "<unset>"
 
 
 def _env(**extra: str) -> Dict[str, str]:
@@ -42,7 +44,7 @@ def _env(**extra: str) -> Dict[str, str]:
         MAX_RETRIES="0",
     )
     env.update(extra)
-    return env
+    return {k: v for k, v in env.items() if v != UNSET}
 
 
 def _start(cwd: Path, port: int, argv: Optional[List[str]] = None, **extra: str) -> subprocess.Popen:
@@ -319,6 +321,44 @@ def test_each_refusal_is_one_line_and_exit_2(app_dir, case):
     assert code == 2, output[-3000:]
     assert "Traceback" not in output, output[-3000:]
     assert len(_lines_naming(output, names)) == 1, output[-3000:]
+
+
+def _ask_for_ext_proc(app_dir: Path, where: str) -> None:
+    if where == "config.yaml":
+        (app_dir / "config.yaml").write_text("enable_ext_proc: true\n", encoding="utf-8")
+    elif where == "working-folder .env":
+        (app_dir / ".env").write_text("ENABLE_EXT_PROC=true\n", encoding="utf-8")
+    else:
+        (app_dir.parent / ".env").write_text("ENABLE_EXT_PROC=true\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["config.yaml", "working-folder .env", "parent-folder .env"])
+def test_ext_proc_asked_for_in_a_settings_file_still_refuses_without_its_libraries(app_dir, where):
+    """ENABLE_EXT_PROC=true in any settings file is a setting, as in the environment.
+    A settings file used to count only when the first load read it, so config.yaml and a
+    parent-folder .env got the "on by default" warning and the proxy served without the
+    listener."""
+    _ask_for_ext_proc(app_dir, where)
+    code, output = _refused(app_dir, _launcher(free_port(), _NO_GRPC), ENABLE_EXT_PROC=UNSET, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output, output[-3000:]
+    assert len(_lines_naming(output, "is configured", "llm-shield-proxy[ext-proc]")) == 1, output[-3000:]
+    assert "on by default" not in output
+
+
+def test_a_reload_records_which_settings_its_files_set(tmp_path, monkeypatch):
+    """The live settings say which settings were set, from every source the last load read."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    live = Settings()
+    (tmp_path / "config.yaml").write_text("enable_ext_proc: true\n", encoding="utf-8")
+    live.reload()
+    assert "ENABLE_EXT_PROC" in live.model_fields_set
+    (tmp_path / "config.yaml").write_text("max_retries: 0\n", encoding="utf-8")
+    live.reload()
+    assert "ENABLE_EXT_PROC" not in live.model_fields_set
+    assert "MAX_RETRIES" in live.model_fields_set
 
 
 def test_the_traceback_is_kept_at_debug_level(app_dir):
