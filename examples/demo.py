@@ -18,13 +18,17 @@ client = OpenAI(
     base_url=PROXY_URL,
 )
 
+# Only values the default settings catch. People's names are left out on purpose: the
+# proxy finds names only with the name model, which is off by default, so a default
+# install sends them to the provider unchanged.
 sample_prompt = (
-    "Patient record: John Doe (SSN: 555-44-3333, Email: john.doe@hospital.org) "
-    "visited Dr. Sarah Connor today. Please generate a clinical summary."
+    "Patient record: SSN 555-44-3333, email john.doe@hospital.org, callback 415-555-0123. "
+    "Please generate a clinical summary."
 )
 
 print("\n--- [1] Sending Prompt with Raw PII through LLM-Shield-Proxy ---")
 print(f"Prompt: {sample_prompt}\n")
+print("Names are sent unchanged unless the name model is on (it is off by default).\n")
 print("--- [2] Real-Time Streaming De-redacted Response ---")
 
 try:
