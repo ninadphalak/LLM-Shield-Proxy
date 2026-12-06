@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import orjson
@@ -106,6 +107,42 @@ def _error(status: int, message: str, err_type: str) -> JSONResponse:
         status_code=status,
         content={"error": {"message": message, "type": err_type}},
     )
+
+
+# A gateway shows its user only "returned 413", so the proxy's log is where the operator
+# learns which limit was hit. One WARNING per (route, setting) per interval, so a flood of
+# refusals cannot fill the log; the next line says how many were not logged.
+LIMIT_LOG_INTERVAL_SECONDS = 60.0
+_limit_log_last: Dict[Tuple[str, str], float] = {}
+_limit_log_suppressed: Dict[Tuple[str, str], int] = {}
+
+
+def _limit_error(route: str, setting: str, limit: int, actual: Optional[int], sentence: str) -> JSONResponse:
+    """A 413 that names the limit, the setting that raises it and its value. Sizes only.
+
+    ``actual`` is the request's size or count, or None when it is not known (a body sent
+    without Content-Length is refused as soon as it passes the limit).
+    """
+    size = str(actual) if actual is not None else f"more than {limit}"
+    message = f"{sentence} (this request: {size}). Raise {setting} (now {limit}) on the proxy to accept more."
+    key = (route, setting)
+    now = time.monotonic()
+    last = _limit_log_last.get(key)
+    if last is not None and now - last < LIMIT_LOG_INTERVAL_SECONDS:
+        _limit_log_suppressed[key] = _limit_log_suppressed.get(key, 0) + 1
+    else:
+        quiet = _limit_log_suppressed.pop(key, 0)
+        _limit_log_last[key] = now
+        logger.warning(
+            "%s refused a request with 413: %s is %d, this request has %s. Raise %s to accept it.%s",
+            route,
+            setting,
+            limit,
+            size,
+            setting,
+            f" {quiet} more refusals like this were not logged." if quiet else "",
+        )
+    return _error(413, message, "invalid_request_error")
 
 
 def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
@@ -224,7 +261,7 @@ async def _resolve_vault(
     return vault, None
 
 
-async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
+async def _read_json(request: Request, route: str = "/v1/guard") -> Tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
     """Parses the request body as a JSON object, read under MAX_PAYLOAD_SIZE_BYTES."""
     from fastapi import HTTPException
 
@@ -233,10 +270,14 @@ async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Option
     try:
         raw = await read_body_with_limit(request)
     except ValueError:
-        return None, _error(
-            413,
-            f"Request payload exceeds maximum allowed limit of {settings.MAX_PAYLOAD_SIZE_BYTES} bytes",
-            "invalid_request_error",
+        limit = settings.MAX_PAYLOAD_SIZE_BYTES
+        declared = request.headers.get("content-length", "").strip()
+        return None, _limit_error(
+            route,
+            "MAX_PAYLOAD_SIZE_BYTES",
+            limit,
+            int(declared) if declared.isdigit() and int(declared) > limit else None,
+            f"Request payload exceeds maximum allowed limit of {limit} bytes",
         )
     except HTTPException:
         raise
@@ -253,16 +294,20 @@ async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Option
     return payload, None
 
 
-def _extract_texts(payload: Dict[str, Any]) -> Tuple[Optional[List[str]], Optional[JSONResponse]]:
+def _extract_texts(
+    payload: Dict[str, Any], route: str = "/v1/guard"
+) -> Tuple[Optional[List[str]], Optional[JSONResponse]]:
     """Validates and bounds the ``texts`` array."""
     texts = payload.get("texts")
     if not isinstance(texts, list):
         return None, _error(400, "'texts' must be an array of strings", "invalid_request_error")
     if len(texts) > MAX_TEXTS_PER_REQUEST:
-        return None, _error(
-            413,
+        return None, _limit_error(
+            route,
+            "GUARD_MAX_TEXTS_PER_REQUEST",
+            MAX_TEXTS_PER_REQUEST,
+            len(texts),
             f"'texts' exceeds {MAX_TEXTS_PER_REQUEST} entries",
-            "invalid_request_error",
         )
 
     total = 0
@@ -271,10 +316,15 @@ def _extract_texts(payload: Dict[str, Any]) -> Tuple[Optional[List[str]], Option
             return None, _error(400, "'texts' must contain only strings", "invalid_request_error")
         total += len(item)
         if total > MAX_TOTAL_TEXT_CHARS:
-            return None, _error(
-                413,
+            # The whole batch's size, so the operator knows what to raise the setting to.
+            # Lengths only; the 413 still wins over a non-string later in the batch.
+            total = sum(len(t) for t in texts if isinstance(t, str))
+            return None, _limit_error(
+                route,
+                "GUARD_MAX_TOTAL_TEXT_CHARS",
+                MAX_TOTAL_TEXT_CHARS,
+                total,
                 f"'texts' exceeds {MAX_TOTAL_TEXT_CHARS} total characters",
-                "invalid_request_error",
             )
     return texts, None
 
@@ -296,12 +346,12 @@ async def guard_redact(
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/redact")
     if parse_error is not None:
         return parse_error
     assert payload is not None
 
-    texts, text_error = _extract_texts(payload)
+    texts, text_error = _extract_texts(payload, "/v1/guard/redact")
     if text_error is not None:
         return text_error
     assert texts is not None
@@ -356,12 +406,12 @@ async def guard_rehydrate(
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/rehydrate")
     if parse_error is not None:
         return parse_error
     assert payload is not None
 
-    texts, text_error = _extract_texts(payload)
+    texts, text_error = _extract_texts(payload, "/v1/guard/rehydrate")
     if text_error is not None:
         return text_error
     assert texts is not None
@@ -413,7 +463,7 @@ async def guard_rehydrate_stream(
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/rehydrate/stream")
     if parse_error is not None:
         return parse_error
     assert payload is not None
@@ -427,8 +477,12 @@ async def guard_rehydrate_stream(
     if len(carry) > MAX_CARRY_CHARS:
         return _error(413, f"'carry' exceeds {MAX_CARRY_CHARS} characters", "invalid_request_error")
     if len(text) > MAX_TOTAL_TEXT_CHARS:
-        return _error(
-            413, f"'text' exceeds {MAX_TOTAL_TEXT_CHARS} characters", "invalid_request_error"
+        return _limit_error(
+            "/v1/guard/rehydrate/stream",
+            "GUARD_MAX_TOTAL_TEXT_CHARS",
+            MAX_TOTAL_TEXT_CHARS,
+            len(text),
+            f"'text' exceeds {MAX_TOTAL_TEXT_CHARS} characters",
         )
 
     vault, mode_error = await _resolve_vault(

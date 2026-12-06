@@ -148,7 +148,8 @@ def test_text_count_boundary_on_the_batch_routes(guard, route):
 
     over = guard.post(route, headers=SESSION, json={"texts": ["x"] * 4})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'texts' exceeds 3 entries"
+    # 1.8.0's sentence still opens the message; the rest names the setting.
+    assert over.json()["error"]["message"].startswith("'texts' exceeds 3 entries (")
 
 
 @pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
@@ -158,7 +159,7 @@ def test_character_boundary_on_the_batch_routes(guard, route):
 
     over = guard.post(route, headers=SESSION, json={"texts": ["x" * 5, "y" * 6]})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'texts' exceeds 10 total characters"
+    assert over.json()["error"]["message"].startswith("'texts' exceeds 10 total characters (")
 
 
 def test_character_boundary_on_the_streaming_route(guard):
@@ -168,4 +169,4 @@ def test_character_boundary_on_the_streaming_route(guard):
 
     over = guard.post(route, headers=SESSION, json={"text": "x" * 11, "carry": "", "final": True})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'text' exceeds 10 characters"
+    assert over.json()["error"]["message"].startswith("'text' exceeds 10 characters (")

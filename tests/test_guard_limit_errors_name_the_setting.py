@@ -1,0 +1,117 @@
+"""A guard call over a batch limit says which setting to raise.
+
+A gateway that calls the guard API shows its user only the status code. The 413 body and
+one WARNING line in the proxy's log are where an operator learns which limit was hit and
+which setting raises it. Both carry sizes and counts only, never the text.
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api import guard_router as module
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+SESSION = {"X-Session-ID": "guard-limit-errors", "Authorization": "Bearer dev-key"}
+# Built at run time: a value the proxy redacts, which must never be echoed in an error.
+EMAIL = "limit.check" + "@" + "example.com"
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def open_auth(monkeypatch):
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    # Each test starts with the WARNING free to fire.
+    module._limit_log_last.clear()
+    module._limit_log_suppressed.clear()
+
+
+@pytest.fixture
+def small(monkeypatch):
+    monkeypatch.setattr(module, "MAX_TEXTS_PER_REQUEST", 3)
+    monkeypatch.setattr(module, "MAX_TOTAL_TEXT_CHARS", 40)
+
+
+def _message(response) -> str:
+    return response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
+def test_too_many_texts_names_the_setting_and_its_value(small, route):
+    response = client.post(route, headers=SESSION, json={"texts": [EMAIL] * 5})
+    assert response.status_code == 413
+    message = _message(response)
+    # The 1.8.0 sentence still opens the message, for callers that match on it.
+    assert message.startswith("'texts' exceeds 3 entries")
+    assert "GUARD_MAX_TEXTS_PER_REQUEST" in message
+    assert "5" in message and "3" in message
+    assert EMAIL not in response.text
+    assert response.json()["error"]["type"] == "invalid_request_error"
+
+
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
+def test_too_many_characters_names_the_setting_and_its_value(small, route):
+    texts = [EMAIL, EMAIL, "x" * 20]
+    response = client.post(route, headers=SESSION, json={"texts": texts})
+    assert response.status_code == 413
+    message = _message(response)
+    assert message.startswith("'texts' exceeds 40 total characters")
+    assert "GUARD_MAX_TOTAL_TEXT_CHARS" in message
+    assert str(sum(len(t) for t in texts)) in message
+    assert EMAIL not in response.text
+
+
+def test_a_stream_step_over_the_character_limit_names_the_setting(small):
+    response = client.post(
+        "/v1/guard/rehydrate/stream", headers=SESSION, json={"text": EMAIL * 3, "carry": "", "final": True}
+    )
+    assert response.status_code == 413
+    message = _message(response)
+    assert message.startswith("'text' exceeds 40 characters")
+    assert "GUARD_MAX_TOTAL_TEXT_CHARS" in message
+    assert EMAIL not in response.text
+
+
+def test_a_body_over_the_payload_cap_names_the_setting(monkeypatch):
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 100)
+    response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": [EMAIL * 10]})
+    assert response.status_code == 413
+    assert "MAX_PAYLOAD_SIZE_BYTES" in _message(response)
+    assert EMAIL not in response.text
+
+
+def test_one_warning_line_with_counts_only_then_quiet(small, caplog):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    for _ in range(5):
+        response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": [EMAIL] * 5})
+        assert response.status_code == 413
+    lines = [r.getMessage() for r in caplog.records if r.name == module.logger.name]
+    assert len(lines) == 1, lines
+    assert "GUARD_MAX_TEXTS_PER_REQUEST" in lines[0]
+    assert "/v1/guard/redact" in lines[0]
+    assert EMAIL not in caplog.text
+
+
+def test_the_next_warning_reports_how_many_were_not_logged(small, caplog, monkeypatch):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    for _ in range(4):
+        client.post("/v1/guard/redact", headers=SESSION, json={"texts": [EMAIL] * 5})
+    # Past the interval the next refusal logs again and counts the quiet ones.
+    for key in list(module._limit_log_last):
+        module._limit_log_last[key] -= module.LIMIT_LOG_INTERVAL_SECONDS + 1
+    client.post("/v1/guard/redact", headers=SESSION, json={"texts": [EMAIL] * 5})
+    lines = [r.getMessage() for r in caplog.records if r.name == module.logger.name]
+    assert len(lines) == 2, lines
+    assert "3 more" in lines[1]
+
+
+def test_a_batch_within_the_limits_is_unchanged(small, caplog):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": ["hello", "world"]})
+    assert response.status_code == 200
+    assert response.json() == {"texts": ["hello", "world"]}
+    assert response.headers["content-type"] == "application/json"
+    assert not [r for r in caplog.records if r.name == module.logger.name]
