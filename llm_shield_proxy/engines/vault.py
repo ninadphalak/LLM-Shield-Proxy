@@ -988,9 +988,14 @@ def _unusable_counter(name: str, value: Any) -> bool:
     return name == "n" and int(value) < 0
 
 
+def _type_name(reply: Any) -> str:
+    """A TYPE reply as text, whether the client decodes replies or not."""
+    return reply.decode("ascii", "replace") if isinstance(reply, bytes) else str(reply)
+
+
 def _unreadable_types(key_type: Any, legacy_type: Any) -> Tuple[bool, bool]:
     """(the hash key is not a hash, the 1.7.3 key is not a string), from TYPE replies."""
-    return key_type not in ("hash", "none"), legacy_type not in ("string", "none")
+    return _type_name(key_type) not in ("hash", "none"), _type_name(legacy_type) not in ("string", "none")
 
 
 class RedisVault(Vault):
@@ -1167,7 +1172,7 @@ class RedisVaultStore:
         with self.sync_client.pipeline(transaction=True) as pipe:
             try:
                 pipe.watch(key)
-                if pipe.type(key) not in ("hash", "none"):
+                if _type_name(pipe.type(key)) not in ("hash", "none"):
                     pipe.multi()
                     pipe.delete(key)
                     pipe.execute()
@@ -1204,7 +1209,7 @@ class RedisVaultStore:
         async with self.async_client.pipeline(transaction=True) as pipe:
             try:
                 await pipe.watch(key)
-                if await pipe.type(key) not in ("hash", "none"):
+                if _type_name(await pipe.type(key)) not in ("hash", "none"):
                     pipe.multi()
                     pipe.delete(key)
                     await pipe.execute()

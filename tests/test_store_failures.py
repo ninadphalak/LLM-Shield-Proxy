@@ -358,6 +358,8 @@ def test_store_down_rate_limit_still_limits(proxy, stub, redis, monkeypatch):
     import llm_shield_proxy.security.rate_limit as rate_limit_module
 
     monkeypatch.setattr(rate_limit_module, "vault_store", main_module.vault_store)
+    # Buckets made by earlier tests keep their own rate; start from none.
+    monkeypatch.setattr(rate_limit_module.rate_limiter, "_in_memory_buckets", {})
     monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", True)
     monkeypatch.setattr(settings, "RATE_LIMIT_RPM", 1)
     monkeypatch.setattr(settings, "RATE_LIMIT_BURST", 1)
