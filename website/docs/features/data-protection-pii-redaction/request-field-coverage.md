@@ -89,12 +89,19 @@ whatever followed the comma. Now:
 
 - a payload that is not strict base64 (`data:text/plain;base64, call me at ...`) is text and
   is scanned in full;
-- a payload that is base64 of text (a `text/csv` or JSON file) is decoded and the text is
-  scanned in full. If anything is found, the URI is rebuilt around the redacted text; if not,
-  it goes out unchanged. Under `UNMAPPED_BLOB_POLICY=block` such a URI in an unclaimed field
-  is refused with `HTTP 413`;
-- a payload of binary data is a blob: `UNMAPPED_BLOB_POLICY`, the edge inspection and the
-  audit record apply to it like any other blob.
+- a payload that starts like a known file format (PDF, PostScript, PNG, JPEG, GIF, BMP, TIFF,
+  WebP, ZIP and Office files, gzip, 7z, RAR, WAV, MP3, Ogg, FLAC, MP4, WebM, SQLite and
+  others) is a file and is never rewritten. `UNMAPPED_BLOB_POLICY` and the audit record apply
+  to it, but not the edge inspection, and only the prefix before the comma is scanned. A
+  payload that only claims a format by its first bytes is not scanned either;
+- a payload that is base64 of text is decoded and the text is scanned in full. Text is a
+  `text/*` type (or no type), or bytes that are mostly printable and valid UTF-8 whatever
+  the type says. A `text/*` payload that is not UTF-8 is read as UTF-16 if it starts with
+  a byte order mark, otherwise as Latin-1. If anything is found, the URI is rebuilt around
+  the redacted text in the same encoding; if not, it goes out unchanged. Under
+  `UNMAPPED_BLOB_POLICY=block` such a URI in an unclaimed field is refused with `HTTP 413`;
+- any other payload of binary data is a blob: `UNMAPPED_BLOB_POLICY`, the edge inspection
+  and the audit record apply to it like any other blob. It is not scanned as a string.
 
 Media in known media fields is not affected.
 

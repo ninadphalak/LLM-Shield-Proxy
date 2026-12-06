@@ -1,0 +1,487 @@
+"""A file sent as a base64 `data:` URI reaches the provider byte for byte.
+
+1.8.0 started reading base64 `data:` URIs outside the known media fields, so that text
+behind a `data:` prefix is scanned. A payload counted as binary only when at most 75 percent
+of its bytes were printable. A PDF's objects and cross-reference table are ASCII, so a small
+or uncompressed PDF counted as text. Its bytes are not UTF-8, and the fallback then scanned
+the whole URI as one string: the entropy tier replaced the base64 as a secret. A Responses
+`input_file` PDF reached the provider as `data:application/pdf;base64,ref_...`, and an
+ASCII-only PDF had its byte offsets replaced by card and phone placeholders.
+
+Now a payload that starts with a known file signature is a file and is never rewritten; a
+payload that is not proven to be text is never scanned as a string. Text behind a `data:`
+prefix is still decoded, scanned and rebuilt.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import struct
+import wave
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.ext_proc_pb import HttpBody, ProcessingRequest
+from llm_shield_proxy.api.grpc_service import ExtProcService
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+GATEWAY = "https://llm-gateway.example.net"
+FIXTURES = Path(__file__).parent / "fixtures" / "media"
+EMAIL = "lena.fischer@example.com"
+PHONE = "415-555-0134"
+
+client = TestClient(app)
+
+
+def _ascii_pdf() -> bytes:
+    """A valid PDF that is ASCII only and holds no personal data (written by hand, no library)."""
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+    ]
+    stream = "BT /F1 12 Tf 72 720 Td (Quarterly revenue: Q1 100, Q2 140) Tj ET"
+    objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R "
+        "/ID [<9f86d081884c7d659a2feaa0c55ad015><a3c2b1f09e8d7c6b5a4f3e2d1c0b9a87>] >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    )
+    return out.encode("ascii")
+
+
+def _png() -> bytes:
+    """A 16 x 16 grey PNG, written with zlib."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\x00" + bytes([128]) * 16 for _ in range(16))
+    header = struct.pack(">IIBBBBB", 16, 16, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def _wav() -> bytes:
+    """One second of 8-bit near-silence: almost every byte is printable ASCII."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(8000)
+        w.writeframes(bytes(126 + (i * 7) % 5 for i in range(8000)))
+    return out.getvalue()
+
+
+FILES = {
+    "pdf-reportlab-compressed": ("application/pdf", (FIXTURES / "reportlab_compressed.pdf").read_bytes()),
+    "pdf-reportlab-uncompressed": ("application/pdf", (FIXTURES / "reportlab_uncompressed.pdf").read_bytes()),
+    "pdf-pdftex": ("application/pdf", (FIXTURES / "pdftex.pdf").read_bytes()),
+    "pdf-qpdf-object-streams": ("application/pdf", (FIXTURES / "qpdf_object_streams.pdf").read_bytes()),
+    "pdf-qpdf-qdf": ("application/pdf", (FIXTURES / "qpdf_qdf.pdf").read_bytes()),
+    "pdf-ascii-no-personal-data": ("application/pdf", _ascii_pdf()),
+    "png": ("image/png", _png()),
+    "jpeg-email-in-comment": ("image/jpeg", (FIXTURES / "comment_email.jpg").read_bytes()),
+    "gif": ("image/gif", (FIXTURES / "tiny.gif").read_bytes()),
+    "bmp": ("image/bmp", (FIXTURES / "grey.bmp").read_bytes()),
+    "wav-8bit": ("audio/wav", _wav()),
+    "mp3": ("audio/mpeg", (FIXTURES / "sine.mp3").read_bytes()),
+}
+
+
+@pytest.fixture
+def vk(monkeypatch, request):
+    key = f"vk-media-{request.node.name}"[:60]
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GATEWAY)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-proxy-global-key")
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr(settings, "DEFAULT_UPSTREAM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", False)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    monkeypatch.setattr(settings, "ENABLE_RETRY_FAILOVER", False)
+    monkeypatch.setattr(settings, "ENABLE_BLAST_RADIUS_LIMITS", False)
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", False)
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", True)
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", True)
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _uri(media_type: str, raw: bytes) -> str:
+    return f"data:{media_type};base64," + base64.b64encode(raw).decode()
+
+
+def _wrapped(uri: str) -> str:
+    prefix, payload = uri.split(",", 1)
+    return prefix + "," + "\n".join(payload[i : i + 76] for i in range(0, len(payload), 76))
+
+
+CHAT = "/v1/chat/completions"
+RESPONSES = "/v1/responses"
+MESSAGES = "/v1/messages"
+GEMINI = "/v1beta/models/gemini-2.0-flash:generateContent"
+
+
+def _chat_part(part: dict, **extra) -> dict:
+    content = [{"type": "text", "text": "Summarise the attachment."}, part]
+    return {"model": "gpt-4o", "messages": [{"role": "user", "content": content}], **extra}
+
+
+def _responses_part(part: dict) -> dict:
+    content = [{"type": "input_text", "text": "Summarise the attachment."}, part]
+    return {"model": "gpt-5", "input": [{"role": "user", "content": content}]}
+
+
+# Placements of a data: URI: name -> (path, body builder, reader of the forwarded value).
+URI_PLACEMENTS = {
+    "responses input_file.file_data": (
+        RESPONSES,
+        lambda v: _responses_part({"type": "input_file", "filename": "a.pdf", "file_data": v}),
+        lambda b: b["input"][0]["content"][1]["file_data"],
+    ),
+    "responses input_image.image_url": (
+        RESPONSES,
+        lambda v: _responses_part({"type": "input_image", "image_url": v}),
+        lambda b: b["input"][0]["content"][1]["image_url"],
+    ),
+    "chat file.file_data": (
+        CHAT,
+        lambda v: _chat_part({"type": "file", "file": {"file_data": v, "filename": "a.pdf"}}),
+        lambda b: b["messages"][0]["content"][1]["file"]["file_data"],
+    ),
+    "chat file with an unknown field": (
+        CHAT,
+        lambda v: _chat_part({"type": "file", "file": {"file_data": v, "filename": "a.pdf", "vendor_hint": "x"}}),
+        lambda b: b["messages"][0]["content"][1]["file"]["file_data"],
+    ),
+    "chat image_url.url": (
+        CHAT,
+        lambda v: _chat_part({"type": "image_url", "image_url": {"url": v}}),
+        lambda b: b["messages"][0]["content"][1]["image_url"]["url"],
+    ),
+    "chat image_url.url, line-wrapped": (
+        CHAT,
+        lambda v: _chat_part({"type": "image_url", "image_url": {"url": _wrapped(v)}}),
+        lambda b: b["messages"][0]["content"][1]["image_url"]["url"],
+    ),
+    "content block extra field": (
+        CHAT,
+        lambda v: _chat_part({"type": "text", "text": "see note", "note": v}),
+        lambda b: b["messages"][0]["content"][1]["note"],
+    ),
+    "metadata": (
+        CHAT,
+        lambda v: _chat_part({"type": "text", "text": "x"}, metadata={"note": v}),
+        lambda b: b["metadata"]["note"],
+    ),
+    "unknown top-level field": (
+        CHAT,
+        lambda v: _chat_part({"type": "text", "text": "x"}, vendor_attachment=v),
+        lambda b: b["vendor_attachment"],
+    ),
+}
+
+# Placements of raw base64: name -> (path, body builder, reader).
+RAW_PLACEMENTS = {
+    "anthropic image source": (
+        MESSAGES,
+        lambda t, d: {
+            "model": "claude-x",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": t, "data": d}}]}],
+        },
+        lambda b: b["messages"][0]["content"][0]["source"]["data"],
+    ),
+    "anthropic document source": (
+        MESSAGES,
+        lambda t, d: {
+            "model": "claude-x",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "base64", "media_type": t, "data": d}}]}],
+        },
+        lambda b: b["messages"][0]["content"][0]["source"]["data"],
+    ),
+    "gemini inlineData": (
+        GEMINI,
+        lambda t, d: {"contents": [{"role": "user", "parts": [{"text": "x"}, {"inlineData": {"mimeType": t, "data": d}}]}]},
+        lambda b: b["contents"][0]["parts"][1]["inlineData"]["data"],
+    ),
+    "chat input_audio": (
+        CHAT,
+        lambda t, d: _chat_part({"type": "input_audio", "input_audio": {"data": d, "format": t.split("/")[1]}}),
+        lambda b: b["messages"][0]["content"][1]["input_audio"]["data"],
+    ),
+}
+
+
+def _forward(httpx_mock, vk, path: str, body: dict) -> tuple:
+    """(status, the JSON body the provider received or None, the edge_scan audit values)."""
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}{path}", json={"ok": True}, is_optional=True)
+    with patch("llm_shield_proxy.engines.pii_engine.AuditLogger.log_unmapped_blob") as logged:
+        response = client.post(path, headers=vk, json=body)
+    requests = httpx_mock.get_requests()
+    sent = json.loads(requests[0].content) if requests else None
+    return response.status_code, sent, [call.kwargs.get("edge_scan") for call in logged.call_args_list]
+
+
+@pytest.mark.parametrize("placement", list(URI_PLACEMENTS))
+@pytest.mark.parametrize("name", list(FILES))
+def test_a_file_in_a_data_uri_is_forwarded_byte_for_byte(httpx_mock, vk, placement, name):
+    media_type, raw = FILES[name]
+    path, build, read = URI_PLACEMENTS[placement]
+    uri = _uri(media_type, raw)
+    body = build(uri)
+    expected = read(body)
+
+    status, sent, _ = _forward(httpx_mock, vk, path, body)
+
+    assert status == 200
+    assert read(sent) == expected
+
+
+@pytest.mark.parametrize("placement", list(RAW_PLACEMENTS))
+@pytest.mark.parametrize("name", list(FILES))
+def test_a_file_in_a_raw_base64_media_field_is_forwarded_byte_for_byte(httpx_mock, vk, placement, name):
+    media_type, raw = FILES[name]
+    path, build, read = RAW_PLACEMENTS[placement]
+    data = base64.b64encode(raw).decode()
+
+    status, sent, _ = _forward(httpx_mock, vk, path, build(media_type, data))
+
+    assert status == 200
+    assert read(sent) == data
+
+
+@pytest.mark.parametrize("name", list(FILES))
+def test_a_file_in_a_data_uri_is_forwarded_byte_for_byte_through_ext_proc(name):
+    media_type, raw = FILES[name]
+    uri = _uri(media_type, raw)
+    body = _responses_part({"type": "input_file", "filename": "a.pdf", "file_data": uri})
+
+    class _Stream:
+        def __init__(self, requests):
+            self.requests, self.responses = requests, []
+
+        async def recv_message(self):
+            return self.requests.pop(0) if self.requests else None
+
+        async def send_message(self, response):
+            self.responses.append(response)
+
+    stream = _Stream([ProcessingRequest(request_body=HttpBody(body=json.dumps(body).encode(), end_of_stream=True))])
+    asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
+
+    sent = json.loads(stream.responses[0].request_body.response.body_mutation.body)
+    assert sent["input"][0]["content"][1]["file_data"] == uri
+
+
+@pytest.mark.parametrize(
+    ("policy", "status", "scans"), [("skip", 200, []), ("warn", 200, ["not_run"]), ("block", 413, [None])]
+)
+def test_a_file_outside_a_media_field_follows_the_blob_policy_without_an_edge_check(
+    httpx_mock, vk, monkeypatch, policy, status, scans
+):
+    """The edge check matched the cross-reference table of a 900 KB PDF and replaced it."""
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    uri = _uri("application/pdf", _ascii_pdf())
+    path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
+
+    got, sent, logged = _forward(httpx_mock, vk, path, build(uri))
+
+    assert got == status
+    if status == 200:
+        assert read(sent) == uri
+    assert logged == scans
+
+
+def test_personal_data_in_a_file_uri_prefix_is_redacted_and_the_bytes_are_kept(httpx_mock, vk):
+    raw = FILES["pdf-reportlab-compressed"][1]
+    payload = base64.b64encode(raw).decode()
+    path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
+
+    _, sent, _ = _forward(httpx_mock, vk, path, build(f"data:application/pdf;name={EMAIL};base64,{payload}"))
+
+    forwarded = read(sent)
+    assert EMAIL not in forwarded
+    assert forwarded.startswith("data:application/pdf;name=") and forwarded.endswith(";base64," + payload)
+
+
+# Text behind a data: prefix is still found, in every shape 1.8.0 catches.
+TEXT = f"Notes: write to {EMAIL} or call +1 {PHONE}.\n" * 3
+
+
+def _b64(text: str, urlsafe: bool = False, pad: bool = True) -> str:
+    encoded = (base64.urlsafe_b64encode if urlsafe else base64.b64encode)(text.encode()).decode()
+    return encoded if pad else encoded.rstrip("=")
+
+
+SMUGGLED = {
+    "image type, base64 of text": f"data:image/png;base64,{_b64(TEXT)}",
+    "pdf type, base64 of text": f"data:application/pdf;base64,{_b64(TEXT)}",
+    "url-safe, padded": f"data:image/png;base64,{_b64(TEXT + '??>>', urlsafe=True)}",
+    "url-safe, unpadded": f"data:image/png;base64,{_b64(TEXT + '??>', urlsafe=True, pad=False)}",
+    "wrapped with LF": _wrapped(f"data:image/png;base64,{_b64(TEXT)}"),
+    "wrapped with CRLF": _wrapped(f"data:image/png;base64,{_b64(TEXT)}").replace("\n", "\r\n"),
+    "upper case": f"DATA:IMAGE/PNG;BASE64,{_b64(TEXT)}",
+    "extra parameters": f"data:image/png;name=a.png;charset=utf-8;base64,{_b64(TEXT)}",
+    "text starting BM": f"data:image/bmp;base64,{_b64('BMW fleet. ' + TEXT)}",
+    "text starting RIFF": f"data:audio/wav;base64,{_b64('RIFF notes. ' + TEXT)}",
+    "text starting ID3": f"data:audio/mpeg;base64,{_b64('ID3 tags. ' + TEXT)}",
+    "not base64": f"data:text/plain;base64, {TEXT}",
+    "percent-encoded": "data:text/plain," + "".join(f"%{b:02X}" for b in TEXT.encode()),
+}
+
+
+@pytest.mark.parametrize("placement", ["responses input_file.file_data", "metadata", "content block extra field"])
+@pytest.mark.parametrize("shape", list(SMUGGLED))
+def test_text_behind_a_data_prefix_is_still_redacted(httpx_mock, vk, placement, shape):
+    path, build, read = URI_PLACEMENTS[placement]
+
+    status, sent, _ = _forward(httpx_mock, vk, path, build(SMUGGLED[shape]))
+
+    assert status == 200
+    forwarded = read(sent)
+    payload = forwarded.split(",", 1)[1]
+    compact = payload.replace("\r", "").replace("\n", "")
+    try:
+        decoded = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_" if "-" in compact or "_" in compact else None)
+        text = decoded.decode("utf-8", errors="replace")
+    except ValueError:
+        text = ""
+    for value in (EMAIL, PHONE):
+        assert value not in forwarded and value not in text
+
+
+LATIN1 = f"Notes for José: email {EMAIL}, phone +1 {PHONE}\n".encode("latin-1")
+
+
+def test_latin1_text_declared_as_text_is_scanned_and_kept_in_latin1(httpx_mock, vk):
+    path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
+
+    _, sent, _ = _forward(httpx_mock, vk, path, build(_uri("text/plain", LATIN1)))
+
+    forwarded = read(sent)
+    assert forwarded.startswith("data:text/plain;base64,")
+    decoded = base64.b64decode(forwarded.split(",", 1)[1])
+    assert EMAIL.encode() not in decoded and PHONE.encode() not in decoded
+    assert decoded.startswith("Notes for Jos\xe9: email ".encode("latin-1"))
+
+
+def test_latin1_text_declared_as_binary_is_a_blob_and_its_edges_are_checked(httpx_mock, vk):
+    """Not proven to be text: never scanned as a string. The edge check still sees a short file."""
+    path, build, read = URI_PLACEMENTS["responses input_file.file_data"]
+
+    _, sent, logged = _forward(httpx_mock, vk, path, build(_uri("application/octet-stream", LATIN1)))
+
+    assert read(sent) == "[UNMAPPED_BLOB_PII_REDACTED]"
+    assert logged == ["pii_found"]
+
+
+def test_utf16_text_declared_as_text_is_scanned(httpx_mock, vk):
+    path, build, read = URI_PLACEMENTS["metadata"]
+    utf16 = f"Notes: email {EMAIL}, phone +1 {PHONE}\n".encode("utf-16")
+
+    _, sent, _ = _forward(httpx_mock, vk, path, build(_uri("text/plain", utf16)))
+
+    decoded = base64.b64decode(read(sent).split(",", 1)[1]).decode("utf-16")
+    assert EMAIL not in decoded and PHONE not in decoded
+    assert decoded.startswith("Notes: email ")
+
+
+# Where the walk has no blob handling (tool definitions, replayed text such as a nested
+# `text`), a file is kept too, and UNMAPPED_BLOB_POLICY does not apply.
+NO_BLOB_HANDLING = {
+    "tool definition": (
+        lambda v: _chat_part(
+            {"type": "text", "text": "x"},
+            tools=[{"type": "function", "function": {"name": "f", "description": "d", "parameters": {"type": "object", "default": v}}}],
+        ),
+        lambda b: b["tools"][0]["function"]["parameters"]["default"],
+    ),
+    "nested text key": (
+        lambda v: _chat_part({"type": "text", "text": "x", "extra": {"text": v}}),
+        lambda b: b["messages"][0]["content"][1]["extra"]["text"],
+    ),
+}
+
+
+@pytest.mark.parametrize("placement", list(NO_BLOB_HANDLING))
+@pytest.mark.parametrize("policy", ["warn", "block"])
+@pytest.mark.parametrize("name", ["pdf-reportlab-compressed", "pdf-ascii-no-personal-data", "png"])
+def test_a_file_where_there_is_no_blob_handling_is_forwarded_byte_for_byte(
+    httpx_mock, vk, monkeypatch, placement, policy, name
+):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    build, read = NO_BLOB_HANDLING[placement]
+    uri = _uri(*FILES[name])
+
+    status, sent, logged = _forward(httpx_mock, vk, CHAT, build(uri))
+
+    assert status == 200
+    assert read(sent) == uri
+    assert logged == []
+
+
+# Every signature the docs list. The tail is ASCII text with an email, so without the
+# signature rule the payload is scanned as text or edge-checked, and rewritten either way.
+SIGNATURE_HEADS = {
+    "pdf": b"%PDF-1.7\n",
+    "postscript": b"%!PS-Adobe-3.0\n",
+    "png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+    "jpeg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+    "gif": b"GIF89a\x10\x00\x10\x00",
+    "bmp": b"BM\x36\x10\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00",
+    "tiff little-endian": b"II*\x00\x08\x00\x00\x00",
+    "tiff big-endian": b"MM\x00*\x00\x00\x00\x08",
+    "webp": b"RIFF\x24\x00\x00\x00WEBPVP8 ",
+    "wav": b"RIFF\x24\x00\x00\x00WAVEfmt ",
+    "avi": b"RIFF\x24\x00\x00\x00AVI LIST",
+    "zip, docx, xlsx": b"PK\x03\x04\x14\x00\x00\x00",
+    "empty zip": b"PK\x05\x06\x00\x00",
+    "ole2 doc, xls": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+    "gzip": b"\x1f\x8b\x08\x00",
+    "7z": b"7z\xbc\xaf\x27\x1c\x00\x04",
+    "rar": b"Rar!\x1a\x07\x01\x00",
+    "xz": b"\xfd7zXZ\x00\x00\x04",
+    "zstd": b"\x28\xb5\x2f\xfd\x04\x00",
+    "bzip2": b"BZh91AY&SY",
+    "ogg": b"OggS\x00\x02\x00\x00",
+    "flac": b"fLaC\x00\x00\x00\x22",
+    "mp3 with id3": b"ID3\x04\x00\x00\x00\x00",
+    "mp3 frame": b"\xff\xfb\x90\x64",
+    "aac adts": b"\xff\xf1\x50\x80",
+    "mp4, mov, heic": b"\x00\x00\x00\x18ftypmp42",
+    "webm, mkv": b"\x1a\x45\xdf\xa3\x01\x00",
+    "wasm": b"\x00asm\x01\x00\x00\x00",
+    "sqlite": b"SQLite format 3\x00",
+}
+
+
+@pytest.mark.parametrize("fmt", list(SIGNATURE_HEADS))
+def test_every_listed_file_signature_keeps_the_bytes(httpx_mock, vk, fmt):
+    raw = SIGNATURE_HEADS[fmt] + f" author {EMAIL} offsets 0000000015 00000 n\n".encode() * 40
+    uri = _uri("application/octet-stream", raw)
+    path, build, read = URI_PLACEMENTS["metadata"]
+
+    status, sent, logged = _forward(httpx_mock, vk, path, build(uri))
+
+    assert status == 200
+    assert read(sent) == uri
+    assert logged == ["not_run"]
