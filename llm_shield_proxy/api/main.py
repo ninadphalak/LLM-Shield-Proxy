@@ -2094,6 +2094,19 @@ async def _proxy_catch_all_internal(
 
             max_retries = settings.MAX_RETRIES if settings.ENABLE_RETRY_FAILOVER else 0
 
+            def audit_ended_by_proxy(status_code: int) -> None:
+                # The redacted body already reached the provider, so the request is recorded
+                # like every other outcome: 499 client gone, 502 reply too large, 503 drain.
+                AuditLogger.log_redaction_event(
+                    x_session_id,
+                    vault.type_counters,
+                    path,
+                    virtual_key_id,
+                    status_code,
+                    request_id,
+                    applied_role_name=applied_role_name,
+                )
+
             if is_streaming:
                 attempt = 0
                 current_target_url = target_url
@@ -2126,8 +2139,10 @@ async def _proxy_catch_all_internal(
                         upstream_res.raise_for_status()
                         break
                     except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
                         return _client_gone_response()
                     except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream streaming attempt failed: {err}")
@@ -2308,11 +2323,14 @@ async def _proxy_catch_all_internal(
                         upstream_res.raise_for_status()
                         break
                     except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
                         return _client_gone_response()
                     except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except upstream_io.UpstreamReplyTooLarge:
                         logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        audit_ended_by_proxy(502)
                         return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream request attempt failed: {err}")
