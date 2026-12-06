@@ -267,7 +267,10 @@ How header values are scanned:
   number must have a card prefix and a valid check digit, digits inside a UUID and bare
   digit runs other than card numbers are ignored, and an IP address is acted on only in a client IP header
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
-  similar). Elsewhere an IP-shaped value is usually a version number.
+  similar). Elsewhere an IP-shaped value is usually a version number. These rules are applied
+  to each detection before overlapping detections are resolved (since 1.9.0), so an ignored
+  detection, such as an IPv6 address with a zone id written against an email, does not hide
+  the value it overlaps.
 - A card number written with spaces or dashes is redacted in any scanned header. A card
   number written as bare digits is acted on only in a payment header: one whose name has a
   `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,
