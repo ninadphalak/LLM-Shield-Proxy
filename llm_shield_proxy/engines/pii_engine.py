@@ -888,6 +888,50 @@ def _starts_with_file_signature(head: bytes) -> bool:
     return head[:3] == b"BZh" and head[3:4].isdigit() and head[4:10] in (b"1AY&SY", b"\x17rE8P\x90")
 
 
+# A known file outside a media field is checked on the text in its first and last bytes, not
+# on its base64: decoding the end of a PDF read its cross-reference table as a card number.
+_FILE_SCAN_BYTES = 4096
+_PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t]{6,}")
+_FILE_TEXT_PHONE = re.compile(r"(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}")
+_FILE_TEXT_CARD = re.compile(r"\d{13,19}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?")
+
+
+def _file_text(payload: str) -> Optional[str]:
+    """Printable runs of 6 or more characters in the first and last 4 KB of a known file.
+
+    One run per line. None when `payload` is not base64 of a known file format.
+    """
+    urlsafe = _base64_alphabet(payload)
+    if urlsafe is None:
+        return None
+    window = (_FILE_SCAN_BYTES + 2) // 3 * 4
+    head = _decode_base64(payload[:window], urlsafe)
+    if head is None or not _starts_with_file_signature(head):
+        return None
+    start = max(0, len(payload) - window)
+    tail = _decode_base64(payload[start - start % 4 :], urlsafe) or b""
+    return "\n".join(run.decode("ascii") for run in _PRINTABLE_RUN.findall(head + b"\n" + tail))
+
+
+def _file_text_span_counts(span: Tuple[int, int, str, str]) -> bool:
+    """A Tier 1 span in a file's text that is worth replacing the file for.
+
+    A file's text is full of numbers: cross-reference offsets, dates, coordinates, number
+    arrays. So only the trusted detectors count (see _LOW_CONFIDENCE_KEY_ENTITIES), a card
+    only written as one run or in groups of four, with a payment IIN and a valid Luhn digit,
+    and a phone only written like one: 555-0134 after an area code, with a separator.
+    """
+    entity_type, matched = span[2], span[3].strip()
+    if entity_type == "PHONE":
+        return _FILE_TEXT_PHONE.fullmatch(matched) is not None
+    if entity_type == "CREDIT_CARD":
+        return (
+            _FILE_TEXT_CARD.fullmatch(matched) is not None
+            and classify_tier1_match("CREDIT_CARD", matched)[1] == "high"
+        )
+    return entity_type not in _LOW_CONFIDENCE_KEY_ENTITIES
+
+
 def _decode_base64(chunk: str, urlsafe: bool) -> Optional[bytes]:
     """`chunk` decoded, padding added; None when it is not valid base64."""
     try:
@@ -2439,11 +2483,20 @@ class PIIEngine:
         # Joined with a newline so a match cannot straddle the seam.
         probe = prefix + "\n" + body[:BLOB_BOUNDARY_SCAN_CHARS] + "\n" + body[tail_offset:]
 
+        # A known file: the prefix and the text in its first and last 4 KB (a JPEG comment,
+        # PDF metadata), with the trusted Tier 1 patterns only (_file_text_span_counts).
+        file_text = _file_text(body) if parts is not None else None
+        if file_text is not None:
+            probe = prefix + "\n" + file_text
+
         # Tier 1 and the decoders only. The entropy tier fires on random base64 every time,
         # so with it a real image or PDF was always replaced by the marker below; the name
         # model is trained on prose, not on base64.
         try:
-            edge_scan = "pii_found" if self.detect_spans(probe, active_profile, tier1_only=True) else "clean"
+            spans = self.detect_spans(probe, active_profile, tier1_only=True)
+            if file_text is not None:
+                spans = [span for span in spans if _file_text_span_counts(span)]
+            edge_scan = "pii_found" if spans else "clean"
         except ScanBudgetExceeded:
             raise  # a deliberate limit: the request is refused, not forwarded past it
         except Exception:  # noqa: BLE001  # nosec B110

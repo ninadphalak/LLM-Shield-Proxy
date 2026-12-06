@@ -92,9 +92,13 @@ whatever followed the comma. Now:
 - a payload that starts like a known file format (PDF, PostScript, PNG, JPEG, GIF, BMP, TIFF,
   WebP, ZIP and Office files, tar, gzip, 7z, RAR, WAV, MP3, Ogg, FLAC, MP4, WebM, SQLite and
   others) is a file. It is a blob whatever share of its bytes is printable, so it is never
-  scanned as text. Like any blob it goes out unchanged, or is replaced whole by the marker
-  when the edge inspection finds something. The end of a PDF often trips it: of 510 PDFs
-  from a Linux system, 415 were replaced. To forward such attachments unchanged, name the
+  scanned as text. Its edge inspection does not read the base64: it reads the printable
+  text in the first and last 4 KB of the file (a JPEG comment, PDF metadata, uncompressed
+  page text) with the email, SSN, API key, card and phone detectors. A card counts only
+  with a valid issuer and checksum, a phone only written like one (`415-555-0134`), so the
+  numbers inside a PDF do not trip it. A hit replaces the whole file with the marker;
+  otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
+  with an author email in its metadata. To forward such attachments unchanged, name the
   field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
   check that the rest of the payload is really that format, so text behind a file signature
   gets only the edge inspection under `warn` and none under `skip`. If callers you do not

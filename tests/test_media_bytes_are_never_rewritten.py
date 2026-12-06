@@ -245,11 +245,12 @@ def _forward(httpx_mock, vk, path: str, body: dict) -> tuple:
 MARKER = "[UNMAPPED_BLOB_PII_REDACTED]"
 # Placements the media shapes claim: no blob handling, the bytes always go out unchanged.
 MEDIA_PLACEMENTS = {"responses input_image.image_url", "chat file.file_data", "chat image_url.url"}
-# Files whose first or last 256 base64 characters hold what the edge check reports: the JPEG's
-# comment carries an email; the QDF and ASCII PDFs end in a cross-reference table whose digit
-# runs match as card or phone numbers. Outside a media field they are replaced by the marker,
-# as on 8f0507a. Never rewritten in part.
-EDGE_HITS = {"jpeg-email-in-comment", "pdf-qpdf-qdf", "pdf-ascii-no-personal-data"}
+# Files whose readable text in the first or last 4 KB holds an email, an SSN, a card or a
+# phone number: the JPEG's comment, and the two PDFs whose page text ("Invoice for ...,
+# <email>, <phone>") is stored uncompressed. Outside a media field they are replaced by the
+# marker. Never rewritten in part. The QDF PDF's cross-reference table, which the 8f0507a
+# edge check read as card numbers, no longer counts.
+EDGE_HITS = {"jpeg-email-in-comment", "pdf-reportlab-uncompressed", "pdf-qpdf-qdf"}
 
 
 def _expected(placement: str, name: str, value: str) -> str:
