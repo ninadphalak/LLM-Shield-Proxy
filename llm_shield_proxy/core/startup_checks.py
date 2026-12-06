@@ -15,11 +15,48 @@ EXIT_BAD_SETTING = 2
 URL_CHECK_WARN_HINT = "Or, if this URL is not used, set STARTUP_URL_CHECK=warn to start anyway."
 
 
+# pydantic error types whose message is fixed text or comes from the schema only (a type
+# name, the allowed literal values). Any other message may quote part of the input (a URL,
+# a UUID, a union tag), so it is replaced by NOT_VALID.
+_FIXED_TEXT_ERRORS = frozenset(
+    {
+        "missing",
+        "string_type",
+        "string_unicode",
+        "list_type",
+        "dict_type",
+        "model_type",
+        "model_attributes_type",
+        "int_type",
+        "int_parsing",
+        "int_from_float",
+        "float_type",
+        "float_parsing",
+        "bool_type",
+        "bool_parsing",
+        "literal_error",
+    }
+)
+NOT_VALID = "the value is not valid"
+
+
+def validation_message(item: Any, *, own_rules: bool = False) -> str:
+    """The message of one pydantic error, only when it cannot carry any of the input.
+
+    ``own_rules`` also allows the text of a ValueError raised by the model's own validators,
+    for a model whose validators raise fixed text only (Settings).
+    """
+    kind = item.get("type")
+    if kind in _FIXED_TEXT_ERRORS or (own_rules and kind == "value_error"):
+        return str(item.get("msg") or NOT_VALID).rstrip(".")
+    return NOT_VALID
+
+
 def validation_error_lines(error: Any) -> List[str]:
     """One line per setting a pydantic ValidationError rejected, without the value."""
     lines: List[str] = []
-    for item in error.errors():
-        message = str(item.get("msg", "invalid value")).rstrip(".")
+    for item in error.errors(include_input=False):
+        message = validation_message(item, own_rules=True)
         location = item.get("loc") or ()
         if not location:
             # A rule across several settings; its message names them.

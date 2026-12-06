@@ -101,9 +101,12 @@ def _rejected_file_line(
     errors: Any, source: Any, has_yaml: bool, config_path: str, env_files: list[str], base_files: list[str]
 ) -> str:
     """One line for a load pydantic rejected: the file, the setting and why, never the value."""
+    from llm_shield_proxy.core.startup_checks import validation_message
+
     first = errors[0]
+    # Only the setting's name (location[0]) is shown: a deeper part can be a key inside it.
     location = first.get("loc") or ()
-    message = str(first.get("msg", "invalid value")).rstrip(".")
+    message = validation_message(first, own_rules=True)
     more = f" ({len(errors) - 1} more problem(s) after this one)" if len(errors) > 1 else ""
     if location:
         name = str(location[0])
@@ -860,7 +863,8 @@ class Settings(BaseSettings):
                 if callable(errors):
                     try:
                         error_list: Any = errors(include_input=False)
-                        locs = ", ".join(".".join(map(str, e.get("loc", ()))) for e in error_list)
+                        # The setting's name only: a deeper part can be a key inside its value.
+                        locs = ", ".join(str((e.get("loc") or ("",))[0]) for e in error_list)
                         line = _rejected_file_line(error_list, source, has_yaml, config_path, env_files, base_files)
                     except Exception:  # nosec B110 noqa: S110
                         locs = ""

@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import difflib
 import html
 import logging
 import math
 import os
 import re
+import types
+import typing
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
@@ -23,6 +26,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
+from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
@@ -1175,9 +1179,11 @@ def _custom_patterns_sections_problem(path: str, data: Any) -> str:
     for number, key in enumerate(data, start=1):
         if key in CustomRegexConfig.model_fields:
             continue
-        # A section name is not a pattern, but name it only when it looks like a name.
-        shown = f"'{key}'" if isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,39}", key) else f"number {number}"
-        return _custom_patterns_problem(path, f"top-level key {shown} is not one of {sections}")
+        # The key itself is never shown: a tenant_mappings line indented one level too
+        # little puts a client key here. A misspelt section name gets the right one.
+        close = difflib.get_close_matches(str(key).lower(), list(CustomRegexConfig.model_fields), n=1, cutoff=0.8)
+        hint = f" (did you mean {close[0]}?)" if close else ""
+        return _custom_patterns_problem(path, f"top-level key number {number} is not one of {sections}{hint}")
     if not data:
         return _custom_patterns_problem(path, f"the file has none of {sections}")
     return ""
@@ -1196,10 +1202,41 @@ def _why_custom_patterns_failed(exc: Exception) -> str:
         first = exc.errors(include_input=False)[0]  # type: ignore[attr-defined]
     except Exception:  # nosec B110 noqa: S110 - not a validation error: name its type only
         return f"could not be loaded ({type(exc).__name__})"
-    loc = [str(part) for part in first.get("loc", ())]
-    if len(loc) >= 2 and loc[0] == "custom_patterns" and loc[1].isdigit():
-        loc = [f"entry {int(loc[1]) + 1}"] + loc[2:]
-    return f"{' '.join(loc) or 'the file'}: {str(first.get('msg', 'not valid')).rstrip('.')}"
+    from llm_shield_proxy.core.startup_checks import validation_message
+
+    return f"{_where_in_patterns_file(first.get('loc', ()))}: {validation_message(first)}"
+
+
+def _where_in_patterns_file(loc: Any) -> str:
+    """The place a validation error points at, in words taken from the schema only.
+
+    Shown: a field name the schema defines, and a list position as "entry N" or "item N".
+    Never shown: a mapping key (a tenant_mappings key is a client key) or any value. A part
+    that is not known to be one of the safe kinds ends the description there.
+    """
+    words: List[str] = []
+    node: Any = CustomRegexConfig
+    parts = list(loc)
+    for position, part in enumerate(parts):
+        origin = typing.get_origin(node)
+        if origin in (typing.Union, types.UnionType):
+            choices = [arg for arg in typing.get_args(node) if arg is not type(None)]
+            node = choices[0] if len(choices) == 1 else None
+            origin = typing.get_origin(node)
+        if isinstance(node, type) and issubclass(node, BaseModel):
+            if not (isinstance(part, str) and part in node.model_fields):
+                break
+            words.append(part)
+            node = node.model_fields[part].annotation
+        elif origin is list and isinstance(part, int) and not isinstance(part, bool):
+            words.append(f"{'entry' if len(words) == 1 else 'item'} {part + 1}")
+            node = typing.get_args(node)[0]
+        elif origin is dict:
+            key_side = position + 1 < len(parts) and parts[position + 1] == "[key]"
+            return f"a {' '.join(words)} {'key' if key_side else 'entry'}"
+        else:
+            break
+    return " ".join(words) or "the file"
 
 
 class PIIEngine:

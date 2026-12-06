@@ -31,8 +31,10 @@ When `CUSTOM_REGEX_PATH` is set and the file is missing, cannot be read, is not 
 empty, has a top-level key other than `custom_patterns`, `profiles` and `tenant_mappings` (for
 example a misspelt `custom_pattern:`), or has an entry that is not valid or that RE2 does not
 accept, the proxy refuses to start. One line names the file and the problem: the YAML line
-number, the top-level key, or the entry by its number and name. It never prints a pattern's
-text. The exit status is 2. A file with only `profiles` or `tenant_mappings` is valid.
+number, the top-level key by its number (with the section name it is close to, if any), or the
+entry by its number and name (for example `custom_patterns entry 2 pattern` or
+`a tenant_mappings entry`). It never prints a pattern's text, a `tenant_mappings` key (a client
+key) or any other value from the file. The exit status is 2. A file with only `profiles` or `tenant_mappings` is valid.
 
 With `CUSTOM_REGEX_ON_ERROR=warn` the proxy logs the same line as a warning and starts with the
 entries that did load. Up to 1.8.0 it always started, and an error anywhere in the file could

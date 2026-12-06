@@ -450,7 +450,7 @@ def test_warn_starts_with_the_patterns_that_did_load(app_dir, stub):
     [
         ("", "is empty"),
         ("# nothing here yet\n", "is empty"),
-        ("custom_pattern:\n" + GOOD_ENTRY, "custom_pattern"),
+        ("custom_pattern:\n" + GOOD_ENTRY, "did you mean custom_patterns?"),
         ("{}\n", "custom_patterns"),
     ],
     ids=["empty", "comments only", "misspelt top-level key", "empty mapping"],
@@ -476,9 +476,93 @@ def test_warn_keeps_the_patterns_next_to_an_unknown_top_level_key(app_dir, stub)
     path = _patterns_file(app_dir, GOOD_ENTRY)
     path.write_text(path.read_text(encoding="utf-8") + "tenant_mapping:\n  k1: strict\n", encoding="utf-8")
     output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path), CUSTOM_REGEX_ON_ERROR="warn")
-    assert len(_lines_naming(output, str(path), "tenant_mapping")) == 1, output[-2000:]
+    assert len(_lines_naming(output, str(path), "did you mean tenant_mappings?")) == 1, output[-2000:]
     assert len(_lines_naming(output, "Loaded 1 custom patterns: PROJECT_CODE")) == 1, output[-2000:]
     assert CODENAME not in stub.all_received()
+
+
+# --- a client key in the custom patterns file never reaches a line -------------------------
+#
+# tenant_mappings maps a virtual key (a client credential) to a profile. A refusal or a
+# warning about the file names the file and the kind of entry, never a mapping key or a value.
+
+# Built at run time: a virtual key id, and one YAML reads as a number.
+MAPPED_KEY = "vk-tenant-" + "a1b2c3d4e5f6"
+NUMERIC_KEY = "4" * 6 + "1" * 6
+
+
+def _never_written(app_dir: Path, output: str, patterns: Path, *values: str) -> None:
+    """None of `values` is in the output, nor in any file the run left, except the patterns file."""
+    for value in values:
+        assert value not in output, output[-2000:]
+        for left in app_dir.parent.rglob("*"):
+            if left.is_file() and left != patterns:
+                assert value not in left.read_text(encoding="utf-8", errors="replace"), left
+
+
+_KEY_CASES = {
+    "mapping value not text": (f"tenant_mappings:\n  {MAPPED_KEY}: 123\n", "a tenant_mappings entry"),
+    "mapping value a mapping": (f"tenant_mappings:\n  {MAPPED_KEY}:\n    {MARKER}: strict\n", "a tenant_mappings entry"),
+    "mapping key not text": (f"tenant_mappings:\n  {NUMERIC_KEY}: strict\n", "a tenant_mappings key"),
+    "mappings given as a list": (f"tenant_mappings:\n  - {MAPPED_KEY}\n", "tenant_mappings: Input should be a valid dictionary"),
+    "client key at the top level": ("custom_patterns:\n" + GOOD_ENTRY + f"{MAPPED_KEY}: strict\n", "top-level key number 2"),
+    "client key in a profile list": (
+        f"profiles:\n  - name: strict\n    tier1_regex:\n      - {MAPPED_KEY}: {MARKER}\n",
+        "profiles entry 1 tier1_regex item 1",
+    ),
+    "pattern given as a mapping": (
+        f"custom_patterns:\n  - name: PROJECT_CODE\n    pattern:\n      {MARKER}: 1\n",
+        "custom_patterns entry 1 pattern",
+    ),
+    "yaml error on the key's line": (f'tenant_mappings:\n  {MAPPED_KEY}: "strict{chr(92)}q"\n', "line 2"),
+}
+
+
+@pytest.mark.parametrize("case", list(_KEY_CASES))
+def test_a_bad_patterns_file_never_names_a_mapping_key_or_a_value(app_dir, case):
+    body, names = _KEY_CASES[case]
+    path = app_dir / "custom_regex.yaml"
+    path.write_text(body, encoding="utf-8")
+    code, output = _refused(app_dir, CUSTOM_REGEX_PATH=str(path), VALID_VIRTUAL_KEYS=f"{CLIENT_KEY},{MAPPED_KEY}")
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(path), names, "CUSTOM_REGEX_ON_ERROR=warn")) == 1, output[-2000:]
+    _never_written(app_dir, output, path, MAPPED_KEY, NUMERIC_KEY, MARKER)
+
+
+@pytest.mark.parametrize("case", ["mapping value not text", "client key at the top level"])
+def test_warn_never_names_a_mapping_key_either(app_dir, stub, case):
+    body, names = _KEY_CASES[case]
+    path = app_dir / "custom_regex.yaml"
+    path.write_text(body, encoding="utf-8")
+    output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path), CUSTOM_REGEX_ON_ERROR="warn")
+    assert len(_lines_naming(output, str(path), names, "CUSTOM_REGEX_ON_ERROR=warn")) == 1, output[-2000:]
+    _never_written(app_dir, output, path, MAPPED_KEY, MARKER)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"allowed_issuers:\n  {MAPPED_KEY}: {MARKER}\n",
+        f"allowed_issuers:\n  - {MAPPED_KEY}\n  - {{{MARKER}: 1}}\n",
+    ],
+    ids=["setting given as a mapping", "list setting with a mapping item"],
+)
+def test_a_settings_file_line_never_names_a_key_or_value_inside_a_setting(app_dir, body):
+    config = app_dir / "config.yaml"
+    config.write_text(body, encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(config), "setting ALLOWED_ISSUERS is not valid")) == 1, output[-2000:]
+    _never_written(app_dir, output, config, MAPPED_KEY, MARKER)
+
+
+def test_a_settings_file_that_is_not_yaml_is_named_without_quoting_it(app_dir):
+    config = app_dir / "config.yaml"
+    config.write_text(f'virtual_keys:\n  {MAPPED_KEY}: "x{chr(92)}q"\n', encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=CLIENT_KEY)
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(config), "could not be read")) == 1, output[-2000:]
+    _never_written(app_dir, output, config, MAPPED_KEY)
 
 
 # --- commands that serve no traffic still say what they skipped --------------------------
