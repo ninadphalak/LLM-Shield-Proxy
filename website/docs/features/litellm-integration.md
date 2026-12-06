@@ -96,7 +96,8 @@ INFO:     172.17.0.1:41468 - "POST /v1/guard/rehydrate HTTP/1.1" 200 OK
 
 One `redact` line and one `rehydrate` line for the request mean it is on. Each redact also
 writes a `PII_REDACTION_EVENT` audit line with `"path": "v1/guard/redact"` and a count, by
-type, of the values it stored. It never holds the values. A streamed reply
+type, of the values that call stored. (On the provider routes the count is the session's
+running total.) It never holds the values. A streamed reply
 shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 
 | What you see | What it means | What to do |
@@ -105,8 +106,8 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 | A `redact` line and no `rehydrate` line. Replies contain made-up emails or numbers. | `mode` lists `pre_call` only. | Set `mode: [pre_call, post_call]`. |
 | Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
 | Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
-| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs one WARNING line that names the setting and its value. | Raise that setting: see [Known limits](#known-limits). |
-| Every request fails with `LLM Shield Proxy returned 404; blocking the request.` (`returned 500` before 1.9.0) | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
+| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs a WARNING line that names the limit, the setting that raises it and its value (at most one a minute for each route and setting). | Raise that setting: see [Known limits](#known-limits). |
+| Every request fails with `LLM Shield Proxy returned 404; blocking the request.` | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. Before 1.9.0 the Shield answered `500`, or passed the call to the provider when a provider key was set. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
 | Some replies hold made-up emails or numbers, while `redact` and `rehydrate` lines are there | The restore reached a Shield process that does not hold the values: another worker or replica, or a restart. | Set `REDIS_URL`: see [Before you send real traffic](#before-you-send-real-traffic). |
 | A streamed reply stops part-way with `returned 429` or `is unreachable` | The Shield refused or missed one of the per-chunk calls. | See [Before you send real traffic](#before-you-send-real-traffic). |
 
@@ -131,11 +132,20 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
 - **Size the two guard limits.** One request may carry 4096 texts and 8,000,000 characters
   (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). On a busy laptop, one
   1,000,000-character request took about 2 s of CPU to redact, and one 8,000,000-character
-  request about 12 s. Lower them if no real request is that large.
+  request about 12 s. A restore costs more when the session holds many values: 8,000,000
+  characters against about 10,000 stored values took 19 to 42 s of CPU in two runs. One
+  process works on at most two batches at a time (`GUARD_MAX_CONCURRENT_BATCHES`) and queues
+  the rest, so other requests keep being served. In one test, 20 requests of 8,000,000
+  characters sent at once all succeeded, and the last answer came after about 2.5 minutes.
+  Lower the limits if no real request is that large.
 - **A 413 means one request was over a limit.** LiteLLM shows only `returned 413`. The
-  Shield's log has one WARNING line naming the setting to raise and its current value.
+  Shield's log has a WARNING line naming the limit, the setting to raise and its current
+  value. It can be `GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`,
+  `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS` or `VAULT_MAX_ENTRIES_PER_SESSION`. A
+  restore over its 16 MiB output limit has no setting; the line says so.
 - **Check that it ran** with one line: `docker logs --since 1m shield 2>&1 | grep guard/redact`
-  shows a `POST /v1/guard/redact` line and a `PII_REDACTION_EVENT` audit line per request.
+  shows a `POST /v1/guard/redact` line and a `PII_REDACTION_EVENT` audit line for each redact
+  call. A request with a system prompt can make two redact calls, so two lines.
 - **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
   cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
   other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket
