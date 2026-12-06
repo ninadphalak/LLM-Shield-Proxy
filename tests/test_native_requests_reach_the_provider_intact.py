@@ -410,3 +410,28 @@ def test_an_openai_chat_request_to_anthropic_is_still_converted(httpx_mock, anth
     reply = response.json()
     assert reply["object"] == "chat.completion"
     assert reply["choices"][0]["message"]["content"] == f"Sending the report to {EMAIL} now."
+
+
+# The adapter used to drop these fields, so nothing in them reached Anthropic. Now they go
+# up, and each one must be redacted first.
+_NATIVE_FIELDS = {
+    "system block": {"system": [{"type": "text", "text": f"Owner {EMAIL}", "cache_control": {"type": "ephemeral"}}]},
+    "tool description": {"tools": [{"name": "f", "description": f"mail {EMAIL}", "input_schema": {"type": "object"}}]},
+    "metadata": {"metadata": {"user_id": EMAIL}},
+    "document": {"messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": f"Contact {EMAIL}"}}]}]},
+    "tool result": {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": f"found {EMAIL}"}]}]}]},
+    "tool use": {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "f", "input": {"to": {"list": [EMAIL]}}}]}]},
+    "thinking": {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": [{"type": "thinking", "thinking": f"user is {EMAIL}", "signature": "c2ln"}]}]},
+}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("field", list(_NATIVE_FIELDS))
+def test_a_value_in_any_native_field_is_redacted_before_it_reaches_anthropic(httpx_mock, anthropic_upstream, field, stream):
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json=_native_reply("x"))
+    body = {"model": "claude-sonnet-4-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}], "stream": stream}
+    body.update(copy.deepcopy(_NATIVE_FIELDS[field]))
+
+    client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json=body)
+
+    assert EMAIL not in httpx_mock.get_requests()[0].content.decode()
