@@ -387,6 +387,25 @@ def test_every_line_of_a_truncated_private_key_is_redacted(body, httpx_mock, mon
     assert re.fullmatch(r"\[SSH_PRIVATE_KEY_\d+\]\r?\nwhy\?", sent), sent
 
 
+def test_a_truncated_private_key_at_the_end_of_the_text_is_redacted(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    sent = _forwarded(f"why is this rejected? {_BEGIN} PRIVATE KEY-----\n{_wrapped(64)}", httpx_mock)
+
+    assert re.fullmatch(r"why is this rejected\? \[SSH_PRIVATE_KEY_\d+\]", sent), sent
+
+
+def test_a_base64_run_past_the_ceiling_after_a_key_line_is_forwarded_as_in_1_8_0(httpx_mock, monkeypatch):
+    """A run of more than 8,192 base64 characters is read only at its edges (first and last 256
+    characters), as in 1.8.0. Its first 256 characters do not become part of the key."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    run = base64.b64encode(random.Random(4).randbytes(15000)).decode()
+
+    sent = _forwarded(f"{_BEGIN} PRIVATE KEY-----\n{run}\nwhy?", httpx_mock)
+
+    assert re.fullmatch(r"\[SSH_PRIVATE_KEY_\d+\]\n" + re.escape(run) + r"\nwhy\?", sent), sent[:120]
+
+
 def test_public_keys_and_certificates_are_forwarded_unchanged(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
     text = (
