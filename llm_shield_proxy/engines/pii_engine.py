@@ -230,14 +230,10 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
-# Tier 1 Pre-Compiled Regex Patterns.
-#
-# An entity type may have more than one pattern. A format added after 1.8.0 is a pattern of
-# its own, next to the 1.8.0 pattern for the same type, rather than a new branch inside it:
-# each pattern is scanned on its own and the resolver keeps every character either one
-# finds, so whatever 1.8.0 matched is still matched. A policy profile that lists a type gets
-# all of its patterns.
-TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+# Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
+# own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
+# them (see TIER1_PATTERNS).
+_TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
         "EMAIL",
@@ -250,36 +246,12 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("SSN", re.compile(
         _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
     )),
-    # With single spaces. This shape also matches tables of ordinary numbers, so it must
-    # pass the SSA's structural rules: no area 000, 666 or 900-999, no group 00, no serial
-    # 0000.
-    ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
-    )),
     (
         "PHONE",
         re.compile(
             _ASCII_LEFT_BOUNDARY
             + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
             # An extension is part of the number: "x204", "ext. 204", "extension 204".
-            + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
-            + _ASCII_RIGHT_BOUNDARY
-        ),
-    ),
-    (
-        # International format: "+", a country code, then groups of digits with one space
-        # or dash between groups, as other countries write them: "+44 20 7946 0958",
-        # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
-        # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No country
-        # code starts with 0, and a dot is not a separator here, so a list of signed
-        # decimals ("+0.25 0.5 0.75") is not a phone number. The separator between groups is
-        # mandatory, so a digit run has one parse and a failed match costs time linear in
-        # its length. A pattern of its own (see the note above TIER1_PATTERNS).
-        "PHONE",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
-            + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
             + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
             + _ASCII_RIGHT_BOUNDARY
         ),
@@ -309,27 +281,10 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
-        # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
-        # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
-        # characters) so the rule cannot run on through a long run of text after a key.
-        "AWS_API_KEY",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)[A-Za-z0-9_-]{20,256}"
-            + _ASCII_RIGHT_BOUNDARY
-        ),
-    ),
-    (
         "GITHUB_PAT",
         re.compile(
             _ASCII_LEFT_BOUNDARY + r"(?:ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]+)" + _ASCII_RIGHT_BOUNDARY
         ),
-    ),
-    (
-        # GitHub OAuth (gho_), user-to-server (ghu_), server-to-server (ghs_) and refresh
-        # (ghr_) tokens, in the same form as the classic personal token above.
-        "GITHUB_PAT",
-        re.compile(_ASCII_LEFT_BOUNDARY + r"gh[ousr]_[a-zA-Z0-9]{36}" + _ASCII_RIGHT_BOUNDARY),
     ),
     (
         "SLACK_TOKEN",
@@ -342,24 +297,6 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
         "SSH_PRIVATE_KEY",
         re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL),
-    ),
-    (
-        # The whole key, not just its first line. A complete block runs from BEGIN to the
-        # matching END line; the body may hold base64, the encrypted-PEM header lines and
-        # literal "\n" escapes from JSON text, and is capped at 16 KiB. Without an END line
-        # the span takes the BEGIN line and the lines after it that are pure base64, so a
-        # truncated key is covered and the prose after it is not. Linear: no part of the
-        # pattern can match "-----". The 1.8.0 pattern above still runs, so whatever it
-        # matched (the BEGIN line, or a block before the key) is still replaced.
-        "SSH_PRIVATE_KEY",
-        re.compile(
-            r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
-            r"(?:"
-            r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
-            r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
-            r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{1,128}(?=[ \t]*(?:\r?\n|\\r\\n|\\n|$)))*"
-            r")"
-        ),
     ),
     (
         "JWT_TOKEN",
@@ -391,6 +328,125 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     # inside it, so the earliest-start rule gives the whole value to this span.
     ("IBAN", re.compile(_ASCII_LEFT_BOUNDARY + _iban_pattern() + _ASCII_RIGHT_BOUNDARY)),
 ]
+
+
+class _Gated:
+    """A Tier 1 pattern that is scanned only in text holding one of `needs`.
+
+    Each format added since 1.8.0 can match only where a certain character or prefix
+    occurs: "+" for an international phone number, "_" for a value next to an underscore,
+    "sk-" for the newer provider keys. A substring test, done in C, skips the scan of text
+    without one, so such text costs what it cost on 1.8.0. Acts as the compiled pattern
+    for the calls the engine makes.
+    """
+
+    __slots__ = ("regex", "needs", "pattern", "flags")
+
+    def __init__(self, regex: re.Pattern[str], needs: Tuple[str, ...]) -> None:
+        self.regex = regex
+        self.needs = needs
+        self.pattern = regex.pattern
+        self.flags = regex.flags
+
+    def _possible(self, text: str) -> bool:
+        return any(need in text for need in self.needs)
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return self.regex.finditer(text) if self._possible(text) else iter(())
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        return self.regex.search(text) if self._possible(text) else None
+
+    def fullmatch(self, text: str) -> Optional[re.Match[str]]:
+        return self.regex.fullmatch(text) if self._possible(text) else None
+
+
+# Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
+_TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
+    # With single spaces. This shape also matches tables of ordinary numbers, so it must
+    # pass the SSA's structural rules: no area 000, 666 or 900-999, no group 00, no serial
+    # 0000.
+    ("SSN", re.compile(
+        _ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
+    )),
+    (
+        # International format: "+", a country code, then groups of digits with one space
+        # or dash between groups, as other countries write them: "+44 20 7946 0958",
+        # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
+        # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No country
+        # code starts with 0, and a dot is not a separator here, so a list of signed
+        # decimals ("+0.25 0.5 0.75") is not a phone number. The separator between groups is
+        # mandatory, so a digit run has one parse and a failed match costs time linear in
+        # its length.
+        "PHONE",
+        _Gated(
+            re.compile(
+                _ASCII_LEFT_BOUNDARY
+                + r"\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+                + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
+                + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+                + _ASCII_RIGHT_BOUNDARY
+            ),
+            ("+",),
+        ),
+    ),
+    (
+        # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
+        # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
+        # characters) so the rule cannot run on through a long run of text after a key.
+        "AWS_API_KEY",
+        _Gated(
+            re.compile(
+                _ASCII_LEFT_BOUNDARY
+                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)[A-Za-z0-9_-]{20,256}"
+                + _ASCII_RIGHT_BOUNDARY
+            ),
+            ("sk-",),
+        ),
+    ),
+    (
+        # GitHub OAuth (gho_), user-to-server (ghu_), server-to-server (ghs_) and refresh
+        # (ghr_) tokens, in the same form as the classic personal token.
+        "GITHUB_PAT",
+        _Gated(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"gh[ousr]_[a-zA-Z0-9]{36}" + _ASCII_RIGHT_BOUNDARY),
+            ("gho_", "ghu_", "ghs_", "ghr_"),
+        ),
+    ),
+    (
+        # The whole key, not just its first line. A complete block runs from BEGIN to the
+        # matching END line; the body may hold base64, the encrypted-PEM header lines and
+        # literal "\n" escapes from JSON text, and is capped at 16 KiB. Without an END line
+        # the span takes the BEGIN line and the lines after it that are pure base64, so a
+        # truncated key is covered and the prose after it is not. Linear: no part of the
+        # pattern can match "-----". The 1.8.0 pattern still runs, so whatever it matched
+        # (the BEGIN line, or a block before the key) is still replaced.
+        "SSH_PRIVATE_KEY",
+        _Gated(
+            re.compile(
+                r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+                r"(?:"
+                r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
+                r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{1,128}(?=[ \t]*(?:\r?\n|\\r\\n|\\n|$)))*"
+                r")"
+            ),
+            ("PRIVATE KEY",),
+        ),
+    ),
+]
+
+def tier1_patterns() -> List[Tuple[str, Any]]:
+    """Every Tier 1 pattern, as (entity type, compiled pattern).
+
+    An entity type may have more than one pattern. Each is scanned on its own and the
+    resolver keeps every character any of them finds, so whatever 1.8.0 matched is still
+    matched. The 1.8.0 patterns come last, so `dict(...)[type]` is the 1.8.0 one.
+    """
+    return _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
+
+
+TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
 
 # ---------------------------------------------------------------------------
 # Tier 3: Contextual Named Entity Recognition.
@@ -1363,7 +1419,8 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        all_tier1 = list(TIER1_PATTERNS)
+        builtin_tier1 = tier1_patterns()
+        all_tier1 = list(builtin_tier1)
         all_tier3 = set(TIER3_NER_ENTITIES)
 
         if settings.CUSTOM_REGEX_PATH and os.path.exists(settings.CUSTOM_REGEX_PATH):
@@ -1388,7 +1445,7 @@ class PIIEngine:
                     # Every pattern of a built-in type; a custom pattern with the same name
                     # replaces them, and of two custom patterns with one name the last wins.
                     tier1_lookup: Dict[str, List[Any]] = {}
-                    for name, pattern in TIER1_PATTERNS:
+                    for name, pattern in builtin_tier1:
                         tier1_lookup.setdefault(name, []).append(pattern)
                     for custom_pattern, compiled in custom_compiled:
                         tier1_lookup[custom_pattern.name] = [compiled]
