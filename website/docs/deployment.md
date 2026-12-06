@@ -38,6 +38,15 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
 with `uvicorn` directly ignores them.
 
+The `llm-shield-proxy` command checks the settings before it starts. A value it cannot use (a
+number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE_URL`,
+`FALLBACK_BASE_URL`, `REDIS_URL` or, with `AIR_GAPPED_MODE`, `EGRESS_GATEWAY_URL` without a
+scheme and host) stops it with one line per setting, naming the setting and the fix, and exit
+status 2. The value is not printed. With `STARTUP_URL_CHECK=warn` a URL setting without scheme
+and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 did; requests
+that need that URL then fail. The default is `refuse`; its line for a URL setting also names
+`STARTUP_URL_CHECK=warn`.
+
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
 | Environment Variable | Description |
@@ -55,7 +64,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ENABLE_OPEN_BYOK_PASSTHROUGH` | `False` | Allow unrecognized provider-formatted keys (e.g. `sk-proj-...`) to pass through to the upstream provider. |
 | `OVERRIDE_CLIENT_AUTH` | `False` | Strip the client's API key and replace it with the proxy's configured upstream API key. |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated list of allowed browser origins for CORS. Leave empty for strict isolation. |
-| `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | Security posture on unexpected errors (`FAIL_CLOSED` terminates, `FAIL_OPEN` bypasses). |
+| `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | Security posture on unexpected errors (`FAIL_CLOSED` terminates, `FAIL_OPEN` bypasses). When the session store (`REDIS_URL`) cannot be reached, answers too slowly (5 seconds) or fails while a request with `X-Session-ID` loads its vault: `FAIL_CLOSED` refuses the request with `HTTP 503` (`session_store_unavailable`) and forwards nothing; `FAIL_OPEN` redacts the request with a vault kept for that request only (it holds at most `VAULT_MAX_ENTRIES_PER_SESSION` values), restores the reply from it, and saves nothing for the session. When the store fails later in the request, while new values are recorded in it, the request is refused with `HTTP 503` (`session_store_unavailable`) in both modes. Any other check that needs the store, such as the agent loop breaker, answers `HTTP 503` when the store fails, in both modes. Stored session data the proxy cannot read does not block the session: unreadable entries are skipped, a count that is not a whole number is set again from the stored entries, and a session key that is not a Redis hash is removed and a new vault started. |
 | `ENABLE_AGENT_BREAKER` | `True` | Answer 429 when one session sends the same step `AGENT_BREAKER_THRESHOLD` times in a row. With `False` no breaker state is kept. Settable per role. See [the agent loop breaker](features/advanced-threat-defense-enterprise-resilience/composite-agent-loop-circuit-breaker.md). |
 | `AGENT_BREAKER_THRESHOLD` | `3` | Consecutive repeats that trip the breaker. |
 | `AGENT_BREAKER_ALLOW_CLIENT_BYPASS` | `False` | Honour the client header `X-Shield-Bypass-Breaker: true`. Before 1.8.0 every caller could send it. Settable per role, to grant it to chosen keys only. |
@@ -127,6 +136,24 @@ settings against each other rather than as an end-to-end latency figure.
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |
 | `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. |
+
+### Time and size limits
+These settings bound how long a request can wait and how much the proxy reads. When one is
+reached, the client gets an error in the API shape it called: an OpenAI error body, or on
+`/v1/messages` an Anthropic one (`"type": "error"`). A stream that fails after it started
+ends with one error event (`data: {"error": ...}` then `data: [DONE]`, or `event: error` on
+`/v1/messages`). Restored text received before the failure is sent first. Nothing is sent
+after the error event.
+
+| Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `HTTP_TIMEOUT_SECONDS` | `120` | Time limit for the provider. One attempt at a non-streamed reply takes at most this long, from sending to the last byte of the reply (see `UPSTREAM_ATTEMPT_TIMEOUT_SECONDS`). A stream gets this long for its response headers, then this long between two pieces. Past it the client gets `HTTP 503` with `The upstream provider did not answer within HTTP_TIMEOUT_SECONDS`, or on a stream an error event with code `upstream_timeout`. Retries (`MAX_RETRIES`) each get the full time. Raise it for slow downloads of large files through the proxy. |
+| `UPSTREAM_ATTEMPT_TIMEOUT_SECONDS` | unset | Total time for one attempt at a non-streamed reply, and for a stream's response headers. Unset, it is `HTTP_TIMEOUT_SECONDS`. `0` removes the total limit, as 1.8.0 did: only `HTTP_TIMEOUT_SECONDS` between two pieces of the reply applies. Gemini `streamGenerateContent` and Bedrock `converse-stream` and `invoke-with-response-stream` calls carry no `"stream"` field, so the proxy reads their whole stream as one reply and this limit covers all of it: set it above your longest such stream, or to `0`. Replies of MCP servers on `/v1/mcp` have the same limit (and 30 seconds between two pieces). |
+| `HTTP_CONNECT_TIMEOUT_SECONDS` | `10` | Time limit for opening a connection to the provider. |
+| `MAX_UPSTREAM_RESPONSE_BYTES` | `268435456` | Largest successful non-streamed reply the proxy reads, in bytes (256 MiB). A larger reply is refused with `HTTP 502`, code `upstream_reply_too_large`, and the connection to the provider is closed. The default is above the largest reply a documented provider limit allows today (2,048 embeddings of 3,072 numbers, about 180 MiB as JSON). `0` reads replies of any size. Applies to MCP server replies on `/v1/mcp` and to Gemini and Bedrock streams, which the proxy reads as one reply (see `UPSTREAM_ATTEMPT_TIMEOUT_SECONDS`). Other streams are not affected. Provider error bodies are always cut at 64 KiB. |
+| `REQUEST_BODY_TIMEOUT_SECONDS` | `120` | Longest a client may take to send its whole request body. Past it the request is refused with `HTTP 408` and nothing is forwarded. Each piece of the body must also arrive within 5 seconds. Applies to the provider routes, `/v1/guard/*`, `/v1/mcp` and `/v1/k8s/mutate`. A 10 MB body at 1 Mbit/s takes about 84 seconds. `0` removes the total limit. |
+| `DRAIN_TIMEOUT_SECONDS` | `25` | Longest the `llm-shield-proxy` command waits for open requests and streams after `SIGTERM`. Two seconds before it ends, open streams get an error event (code `proxy_shutting_down`) and requests still waiting for the provider (or for a stream's first bytes, or for an MCP server) get `HTTP 503` (a JSON-RPC error on `/v1/mcp`); then the process exits. `0` waits without a limit. Keep Kubernetes `terminationGracePeriodSeconds` above it. |
+| `STREAM_MAX_DURATION_SECONDS` | `3600` | Longest a streamed reply may run. Past it the client gets an error event with code `stream_deadline` and the stream ends. `0` removes the limit. |
 
 ### Advanced Integrations
 | Environment Variable | Default | Description |

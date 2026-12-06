@@ -38,8 +38,8 @@ def test_enterprise_secret_injection():
     settings.OVERRIDE_CLIENT_AUTH = True
     settings.UPSTREAM_API_KEY = "sk-master-key"
 
-    # We'll mock http_client.request to inspect the headers
-    with patch("llm_shield_proxy.api.main.httpx.AsyncClient.request") as mock_request:
+    # We'll mock http_client.send to inspect the headers
+    with patch("llm_shield_proxy.api.main.httpx.AsyncClient.send") as mock_request:
         import httpx
 
         mock_response = httpx.Response(
@@ -55,8 +55,7 @@ def test_enterprise_secret_injection():
         client.post("/v1/chat/completions", headers={"Authorization": "Bearer some-fake-client-key"}, json={})
 
         assert mock_request.called
-        call_kwargs = mock_request.call_args.kwargs
-        headers = call_kwargs.get("headers", {})
+        headers = mock_request.call_args.args[0].headers
 
         assert headers.get("authorization") == "Bearer sk-master-key"
         assert "x-api-key" not in headers
@@ -102,7 +101,7 @@ def test_fail_open_mode():
     # Mock pii_engine.redact_payload to raise an exception, and mock httpx request
     with (
         patch("llm_shield_proxy.api.main.pii_engine.redact_payload", side_effect=Exception("Simulated Redis drop")),
-        patch("llm_shield_proxy.api.main.httpx.AsyncClient.request") as mock_request,
+        patch("llm_shield_proxy.api.main.httpx.AsyncClient.send") as mock_request,
     ):
         import httpx
 

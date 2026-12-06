@@ -43,6 +43,7 @@ import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 
+from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault, VaultEntryLimitExceeded, vault_entry_limit_message, vault_store
@@ -210,15 +211,13 @@ async def _resolve_vault(
     if masking_mode == MaskingMode.HMAC:
         return HmacVault(), None
 
-    vault = None
-    if create:
-        vault = await vault_store.get_vault_async(session_id, virtual_key_id)
-    else:
-        peek = getattr(vault_store, "get_existing_vault_async", None)
-        if peek is not None:
-            vault = await peek(session_id, virtual_key_id)
+    try:
+        if create:
+            vault = await session_vaults.load_session_vault(vault_store, session_id, virtual_key_id)
         else:
-            vault = await vault_store.get_vault_async(session_id, virtual_key_id)
+            vault = await session_vaults.peek_session_vault(vault_store, session_id, virtual_key_id)
+    except session_vaults.SessionStoreUnavailable:
+        return None, _error(503, session_vaults.STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
     if vault is None:
         vault = Vault(virtual_key_id=virtual_key_id)
     vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG
@@ -327,6 +326,11 @@ async def guard_redact(
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except VaultEntryLimitExceeded as limit_error:
         return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
+    except session_vaults.STORE_ERRORS as store_error:
+        # The session store failed while new values were claimed in it: the same 503 as a
+        # store that fails at load, in both failure modes. Type name only in the log.
+        logger.error("guard.redact: session store failed (%s)", type(store_error).__name__)
+        return _error(503, session_vaults.STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
     except Exception as exc:
         # Fail closed (invariant 3). Returning the input unchanged on a redaction
         # error would hand the caller raw PII to forward upstream, which is the

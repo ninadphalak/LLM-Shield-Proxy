@@ -232,6 +232,43 @@ async def test_corrupt_stored_payload_degrades_to_an_empty_vault(store, raw_redi
     assert fields[f"t:{token}".encode()] == b"r:EMAIL:frank@example.com"
 
 
+async def test_counters_that_are_not_whole_numbers_are_set_again_on_load(store, raw_redis):
+    """HINCRBY cannot count from "many": every new value of the session failed until the
+    hash expired. The next load sets the count and the tag number from the stored entries,
+    in a WATCH/MULTI transaction, so a concurrent writer is never overwritten."""
+    vault = await store.get_vault_async("sess-count", "tenant-a")
+    vault.synthetic = False
+    vault.get_or_create_token("a@example.com", "EMAIL")
+    key = _vault_key("tenant-a", "sess-count")
+    await raw_redis.hset(key, mapping={"n": "many", "c:EMAIL": "1.5"})
+
+    vault = await store.get_vault_async("sess-count", "tenant-a")
+    vault.synthetic = False
+    assert vault.get_or_create_token("b@example.com", "EMAIL") == "[EMAIL_2]"
+    assert await raw_redis.hget(key, "n") == b"2"
+
+    await raw_redis.hset(key, "n", "-7")  # a negative count would let the session pass the cap
+    store.get_vault("sess-count", "tenant-a")
+    assert await raw_redis.hget(key, "n") == b"2"
+
+
+async def test_keys_of_the_wrong_type_do_not_block_the_session(store, raw_redis):
+    """A session key under the vault's own prefix that is not a hash is removed and a new
+    vault started; a 1.7.3 key that is not a string is ignored and left as it is."""
+    key = _vault_key("tenant-a", "sess-type")
+    await raw_redis.set(key, b"not a hash")
+    await raw_redis.rpush("tenant-a:sess-type", b"not a document")
+
+    vault = await store.get_vault_async("sess-type", "tenant-a")
+    vault.synthetic = False
+    token = vault.get_or_create_token("c@example.com", "EMAIL")
+
+    assert await raw_redis.type(key) == b"hash"
+    assert (await raw_redis.hgetall(key))[f"t:{token}".encode()] == b"r:EMAIL:c@example.com"
+    assert await raw_redis.type("tenant-a:sess-type") == b"list"
+    assert store.get_vault("sess-type", "tenant-a").token_to_original == {token: "c@example.com"}
+
+
 def test_readyz_probes_the_real_redis_backend(monkeypatch):
     """`/readyz`'s redis component is a live PING, not a mocked coroutine."""
     from llm_shield_proxy.api import health

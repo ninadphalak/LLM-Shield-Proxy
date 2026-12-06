@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -26,7 +26,7 @@ def test_ssrf_rejection(mock_request):
 
 
 @patch("httpx.AsyncClient.request")
-@patch("httpx.AsyncClient.send")
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
 def test_vault_tenant_isolation(mock_send, mock_request):
     import httpx
 
@@ -35,6 +35,7 @@ def test_vault_tenant_isolation(mock_send, mock_request):
         status_code=200, content=b'{"choices":[]}', request=httpx.Request("POST", "http://test")
     )
     mock_request.return_value = mock_response
+    mock_send.return_value = mock_response
 
     # Inject valid virtual keys and mock upstream key for the test
     original_keys = settings.valid_virtual_keys_set

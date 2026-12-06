@@ -89,10 +89,25 @@ def _build_sidecar_patch(keys_secret: Optional[str] = None) -> list[Dict[str, An
         container["envFrom"] = [{"secretRef": {"name": keys_secret}}]
     return [{"op": "add", "path": "/spec/containers/-", "value": container}]
 
+# Largest AdmissionReview read. The Kubernetes API server refuses request bodies over
+# 3 MiB, and a review holds at most the object and its old version, so a real review is
+# far below this. Not MAX_PAYLOAD_SIZE_BYTES: lowering that for prompts must not make
+# the webhook refuse large pods.
+_MAX_ADMISSION_REVIEW_BYTES = 16 * 1024 * 1024
+
+
 @webhook_router.post("/mutate", dependencies=[Depends(verify_webhook_token)])
 async def mutate_webhook(request: Request) -> JSONResponse:
+    # The body is read like every other request body: 5 s per piece and
+    # REQUEST_BODY_TIMEOUT_SECONDS for the whole (HTTP 408), and a size limit (HTTP 413).
+    from llm_shield_proxy.api.main import read_body_with_limit
+
     try:
-        admission_review = await request.json()
+        raw = await read_body_with_limit(request, _MAX_ADMISSION_REVIEW_BYTES)
+    except ValueError:
+        return JSONResponse(status_code=413, content={"error": "Payload Too Large"})
+    try:
+        admission_review = json.loads(raw)
         req = admission_review.get("request", {})
         uid = req.get("uid")
         obj = req.get("object", {})

@@ -16,6 +16,7 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
 
 import datetime
+import json
 import logging
 import os
 import re
@@ -39,6 +40,7 @@ from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
+from llm_shield_proxy.api import session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -106,6 +108,8 @@ APP_VERSION = "1.8.0"
 
 class AppState:
     is_draining: bool = False
+    # Set when SIGTERM or SIGINT arrives, before uvicorn starts its drain: /readyz answers 503.
+    shutdown_requested: bool = False
     active_requests: int = 0
     active_requests_lock: threading.Lock = threading.Lock()
     shutdown_event: Optional[asyncio.Event] = None
@@ -323,12 +327,63 @@ def warn_if_no_client_can_authenticate() -> None:
     )
 
 
+# Streams and requests still open this many seconds before DRAIN_TIMEOUT_SECONDS ends are
+# stopped by the proxy, so their clients get an error event or a 503 rather than a cut
+# connection when uvicorn cancels what is left.
+_DRAIN_STOP_MARGIN_SECONDS = 2.0
+
+
+def _begin_drain(loop: asyncio.AbstractEventLoop) -> None:
+    """SIGTERM or SIGINT arrived: report not ready, and plan the end of open exchanges."""
+    if app_state.shutdown_requested:
+        return
+    app_state.shutdown_requested = True
+    if settings.DRAIN_TIMEOUT_SECONDS <= 0:
+        return  # no drain limit: open exchanges run to their end
+    delay = max(0.0, settings.DRAIN_TIMEOUT_SECONDS - _DRAIN_STOP_MARGIN_SECONDS)
+
+    def stop_open_exchanges() -> None:
+        stopped = upstream_io.stop_all_exchanges()
+        if stopped:
+            logger.warning("Drain time is up: stopped %d open upstream exchange(s) with an error", stopped)
+
+    loop.call_soon_threadsafe(loop.call_later, delay, stop_open_exchanges)
+
+
+def _watch_for_shutdown_signals(loop: asyncio.AbstractEventLoop) -> None:
+    """Runs `_begin_drain` when SIGTERM or SIGINT arrives, then the server's own handler.
+
+    uvicorn installs Python-level handlers for both signals before the app starts and
+    restores the originals when it exits; this wraps them. Off the main thread, or when
+    the current handler is not a Python function, nothing is changed.
+    """
+    import signal
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous = signal.getsignal(signum)
+        except ValueError:
+            return
+        if not callable(previous):
+            continue
+
+        def on_signal(received: int, frame: Any, previous: Any = previous) -> None:
+            _begin_drain(loop)
+            previous(received, frame)
+
+        try:
+            signal.signal(signum, on_signal)
+        except ValueError:  # not the main thread
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage app lifecycle, HTTP pools, and background watchers."""
     import os
 
     app_state.is_draining = False
+    app_state.shutdown_requested = False
     app_state.shutdown_event = asyncio.Event()
 
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
@@ -461,6 +516,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 type(exc).__name__,
                 sock_path,
             )
+
+    _watch_for_shutdown_signals(asyncio.get_running_loop())
 
     yield
 
@@ -619,6 +676,26 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     return apply_security_headers(response, request_id if request_id != "n/a" else None)
 
 
+try:
+    from redis.exceptions import RedisError as _RedisError
+except ImportError:  # pragma: no cover  # redis is only needed with REDIS_URL
+    _RedisError = None  # type: ignore[assignment,misc]
+
+if _RedisError is not None:
+
+    @app.exception_handler(_RedisError)
+    async def session_store_exception_handler(request: Request, exc: Exception) -> Response:
+        """A session-store failure outside the vault load (for example the agent breaker's
+        state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
+        store denies when the store fails."""
+        logger.error("Session store failure on %s (%s)", request.url.path, type(exc).__name__)
+        response = JSONResponse(
+            status_code=503,
+            content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
+        )
+        return apply_security_headers(response, getattr(request.state, "request_id", None))
+
+
 def get_http_client(request: Request) -> httpx.AsyncClient:
     """Retrieve or lazily initialize the shared AsyncClient."""
     client = getattr(request.app.state, "http_client", None)
@@ -747,9 +824,17 @@ async def _upstream_error_response(
     raw: Optional[bytes],
     status_code: int,
     sent_headers: Optional[Dict[str, Any]],
+    client_format: str = "openai",
+    no_reply_message: Optional[str] = None,
 ) -> JSONResponse:
-    """The client's view of a provider error: the status, and the provider's reason, scrubbed."""
-    content: Dict[str, Any] = {"error": {"message": _UPSTREAM_ERROR_GENERIC, "type": "upstream_error", "code": status_code}}
+    """The client's view of a provider error: the status, and the provider's reason, scrubbed.
+
+    In the client's API shape (`client_format`). `no_reply_message` replaces the generic
+    message when the provider sent no reply at all (refused, timed out, reset).
+    """
+    content: Dict[str, Any] = upstream_io.error_body(
+        client_format, no_reply_message or _UPSTREAM_ERROR_GENERIC, "upstream_error", status_code
+    )
     if not raw or not settings.RELAY_UPSTREAM_ERROR_MESSAGES:
         return JSONResponse(status_code=status_code, content=content)
     message, details = _provider_error_fields(raw)
@@ -811,6 +896,11 @@ def build_target_url(upstream_base: str, path: str) -> str:
     return f"{base}/{p}"
 
 
+_BODY_DEADLINE_DETAIL = (
+    "Request Timeout: the request body did not arrive within REQUEST_BODY_TIMEOUT_SECONDS ({limit:g} s)"
+)
+
+
 async def read_body_with_limit(request: Request, limit: Optional[int] = None) -> bytes:
     """Read request body stream enforcing max memory payload limits."""
     max_limit = limit or settings.MAX_PAYLOAD_SIZE_BYTES
@@ -828,10 +918,19 @@ async def read_body_with_limit(request: Request, limit: Optional[int] = None) ->
     body_bytes = bytearray()
     cumulative_size = 0
 
+    # 5 s for each piece, and REQUEST_BODY_TIMEOUT_SECONDS for the whole body: a client
+    # that sends one byte every 4 s passes the first check for ever.
+    total = settings.REQUEST_BODY_TIMEOUT_SECONDS
+    deadline = time.monotonic() + total if total and total > 0 else None
     stream_iter = request.stream()
     while True:
+        wait = 5.0
+        if deadline is not None:
+            wait = min(wait, deadline - time.monotonic())
+            if wait <= 0:
+                raise HTTPException(status_code=408, detail=_BODY_DEADLINE_DETAIL.format(limit=total))
         try:
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(wait):
                 try:
                     chunk = await anext(stream_iter)
                 except StopAsyncIteration:
@@ -843,6 +942,8 @@ async def read_body_with_limit(request: Request, limit: Optional[int] = None) ->
             body_bytes.extend(chunk)
             cumulative_size += chunk_len
         except TimeoutError:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise HTTPException(status_code=408, detail=_BODY_DEADLINE_DETAIL.format(limit=total))
             raise HTTPException(status_code=408, detail="Request Timeout: Slowloris prevention")
 
     return bytes(body_bytes)
@@ -1191,7 +1292,9 @@ def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
         return redacted.encode("utf-8")
     except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, session_vaults.STORE_ERRORS):
+            raise  # the caller answers 503: the store failed, not the scan
         return None
 
 
@@ -1226,7 +1329,7 @@ def _walk_value_error_response(
 
 
 async def _fail_open_body(
-    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str]
+    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
 ) -> Union[bytes, Response]:
     """FAIL_OPEN's fallback, off the event loop: the body to send, or the refusal to return.
 
@@ -1239,11 +1342,33 @@ async def _fail_open_body(
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
     except VaultEntryLimitExceeded as limit_error:
         return _vault_entry_limit_response(limit_error)
+    except session_vaults.STORE_ERRORS as store_error:
+        return session_vaults.store_failure_response(client_format, store_error)
     return _dlp_failure_response() if fallback is None else fallback
 
 
+async def _walk_failure_body(
+    error: Exception, payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
+) -> Union[bytes, Response]:
+    """The body to send, or the refusal to return, after the request walk failed unexpectedly.
+
+    A session-store error (a new value could not be claimed in Redis) is HTTP 503 in both
+    failure modes: part of the body may already carry tokens, and a second pass would
+    wait on the same store. Otherwise FAIL_CLOSED refuses with HTTP 503 and FAIL_OPEN
+    makes one text-level pass, never forwarding the raw body. Type names only in the
+    log: an exception's text can quote the request.
+    """
+    if isinstance(error, session_vaults.STORE_ERRORS):
+        return session_vaults.store_failure_response(client_format, error)
+    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+        logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
+        return _dlp_failure_response()
+    logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
+    return await _fail_open_body(payload, vault, virtual_key_id, request_id, client_format)
+
+
 async def _redact_text_body(
-    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str]
+    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
 ) -> Union[bytes, Response]:
     """A non-JSON body after one text-level pass, or the refusal to return instead.
 
@@ -1255,6 +1380,8 @@ async def _redact_text_body(
         return _scan_budget_response(budget_error, virtual_key_id, request_id)
     except VaultEntryLimitExceeded as limit_error:
         return _vault_entry_limit_response(limit_error)
+    except session_vaults.STORE_ERRORS as store_error:
+        return session_vaults.store_failure_response(client_format, store_error)
     except Exception:  # noqa: BLE001
         return _dlp_failure_response()
     return redacted.encode("utf-8")
@@ -1578,12 +1705,12 @@ async def _proxy_catch_all_internal(
     elif masking_mode == MaskingMode.HMAC:
         from llm_shield_proxy.engines.masking import HmacVault
         vault = HmacVault()  # type: ignore
-    elif masking_mode == MaskingMode.STRUCTURAL_TAG:
-        vault = await vault_store.get_vault_async(x_session_id, virtual_key_id)  # type: ignore
-        vault.synthetic = False  # type: ignore
-    else:  # SYNTHETIC
-        vault = await vault_store.get_vault_async(x_session_id, virtual_key_id)  # type: ignore
-        vault.synthetic = True  # type: ignore
+    else:  # STRUCTURAL_TAG or SYNTHETIC: the session vault, from the session store
+        try:
+            vault = await session_vaults.load_session_vault(vault_store, x_session_id, virtual_key_id)  # type: ignore
+        except session_vaults.SessionStoreUnavailable:
+            return JSONResponse(status_code=503, content=session_vaults.store_unavailable_body(client_api_format(path)))
+        vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG  # type: ignore
 
     http_client = get_http_client(request)
 
@@ -1863,27 +1990,12 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:
-                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-                    # Type name only: a redis-py pipeline error quotes the failed command,
-                    # and the command that records a new value holds the value.
-                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
-                    return JSONResponse(
-                        status_code=503,
-                        content={
-                            "error": {
-                                "message": "DLP Inspection Failure: Request blocked by security policy",
-                                "type": "dlp_failure",
-                            }
-                        },
-                    )
-                else:
-                    logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                    # FAIL_OPEN keeps traffic flowing, but never with the raw body: one
-                    # text-level pass over the canonical JSON, or nothing is sent.
-                    fallback = await _fail_open_body(payload, vault, virtual_key_id, request_id)
-                    if isinstance(fallback, Response):
-                        return fallback
-                    redacted_bytes = fallback
+                fallback = await _walk_failure_body(
+                    e, payload, vault, virtual_key_id, request_id, client_api_format(path)
+                )
+                if isinstance(fallback, Response):
+                    return fallback
+                redacted_bytes = fallback
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -1982,6 +2094,19 @@ async def _proxy_catch_all_internal(
 
             max_retries = settings.MAX_RETRIES if settings.ENABLE_RETRY_FAILOVER else 0
 
+            def audit_ended_by_proxy(status_code: int) -> None:
+                # The redacted body already reached the provider, so the request is recorded
+                # like every other outcome: 499 client gone, 502 reply too large, 503 drain.
+                AuditLogger.log_redaction_event(
+                    x_session_id,
+                    vault.type_counters,
+                    path,
+                    virtual_key_id,
+                    status_code,
+                    request_id,
+                    applied_role_name=applied_role_name,
+                )
+
             if is_streaming:
                 attempt = 0
                 current_target_url = target_url
@@ -1993,6 +2118,8 @@ async def _proxy_catch_all_internal(
                 # A later fallback switch rewrites current_headers; scrubbing with those would
                 # miss the credential the first provider echoed.
                 upstream_error_headers: Dict[str, Any] = dict(current_headers)
+                # What the client is told when no attempt got a reply at all.
+                no_reply_message: Optional[str] = None
                 is_fallback = False
 
                 while True:
@@ -2003,17 +2130,29 @@ async def _proxy_catch_all_internal(
                         content=redacted_bytes,
                         extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                     )
+                    # The start of an error reply's body, read within the attempt's time limit.
+                    attempt_error_body: Optional[bytes] = None
                     try:
-                        upstream_res = await http_client.send(req, stream=True)
+                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
+                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                        )
                         upstream_res.raise_for_status()
                         break
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream streaming attempt failed: {err}")
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
 
                         if isinstance(err, httpx.HTTPStatusError):
                             upstream_res = err.response
-                            # The provider's reason, read before the stream is closed below.
-                            upstream_error_body = await _read_error_body(upstream_res)
+                            # The provider's reason; send_stream_bounded read it, then closed the reply.
+                            upstream_error_body = attempt_error_body or None
                             upstream_error_headers = dict(current_headers)
                             # MUST explicitly close the leaked stream to free the HTTP/2 connection pool
                             await upstream_res.aclose()
@@ -2057,7 +2196,13 @@ async def _proxy_catch_all_internal(
 
                 if upstream_res is None or upstream_res.is_error:
                     status_code = upstream_res.status_code if upstream_res is not None else 503
-                    error_response = await _upstream_error_response(upstream_error_body, status_code, upstream_error_headers)
+                    error_response = await _upstream_error_response(
+                        upstream_error_body,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                    )
                     if upstream_res is not None:
                         try:
                             await upstream_res.aclose()
@@ -2091,36 +2236,53 @@ async def _proxy_catch_all_internal(
                     if upstream_res is None:
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
+                    client_format = client_api_format(path)
                     try:
                         if is_v3 and v3_cipher:
                             from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
                                 StatelessStreamingLexer,
                             )
                             lexer = StatelessStreamingLexer(v3_cipher)
-                            async for chunk in upstream_res.aiter_text():
-                                safe_chunk = lexer.feed_chunk(chunk)
-                                if safe_chunk:
-                                    yield safe_chunk.encode("utf-8")
+                            try:
+                                async for chunk in upstream_io.guarded_stream(upstream_res.aiter_text()):
+                                    safe_chunk = lexer.feed_chunk(chunk)
+                                    if safe_chunk:
+                                        yield safe_chunk.encode("utf-8")
+                            except upstream_io.UpstreamStreamStopped:
+                                # Held text goes out on a failure too, as at a normal end,
+                                # and before the error event: nothing restored follows it.
+                                final_chunk = lexer.flush()
+                                if final_chunk:
+                                    yield final_chunk.encode("utf-8")
+                                raise
                             final_chunk = lexer.flush()
                             if final_chunk:
                                 yield final_chunk.encode("utf-8")
                         else:
                             async for b_chunk in rehydrate_sse_stream(
-                                upstream_res.aiter_bytes(),
+                                upstream_io.guarded_stream(upstream_res.aiter_bytes()),
                                 vault,
                                 watermark_text=watermark_text,  # type: ignore
                                 path=path,
                                 request_id=request_id,
-                                client_format=client_api_format(path),
+                                client_format=client_format,
                             ):
                                 yield b_chunk
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        # The provider failed or the stream ran out of time. The client gets
+                        # one error event and the end of the stream, not a cut connection.
+                        logger.warning("Upstream stream stopped early (%s)", stopped.code)
+                        yield upstream_io.stream_error_frames(client_format, stopped)
                     except (GeneratorExit, asyncio.CancelledError):
                         logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
                         if x_session_id:
-                            if hasattr(vault_store, "clear_session_async"):
-                                await vault_store.clear_session_async(x_session_id, virtual_key_id)
-                            else:
-                                vault_store.clear_session(x_session_id, virtual_key_id)
+                            try:
+                                if hasattr(vault_store, "clear_session_async"):
+                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
+                                else:
+                                    vault_store.clear_session(x_session_id, virtual_key_id)
+                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
+                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
                         return
                     finally:
                         llm_shield_sse_active_streams.dec()
@@ -2138,22 +2300,42 @@ async def _proxy_catch_all_internal(
                 current_headers = dict(headers)
                 current_sni_hostname = sni_hostname
                 upstream_res = None
+                # The reply body, read with a size limit (an error body: its first 64 KiB).
+                upstream_body = b""
                 upstream_error_headers = dict(current_headers)
+                no_reply_message = None
                 is_fallback = False
 
                 while True:
                     try:
-                        upstream_res = await http_client.request(
-                            method=request.method,
-                            url=current_target_url,
-                            headers=current_headers,
-                            content=redacted_bytes,
-                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                        upstream_res, upstream_body = await upstream_io.send_bounded(
+                            http_client,
+                            http_client.build_request(
+                                method=request.method,
+                                url=current_target_url,
+                                headers=current_headers,
+                                content=redacted_bytes,
+                                extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                            ),
+                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                            client_receive=request.receive,
                         )
                         upstream_res.raise_for_status()
                         break
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
+                    except upstream_io.UpstreamReplyTooLarge:
+                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        audit_ended_by_proxy(502)
+                        return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
                         logger.warning(f"Upstream request attempt failed: {err}")
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
 
                         if isinstance(err, httpx.HTTPStatusError):
                             upstream_res = err.response
@@ -2207,7 +2389,13 @@ async def _proxy_catch_all_internal(
                         request_id,
                         applied_role_name=applied_role_name,
                     )
-                    return await _upstream_error_response(await _read_error_body(upstream_res), status_code, upstream_error_headers)
+                    return await _upstream_error_response(
+                        upstream_body if upstream_res is not None else None,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                    )
 
                 AuditLogger.log_redaction_event(
                     x_session_id,
@@ -2220,14 +2408,15 @@ async def _proxy_catch_all_internal(
                 )
 
                 res_headers = _without_framing_headers(upstream_res.headers)
+                upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
 
                 try:
-                    if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_res.text:
+                    if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_text:
                         AuditLogger.log_tripwire_event(x_session_id, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
                         logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
                         return Response(content="Forbidden", status_code=403)
 
-                    res_json = upstream_res.json()
+                    res_json = json.loads(upstream_body)
                     loop = asyncio.get_running_loop()
 
                     if is_v3 and v3_cipher:
@@ -2318,7 +2507,7 @@ async def _proxy_catch_all_internal(
                         type(exc).__name__,
                     )
                     loop = asyncio.get_running_loop()
-                    raw_text = upstream_res.text
+                    raw_text = upstream_text
                     if settings.ENABLE_RESPONSE_PII_REDACTION:
                         # The structured path scans model-originated text before restoring
                         # the caller's values. The fallback must too, or a reply that is not
@@ -2387,7 +2576,7 @@ async def _proxy_catch_all_internal(
                         }
                     },
                 )
-            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id)
+            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id, client_api_format(path))
             if isinstance(text_result, Response):
                 return text_result
             body_bytes = text_result
@@ -2438,11 +2627,9 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:  # noqa: BLE001
-                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
-                    return _dlp_failure_response()
-                logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
-                fallback = await _fail_open_body(body_payload, vault, virtual_key_id, request_id)
+                fallback = await _walk_failure_body(
+                    e, body_payload, vault, virtual_key_id, request_id, client_api_format(path)
+                )
                 if isinstance(fallback, Response):
                     return fallback
                 body_bytes = fallback
@@ -2468,19 +2655,36 @@ async def _proxy_catch_all_internal(
                         headers={"Retry-After": "60"},
                     )
 
-    upstream_res = await http_client.request(
-        method=request.method,
-        url=target_url,
-        headers=headers,
-        content=body_bytes,
-        extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
-    )
+    try:
+        upstream_res, content = await upstream_io.send_bounded(
+            http_client,
+            http_client.build_request(
+                method=request.method,
+                url=target_url,
+                headers=headers,
+                content=body_bytes,
+                extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
+            ),
+            _UPSTREAM_ERROR_MAX_BODY_BYTES,
+            client_receive=request.receive,
+        )
+    except upstream_io.ClientGone:
+        return _client_gone_response()
+    except upstream_io.UpstreamStreamStopped as stopped:
+        return _exchange_stopped_response(client_api_format(path), stopped)
+    except upstream_io.UpstreamReplyTooLarge:
+        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+        return _upstream_reply_too_large_response(client_api_format(path))
+    except httpx.RequestError as err:
+        logger.warning("Upstream request failed (%s)", type(err).__name__)
+        return await _upstream_error_response(
+            None, 503, headers, client_api_format(path), upstream_io.message_for_request_error(err)
+        )
 
     if upstream_res.status_code >= 400:
         # The provider's reason, with the credential the proxy attached removed first.
-        return await _upstream_error_response(await _read_error_body(upstream_res), upstream_res.status_code, headers)
+        return await _upstream_error_response(content or None, upstream_res.status_code, headers, client_api_format(path))
 
-    content = upstream_res.content
     if content and (settings.ENABLE_RESPONSE_PII_REDACTION or entities_detected > 0):
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
@@ -2639,6 +2843,29 @@ def _rehydrated_too_large_response() -> JSONResponse:
                 "type": "upstream_error",
             }
         },
+    )
+
+
+def _client_gone_response() -> Response:
+    """For a client that disconnected while the provider was answering; nobody reads it."""
+    logger.info("Client disconnected before the reply; the provider request was stopped.")
+    return Response(status_code=499)
+
+
+def _exchange_stopped_response(client_format: str, stopped: upstream_io.UpstreamStreamStopped) -> JSONResponse:
+    """A non-streamed request stopped by the proxy itself (it is shutting down)."""
+    return JSONResponse(
+        status_code=503,
+        content=upstream_io.error_body(client_format, stopped.message, "upstream_error", stopped.code),
+        headers={"Retry-After": "1"},
+    )
+
+
+def _upstream_reply_too_large_response(client_format: str) -> JSONResponse:
+    message = upstream_io.UPSTREAM_REPLY_TOO_LARGE.format(limit=settings.MAX_UPSTREAM_RESPONSE_BYTES)
+    return JSONResponse(
+        status_code=502,
+        content=upstream_io.error_body(client_format, message, "upstream_error", "upstream_reply_too_large"),
     )
 
 

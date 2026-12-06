@@ -28,6 +28,7 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ImmediateResponse,
     ProcessingRequest,
     ProcessingResponse,
+    TrailersResponse,
 )
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
@@ -74,24 +75,35 @@ class ExtProcService(ExternalProcessorBase):
                 if request is None:
                     break
 
-                if betterproto.which_one_of(request, "request")[0] == "request_headers":
+                # Dispatch on the field Envoy set. Reading another field of the oneof
+                # raises AttributeError on betterproto 2, and a test on the body's bytes
+                # skipped empty bodies: either way Envoy got no answer and waited for its
+                # message_timeout. Every message gets exactly one answer in its phase.
+                phase, message = betterproto.which_one_of(request, "request")
+                body: bytes = getattr(message, "body", b"") or b""
+                end_of_stream = bool(getattr(message, "end_of_stream", False))
+
+                if phase == "request_headers":
                     # Envoy forwards the client's headers itself: the reply says which to
                     # remove and which to rewrite, or answers the client and forwards nothing.
                     headers_res = await asyncio.get_running_loop().run_in_executor(
                         thread_pool, _request_headers_response, request.request_headers
                     )
-                    await stream.send_message(headers_res)
                     if betterproto.which_one_of(headers_res, "response")[0] == "immediate_response":
+                        await stream.send_message(headers_res)
                         break
+                    if _has_content_length(message):
+                        _remove_content_length(headers_res.request_headers.response)
+                    await stream.send_message(headers_res)
 
-                elif request.request_body.body:
+                elif phase == "request_body" and body:
                     # Request Body Phase (Prompt)
                     # Offload the 3-Tier cascade to threadpool
                     try:
                         redacted_body = await asyncio.get_running_loop().run_in_executor(
                             thread_pool,
                             self._process_request_body,
-                            request.request_body.body,
+                            body,
                             vault,  # type: ignore
                         )
                     except ScanBudgetExceeded as budget_error:
@@ -104,57 +116,51 @@ class ExtProcService(ExternalProcessorBase):
                     common_res = CommonResponse()
                     common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                     common_res.body_mutation = body_mutation
-                    body_res = BodyResponse()
-                    body_res.response = common_res
-                    proc_res = ProcessingResponse()
-                    proc_res.request_body = body_res
-                    await stream.send_message(proc_res)
+                    await stream.send_message(ProcessingResponse(request_body=BodyResponse(response=common_res)))
 
-                elif request.response_body.body:
+                elif phase == "request_body":
+                    # No bytes (the end of a body sent in pieces): nothing to redact.
+                    common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
+                    await stream.send_message(ProcessingResponse(request_body=BodyResponse(response=common_res)))
+
+                elif phase == "response_body":
                     # Response Body Phase (SSE Chunks)
                     # Use stateful decoder to prevent data corruption on chunked multibyte sequences
-                    is_final = request.response_body.end_of_stream
-                    chunk_text = decoder.decode(request.response_body.body, final=is_final)
+                    is_final = end_of_stream
+                    chunk_text = decoder.decode(body, final=is_final)
 
+                    # Runs on an empty final chunk too, so text held back for a split
+                    # placeholder is sent at the end of the stream.
                     rehydrated_text = sse_buffer.process_delta_text(chunk_text, is_final=is_final)
 
+                    common_res = CommonResponse()
                     if rehydrated_text:
                         body_mutation = BodyMutation()
                         body_mutation.body = rehydrated_text.encode("utf-8")
-                        common_res = CommonResponse()
                         common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                         common_res.body_mutation = body_mutation
-                    else:
+                    elif body:
                         # Hold the chunk (don't emit incomplete tokens)
                         body_mutation = BodyMutation()
                         body_mutation.clear_body = True
-                        common_res = CommonResponse()
                         common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                         common_res.body_mutation = body_mutation
+                    else:
+                        common_res.status = CommonResponseStatus.CONTINUE
+                    await stream.send_message(ProcessingResponse(response_body=BodyResponse(response=common_res)))
 
-                    body_res = BodyResponse()
-                    body_res.response = common_res
-                    proc_res = ProcessingResponse()
-                    proc_res.response_body = body_res
-                    await stream.send_message(proc_res)
+                elif phase == "response_headers":
+                    # The reply body is restored, so its length changes.
+                    common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
+                    if _has_content_length(message):
+                        _remove_content_length(common_res)
+                    await stream.send_message(ProcessingResponse(response_headers=HeadersResponse(response=common_res)))
 
-                else:
-                    # Pass-through for headers/trailers if forwarded
-                    # In this minimal integration, we just CONTINUE
-                    common_res = CommonResponse()
-                    common_res.status = CommonResponseStatus.CONTINUE
-                    if request.request_headers.headers:
-                        head_res = HeadersResponse()
-                        head_res.response = common_res
-                        proc_res = ProcessingResponse()
-                        proc_res.request_headers = head_res
-                        await stream.send_message(proc_res)
-                    elif request.response_headers.headers:
-                        head_res = HeadersResponse()
-                        head_res.response = common_res
-                        proc_res = ProcessingResponse()
-                        proc_res.response_headers = head_res
-                        await stream.send_message(proc_res)
+                elif phase == "request_trailers":
+                    await stream.send_message(ProcessingResponse(request_trailers=TrailersResponse()))
+
+                elif phase == "response_trailers":
+                    await stream.send_message(ProcessingResponse(response_trailers=TrailersResponse()))
 
         except Exception as exc:
             # Type name only, no traceback: the stream carries request and reply text,
@@ -179,6 +185,20 @@ class ExtProcService(ExternalProcessorBase):
             logger.error("Failed to redact request payload: %s", type(e).__name__)
             # Failsafe drop
             return b'{"error": "Internal Shield Processing Error"}'
+
+
+def _has_content_length(http_headers: Any) -> bool:
+    entries = getattr(getattr(http_headers, "headers", None), "headers", None) or []
+    return any((entry.key or "").lower() == "content-length" for entry in entries)
+
+
+def _remove_content_length(common: CommonResponse) -> None:
+    """Adds `content-length` to the headers the answer removes: the proxy rewrites bodies
+    (redacted going out, restored coming back), so the length Envoy saw no longer holds."""
+    mutation = common.header_mutation if common.header_mutation is not None else HeaderMutation()
+    if "content-length" not in [name.lower() for name in mutation.remove_headers]:
+        mutation.remove_headers = [*mutation.remove_headers, "content-length"]
+    common.header_mutation = mutation
 
 
 def _immediate_json(status: int, error_type: str, message: str) -> ProcessingResponse:

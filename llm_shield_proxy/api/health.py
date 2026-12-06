@@ -90,6 +90,12 @@ def _ext_proc_state() -> str:
 @health_router.get("/readyz")
 async def readiness_probe() -> JSONResponse:
     """Asynchronous Readiness check verifying internal sub-system health."""
+    from llm_shield_proxy.api.main import app_state
+
+    if app_state.shutdown_requested:
+        # Shutting down: take this instance out of rotation before anything else.
+        return JSONResponse(status_code=503, content={"status": "draining", "service": "llm-shield-proxy"})
+
     current_time = time.monotonic()
 
     # 2-second TTL cache to prevent probe storms from stalling the ASGI event loop.

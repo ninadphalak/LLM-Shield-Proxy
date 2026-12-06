@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import sys
 
 if sys.platform == "win32":
@@ -111,6 +112,28 @@ def main() -> None:
             kwargs["ssl_ca_certs"] = args.client_ca_file
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
+
+    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, URL_CHECK_WARN_HINT, url_setting_problems
+
+    problems = url_setting_problems(settings)
+    if problems:
+        # STARTUP_URL_CHECK=warn: name the problem and start anyway, as 1.8.0 did; requests
+        # that need the URL fail when they use it.
+        warn_only = settings.STARTUP_URL_CHECK == "warn"
+        for problem in problems:
+            if warn_only:
+                print(f"Warning: {problem}", file=sys.stderr)
+            else:
+                print(f"{problem} {URL_CHECK_WARN_HINT}", file=sys.stderr)
+        if not warn_only:
+            sys.exit(EXIT_BAD_SETTING)
+
+    # SIGTERM drain: uvicorn waits this long for open requests and streams, then cancels
+    # them, so a stream that never ends cannot hold the process. The app ends its streams
+    # with an error event shortly before (see main.lifespan). Older uvicorn releases do
+    # not have the option; they keep their own behaviour.
+    if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters and settings.DRAIN_TIMEOUT_SECONDS > 0:
+        kwargs["timeout_graceful_shutdown"] = settings.DRAIN_TIMEOUT_SECONDS
 
     uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
 

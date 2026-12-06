@@ -296,7 +296,21 @@ class Settings(BaseSettings):
     SHIELD_FAILURE_MODE: Literal["FAIL_CLOSED", "FAIL_OPEN"] = Field(
         default="FAIL_CLOSED", description="Default behavior upon engine failure"
     )
-    DRAIN_TIMEOUT_SECONDS: int = Field(default=25, description="Max seconds to wait for connection draining on SIGTERM")
+    STARTUP_URL_CHECK: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the llm-shield-proxy command does when UPSTREAM_BASE_URL, FALLBACK_BASE_URL, "
+            "REDIS_URL or EGRESS_GATEWAY_URL has no scheme and host: refuse to start (exit "
+            "status 2), or warn and start, as 1.8.0 did."
+        ),
+    )
+    DRAIN_TIMEOUT_SECONDS: int = Field(
+        default=25,
+        description=(
+            "Max seconds the llm-shield-proxy command waits for open requests and streams after "
+            "SIGTERM; open streams get an error event 2 s before it. 0 waits without a limit."
+        ),
+    )
     ENABLE_RETRY_FAILOVER: bool = Field(default=True, description="Enable upstream retry and explicit failover logic")
     MAX_RETRIES: int = Field(default=3, description="Maximum transient retry attempts")
     FALLBACK_BASE_URL: Optional[str] = Field(default=None, description="Global fallback provider URL")
@@ -436,7 +450,36 @@ class Settings(BaseSettings):
 
     # HTTP Client & Connection Pooling
     HTTP_TIMEOUT_SECONDS: float = Field(
-        default=120.0, description="Total HTTP request timeout for upstream communication in seconds"
+        default=120.0,
+        description=(
+            "Upstream time limit in seconds. One attempt at a non-streamed reply takes at most "
+            "this long from sending to its last byte (unless UPSTREAM_ATTEMPT_TIMEOUT_SECONDS "
+            "is set). A stream gets this long for its headers, and then this long between two "
+            "pieces of it."
+        ),
+    )
+    UPSTREAM_ATTEMPT_TIMEOUT_SECONDS: Optional[float] = Field(
+        default=None,
+        description=(
+            "Total time for one attempt at a non-streamed reply (and for a stream's headers), "
+            "in seconds. Unset: HTTP_TIMEOUT_SECONDS. 0: no total limit, only "
+            "HTTP_TIMEOUT_SECONDS between two pieces of the reply, as 1.8.0 did."
+        ),
+    )
+    MAX_UPSTREAM_RESPONSE_BYTES: int = Field(
+        default=256 * 1024 * 1024,
+        description=(
+            "Largest successful non-streamed reply the proxy reads from the provider, in bytes "
+            "(256 MiB default). A larger reply is refused with HTTP 502 and the connection is "
+            "closed. 0 reads replies of any size, as 1.8.0 did. Streams are not affected."
+        ),
+    )
+    STREAM_MAX_DURATION_SECONDS: float = Field(
+        default=3600.0,
+        description=(
+            "Longest a streamed reply may run, in seconds (one hour default). Past it the "
+            "client gets an error event and the stream ends. 0 removes the limit, as in 1.8.0."
+        ),
     )
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(
         default=10.0, description="HTTP connection establishment timeout in seconds"
@@ -469,6 +512,14 @@ class Settings(BaseSettings):
     )
     MAX_PAYLOAD_SIZE_BYTES: int = Field(
         default=10 * 1024 * 1024, description="Maximum allowed request payload size in bytes (10MB default)"
+    )
+    REQUEST_BODY_TIMEOUT_SECONDS: float = Field(
+        default=120.0,
+        description=(
+            "Longest a client may take to send its whole request body, in seconds. Past it "
+            "the request is refused with HTTP 408. Each piece of the body must also arrive "
+            "within 5 s. 0 removes the total limit, as in 1.8.0."
+        ),
     )
     # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement
     # about how large a conversation may be: a gateway that posts one text per
