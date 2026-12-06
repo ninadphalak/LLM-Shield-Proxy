@@ -235,6 +235,17 @@ def test_a_key_rule_stops_within_a_bounded_length(httpx_mock, monkeypatch):
     assert sent.endswith("-note end") and len(sent) > len(text) - 300, sent
 
 
+@pytest.mark.parametrize("name", ["openai project key", "anthropic key"])
+def test_keys_joined_by_dashes_are_each_redacted_whole(name, httpx_mock, monkeypatch):
+    """The bounded key body stops before "-sk-", so the bound never cuts a key in two."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    key = TOKENS[name]
+
+    sent = _forwarded(f"keys {key}-{key}-{key} end", httpx_mock)
+
+    assert re.fullmatch(r"keys \[AWS_API_KEY_1\]-\[AWS_API_KEY_1\]-\[AWS_API_KEY_1\] end", sent), sent
+
+
 def test_an_email_after_a_key_is_redacted_whatever_the_key_rule_covers(httpx_mock):
     cells = "-".join(f"{1000 + 37 * i:04d}" for i in range(30))
     key = "sk-" + "proj-" + "u7x2" * 10

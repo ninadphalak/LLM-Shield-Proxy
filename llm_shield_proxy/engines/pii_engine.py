@@ -483,12 +483,14 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
         # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
         # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
-        # characters) so the rule cannot run on through a long run of text after a key.
+        # characters) so the rule cannot run on through a long run of text after a key, and
+        # it stops before "-sk-", so keys joined by dashes are matched one by one rather than
+        # the bound cutting one of them in two.
         "AWS_API_KEY",
         _Gated(
             re.compile(
                 _ASCII_LEFT_BOUNDARY
-                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)[A-Za-z0-9_-]{20,256}"
+                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)(?:(?!-sk-)[A-Za-z0-9_-]){20,256}"
                 + _ASCII_RIGHT_BOUNDARY
             ),
             ("sk-",),
