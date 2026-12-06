@@ -145,7 +145,8 @@ message says which key is wrong:
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
 For another provider, set `UPSTREAM_BASE_URL` and that provider's key:
-[Deployment](deployment.md).
+[Deployment](deployment.md). For Claude Code and other coding agents, see
+[Coding agents](coding-agents.md).
 
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
@@ -174,4 +175,5 @@ without the proxy. `pip install llm-shield-proxy` also installs `pii-leak-benchm
 | Understand the design | [Architecture](architecture.md) |
 | Know what it does not do | [Limitations](limitations.md) |
 | Put it in front of LiteLLM, Open WebUI or LangChain | [Integrations](integrations.md) |
+| Put it in front of a coding agent: Claude Code, Codex CLI, Aider, Continue or Cline | [Coding agents](coding-agents.md) |
 | Check it yourself | [Leak benchmark](conformance/index.md) |

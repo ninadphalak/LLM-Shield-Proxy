@@ -119,6 +119,14 @@ class Settings(BaseSettings):
         default="openai", description="Default upstream provider type"
     )
     ANTHROPIC_API_VERSION: str = Field(default="2023-06-01", description="Anthropic API version header")
+    ANTHROPIC_ADAPTER_ALL_ROUTES: bool = Field(
+        default=False,
+        description=(
+            "Convert every request bound for an Anthropic host with the OpenAI-to-Anthropic adapter, "
+            "as 1.8.0 did. Off: only chat/completions requests are converted, and a native "
+            "/v1/messages request goes up in its own format."
+        ),
+    )
     AWS_REGION: str = Field(default="us-east-1", description="AWS Region for Bedrock")
     UPSTREAM_BASE_URL: str = Field(
         default="https://api.openai.com", description="Default upstream LLM provider base URL"
@@ -571,6 +579,13 @@ class Settings(BaseSettings):
 
     # FinOps & Chargeback Metering
     ENABLE_FINOPS_METERING: bool = Field(default=True, description="Enable token metering and FinOps telemetry")
+    FINOPS_STREAM_OPTIONS_ALL_ROUTES: bool = Field(
+        default=False,
+        description=(
+            "Add stream_options.include_usage to every streamed JSON request, as 1.8.0 did. "
+            "Off: only requests to an OpenAI completions path get it."
+        ),
+    )
 
     # Dynamic Policies
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")

@@ -756,6 +756,22 @@ def _protected_inside_schema_data(protected: frozenset[str]) -> frozenset[str]:
     return protected - (DEFAULT_PROTECTED_PAYLOAD_KEYS - explicit)
 
 
+def _skips_whole_value(key: Any, value: Any, protected: frozenset[str]) -> bool:
+    """True when the value under a protected key goes out unchanged, unscanned.
+
+    A built-in structural key such as `format` normally holds a word ("json", "float").
+    When it holds an object or a list instead, that is data: Anthropic's
+    `output_config.format`, the Responses API's `text.format` and Ollama's `format` hold a
+    whole JSON schema there, so it is walked like any other value. A key an operator listed
+    in PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys`, is skipped whatever it holds.
+    """
+    if key not in protected:
+        return False
+    if not isinstance(value, (dict, list)) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
+        return True
+    return key in settings.payload_operator_protected_keys_set or key in _policy_skip_keys()
+
+
 def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
     """The vault method that mints a token, restorable or one-way.
 
@@ -1931,7 +1947,7 @@ class PIIEngine:
         # loop in payload order, so token numbering is what it was with the deep walk on.
         deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
         for key in list(new_payload):
-            if key in _TARGETED_PAYLOAD_KEYS or key in protected or key == "extra_body":
+            if key in _TARGETED_PAYLOAD_KEYS or _skips_whole_value(key, new_payload[key], protected) or key == "extra_body":
                 continue
             if key in _END_USER_ID_KEYS:
                 continue
@@ -2241,7 +2257,7 @@ class PIIEngine:
         """
         protected = settings.payload_protected_keys_set | _policy_skip_keys()
         for key, value in node.items():
-            if key in protected:
+            if _skips_whole_value(key, value, protected):
                 continue
             if _is_numeric_setting(key, value):
                 continue
@@ -2336,7 +2352,7 @@ class PIIEngine:
         if isinstance(node, dict):
             redacted: Dict[str, Any] = {}
             for key, value in node.items():
-                structural = key in protected and not keys_are_names
+                structural = not keys_are_names and _skips_whole_value(key, value, protected)
                 if (
                     structural
                     or (key in reference_keys and isinstance(value, str))
