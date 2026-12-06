@@ -96,8 +96,22 @@ def check_before_serving(settings: Any) -> None:
         logger.warning("%s Starting without that file (STARTUP_SETTINGS_FILE_CHECK=warn).", settings.initial_load_problem)
     # Paths only, never contents. Logged through the server's logger: the app's own loggers
     # have no handler of their own, so an INFO line there would not show.
+    server_log = logging.getLogger("uvicorn.error")
     files = settings.settings_files_read
-    logging.getLogger("uvicorn.error").info("Settings files read: %s", ", ".join(files) if files else "none")
+    server_log.info("Settings files read: %s", ", ".join(files) if files else "none")
+
+    # Custom patterns (CUSTOM_REGEX_PATH) that did not load: 1.8.0 started without them, so
+    # values the operator meant to protect reached the provider.
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    problem = pii_engine.custom_regex_problem
+    if problem and settings.CUSTOM_REGEX_ON_ERROR != "warn":
+        raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
+    if problem:
+        logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    names = pii_engine.custom_pattern_names
+    if names:
+        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names))
 
 
 class StartupRefusalReporter:

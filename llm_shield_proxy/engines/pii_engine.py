@@ -1161,6 +1161,29 @@ def _policy_skip_keys() -> frozenset[str]:
     return frozenset(str(key) for key in declared if str(key).strip())
 
 
+def _custom_patterns_problem(path: str, detail: str) -> str:
+    return f"Custom patterns file {path} (CUSTOM_REGEX_PATH): {detail}."
+
+
+def _why_custom_patterns_failed(exc: Exception) -> str:
+    """Where the file is wrong, by line or entry, never quoting it."""
+    if isinstance(exc, yaml.MarkedYAMLError):
+        mark = exc.problem_mark or exc.context_mark
+        return f"not valid YAML (line {mark.line + 1})" if mark else "not valid YAML"
+    if isinstance(exc, OSError):
+        return f"could not be read ({type(exc).__name__})"
+    if isinstance(exc, TypeError):
+        return "the top level is not a mapping"
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        first = errors(include_input=False)[0]
+        loc = [str(part) for part in first.get("loc", ())]
+        if len(loc) >= 2 and loc[0] == "custom_patterns" and loc[1].isdigit():
+            loc = [f"entry {int(loc[1]) + 1}"] + loc[2:]
+        return f"{' '.join(loc) or 'the file'}: {str(first.get('msg', 'not valid')).rstrip('.')}"
+    return f"could not be loaded ({type(exc).__name__})"
+
+
 class PIIEngine:
     """3-Tier Cascade PII Redaction and Secret Neutralization Engine.
 
@@ -1224,23 +1247,40 @@ class PIIEngine:
 
         all_tier1 = list(TIER1_PATTERNS)
         all_tier3 = set(TIER3_NER_ENTITIES)
+        # Read by the start-up check (core/startup_checks.py), which refuses to start or warns.
+        # Neither names a pattern's text or quotes the file: a pattern can be sensitive.
+        self.custom_regex_problem = ""
+        self.custom_pattern_names: List[str] = []
+        path = settings.CUSTOM_REGEX_PATH
 
-        if settings.CUSTOM_REGEX_PATH and os.path.exists(settings.CUSTOM_REGEX_PATH):
+        if path and not os.path.exists(path):
+            self.custom_regex_problem = _custom_patterns_problem(path, "the file does not exist")
+        elif path:
             if re2 is None:
-                logger.error(
-                    "google-re2 is required for BYOR custom regex to prevent ReDoS. Skipping custom regex load."
+                self.custom_regex_problem = _custom_patterns_problem(
+                    path, "google-re2 is not installed (pip install google-re2)"
                 )
             else:
                 try:
-                    with open(settings.CUSTOM_REGEX_PATH, "r", encoding="utf-8") as f:
+                    with open(path, "r", encoding="utf-8") as f:
                         yaml_data = yaml.safe_load(f) or {}
 
                     config = CustomRegexConfig(**yaml_data)
+                    # RE2's defaults, except that it does not print a rejected pattern to stderr.
+                    options = re2.Options()
+                    options.log_errors = False
 
-                    for custom_pattern in config.custom_patterns:
+                    for index, custom_pattern in enumerate(config.custom_patterns, start=1):
                         # Compile with RE2 to avoid backtracking-based regular-expression behavior.
-                        compiled = re2.compile(custom_pattern.pattern)
+                        try:
+                            compiled = re2.compile(custom_pattern.pattern, options)
+                        except Exception:
+                            self.custom_regex_problem = self.custom_regex_problem or _custom_patterns_problem(
+                                path, f"entry {index} ({custom_pattern.name}) is not a pattern RE2 accepts"
+                            )
+                            continue
                         all_tier1.append((custom_pattern.name, compiled))
+                        self.custom_pattern_names.append(custom_pattern.name)
 
                     tier1_lookup = {name: pattern for name, pattern in all_tier1}
 
@@ -1260,7 +1300,7 @@ class PIIEngine:
                         settings.CUSTOM_REGEX_PATH,
                     )
                 except Exception as exc:
-                    logger.error("Failed to load custom regex configuration: %s", exc)
+                    self.custom_regex_problem = _custom_patterns_problem(path, _why_custom_patterns_failed(exc))
 
         self._global_strict_profile = CompiledProfile(
             name="global_strict", tier1_patterns=all_tier1, tier3_ner_entities=all_tier3

@@ -485,6 +485,14 @@ class Settings(BaseSettings):
     CUSTOM_REGEX_PATH: Optional[str] = Field(
         default=None, description="Path to custom_regex.yaml containing BYOR rules"
     )
+    CUSTOM_REGEX_ON_ERROR: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does at start-up when CUSTOM_REGEX_PATH is set but the file is "
+            "missing, unreadable or has an entry it cannot use: refuse to start (exit status 2), "
+            "or warn and start with the patterns that did load, as 1.8.0 started."
+        ),
+    )
 
     # Agent Circuit Breaker Settings
     ENABLE_AGENT_BREAKER: bool = Field(

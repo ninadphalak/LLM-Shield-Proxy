@@ -317,3 +317,81 @@ def test_the_traceback_is_kept_at_debug_level(app_dir):
     code, output = _refused(app_dir, LOG_LEVEL="debug", SHIELD_ENCRYPTION_KEY="0" * 64)
     assert code == 2
     assert "Traceback" in output and "SHIELD_ENCRYPTION_KEY" in output
+
+
+# --- item 5: custom patterns that do not load ------------------------------------------------
+
+# Built at run time: the codename the custom pattern protects.
+CODENAME = "PROJECT-" + "APOLLO-42"
+GOOD_ENTRY = "  - name: PROJECT_CODE\n    pattern: 'PROJECT-[A-Z]+-[0-9]+'\n"
+
+
+def _patterns_file(folder: Path, body: str) -> Path:
+    path = folder / "custom_regex.yaml"
+    path.write_text("custom_patterns:\n" + body, encoding="utf-8")
+    return path
+
+
+def _chat_text(port: int, text: str) -> int:
+    return httpx.post(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        headers={"Authorization": f"Bearer {CLIENT_KEY}"},
+        json={"model": "stub", "messages": [{"role": "user", "content": f"status of {text}"}]},
+        timeout=30,
+    ).status_code
+
+
+def _serve_one_request(app_dir: Path, stub: StubProvider, **extra: str) -> str:
+    port = free_port()
+    proc = _start(app_dir, port, VALID_VIRTUAL_KEYS=CLIENT_KEY, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="unused", **extra)
+    try:
+        assert _serving(proc, port)
+        assert _chat_text(port, CODENAME) == 200
+    finally:
+        output = _stop(proc)
+    return output
+
+
+def test_a_good_patterns_file_is_named_at_start_up_and_used(app_dir, stub):
+    path = _patterns_file(app_dir, GOOD_ENTRY)
+    output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path))
+    assert len(_lines_naming(output, "Loaded 1 custom patterns: PROJECT_CODE")) == 1, output[-2000:]
+    assert "status of" in stub.all_received()
+    assert CODENAME not in stub.all_received()
+
+
+def test_a_missing_patterns_file_stops_start_up(app_dir):
+    path = app_dir / "absent.yaml"
+    code, output = _refused(app_dir, CUSTOM_REGEX_PATH=str(path))
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    lines = _lines_naming(output, str(path), "CUSTOM_REGEX_ON_ERROR=warn")
+    assert len(lines) == 1, output[-2000:]
+
+
+def test_a_patterns_file_that_is_not_yaml_stops_start_up_without_quoting_it(app_dir):
+    """1.8.0 started without the rules and sent the codename to the provider."""
+    path = app_dir / "custom_regex.yaml"
+    # A backslash and d inside double quotes is an unknown escape: YAML rejects the file.
+    escape = chr(92) + "d+"
+    path.write_text(f'custom_patterns:\n  - name: PROJECT_CODE\n    pattern: "{MARKER}-{escape}"\n', encoding="utf-8")
+    code, output = _refused(app_dir, CUSTOM_REGEX_PATH=str(path))
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(path), "line 3")) == 1, output[-2000:]
+    assert MARKER not in output
+
+
+def test_a_pattern_that_does_not_compile_is_named_by_entry_never_by_its_text(app_dir):
+    path = _patterns_file(app_dir, GOOD_ENTRY + f'  - name: SECRET_CODES\n    pattern: "({MARKER}"\n')
+    code, output = _refused(app_dir, CUSTOM_REGEX_PATH=str(path))
+    assert code == 2 and "Traceback" not in output, output[-2000:]
+    assert len(_lines_naming(output, str(path), "entry 2", "SECRET_CODES")) == 1, output[-2000:]
+    assert MARKER not in output
+
+
+def test_warn_starts_with_the_patterns_that_did_load(app_dir, stub):
+    """CUSTOM_REGEX_ON_ERROR=warn is the 1.8.0 behaviour: start anyway, with a warning."""
+    path = _patterns_file(app_dir, GOOD_ENTRY + f'  - name: SECRET_CODES\n    pattern: "({MARKER}"\n')
+    output = _serve_one_request(app_dir, stub, CUSTOM_REGEX_PATH=str(path), CUSTOM_REGEX_ON_ERROR="warn")
+    assert len(_lines_naming(output, str(path), "entry 2", "SECRET_CODES")) == 1, output[-2000:]
+    assert MARKER not in output
+    assert CODENAME not in stub.all_received()
