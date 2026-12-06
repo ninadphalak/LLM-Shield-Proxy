@@ -517,3 +517,29 @@ async def guard_rehydrate_stream(
         return _error(500, "Rehydration failed", "rehydration_error")
 
     return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
+
+
+# The real guard routes. Any other path under /v1/guard/, or one that ends in a guard
+# route behind a prefix (a gateway whose base URL wrongly ends in /v1 calls
+# /v1/v1/guard/redact), is answered here and never reaches the provider catch-all,
+# which would forward the guard body upstream or fail with a confusing 500.
+_GUARD_ROUTES = frozenset({"/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream"})
+_ALL_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
+WRONG_GUARD_PATH_MESSAGE = (
+    "No guard route at this path. The guard API is at /v1/guard/redact, /v1/guard/rehydrate "
+    "and /v1/guard/rehydrate/stream. Set the gateway's base URL (api_base) to the proxy's "
+    "root URL, without /v1."
+)
+
+
+@guard_router.api_route("/v1/guard/{rest:path}", methods=_ALL_METHODS, include_in_schema=False)
+@guard_router.api_route("/{prefix:path}/v1/guard/{rest:path}", methods=_ALL_METHODS, include_in_schema=False)
+async def guard_wrong_path(request: Request) -> Response:
+    """404 (405 for a real guard route called with another method); never forwarded."""
+    if request.url.path in _GUARD_ROUTES:
+        return JSONResponse(
+            status_code=405,
+            content={"error": {"message": "The guard API accepts POST only.", "type": "invalid_request_error"}},
+            headers={"Allow": "POST"},
+        )
+    return _error(404, WRONG_GUARD_PATH_MESSAGE, "not_found_error")
