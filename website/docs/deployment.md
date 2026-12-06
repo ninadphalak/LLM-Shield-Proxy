@@ -41,8 +41,10 @@ with `uvicorn` directly ignores them.
 The `llm-shield-proxy` command checks the settings before it starts. A value it cannot use (a
 number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE_URL`,
 `FALLBACK_BASE_URL`, `REDIS_URL` or, with `AIR_GAPPED_MODE`, `EGRESS_GATEWAY_URL` without a
-scheme and host) stops it with one line per
-setting, naming the setting and the fix, and exit status 2. The value is not printed.
+scheme and host) stops it with one line per setting, naming the setting and the fix, and exit
+status 2. The value is not printed. With `STARTUP_URL_CHECK=warn` a URL setting without scheme
+and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 did; requests
+that need that URL then fail. The default is `refuse`.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.

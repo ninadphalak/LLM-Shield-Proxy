@@ -117,9 +117,13 @@ def main() -> None:
 
     problems = url_setting_problems(settings)
     if problems:
+        # STARTUP_URL_CHECK=warn: name the problem and start anyway, as 1.8.0 did; requests
+        # that need the URL fail when they use it.
+        warn_only = settings.STARTUP_URL_CHECK == "warn"
         for problem in problems:
-            print(problem, file=sys.stderr)
-        sys.exit(EXIT_BAD_SETTING)
+            print(f"Warning: {problem}" if warn_only else problem, file=sys.stderr)
+        if not warn_only:
+            sys.exit(EXIT_BAD_SETTING)
 
     # SIGTERM drain: uvicorn waits this long for open requests and streams, then cancels
     # them, so a stream that never ends cannot hold the process. The app ends its streams

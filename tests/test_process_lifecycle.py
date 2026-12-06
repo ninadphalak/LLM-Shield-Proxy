@@ -106,6 +106,21 @@ def test_a_bad_setting_stops_start_up_with_one_clear_line(tmp_path, name, value)
     assert "SECRETVALUE" not in err + out
 
 
+def test_url_check_set_to_warn_starts_with_a_warning(tmp_path):
+    """STARTUP_URL_CHECK=warn is the 1.8.0 behaviour: the proxy starts and serves what does
+    not need the URL. The problem is still named, once, without the value."""
+    port = free_port()
+    proc = _start(tmp_path, port, REDIS_URL="cache-SECRETVALUE", STARTUP_URL_CHECK="warn")
+    try:
+        assert wait_until(lambda: _get(port, "/healthz") == 200, 60), proc.stderr.read() if proc.poll() else ""
+    finally:
+        proc.terminate()
+        out, err = proc.communicate(timeout=30)
+    naming = [line for line in err.splitlines() if "REDIS_URL" in line]
+    assert len(naming) == 1, err[-2000:]
+    assert "SECRETVALUE" not in err + out
+
+
 def test_good_settings_start_normally(tmp_path):
     """Control: the checks do not stop a valid configuration."""
     port = free_port()

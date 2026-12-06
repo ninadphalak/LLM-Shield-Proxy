@@ -296,6 +296,14 @@ class Settings(BaseSettings):
     SHIELD_FAILURE_MODE: Literal["FAIL_CLOSED", "FAIL_OPEN"] = Field(
         default="FAIL_CLOSED", description="Default behavior upon engine failure"
     )
+    STARTUP_URL_CHECK: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the llm-shield-proxy command does when UPSTREAM_BASE_URL, FALLBACK_BASE_URL, "
+            "REDIS_URL or EGRESS_GATEWAY_URL has no scheme and host: refuse to start (exit "
+            "status 2), or warn and start, as 1.8.0 did."
+        ),
+    )
     DRAIN_TIMEOUT_SECONDS: int = Field(
         default=25,
         description=(
