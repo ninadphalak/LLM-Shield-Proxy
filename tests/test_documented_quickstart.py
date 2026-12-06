@@ -202,27 +202,40 @@ def test_container_trial_block_reports_clean(tmp_path):
     _run_documented_pair(env, port, selfcheck, tmp_path)
 
 
+FOR_AGENTS_PAGE = REPO_ROOT / "website" / "docs" / "for-agents.md"
+
+
 @pytest.mark.parametrize(
     "page, check",
     [
-        (README, "pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1"),
-        (PROXY_PAGE, "pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1"),
+        (README, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
+        (PROXY_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
+        (FOR_AGENTS_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
+        (CI_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
         (README, _CONTAINER_CHECK),
         (PROXY_PAGE, _CONTAINER_CHECK),
     ],
-    ids=["README.md pip", "docs/proxy.md pip", "README.md docker", "docs/proxy.md docker"],
+    ids=["README.md pip", "docs/proxy.md pip", "docs/for-agents.md", "ci.mdx", "README.md docker", "docs/proxy.md docker"],
 )
 def test_trial_blocks_wait_for_the_proxy_before_the_check(page, check):
     """A block pasted whole runs its lines back to back.
 
-    The proxy takes about a second to listen and the check does not wait for it, so without
-    a wait line the first thing a newcomer pasted printed NOT MEASURED. The tests above never
-    saw that: they wait for /healthz themselves before running the check."""
-    lines = [line for line in _block_with(page, "bash", check).splitlines() if line.strip()]
-    start = next(i for i, line in enumerate(lines) if line.startswith("docker run") or line.endswith("&"))
-    wait = next(i for i, line in enumerate(lines) if line.startswith("until curl") and "/healthz" in line)
-    run = next(i for i, line in enumerate(lines) if check in line)
-    assert start < wait < run, lines
+    The proxy takes about a second to listen, so the check waits for it with `--wait`. The
+    shell loop on curl the blocks used before never ended when the proxy did not start or
+    curl was missing; no block may bring it back."""
+    found = 0
+    for lang in ("bash", "powershell"):
+        for block in _code_blocks(page, lang):
+            if check not in block:
+                continue
+            found += 1
+            assert "until curl" not in block, block
+            selfcheck_line = next(words for words in _commands(block) if "selfcheck" in words)
+            assert selfcheck_line[selfcheck_line.index("selfcheck") + 1 : selfcheck_line.index("selfcheck") + 3] == [
+                "--wait",
+                "60",
+            ], selfcheck_line
+    assert found >= (2 if page is CI_PAGE else 1), page
 
 
 def test_the_package_readme_first_command_is_selfcheck():

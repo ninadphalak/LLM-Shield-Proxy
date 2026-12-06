@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import difflib
 import html
 import logging
 import math
 import os
 import re
+import types
+import typing
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
@@ -23,6 +26,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
+from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
@@ -1177,6 +1181,80 @@ def _policy_skip_keys() -> frozenset[str]:
     return frozenset(str(key) for key in declared if str(key).strip())
 
 
+def _custom_patterns_problem(path: str, detail: str) -> str:
+    return f"Custom patterns file {path} (CUSTOM_REGEX_PATH): {detail}."
+
+
+def _custom_patterns_sections_problem(path: str, data: Any) -> str:
+    """An empty file, a top level that is not a mapping, or a section name the file can't have."""
+    sections = ", ".join(CustomRegexConfig.model_fields)
+    if data is None:
+        return _custom_patterns_problem(path, f"the file is empty; it needs one of {sections}")
+    if not isinstance(data, dict):
+        return _custom_patterns_problem(path, "the top level is not a mapping")
+    for number, key in enumerate(data, start=1):
+        if key in CustomRegexConfig.model_fields:
+            continue
+        # The key itself is never shown: a tenant_mappings line indented one level too
+        # little puts a client key here. A misspelt section name gets the right one.
+        close = difflib.get_close_matches(str(key).lower(), list(CustomRegexConfig.model_fields), n=1, cutoff=0.8)
+        hint = f" (did you mean {close[0]}?)" if close else ""
+        return _custom_patterns_problem(path, f"top-level key number {number} is not one of {sections}{hint}")
+    if not data:
+        return _custom_patterns_problem(path, f"the file has none of {sections}")
+    return ""
+
+
+def _why_custom_patterns_failed(exc: Exception) -> str:
+    """Where the file is wrong, by line or entry, never quoting it."""
+    if isinstance(exc, yaml.MarkedYAMLError):
+        mark = exc.problem_mark or exc.context_mark
+        return f"not valid YAML (line {mark.line + 1})" if mark else "not valid YAML"
+    if isinstance(exc, OSError):
+        return f"could not be read ({type(exc).__name__})"
+    if isinstance(exc, TypeError):
+        return "the top level is not a mapping"
+    try:
+        first = exc.errors(include_input=False)[0]  # type: ignore[attr-defined]
+    except Exception:  # nosec B110 noqa: S110 - not a validation error: name its type only
+        return f"could not be loaded ({type(exc).__name__})"
+    from llm_shield_proxy.core.startup_checks import validation_message
+
+    return f"{_where_in_patterns_file(first.get('loc', ()))}: {validation_message(first)}"
+
+
+def _where_in_patterns_file(loc: Any) -> str:
+    """The place a validation error points at, in words taken from the schema only.
+
+    Shown: a field name the schema defines, and a list position as "entry N" or "item N".
+    Never shown: a mapping key (a tenant_mappings key is a client key) or any value. A part
+    that is not known to be one of the safe kinds ends the description there.
+    """
+    words: List[str] = []
+    node: Any = CustomRegexConfig
+    parts = list(loc)
+    for position, part in enumerate(parts):
+        origin = typing.get_origin(node)
+        if origin in (typing.Union, types.UnionType):
+            choices = [arg for arg in typing.get_args(node) if arg is not type(None)]
+            node = choices[0] if len(choices) == 1 else None
+            origin = typing.get_origin(node)
+        if isinstance(node, type) and issubclass(node, BaseModel):
+            if not (isinstance(part, str) and part in node.model_fields):
+                break
+            words.append(part)
+            node = node.model_fields[part].annotation
+        elif origin is list and isinstance(part, int) and not isinstance(part, bool):
+            words.append(f"{'entry' if len(words) == 1 else 'item'} {part + 1}")
+            node = typing.get_args(node)[0]
+        elif origin is dict:
+            key_side = position + 1 < len(parts) and parts[position + 1] == "[key]"
+            return f"a {' '.join(words)} {'key' if key_side else 'entry'}"
+        else:
+            break
+    return " ".join(words) or "the file"
+
+
 class PIIEngine:
     """3-Tier Cascade PII Redaction and Secret Neutralization Engine.
 
@@ -1240,23 +1318,45 @@ class PIIEngine:
 
         all_tier1 = list(TIER1_PATTERNS)
         all_tier3 = set(TIER3_NER_ENTITIES)
+        # Read by the start-up check (core/startup_checks.py), which refuses to start or warns.
+        # Neither names a pattern's text or quotes the file: a pattern can be sensitive.
+        self.custom_regex_problem = ""
+        self.custom_pattern_names: List[str] = []
+        path = settings.CUSTOM_REGEX_PATH
 
-        if settings.CUSTOM_REGEX_PATH and os.path.exists(settings.CUSTOM_REGEX_PATH):
+        if path and not os.path.exists(path):
+            self.custom_regex_problem = _custom_patterns_problem(path, "the file does not exist")
+        elif path:
             if re2 is None:
-                logger.error(
-                    "google-re2 is required for BYOR custom regex to prevent ReDoS. Skipping custom regex load."
+                self.custom_regex_problem = _custom_patterns_problem(
+                    path, "google-re2 is not installed (pip install google-re2)"
                 )
             else:
                 try:
-                    with open(settings.CUSTOM_REGEX_PATH, "r", encoding="utf-8") as f:
-                        yaml_data = yaml.safe_load(f) or {}
+                    with open(path, "r", encoding="utf-8") as f:
+                        yaml_data = yaml.safe_load(f)
 
-                    config = CustomRegexConfig(**yaml_data)
+                    # An empty file or a misspelt section name used to load as "no patterns"
+                    # with no line at all. Unknown sections are reported, the known ones load.
+                    self.custom_regex_problem = _custom_patterns_sections_problem(path, yaml_data)
+                    if isinstance(yaml_data, dict):
+                        yaml_data = {k: v for k, v in yaml_data.items() if k in CustomRegexConfig.model_fields}
+                    config = CustomRegexConfig(**(yaml_data or {}))  # not a mapping: TypeError below
+                    # RE2's defaults, except that it does not print a rejected pattern to stderr.
+                    options = re2.Options()
+                    options.log_errors = False
 
-                    for custom_pattern in config.custom_patterns:
+                    for index, custom_pattern in enumerate(config.custom_patterns, start=1):
                         # Compile with RE2 to avoid backtracking-based regular-expression behavior.
-                        compiled = re2.compile(custom_pattern.pattern)
+                        try:
+                            compiled = re2.compile(custom_pattern.pattern, options)
+                        except Exception:
+                            self.custom_regex_problem = self.custom_regex_problem or _custom_patterns_problem(
+                                path, f"entry {index} ({custom_pattern.name}) is not a pattern RE2 accepts"
+                            )
+                            continue
                         all_tier1.append((custom_pattern.name, compiled))
+                        self.custom_pattern_names.append(custom_pattern.name)
 
                     tier1_lookup = {name: pattern for name, pattern in all_tier1}
 
@@ -1276,7 +1376,11 @@ class PIIEngine:
                         settings.CUSTOM_REGEX_PATH,
                     )
                 except Exception as exc:
-                    logger.error("Failed to load custom regex configuration: %s", exc)
+                    self.custom_regex_problem = _custom_patterns_problem(path, _why_custom_patterns_failed(exc))
+        if self.custom_regex_problem:
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
+            load_problem_found(self.custom_regex_problem)  # logged only by commands that serve no traffic
 
         self._global_strict_profile = CompiledProfile(
             name="global_strict", tier1_patterns=all_tier1, tier3_ner_entities=all_tier3

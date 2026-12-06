@@ -49,6 +49,52 @@ and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 
 that need that URL then fail. The default is `refuse`; its line for a URL setting also names
 `STARTUP_URL_CHECK=warn`.
 
+A settings file the proxy rejects also stops the start: a `config.yaml` or `.env` file (see
+[Settings files](#settings-files)) with a value that is not valid, or with a weak
+`SHIELD_ENCRYPTION_KEY`. One line names the file and the setting, never the value, and the exit
+status is 2. Starting the app with `uvicorn` directly refuses the same way. With
+`STARTUP_SETTINGS_FILE_CHECK=warn` the proxy logs the same line as a warning and starts without
+that file, as 1.8.0 did. Set it in the environment or in `./.env`. Unlike 1.8.0, the client keys
+in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request with 401.
+
+The other start-up refusals also print one line that says what is wrong and what to change:
+a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but that cannot
+run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
+`AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
+be used. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
+traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
+Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the two
+`AUDIT_SIGNING_KEY_FILE` refusals and the audit-log one still print a traceback, because they
+happen while the app is loaded.
+
+## Settings files
+
+Besides the environment, the proxy reads settings from files. When two places set the same
+setting, the later one in this list wins:
+
+1. The default value.
+2. A `.env` file inside the installed `llm_shield_proxy` package folder, if there is one.
+3. `.env` in the working folder.
+4. Only when the working folder has no `config.yaml`: the nearest `.env` file in the working
+   folder or in any folder above it. A `.env` in a parent folder is read this way.
+5. The process environment.
+6. `config.yaml` in the working folder. Its keys are setting names, in any case
+   (`max_retries: 0`). A key with no value leaves the setting as the steps above set it.
+
+At start-up the proxy logs one line, `Settings files read:`, with the paths of the files it
+read, or `none`. It never logs what the files contain. To keep a parent folder's `.env` out,
+put a `.env` file (it can be empty) or a `config.yaml` in the working folder. A setting made in
+any of these files counts as set, the same as in the environment (for example
+`ENABLE_EXT_PROC=true`, below).
+
+The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
+refuse. They log a settings file or a custom patterns file they could not use as one warning
+line, and carry on without it.
+
+While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
+the settings again. A new set with a value it rejects is logged as a warning and not applied.
+`HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
+
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
 | Environment Variable | Description |
@@ -79,6 +125,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |
+| `CUSTOM_REGEX_ON_ERROR` | `refuse` | When `CUSTOM_REGEX_PATH` is set but the file is missing, cannot be read, is empty, has a top-level key other than `custom_patterns`, `profiles` and `tenant_mappings`, or has an entry the proxy cannot use: `refuse` stops the start with one line naming the file and the entry (exit status 2); `warn` logs that line and starts with the entries that did load. Up to 1.8.0 the proxy always started. See [custom rules](features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md). |
 | `ENABLE_SYNTHETIC_SWAPPING` | `True` | Replace detected entities with format-preserving synthetic data. |
 | `SHIELD_DEFAULT_MASKING_MODE` | `SYNTHETIC` | The default masking strategy (`SYNTHETIC`, `SCRUB`, `STATELESS_CRYPTO`). |
 | `ENABLE_RESPONSE_PII_REDACTION` | `False` | Redact personal data the model produced, values that were never in the request and so cannot be restored, before the reply reaches the client. Off by default because a value the model rephrases rather than quotes is redacted and not restored. Sealed reasoning fields (a thinking `signature`, `redacted_thinking` `data`, Responses `encrypted_content`, Gemini `thoughtSignature`, encrypted `reasoning_details`) are never rewritten, so a client can replay the turn; before 1.8.0 they could be. The request path is redacted either way. The benchmark's response-split profile passes only with this on. |
@@ -161,7 +208,7 @@ after the error event.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. |
-| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener: then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set, or when the default socket directory `/var/run/llm-shield` already exists. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
+| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener (in the environment, a `.env` file or `config.yaml`): then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set. When the default socket directory `/var/run/llm-shield` already exists and neither setting is set, the warning names the directory and the proxy starts; up to 1.8.0 that directory alone stopped the start. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
 | `EXT_PROC_SOCK_PATH` | `/var/run/llm-shield/ext_proc.sock`| Unix Domain Socket path for Envoy `ext_proc`. |
 | `TELEMETRY_ENABLED` | `False` | Enable OpenTelemetry (OTLP) tracing exports. |
 | `ENABLE_VAULT_SECRETS` | `False` | Enable HashiCorp Vault integration for dynamic secrets. |

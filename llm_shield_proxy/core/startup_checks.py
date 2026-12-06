@@ -15,11 +15,48 @@ EXIT_BAD_SETTING = 2
 URL_CHECK_WARN_HINT = "Or, if this URL is not used, set STARTUP_URL_CHECK=warn to start anyway."
 
 
+# pydantic error types whose message is fixed text or comes from the schema only (a type
+# name, the allowed literal values). Any other message may quote part of the input (a URL,
+# a UUID, a union tag), so it is replaced by NOT_VALID.
+_FIXED_TEXT_ERRORS = frozenset(
+    {
+        "missing",
+        "string_type",
+        "string_unicode",
+        "list_type",
+        "dict_type",
+        "model_type",
+        "model_attributes_type",
+        "int_type",
+        "int_parsing",
+        "int_from_float",
+        "float_type",
+        "float_parsing",
+        "bool_type",
+        "bool_parsing",
+        "literal_error",
+    }
+)
+NOT_VALID = "the value is not valid"
+
+
+def validation_message(item: Any, *, own_rules: bool = False) -> str:
+    """The message of one pydantic error, only when it cannot carry any of the input.
+
+    ``own_rules`` also allows the text of a ValueError raised by the model's own validators,
+    for a model whose validators raise fixed text only (Settings).
+    """
+    kind = item.get("type")
+    if kind in _FIXED_TEXT_ERRORS or (own_rules and kind == "value_error"):
+        return str(item.get("msg") or NOT_VALID).rstrip(".")
+    return NOT_VALID
+
+
 def validation_error_lines(error: Any) -> List[str]:
     """One line per setting a pydantic ValidationError rejected, without the value."""
     lines: List[str] = []
-    for item in error.errors():
-        message = str(item.get("msg", "invalid value")).rstrip(".")
+    for item in error.errors(include_input=False):
+        message = validation_message(item, own_rules=True)
         location = item.get("loc") or ()
         if not location:
             # A rule across several settings; its message names them.
@@ -52,3 +89,129 @@ def url_setting_problems(settings: Any) -> List[str]:
         checks.append(("EGRESS_GATEWAY_URL", settings.EGRESS_GATEWAY_URL, ("https", "http")))
     problems = [_url_problem(name, value or "", schemes) for name, value, schemes in checks]
     return [problem for problem in problems if problem]
+
+
+# --- Refusals raised while the app starts (its lifespan) ---------------------------------
+
+SETTINGS_FILE_WARN_HINT = "Or set STARTUP_SETTINGS_FILE_CHECK=warn to start without that file."
+
+
+class StartupRefusal(RuntimeError):
+    """A start-up check refused to start. Its text is the one line to print, with the fix.
+
+    It never carries a setting's value. The app's lifespan raises it; StartupRefusalReporter
+    turns the server's traceback for it into that one line.
+    """
+
+
+# Set when a refusal reached the server, so the `llm-shield-proxy` command can exit with
+# EXIT_BAD_SETTING instead of the server's own start-up failure status.
+_refused: List[str] = []
+
+
+def refused_at_startup() -> bool:
+    return bool(_refused)
+
+
+def settings_file_refusal(settings: Any) -> str:
+    """The refusal line for a settings file the load at import rejected, or ""."""
+    problem = settings.initial_load_problem
+    if not problem or settings.STARTUP_SETTINGS_FILE_CHECK == "warn":
+        return ""
+    return f"{problem} {SETTINGS_FILE_WARN_HINT}"
+
+
+def check_before_serving(settings: Any) -> None:
+    """Checks the app runs first in its lifespan, whichever server starts it."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    refusal = settings_file_refusal(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if settings.initial_load_problem:
+        logger.warning("%s Starting without that file (STARTUP_SETTINGS_FILE_CHECK=warn).", settings.initial_load_problem)
+    # Paths only, never contents. Logged through the server's logger: the app's own loggers
+    # have no handler of their own, so an INFO line there would not show.
+    server_log = logging.getLogger("uvicorn.error")
+    files = settings.settings_files_read
+    server_log.info("Settings files read: %s", ", ".join(files) if files else "none")
+
+    # Custom patterns (CUSTOM_REGEX_PATH) that did not load: 1.8.0 started without them, so
+    # values the operator meant to protect reached the provider.
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    problem = pii_engine.custom_regex_problem
+    if problem and settings.CUSTOM_REGEX_ON_ERROR != "warn":
+        raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
+    if problem:
+        logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    if settings.CUSTOM_REGEX_PATH:
+        # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
+        names = pii_engine.custom_pattern_names
+        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+
+
+# --- Commands that serve no traffic ------------------------------------------------------
+#
+# The subcommands (assess, benchmark, compliance-report, ...) have no start-up check that
+# refuses with the lines above, so they log each one at WARNING, once, and carry on, as
+# 1.8.0 did. The server does not: its start-up check prints the line itself.
+_load_problems_reported: List[str] = []
+_report_load_problems: List[bool] = []
+
+
+def report_load_problems() -> None:
+    """Log the settings file and custom patterns problems found so far, and later ones."""
+    import sys
+
+    _report_load_problems.append(True)
+    config = sys.modules.get("llm_shield_proxy.core.config")
+    live = getattr(config, "_global_settings", None)
+    if live is not None:
+        load_problem_found(live.initial_load_problem)
+    engine = getattr(sys.modules.get("llm_shield_proxy.engines.pii_engine"), "pii_engine", None)
+    if engine is not None:
+        load_problem_found(engine.custom_regex_problem)
+
+
+def load_problem_found(line: str) -> None:
+    """Called where a settings file or a custom patterns file is rejected."""
+    if not line or not _report_load_problems or line in _load_problems_reported:
+        return
+    import logging
+
+    _load_problems_reported.append(line)
+    logging.getLogger(__name__).warning("%s Continuing without the part that was not applied.", line)
+
+
+class StartupRefusalReporter:
+    """ASGI middleware: a StartupRefusal is reported as its one line, not a traceback.
+
+    Starlette reports a lifespan error to the server with the whole traceback, and uvicorn
+    logs it at ERROR: 40 to 50 lines in which the reason is the last one. For a
+    StartupRefusal the message becomes that line. The traceback is kept when the server
+    logs at debug level. Every other scope passes through unchanged.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_one_line(message: Any) -> None:
+            if message.get("type") == "lifespan.startup.failed":
+                import logging
+                import sys
+
+                error = sys.exc_info()[1]
+                if isinstance(error, StartupRefusal):
+                    _refused.append(str(error))
+                    if not logging.getLogger("uvicorn.error").isEnabledFor(logging.DEBUG):
+                        message = {**message, "message": str(error)}
+            await send(message)
+
+        await self.app(scope, receive, send_one_line)

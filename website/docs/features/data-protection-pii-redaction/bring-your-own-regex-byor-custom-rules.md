@@ -24,6 +24,27 @@ flowchart LR
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `CUSTOM_REGEX_PATH` | Absolute path to the YAML file containing custom rules. | [View in deployment.md](/docs/deployment) |
+| `CUSTOM_REGEX_ON_ERROR` | `refuse` (default) or `warn`. What happens at start-up when the file cannot be used. | [View in deployment.md](/docs/deployment) |
+
+### When the file cannot be used
+When `CUSTOM_REGEX_PATH` is set and the file is missing, cannot be read, is not valid YAML, is
+empty, has a top-level key other than `custom_patterns`, `profiles` and `tenant_mappings` (for
+example a misspelt `custom_pattern:`), or has an entry that is not valid or that RE2 does not
+accept, the proxy refuses to start. One line names the file and the problem: the YAML line
+number, the top-level key by its number (with the section name it is close to, if any), or the
+entry by its number and name (for example `custom_patterns entry 2 pattern` or
+`a tenant_mappings entry`). It never prints a pattern's text, a `tenant_mappings` key (a client
+key) or any other value from the file. The exit status is 2. A file with only `profiles` or `tenant_mappings` is valid.
+
+With `CUSTOM_REGEX_ON_ERROR=warn` the proxy logs the same line as a warning and starts with the
+entries that did load. Up to 1.8.0 it always started, and an error anywhere in the file could
+leave all custom patterns out, so the values they should protect reached the provider.
+
+When `CUSTOM_REGEX_PATH` is set, the start-up log says `Loaded N custom patterns:` followed by
+their names, or `none`. `Loaded 0` means no custom pattern protects anything.
+
+The `assess` and `benchmark` subcommands do not refuse: they log the same line as a warning
+and run without the patterns that did not load.
 
 ### Configuration Example
 ```yaml

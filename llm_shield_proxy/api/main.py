@@ -46,6 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
 from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -264,26 +265,36 @@ def _host_prepared_for_ext_proc() -> bool:
 def _load_ext_proc() -> Any:
     """The ext_proc server entry point, or None when its libraries are not installed.
 
-    Missing libraries are a startup error when anything says the listener is wanted: an
-    explicit ext_proc setting, or a host prepared for it. Otherwise ENABLE_EXT_PROC is only
-    on by default, nothing uses the listener, and a plain `pip install` must still start:
-    the state is then reported on /healthz, /readyz and the llm_shield_ext_proc_listener
-    metric, and logged once at WARNING.
+    Missing libraries are a startup error when a setting asks for the listener
+    (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
+    Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
+    start: the state is then reported on /healthz, /readyz and the
+    llm_shield_ext_proc_listener metric, and logged once at WARNING. The default socket
+    directory existing is not a setting: up to 1.8.0 it also stopped the start, and a
+    directory left by an earlier run refused a plain pip install. It is named in the warning.
     """
     try:
         from llm_shield_proxy.api.grpc_service import serve_ext_proc
     except ModuleNotFoundError as exc:
         if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
             raise
-        if _ext_proc_explicitly_configured() or _host_prepared_for_ext_proc():
-            raise RuntimeError(
+        if _ext_proc_explicitly_configured():
+            raise StartupRefusal(
                 "The Envoy ext_proc listener is configured but its gRPC libraries are not "
                 f"installed. {_EXT_PROC_FIX}"
             ) from exc
+        prepared = ""
+        if _host_prepared_for_ext_proc():
+            prepared = (
+                f" The socket directory {os.path.dirname(settings.EXT_PROC_SOCK_PATH)} exists (an earlier "
+                "run or a container may have made it); if Envoy uses it, set ENABLE_EXT_PROC=true "
+                "to make this a startup error."
+            )
         logger.warning(
             "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
-            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s",
+            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s%s",
             _EXT_PROC_FIX,
+            prepared,
         )
         _set_ext_proc_state("not_installed")
         return None
@@ -386,6 +397,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_state.shutdown_requested = False
     app_state.shutdown_event = asyncio.Event()
 
+    # A settings file rejected at import, custom patterns that did not load: stop here.
+    check_before_serving(settings)
+
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
     if not enable_ext_proc:
@@ -401,7 +415,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 Cryptographic Integrity Self-Test Failed. Halting."
             )
-            raise RuntimeError("FIPS 140-3 Cryptographic Integrity Self-Test Failed")
+            raise StartupRefusal(
+                "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
+                "Reinstall the cryptography package and its OpenSSL, then start again."
+            )
         else:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 KAT Failed, but FIPS_STRICT_MODE=False. Continuing."
@@ -447,8 +464,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await vault_provider.fetch_secrets()
             vault_provider.start_background_refresh()
         except Exception as e:
-            logger.error(f"Failed to fetch initial secrets from Vault: {e}")
-            raise RuntimeError(f"Vault initialization failed: {e}")
+            # The client's own setting errors are fixed texts; for anything else only the type,
+            # as the client logs it, so no reply from Vault is printed.
+            reason = type(e).__name__
+            if isinstance(e, ValueError):
+                reason += ": " + " ".join(str(e).split())
+            raise StartupRefusal(
+                f"Could not load the secrets from Vault at start-up ({reason}). "
+                "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
+            ) from e
 
     # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
     # which can supply the key).
@@ -507,7 +531,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # serving a request. An operator who set ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH
             # still gets the error.
             if _ext_proc_explicitly_configured():
-                raise
+                raise StartupRefusal(
+                    f"The Envoy ext_proc listener could not start at {sock_path} ({type(exc).__name__}). "
+                    "Set EXT_PROC_SOCK_PATH to a path this user can write, or ENABLE_EXT_PROC=false "
+                    "if no Envoy uses it."
+                ) from exc
             _set_ext_proc_state("not_started")
             logger.warning(
                 "Envoy ext_proc listener not started (%s at %s). The HTTP proxy is unaffected. "
@@ -567,6 +595,8 @@ app = FastAPI(
     version=APP_VERSION,
     lifespan=lifespan,
 )
+# A start-up refusal is reported as one line instead of a traceback.
+app.add_middleware(StartupRefusalReporter)
 
 
 app.include_router(health_router)
