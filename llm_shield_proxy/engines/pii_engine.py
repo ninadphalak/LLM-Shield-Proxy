@@ -436,14 +436,69 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ),
 ]
 
-def tier1_patterns() -> List[Tuple[str, Any]]:
+# An underscore as a separator. The patterns above treat "_" as a letter, so a value in a
+# snake_case name or a file name ("w2_219-09-1000.pdf", "export_jane@example.com_2024.csv",
+# "phone_+14155552671") had no boundary and reached the provider. With
+# TIER1_UNDERSCORE_IS_SEPARATOR (the default) each personal-data pattern below gets a second
+# form that reads "_" as a separator, scanned only in text with an underscore in it.
+#
+# Card and phone numbers get it only when written in groups or with a leading "+": a bare
+# digit run after an underscore is far more often a date, a timestamp or an id
+# ("report_20240115.csv", "app_1705312800.log") than a phone or card number, and stays
+# as it was. Secrets keep their boundaries: their patterns already contain "_".
+_UNDERSCORE_LEFT = r"(?<![A-Za-z0-9])"
+_UNDERSCORE_RIGHT = r"(?![A-Za-z0-9])"
+_UNDERSCORE_BOTH_SIDES = frozenset({"EMAIL", "SSN", "IP_ADDRESS", "MRN", "UK_NINO", "IBAN"})
+_GROUP_SEP = r"(?:[ .]|" + _DASH + r")"
+_CARD_SEP = r"(?:[ ]|" + _DASH + r")"
+_UNDERSCORE_GROUPED: Dict[str, str] = {
+    # 4-4-4-4 and 4-4-4-4-3, Amex 4-6-5, Diners 4-6-4.
+    "CREDIT_CARD": (
+        r"\d{4}(?:" + _CARD_SEP + r"\d{4}(?:" + _CARD_SEP + r"\d{4}){2}(?:" + _CARD_SEP + r"\d{3})?"
+        + r"|" + _CARD_SEP + r"\d{6}" + _CARD_SEP + r"\d{4,5})"
+    ),
+    # E.164 written whole, US 3-3-4 with separators, and the international form.
+    "PHONE": (
+        r"(?:\+[1-9]\d{7,14}"
+        + r"|(?:\+?1" + _GROUP_SEP + r")?\(?\d{3}\)?" + _GROUP_SEP + r"?\d{3}" + _GROUP_SEP + r"\d{4}"
+        + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+        + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
+        + r"(?: ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6})?"
+    ),
+}
+
+
+def _underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
+    """The second form of each personal-data pattern, reading "_" as a separator."""
+    forms: List[Tuple[str, Any]] = []
+    for name, pattern in patterns:
+        if name not in _UNDERSCORE_BOTH_SIDES:
+            continue
+        source = pattern.pattern.replace(_ASCII_LEFT_BOUNDARY, _UNDERSCORE_LEFT)
+        source = source.replace(_ASCII_RIGHT_BOUNDARY, _UNDERSCORE_RIGHT)
+        if source != pattern.pattern:
+            forms.append((name, _Gated(re.compile(source), ("_",))))
+    for name, grouped in _UNDERSCORE_GROUPED.items():
+        # Only where an underscore touches the value: elsewhere the 1.8.0 pattern finds it.
+        source = (
+            f"(?<=_){grouped}{_UNDERSCORE_RIGHT}"
+            f"|{_ASCII_LEFT_BOUNDARY}{grouped}(?=_)"
+        )
+        forms.append((name, _Gated(re.compile(source), ("_",))))
+    return forms
+
+
+def tier1_patterns(underscore_is_separator: bool = True) -> List[Tuple[str, Any]]:
     """Every Tier 1 pattern, as (entity type, compiled pattern).
 
     An entity type may have more than one pattern. Each is scanned on its own and the
     resolver keeps every character any of them finds, so whatever 1.8.0 matched is still
     matched. The 1.8.0 patterns come last, so `dict(...)[type]` is the 1.8.0 one.
+    `underscore_is_separator` is TIER1_UNDERSCORE_IS_SEPARATOR.
     """
-    return _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
+    defined = _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
+    underscore = _underscore_forms(defined) if underscore_is_separator else []
+    return underscore + defined
 
 
 TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
@@ -1419,7 +1474,7 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        builtin_tier1 = tier1_patterns()
+        builtin_tier1 = tier1_patterns(settings.TIER1_UNDERSCORE_IS_SEPARATOR)
         all_tier1 = list(builtin_tier1)
         all_tier3 = set(TIER3_NER_ENTITIES)
 

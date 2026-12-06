@@ -74,6 +74,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | :--- | :--- | :--- |
 | `ENABLE_TIER2_ENTROPY` | `True` | Enable Shannon entropy scanning for unstructured secrets. |
 | `SHANNON_ENTROPY_THRESHOLD` | `4.5` | Minimum entropy bits/char to trigger detection. |
+| `TIER1_UNDERSCORE_IS_SEPARATOR` | `True` | Read an underscore next to a value as a separator, as a space is read. An SSN, email, IP address, IBAN, UK National Insurance number or MRN, or a card or phone number written in groups or with a leading `+`, is then redacted inside a snake_case name or a file name, such as `w2_219-09-1000.pdf`. A bare run of digits after an underscore, such as `report_20240115.csv`, is not. Values the 1.8.0 rule found next to such a value are still redacted. Set to `False` to restore the 1.8.0 behaviour, where an underscore counted as part of a word and those values were forwarded. Read at startup. |
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |

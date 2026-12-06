@@ -26,6 +26,8 @@ Tier 1 uses highly optimized `google-re2` regular expressions to detect determin
 
 **Dashes.** Card, SSN and phone numbers may use any of these as the dash: hyphen-minus, the Unicode hyphens and dashes U+2010 to U+2015, the minus sign U+2212, the modifier-letter minus U+02D7, the hyphen bullet U+2043, and the katakana prolonged sound mark U+30FC. The small and full-width hyphens are folded to `-` first. Before 1.9.0 U+2015, U+02D7, U+2043 and U+30FC were not dashes, and a number written with them reached the provider.
 
+**Underscores.** An underscore next to a value is read as a separator, as a space is. An SSN, email, IP address, IBAN, National Insurance number or MRN, and a card or phone number written in groups or with a leading `+`, is redacted inside a snake_case name or a file name (`w2_219-09-1000.pdf`, `voicemail_+14155552671.wav`). A bare run of digits after an underscore (`report_20240115.csv`) is not, because it is far more often a date, a timestamp or an id. Before 1.9.0 an underscore counted as part of a word and these values reached the provider. `TIER1_UNDERSCORE_IS_SEPARATOR=false` restores the 1.8.0 rule.
+
 ### Validation is a Signal, Not a Gate
 Tier 1 structural checks are confidence signals, not definitive gates. A ledger code formatted as `ddd-dd-dddd` will trigger the SSN redaction rule. A 16-digit order number will trigger the Credit Card rule. The pattern alone cannot safely distinguish them.
 

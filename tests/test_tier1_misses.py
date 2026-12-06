@@ -337,3 +337,120 @@ def test_spaced_numbers_outside_the_ssn_rules_are_forwarded_unchanged(httpx_mock
     text = "rows: 900 12 3456, 666 12 3456, 000 12 3456, 123 00 4567, 123 45 0000"
 
     assert _forwarded(text, httpx_mock) == text
+
+
+# --- Values glued to a word by an underscore --------------------------------------------
+#
+# The boundary check treated "_" as a letter, so a value in a snake_case name or a file name
+# had no boundary and reached the provider: "w2_536-22-8147.pdf", "phone_+14155552671".
+
+GLUED_BY_UNDERSCORE = {
+    "ssn in a file name": ("w2_536-22-8147.pdf", "536-22-8147"),
+    "spaced ssn in a file name": ("w2_536 22 8147.pdf", "536 22 8147"),
+    "email in a file name": ("export_marta.kowalczyk@example.org_2024.csv", "marta.kowalczyk@example.org"),
+    "e164 phone after a word": ("voicemail_+14155552671.wav", "+14155552671"),
+    "grouped phone between words": ("call_415-555-2671_notes", "415-555-2671"),
+    "international phone after a word": ("contact_+44 20 7946 0958", "+44 20 7946 0958"),
+    "grouped card after a word": ("card_4556-7375-8689-9855", "4556-7375-8689-9855"),
+    "ipv4 between words": ("host_203.0.113.47_up", "203.0.113.47"),
+    "nino after a word": ("ni_AB123456C", "AB123456C"),
+    "iban after a word": ("iban_GB82WEST12345698765432", "GB82WEST12345698765432"),
+    "mrn after a word": ("mrn_123-45-67A", "123-45-67A"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(GLUED_BY_UNDERSCORE))
+def test_a_value_glued_to_a_word_by_an_underscore_never_reaches_the_provider(name, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    text, value = GLUED_BY_UNDERSCORE[name]
+
+    sent = _forwarded(text, httpx_mock)
+
+    assert value not in sent
+    assert "[" in sent, sent
+
+
+def test_dates_timestamps_and_ids_in_snake_case_names_are_forwarded_unchanged(httpx_mock):
+    """A bare digit run after an underscore is kept as it was: it is usually a date or an id."""
+    text = (
+        "report_20240115.csv app_1705312800.log build_20240115_153000 test_issue_1234567 "
+        "user_123456789 order_4150170102362944 MAX_RETRIES_3 v_1_2_3 __init__"
+    )
+
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_value_next_to_an_underscore_and_a_secret_keeps_both_redacted(httpx_mock):
+    """The underscore form starts a match earlier than the 1.8.0 one did. The secret that
+    1.8.0 found after the value is still replaced."""
+    secret = "Q" + "u8jzV3kq9WmT2xLr7HcN5bYp4FgD6sAe1Rw0ZtKoMv"
+    sent = _forwarded(f"from alice@example.com_{secret} and host 10.1.2.3_{secret} end", httpx_mock)
+
+    assert secret[:12] not in sent and "alice" not in sent and "10.1.2.3" not in sent, sent
+
+
+@pytest.mark.parametrize("separator", [True, False], ids=["underscore is a separator", "1.8.0 rule"])
+def test_the_underscore_setting_decides_at_startup(separator, httpx_mock):
+    """TIER1_UNDERSCORE_IS_SEPARATOR=false: an underscore is part of a word again, as in 1.8.0."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    original = settings.TIER1_UNDERSCORE_IS_SEPARATOR
+    settings.TIER1_UNDERSCORE_IS_SEPARATOR = separator
+    pii_engine._init_custom_regex()  # what startup and a policy reload do
+    try:
+        sent = _forwarded("files w2_536-22-8147.pdf host_203.0.113.47_up and ssn 536-22-8148", httpx_mock)
+    finally:
+        settings.TIER1_UNDERSCORE_IS_SEPARATOR = original
+        pii_engine._init_custom_regex()
+
+    if separator:
+        assert re.fullmatch(r"files w2_\[SSN_\d+\]\.pdf host_\[IP_ADDRESS_\d+\]_up and ssn \[SSN_\d+\]", sent), sent
+    else:
+        assert sent == "files w2_536-22-8147.pdf host_203.0.113.47_up and ssn [SSN_1]", sent
+
+
+# --- The added patterns stay linear ------------------------------------------------------
+
+_SEEDS = {
+    "underscored digits": "1_2-3_",
+    "underscored groups": "_4556-7375-",
+    "underscored dots": "_1.2.3.",
+    "plus groups": "+44 20 ",
+    "plus digits": "+1234567",
+    "key prefix": "sk-proj-a_",
+    "key header": _BEGIN + " RSA PRIVATE KEY-----\n",
+    "base64 lines": "QUJD\\n",
+    "colons": "a1:b2:",
+}
+
+
+@pytest.mark.parametrize("seed", sorted(_SEEDS))
+def test_no_added_pattern_grows_faster_than_its_input(seed):
+    """Work per character must not grow with the length of a run of plausible input.
+
+    Counted by time on two sizes, as the 1.8.0 pattern test does, best of three each.
+    """
+    import time
+
+    from llm_shield_proxy.engines.pii_engine import tier1_patterns
+
+    small_text = _SEEDS[seed] * (20_000 // len(_SEEDS[seed]))
+    large_text = small_text * 2
+
+    def cost(pattern, text):
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            list(pattern.finditer(text))
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    offenders = []
+    for name, pattern in tier1_patterns():
+        small = cost(pattern, small_text)
+        if small < 2e-4:
+            continue
+        large = cost(pattern, large_text)
+        if large / small >= 3.0 and large > 0.05:
+            offenders.append(f"{name} {pattern.pattern[:40]!r} grew {large / small:.1f}x")
+    assert not offenders, offenders
