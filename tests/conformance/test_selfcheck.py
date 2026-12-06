@@ -19,6 +19,7 @@ documentation promises both exit statuses by number.
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 import threading
@@ -315,12 +316,19 @@ class _NeverForwards(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
 def _run_selfcheck(target: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable, "-m", "pii_leak_benchmark.cli", "selfcheck",
             "--target-base-url", target,
             "--iterations", "1",
+            "--capture-port", str(_free_port()),
             "--json-out", str(tmp_path / "report.json"),
         ],
         cwd=REPO_ROOT, capture_output=True, text=True, check=False, timeout=300,
