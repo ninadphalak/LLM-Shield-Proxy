@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from typing import Any, Optional, Sequence
 
 from pii_leak_benchmark import explain
@@ -138,6 +139,15 @@ def build_parser(prog: str = "pii-leak-benchmark selfcheck") -> argparse.Argumen
     parser.add_argument("--profile", choices=("pii-v1", "pii-secrets-v1"), default="pii-secrets-v1",
                         help="Explicit smoke-test coverage; published paper profiles are separate.")
     parser.add_argument("--timeout-seconds", type=float, default=30.0)
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="Wait up to SECONDS for the gateway to answer before the check starts. "
+        "Connection errors are retried; any HTTP answer counts. Without it the check "
+        "starts at once.",
+    )
     parser.add_argument(
         "--json-out",
         default=None,
@@ -476,12 +486,41 @@ def _wrap(text: str, width: int) -> list[str]:
     return lines
 
 
+def wait_for_gateway(base_url: str, seconds: float) -> bool:
+    """True once anything answers HTTP at base_url, False after `seconds` without an answer.
+
+    Only connection errors and timeouts are retried; the answer's status does not matter.
+    Nothing is sent but a GET without credentials.
+    """
+    import httpx
+
+    deadline = time.monotonic() + seconds
+    with httpx.Client() as client:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                client.get(base_url, timeout=min(5.0, remaining))
+                return True
+            except httpx.TransportError:
+                time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     from pii_leak_benchmark.artifact import write_conformance_report
     from pii_leak_benchmark.cli import headers_from_args
     from pii_leak_benchmark.http_profile import run_http_conformance
 
     args = build_parser().parse_args(argv)
+    if args.wait > 0 and not args.target_base_url.startswith("capture://"):
+        if not wait_for_gateway(args.target_base_url, args.wait):
+            print(
+                f"{VERDICT_NOT_MEASURED}  No answer from the gateway at {args.target_base_url} "
+                f"after {args.wait:g} seconds. Check that it started; its log says why if it did not.",
+                file=sys.stderr,
+            )
+            return EXIT_NOT_MEASURED
     # Passed separately from the report to prevent the generated synthetic specimens
     # from leaking into the on-disk JSON artifact.
     specimens = OperatorSpecimens()
