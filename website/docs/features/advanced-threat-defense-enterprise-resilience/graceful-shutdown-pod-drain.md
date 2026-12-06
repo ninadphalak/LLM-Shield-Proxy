@@ -13,7 +13,7 @@ When Kubernetes stops a pod, it sends a `SIGTERM` signal. The `llm-shield-proxy`
 3. **Stop before the deadline:** 2 seconds before `DRAIN_TIMEOUT_SECONDS` ends, the proxy stops what is still open. A stream ends with one error event (code `proxy_shutting_down`) and then `data: [DONE]` (or an `event: error` frame on `/v1/messages`). Text already restored is sent first. A request still waiting for a non-streamed reply gets `HTTP 503` with `Retry-After: 1`.
 4. **Exit:** at `DRAIN_TIMEOUT_SECONDS` anything left is cancelled, the HTTP connection pools, Vault clients and keys are closed, and the process exits.
 
-Starting the app with `uvicorn` directly skips steps 3 and 4 unless you pass uvicorn's own `--timeout-graceful-shutdown`. Uvicorn releases older than 0.24 have no such option; with them the command waits for open streams without a limit.
+Starting the app with `uvicorn` directly still runs steps 1 to 3, because the app itself watches for the signal. Only the hard limit in step 4 comes from the `llm-shield-proxy` command, which passes `DRAIN_TIMEOUT_SECONDS` to uvicorn as `--timeout-graceful-shutdown`. With plain `uvicorn`, pass that option yourself; without it, uvicorn waits for every open connection to close, with no limit. Uvicorn releases older than 0.24 have no such option; with them the command also waits without a limit.
 
 ```mermaid
 flowchart TD
