@@ -128,6 +128,16 @@ def main() -> None:
         if not warn_only:
             sys.exit(EXIT_BAD_SETTING)
 
+    if args.workers > 1 and not settings.REDIS_URL:
+        # Each worker keeps its own vault: a restore that reaches another worker finds no
+        # values and the reply keeps the stand-ins. Started anyway, as 1.8.0 did.
+        print(
+            f"WARNING: {args.workers} worker processes and no REDIS_URL. Each worker keeps its own "
+            "stored values, so a reply restored by another worker keeps the stand-ins. Set REDIS_URL "
+            "so all workers share one store.",
+            file=sys.stderr,
+        )
+
     # SIGTERM drain: uvicorn waits this long for open requests and streams, then cancels
     # them, so a stream that never ends cannot hold the process. The app ends its streams
     # with an error event shortly before (see main.lifespan). Older uvicorn releases do
