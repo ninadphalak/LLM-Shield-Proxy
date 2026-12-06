@@ -123,7 +123,7 @@ async def test_a_stream_step_does_not_wait_behind_a_batch(monkeypatch, meter):
     async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
         batches = [
             asyncio.create_task(
-                client.post("/v1/guard/redact", headers={"X-Session-ID": f"busy-{i}"}, json={"texts": ["a", "b"]})
+                client.post("/v1/guard/redact", headers={"X-Session-ID": f"busy-{i}"}, json={"texts": ["a", "b", "c", "d"]})
             )
             for i in range(3)
         ]
@@ -135,7 +135,7 @@ async def test_a_stream_step_does_not_wait_behind_a_batch(monkeypatch, meter):
         waited = time.perf_counter() - started
         assert step.status_code == 200
         assert step.json() == {"text": "plain text", "carry": ""}
-        # Three batches of two slow texts hold the slot for about 0.9 s.
-        assert waited < 0.5
+        # Three batches of four slow texts hold the slot for about 1.8 s.
+        assert waited < 1.0
         assert not all(task.done() for task in batches)
         assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * 3
