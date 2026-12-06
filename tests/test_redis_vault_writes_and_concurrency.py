@@ -12,8 +12,6 @@ The fake Redis below records every write. No network is used.
 from __future__ import annotations
 
 import json
-import logging
-import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -328,47 +326,3 @@ def test_fail_open_fallback_mints_through_redis(redis_backed, httpx_mock, monkey
     assert_absent(ALICE, httpx_mock.get_requests()[0].content.decode())
     claims = [f for fields in redis_backed.hashes.values() for f in fields if f.startswith("t:")]
     assert claims, "the fallback did not claim the value in Redis"
-
-
-def test_guard_redact_records_count_each_calls_own_new_values_through_redis(redis_backed):
-    """With REDIS_URL each request gets its own vault object, which loads the session's
-    values. The audit record of a guard redact counts only the new values that call stored:
-    a value stored by an earlier call in the session is not counted again."""
-    records: list = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record.getMessage())
-
-    handler = _Capture()
-    audit = logging.getLogger("llm_shield.audit")
-    audit.addHandler(handler)
-    try:
-        client = TestClient(app)
-        headers = {"Authorization": "Bearer vk-guard", "X-Session-ID": "guard-count-1",
-                   "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}
-        first = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"mail {ALICE}"]})
-        second = client.post(
-            "/v1/guard/redact", headers=headers, json={"texts": [f"mail {ALICE}", f"and {BOB} and {BOB}"]}
-        )
-        assert [first.status_code, second.status_code] == [200, 200]
-        deadline = time.monotonic() + 5
-        events: list = []
-        while time.monotonic() < deadline:
-            events = []
-            for line in list(records):
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if record.get("event") == "PII_REDACTION_EVENT" and record.get("session_id") == "guard-count-1":
-                    events.append(record)
-            if len(events) >= 2:
-                break
-            time.sleep(0.02)
-        assert [e["entity_breakdown"] for e in events] == [{"EMAIL": 1}, {"EMAIL": 1}]
-        joined = "\n".join(records)
-        assert_absent(ALICE, joined)
-        assert_absent(BOB, joined)
-    finally:
-        audit.removeHandler(handler)

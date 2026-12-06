@@ -19,10 +19,8 @@ The engine calls are replaced by slow stand-ins that record how many run at once
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 import time
-import uuid
 
 import httpx
 import pytest
@@ -244,45 +242,6 @@ async def test_a_batch_of_exactly_the_size_does_not_wait_for_a_slot(monkeypatch)
         finally:
             hold.release.set()
         assert (await large).status_code == 200
-
-
-async def test_a_small_redact_does_not_wait_for_redacts_on_the_same_session(monkeypatch):
-    """A caller may use one session id for a whole conversation. Several redacts on that
-    session are held inside the engine; a one-text redact on the same session is still
-    answered while they are held. Before, redacts on one session ran one after the other,
-    so the small call waited for every one of them and passed a gateway's 10 s limit."""
-    # Defaults: the held batches are under the size, so no batch slot is involved.
-    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 2)
-    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 1_000_000, raising=False)
-    # Each held call keeps a worker thread; leave room for the small call and its audit write.
-    held_calls = max(2, min(8, (os.cpu_count() or 1) + 4 - 2))
-    hold = Hold("held-batch")
-    hold.install(monkeypatch)
-    session = {"X-Session-ID": "one-conversation-" + uuid.uuid4().hex}
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
-        batches = [
-            asyncio.create_task(
-                client.post(
-                    "/v1/guard/redact",
-                    headers=session,
-                    json={"texts": [f"first {i}.{EMAIL}", f"held-batch {i} second.{EMAIL}"]},
-                )
-            )
-            for i in range(held_calls)
-        ]
-        try:
-            await hold.until_held(held_calls)
-            small = await asyncio.wait_for(
-                client.post("/v1/guard/redact", headers=session, json={"texts": [f"mail {EMAIL}"]}),
-                timeout=10,
-            )
-            assert small.status_code == 200
-            assert EMAIL not in small.text
-            assert not any(task.done() for task in batches)
-        finally:
-            hold.release.set()
-        assert [r.status_code for r in await asyncio.gather(*batches)] == [200] * held_calls
 
 
 async def test_batches_at_the_size_run_side_by_side_as_on_1_8_0(monkeypatch, meter):

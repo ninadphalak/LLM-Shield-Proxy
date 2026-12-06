@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import bisect
-import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -26,7 +25,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Type
+from typing import Any, Callable, Dict, Optional, Tuple, Type
 
 from faker import Faker
 
@@ -50,41 +49,6 @@ except ImportError:
     _WATCH_ERRORS = ()
 
 _faker_ctx: contextvars.ContextVar[Faker] = contextvars.ContextVar("faker_ctx")
-
-# The values stored so far by the current call, by type, while a caller counts them
-# (see counting_stored_values). None: nobody is counting.
-_stored_by_this_call: contextvars.ContextVar[Optional[Dict[str, int]]] = contextvars.ContextVar(
-    "vault_stored_by_this_call", default=None
-)
-
-
-def count_stored_value(type_counters: Dict[str, int], entity_type: str) -> int:
-    """Counts one new value of `entity_type` in a vault's type_counters, and in the
-    current call's count when one is open. Returns the vault's new count for the type.
-    Every vault type counts a new value through here."""
-    current = type_counters.get(entity_type, 0) + 1
-    type_counters[entity_type] = current
-    counted = _stored_by_this_call.get()
-    if counted is not None:
-        counted[entity_type] = counted.get(entity_type, 0) + 1
-    return current
-
-
-@contextlib.contextmanager
-def counting_stored_values() -> Iterator[Dict[str, int]]:
-    """Yields a dict that counts, by type, the values stored by this call alone.
-
-    A session vault can be shared by calls that run at the same time, so the change in
-    its type_counters may include another call's values. The count lives in a context
-    variable: asyncio.to_thread runs each call in its own copy of the context, so
-    each call sees only what it stored itself, without waiting for the other.
-    """
-    counted: Dict[str, int] = {}
-    token = _stored_by_this_call.set(counted)
-    try:
-        yield counted
-    finally:
-        _stored_by_this_call.reset(token)
 
 
 _SYNTHETIC_SEED_KEY: Optional[bytes] = None
@@ -292,7 +256,8 @@ class Vault:
 
     def _mint_token(self, original_val: str, entity_type: str) -> str:
         """A fresh token for `original_val`. Caller holds the lock."""
-        current_count = count_stored_value(self.type_counters, entity_type)
+        current_count = self.type_counters.get(entity_type, 0) + 1
+        self.type_counters[entity_type] = current_count
 
         if self.synthetic:
             seed = self._synthetic_seed(original_val, entity_type)
@@ -1092,7 +1057,7 @@ class RedisVault(Vault):
         if outcome == "existing":
             # The value already had this token: no new entry, so give the slot back.
             self._client.hincrby(self._redis_key, "n", -1)
-        count_stored_value(self.type_counters, entity_type)
+        self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
         return token
 
     def _claim_a_token(self, original_val: str, entity_type: str, claim: str) -> Tuple[str, str]:

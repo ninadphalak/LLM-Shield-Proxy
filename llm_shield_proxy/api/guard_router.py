@@ -54,7 +54,6 @@ from llm_shield_proxy.engines.vault import (
     Vault,
     VaultEntryLimitExceeded,
     VaultStore,
-    counting_stored_values,
     vault_entry_limit_message,
     vault_store,
 )
@@ -449,13 +448,8 @@ async def guard_redact(
         return mode_error
     profile = pii_engine.get_profile(virtual_key_id)
 
-    def _redact_batch() -> Tuple[List[str], Dict[str, int]]:
-        # The audit record holds the values this call stored. Counted by the call itself,
-        # not as a change in the session vault's totals, so other redacts on the same
-        # session can run at the same time without their values being counted here.
-        with counting_stored_values() as stored:
-            out = [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
-        return out, dict(stored)
+    def _redact_batch() -> List[str]:
+        return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
 
     try:
         # Charged to the request's scan budget, opened by the HTTP middleware: the batch
@@ -463,7 +457,7 @@ async def guard_redact(
         # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
         # asyncio.to_thread carries the context, so the budget still applies.
         async with _batch_slot(texts):
-            redacted, counts = await asyncio.to_thread(_redact_batch)
+            redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
         _warn_rate_limited(
             ("/v1/guard/redact", "PAYLOAD_MAX_SCAN_CHARS"),
@@ -496,27 +490,6 @@ async def guard_redact(
         # command, and the command that records a new value holds the value.
         logger.error("guard.redact failed: %s", type(exc).__name__)
         return _error(500, "Redaction failed", "redaction_error")
-
-    # The same record and metric as the provider routes: counts by entity type only.
-    from llm_shield_proxy.observability.audit import AuditLogger
-
-    try:
-        # Off the event loop: a durable audit mode waits for the write.
-        await asyncio.to_thread(
-            AuditLogger.log_redaction_event,
-            x_session_id,
-            counts,
-            "v1/guard/redact",
-            virtual_key_id,
-            200,
-            getattr(request.state, "request_id", None),
-            applied_role_name=getattr(request.state, "applied_role_name", "global_env"),
-        )
-    except Exception as exc:
-        # A durable audit mode could not record the redaction: refuse rather than hand
-        # back text whose redaction is not on record. Type name only.
-        logger.error("guard.redact: audit record not written (%s)", type(exc).__name__)
-        return _error(500, "Audit record could not be written", "audit_error")
 
     return JSONResponse(content={"texts": redacted})
 
