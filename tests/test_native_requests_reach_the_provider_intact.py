@@ -711,3 +711,36 @@ def test_the_canary_with_every_route_converted_is_placed_as_in_1_8_0(httpx_mock,
     assert _system_text(sent["system"]).startswith("\n" + CANARY)
     assert [m["role"] for m in sent["messages"]] == ["user"]
 
+
+# 6. The watermark goes on the reply's text, wherever the text block is.
+
+
+def test_the_watermark_is_added_when_the_text_block_is_not_first(httpx_mock, anthropic_upstream, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WATERMARKING", True)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" * 40)
+    content = [
+        {"type": "thinking", "thinking": "hmm", "signature": "c2ln"},
+        {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}},
+        {"type": "text", "text": "Answer"},
+        {"type": "text", "text": "More"},
+    ]
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json={**_native_reply("x"), "content": copy.deepcopy(content)})
+
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json={"model": "claude-sonnet-4-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+
+    blocks = response.json()["content"]
+    assert blocks[:2] == content[:2]
+    assert blocks[2]["text"].startswith("Answer") and len(blocks[2]["text"]) > len("Answer")
+    assert blocks[3] == content[3]
+
+
+def test_the_watermark_still_goes_on_a_first_text_block(httpx_mock, anthropic_upstream, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_WATERMARKING", True)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" * 40)
+    httpx_mock.add_response(method="POST", url=f"{ANTHROPIC}/v1/messages", json={**_native_reply("x"), "content": [{"type": "text", "text": "Answer"}]})
+
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY}, json={"model": "claude-sonnet-4-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+
+    text = response.json()["content"][0]["text"]
+    assert text.startswith("Answer") and len(text) > len("Answer")
+

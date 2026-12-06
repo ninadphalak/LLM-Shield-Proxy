@@ -2866,11 +2866,14 @@ def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:
             msg["content"] += watermark_text
         return
 
+    # A native Messages reply can open with a thinking or tool_use block; the watermark
+    # goes on the first block that holds text.
     blocks = res.get("content")
-    if isinstance(blocks, list) and blocks:
-        block = blocks[0]
-        if isinstance(block, dict) and isinstance(block.get("text"), str):
-            block["text"] += watermark_text
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                block["text"] += watermark_text
+                return
 
 
 # Matches the ceiling `NonStreamingRehydrator` already applies to decoded payloads. The
