@@ -29,6 +29,9 @@ Tier 1 structural checks are confidence signals, not definitive gates. A ledger 
 
 The proxy intentionally errs on the side of false positives (over-redacting) rather than false negatives (leaking data). 
 
+### Overlapping Detections
+When two detections overlap, the one that starts first is kept whole, with its type, as before. The part of the other one that no kept detection covers is replaced too, with its own type, so every letter and digit any detector found is replaced. For example, in `<token>-alice.smith@example.com` the entropy token ends inside the email: the token and `.smith@example.com` get one placeholder each. Before 1.9.0 the other detection was dropped, and `smith@example.com` reached the provider. A part made only of punctuation, such as a dash between two values, is left as it is. Audit counts and the blast-radius count include such a part as one more value. There is no setting for the old rule, because it sent on values a detector had found.
+
 > [!TIP]
 > You can easily add your own Tier 1 detectors using the [Bring Your Own Regex (BYOR)](bring-your-own-regex-byor-custom-rules.md) feature via `policies.yaml`.
 

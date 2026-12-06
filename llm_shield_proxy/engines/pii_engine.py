@@ -9,6 +9,7 @@ Implements a high-throughput multi-tier detection cascade:
 from __future__ import annotations
 
 import base64
+import bisect
 import contextvars
 import html
 import logging
@@ -765,6 +766,53 @@ def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
     if restorable:
         return vault.get_or_create_token
     return getattr(vault, "get_or_create_one_way_token", None) or (lambda _value, _type: "[REDACTED]")
+
+
+_Span = Tuple[int, int, str, str]
+
+
+def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) -> List[_Span]:
+    """`kept` plus the parts of `dropped` spans that no kept span covers, in text order.
+
+    `kept` are disjoint and sorted; each dropped span overlaps one of them. Each part keeps
+    its own span's type. Where parts of two dropped spans overlap, the earlier one wins and
+    the later keeps what is past it. A part with no letter or digit (the dash between two
+    SSNs that a card match also covered) is left out: it carries no value.
+
+    So the kept spans, their types and their order are what the resolver always chose,
+    and every letter or digit any detector found is replaced as well. The work is linear in
+    the number of spans: a dropped span is checked against the kept spans it overlaps.
+    """
+    starts = [span[0] for span in kept]
+    parts: List[Tuple[int, int, str]] = []
+    for start, end, entity_type, _matched in dropped:
+        cursor = start
+        index = max(0, bisect.bisect_right(starts, start) - 1)
+        while cursor < end and index < len(kept):
+            kept_start, kept_end = kept[index][0], kept[index][1]
+            if kept_start >= end:
+                break
+            if kept_start > cursor:
+                parts.append((cursor, kept_start, entity_type))
+            cursor = max(cursor, kept_end)
+            index += 1
+        if cursor < end:
+            parts.append((cursor, end, entity_type))
+    if not parts:
+        return kept
+    parts.sort(key=lambda part: (part[0], -(part[1] - part[0])))
+    found: List[_Span] = []
+    last_end = -1
+    for start, end, entity_type in parts:
+        start = max(start, last_end)
+        if end <= start:
+            continue
+        last_end = end
+        piece = text[start:end]
+        if any(character.isalnum() for character in piece):
+            found.append((start, end, entity_type, piece))
+    return sorted(kept + found, key=lambda span: span[0])
+
 
 
 class UnmappedBlobError(ValueError):
@@ -1583,9 +1631,14 @@ class PIIEngine:
                         exc,
                     )
 
-        # Deduplicate and resolve overlapping spans (prioritize earliest start, then longest span)
+        # Resolve overlapping spans: the earliest start wins, then the longest span. A span
+        # that overlaps a kept one used to be dropped whole, and the part of it past the
+        # kept span reached the provider: an entropy token ending inside an email
+        # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
+        # (see _with_uncovered_parts).
         raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
         non_overlapping: List[Tuple[int, int, str, str]] = []
+        dropped: List[Tuple[int, int, str, str]] = []
         last_end = -1
 
         for span in raw_spans:
@@ -1593,6 +1646,10 @@ class PIIEngine:
             if start >= last_end:
                 non_overlapping.append(span)
                 last_end = end
+            elif end > last_end:
+                dropped.append(span)
+        if dropped:
+            non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
         # A span that ends on a digit while the run continues is a partial match.
         completed: List[Tuple[int, int, str, str]] = []
