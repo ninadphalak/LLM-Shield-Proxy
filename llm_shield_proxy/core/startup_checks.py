@@ -11,6 +11,9 @@ from urllib.parse import urlparse
 
 EXIT_BAD_SETTING = 2
 
+# Ends each line of a URL refusal: the setting that starts the proxy anyway, as 1.8.0 did.
+URL_CHECK_WARN_HINT = "Or, if this URL is not used, set STARTUP_URL_CHECK=warn to start anyway."
+
 
 def validation_error_lines(error: Any) -> List[str]:
     """One line per setting a pydantic ValidationError rejected, without the value."""

@@ -106,6 +106,22 @@ def test_a_bad_setting_stops_start_up_with_one_clear_line(tmp_path, name, value)
     assert "SECRETVALUE" not in err + out
 
 
+@pytest.mark.parametrize("name,value", [("UPSTREAM_BASE_URL", "api.openai.com/SECRETVALUE"), ("REDIS_URL", "cache-SECRETVALUE")])
+def test_url_refusal_names_the_setting_that_starts_anyway(tmp_path, name, value):
+    """An operator who does not use the URL (AIR_GAPPED_MODE, clients that always name
+    their provider) learns from the refusal itself how to start as 1.8.0 did."""
+    proc = _start(tmp_path, free_port(), **{name: value})
+    try:
+        out, err = proc.communicate(timeout=60)
+    finally:
+        proc.kill()
+    assert proc.returncode == 2, (proc.returncode, err[-2000:])
+    naming = [line for line in err.splitlines() if name in line]
+    assert len(naming) == 1, err[-2000:]
+    assert "STARTUP_URL_CHECK=warn" in naming[0]
+    assert "SECRETVALUE" not in err + out
+
+
 def test_url_check_set_to_warn_starts_with_a_warning(tmp_path):
     """STARTUP_URL_CHECK=warn is the 1.8.0 behaviour: the proxy starts and serves what does
     not need the URL. The problem is still named, once, without the value."""

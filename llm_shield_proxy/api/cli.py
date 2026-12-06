@@ -113,7 +113,7 @@ def main() -> None:
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
 
-    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, url_setting_problems
+    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, URL_CHECK_WARN_HINT, url_setting_problems
 
     problems = url_setting_problems(settings)
     if problems:
@@ -121,7 +121,10 @@ def main() -> None:
         # that need the URL fail when they use it.
         warn_only = settings.STARTUP_URL_CHECK == "warn"
         for problem in problems:
-            print(f"Warning: {problem}" if warn_only else problem, file=sys.stderr)
+            if warn_only:
+                print(f"Warning: {problem}", file=sys.stderr)
+            else:
+                print(f"{problem} {URL_CHECK_WARN_HINT}", file=sys.stderr)
         if not warn_only:
             sys.exit(EXIT_BAD_SETTING)
 

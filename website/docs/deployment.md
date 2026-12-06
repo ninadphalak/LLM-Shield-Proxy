@@ -44,7 +44,8 @@ number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE
 scheme and host) stops it with one line per setting, naming the setting and the fix, and exit
 status 2. The value is not printed. With `STARTUP_URL_CHECK=warn` a URL setting without scheme
 and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 did; requests
-that need that URL then fail. The default is `refuse`.
+that need that URL then fail. The default is `refuse`; its line for a URL setting also names
+`STARTUP_URL_CHECK=warn`.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
