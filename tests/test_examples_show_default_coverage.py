@@ -132,8 +132,11 @@ def test_quickstart_script_stops_instead_of_waiting_forever(tmp_path, with_key):
         env["OPENAI_API_KEY"] = "test-" + "not-a-key"
     for tool in tools.iterdir():
         tool.chmod(0o755)
+    # A Windows checkout may hold the script with CRLF line ends, which bash does not read.
+    script = tmp_path / "quickstart.sh"
+    script.write_bytes((REPO / "examples" / "quickstart.sh").read_bytes().replace(b"\r\n", b"\n"))
     result = subprocess.run(
-        [_bash(), "examples/quickstart.sh"], cwd=REPO, env=env, capture_output=True, text=True, timeout=60
+        [_bash(), script.as_posix()], cwd=REPO, env=env, capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert not (tools / "curl.ran").exists()
