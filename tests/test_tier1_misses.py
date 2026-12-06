@@ -883,3 +883,41 @@ def test_every_path_redacts_the_new_formats(path, httpx_mock, monkeypatch):
 
     leaked = sorted(name for name, value in NEW_FORMATS.items() if value in seen)
     assert not leaked, f"{path}: {leaked}"
+
+
+def test_underscores_in_source_code_cost_no_pattern_runs_per_underscore():
+    """The underscore forms look for a value only next to a character that can start or end
+    one. Source code full of snake_case names and free of values must not run any form's
+    pattern at an underscore; counted, not timed."""
+    from llm_shield_proxy.engines import pii_engine as module
+
+    engine = module.PIIEngine(enable_tier2=False, enable_tier3=False)
+    (combined,) = [p for _n, p in engine._global_strict_profile.tier1_patterns if isinstance(p, module._UnderscoreForms)]
+    calls = []
+
+    class Counting:
+        def __init__(self, regex):
+            self.regex = regex
+
+        def match(self, *args):
+            calls.append("body")
+            return self.regex.match(*args)
+
+        def finditer(self, *args):
+            calls.append("right")
+            return self.regex.finditer(*args)
+
+        def search(self, *args):
+            calls.append("anchor")
+            return self.regex.search(*args)
+
+    for _name, form in combined.forms + [("EMAIL", form) for form in combined.emails]:
+        form.body, form.right, form.anchor_at_end = Counting(form.body), Counting(form.right), Counting(form.anchor_at_end)
+    code = "def load_user_profile(user_id, max_retries=3):\n    cache_key = f'user_profile_{user_id}'\n" * 500
+    assert code.count("_") >= 4000
+
+    assert engine.detect_spans(code, metered=False) == []
+    assert calls == [], f"{len(calls)} pattern runs at underscores"
+
+    spans = engine.detect_spans("w2_536-22-8147.pdf and " + code[:2000], metered=False)
+    assert [span[2] for span in spans] == ["SSN"] and 0 < len(calls) < 20, (spans, len(calls))
