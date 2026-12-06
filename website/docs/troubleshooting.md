@@ -19,6 +19,20 @@ The proxy does not route traffic if it cannot authenticate with the upstream pro
 If `AUDIT_DURABILITY` is set to `required` (mandatory for strict compliance) and the local disk is full or the file path is unwritable, the proxy will fail the request.
 * **Fix:** Ensure the proxy process has write access to the configured `AUDIT_DURABLE_PATH`. For local development, you can use the default `best_effort` mode which writes to `stdout` and drops logs if the internal queue is full.
 
+## Behind a gateway (guard API)
+
+A gateway such as LiteLLM calls `/v1/guard/redact` and `/v1/guard/rehydrate` and shows its
+user only the status code. The Shield's log says more. See also
+[Running behind LiteLLM](./features/litellm-integration.md).
+
+| What you see | What it means | What to do |
+|---|---|---|
+| The gateway reports `413` | One call was over `GUARD_MAX_TEXTS_PER_REQUEST` (4096), `GUARD_MAX_TOTAL_TEXT_CHARS` (8,000,000) or `MAX_PAYLOAD_SIZE_BYTES`. The Shield logs one WARNING line naming the setting and its value. | Raise that setting and restart. |
+| The gateway reports `404` for every call | The gateway's base URL ends in `/v1`, so it calls `/v1/v1/guard/...`. Before 1.9.0 this was a `500`. | Use the Shield's root URL, without `/v1`. |
+| Replies sometimes hold made-up values | The restore reached a process without the stored values: another worker or replica, a restart, or eviction. `llm_shield_guard_restore_without_vault_total` counts it. | Set `REDIS_URL`. |
+| A streamed reply stops part-way with `429` | `ENABLE_RATE_LIMITING=true` and the stream calls passed their own bucket. | Raise `GUARD_STREAM_RATE_LIMIT_RPM` and `GUARD_STREAM_RATE_LIMIT_BURST`. |
+| A streamed reply stops part-way with "unreachable" | The Shield restarted or was too slow during the stream. | Run more than one replica with `REDIS_URL`. |
+
 ## Checking Name Redaction Status
 Name (PERSON) redaction requires an ONNX NER model and is otherwise completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
 *   `/health` and `/livez` return `name_redaction: ok` or `name_redaction: unavailable`. 

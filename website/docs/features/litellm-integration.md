@@ -70,8 +70,8 @@ Three lines decide whether it works:
   reply.
 - `default_on: true` runs the guardrail on every request. Without it LiteLLM runs the
   guardrail only for requests that name it.
-- `api_base` is the Shield's address as LiteLLM sees it. If LiteLLM runs in a container,
-  `localhost` is that container, not the Shield.
+- `api_base` is the Shield's root URL as LiteLLM sees it, without `/v1`. If LiteLLM runs in
+  a container, `localhost` is that container, not the Shield.
 
 ### Step 3: start LiteLLM with the same key
 
@@ -94,7 +94,9 @@ INFO:     172.17.0.1:41468 - "POST /v1/guard/redact HTTP/1.1" 200 OK
 INFO:     172.17.0.1:41468 - "POST /v1/guard/rehydrate HTTP/1.1" 200 OK
 ```
 
-One `redact` line and one `rehydrate` line for the request mean it is on. A streamed reply
+One `redact` line and one `rehydrate` line for the request mean it is on. Each redact also
+writes a `PII_REDACTION_EVENT` audit line with `"path": "v1/guard/redact"` and a count, by
+type, of the values it stored. It never holds the values. A streamed reply
 shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 
 | What you see | What it means | What to do |
@@ -104,13 +106,41 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 | Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
 | Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
 | A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs one WARNING line that names the setting and its value. | Raise that setting: see [Known limits](#known-limits). |
+| Every request fails with `LLM Shield Proxy returned 404; blocking the request.` (`returned 500` before 1.9.0) | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
+| Some replies hold made-up emails or numbers, while `redact` and `rehydrate` lines are there | The restore reached a Shield process that does not hold the values: another worker or replica, or a restart. | Set `REDIS_URL`: see [Before you send real traffic](#before-you-send-real-traffic). |
+| A streamed reply stops part-way with `returned 429` or `is unreachable` | The Shield refused or missed one of the per-chunk calls. | See [Before you send real traffic](#before-you-send-real-traffic). |
 
-Only the first row means data is reaching the provider. In the other four the request is
-redacted or blocked.
+Only the first row means data is reaching the provider. In the others the request is
+redacted or blocked, or the reply is not fully restored.
 
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
 Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
+
+## Before you send real traffic
+
+- **LiteLLM 1.106.0 or later.** Check that LiteLLM's startup log has no `Skipping guardrail`
+  line. An older LiteLLM starts without the guardrail and sends everything unredacted.
+- **Set `REDIS_URL` when the Shield can restart or runs more than one process** (`WORKERS`
+  above 1, or several replicas). Without it each process keeps its own stored values. A
+  restore that reaches another process, or comes after a restart, gives the text back
+  unchanged, so the reply keeps the made-up values with no error. The container image and
+  the `llm-shield-proxy` command print a WARNING at start-up when `WORKERS` is above 1
+  without `REDIS_URL`. The Shield counts each such restore in
+  `llm_shield_guard_restore_without_vault_total` and logs it at most once a minute.
+- **Size the two guard limits.** One request may carry 4096 texts and 8,000,000 characters
+  (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). On a busy laptop, one
+  1,000,000-character request took about 2 s of CPU to redact, and one 8,000,000-character
+  request about 12 s. Lower them if no real request is that large.
+- **A 413 means one request was over a limit.** LiteLLM shows only `returned 413`. The
+  Shield's log has one WARNING line naming the setting to raise and its current value.
+- **Check that it ran** with one line: `docker logs --since 1m shield 2>&1 | grep guard/redact`
+  shows a `POST /v1/guard/redact` line and a `PII_REDACTION_EVENT` audit line per request.
+- **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
+  cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
+  other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket
+  (`GUARD_STREAM_RATE_LIMIT_RPM`, `GUARD_STREAM_RATE_LIMIT_BURST`, ten times the request limit
+  by default), so a long stream is not cut by the request limit.
 
 ## Older LiteLLM versions
 
