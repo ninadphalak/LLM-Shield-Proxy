@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.security import rate_limit
 
 EMAIL = "stream.limit" + "@" + "example.com"
@@ -32,6 +32,9 @@ def limited(monkeypatch):
     monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
     monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", True)
     monkeypatch.setattr(settings, "REDIS_URL", None)
+    # The code defaults, whatever an earlier test left in the shared settings object.
+    for name in ("RATE_LIMIT_RPM", "RATE_LIMIT_BURST", "GUARD_STREAM_RATE_LIMIT_RPM", "GUARD_STREAM_RATE_LIMIT_BURST"):
+        monkeypatch.setattr(settings, name, Settings.model_fields[name].default)
     frozen = types.SimpleNamespace(monotonic=lambda: 1000.0, time=time.time)
     monkeypatch.setattr(rate_limit, "time", frozen)
     rate_limit.rate_limiter._in_memory_buckets.clear()
