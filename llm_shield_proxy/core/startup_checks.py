@@ -233,6 +233,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
     ]
     return "\n".join(lines)
 
+
 # --- Commands that serve no traffic ------------------------------------------------------
 #
 # The subcommands (assess, benchmark, compliance-report, ...) have no start-up check that
