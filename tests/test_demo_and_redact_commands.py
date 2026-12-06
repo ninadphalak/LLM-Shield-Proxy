@@ -215,3 +215,14 @@ def test_text_the_terminal_cannot_show_does_not_crash_the_command(tmp_path, comm
     assert "Traceback" not in result.stderr
     provider_view = result.stdout.split("The provider received:")[-1].split("Your app got back")[0]
     assert "zoe@example.com" not in provider_view and "?" in provider_view
+
+
+def test_redact_text_over_the_scan_budget_is_one_line_not_a_traceback(tmp_path):
+    """redact charges its text to PAYLOAD_MAX_SCAN_CHARS as the proxy charges a request."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".env").write_text("PAYLOAD_MAX_SCAN_CHARS=100\n", encoding="utf-8")
+    result = _run(tmp_path, ["redact", "mail me at zoe@example.com " + "x" * 200])
+    assert result.returncode == 2
+    assert "Traceback" not in result.stderr and "zoe@example.com" not in result.stderr + result.stdout
+    assert "PAYLOAD_MAX_SCAN_CHARS" in result.stderr

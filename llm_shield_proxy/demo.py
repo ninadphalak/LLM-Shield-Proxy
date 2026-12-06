@@ -285,7 +285,8 @@ def demo_main(argv: Optional[Sequence[str]] = None) -> int:
                 with contextlib.redirect_stdout(io.StringIO()):
                     from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_engine
 
-                    found = pii_engine.detect_spans(normalize_and_desmuggle(text), metered=False)
+                    # Charged to a scan budget of its own, as request text is.
+                    found = pii_engine.detect_spans(normalize_and_desmuggle(text))
                     result = asyncio.run(_run(text, args.stream, client_key, received, proxy_sock, stub_sock))
                     names_on = pii_engine.name_redaction_active
             finally:
@@ -440,7 +441,14 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
 
     vault = _CountingVault(_vault_for_default_mode())
     # The proxy's call for one text, with the profile a key without its own profile gets.
-    redacted = pii_engine.redact_text(text, vault, active_profile=pii_engine.get_profile("redact-command"))  # type: ignore[arg-type]
+    from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded
+
+    try:
+        # Charged to PAYLOAD_MAX_SCAN_CHARS, as the proxy charges a request.
+        redacted = pii_engine.redact_text(text, vault, active_profile=pii_engine.get_profile("redact-command"))  # type: ignore[arg-type]
+    except ScanBudgetExceeded as exc:
+        print(f"The text is longer than PAYLOAD_MAX_SCAN_CHARS={exc.limit} allows one request to scan.", file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
     names_on = pii_engine.name_redaction_active
 
     if args.json:
