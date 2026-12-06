@@ -1,4 +1,4 @@
-"""A guard call over a batch limit says which setting to raise.
+"""A guard call over a batch limit says which setting to raise, and long sessions fit by default.
 
 A gateway that calls the guard API shows its user only the status code. The 413 body and
 one WARNING line in the proxy's log are where an operator learns which limit was hit and
@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api import guard_router as module
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import Settings, settings
 
 SESSION = {"X-Session-ID": "guard-limit-errors", "Authorization": "Bearer dev-key"}
 # Built at run time: a value the proxy redacts, which must never be echoed in an error.
@@ -37,6 +37,33 @@ def small(monkeypatch):
 
 def _message(response) -> str:
     return response.json()["error"]["message"]
+
+
+def test_defaults_fit_a_long_agent_session():
+    fresh = Settings(_env_file=None)
+    assert fresh.GUARD_MAX_TEXTS_PER_REQUEST == 4096
+    assert fresh.GUARD_MAX_TOTAL_TEXT_CHARS == 8_000_000
+
+
+def test_a_session_over_the_old_text_limit_is_redacted(monkeypatch):
+    """257 texts was a 413 on 1.8.0; at the new default it goes through."""
+    monkeypatch.setattr(module, "MAX_TEXTS_PER_REQUEST", Settings(_env_file=None).GUARD_MAX_TEXTS_PER_REQUEST)
+    texts = [f"turn {i}" for i in range(256)] + [f"mail {EMAIL}"]
+    response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": texts})
+    assert response.status_code == 200, response.text
+    out = response.json()["texts"]
+    assert out[:256] == texts[:256]
+    assert EMAIL not in out[256]
+
+
+def test_a_document_over_the_old_character_limit_is_redacted(monkeypatch):
+    """1,000,100 characters was a 413 on 1.8.0; at the new default it goes through."""
+    monkeypatch.setattr(module, "MAX_TOTAL_TEXT_CHARS", Settings(_env_file=None).GUARD_MAX_TOTAL_TEXT_CHARS)
+    document = ("plain words " * 83_342)[:1_000_100 - len(EMAIL) - 1] + " " + EMAIL
+    assert len(document) == 1_000_100
+    response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": [document]})
+    assert response.status_code == 200, response.text
+    assert EMAIL not in response.json()["texts"][0]
 
 
 @pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])

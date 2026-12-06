@@ -103,7 +103,7 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 | A `redact` line and no `rehydrate` line. Replies contain made-up emails or numbers. | `mode` lists `pre_call` only. | Set `mode: [pre_call, post_call]`. |
 | Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
 | Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
-| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request carried more than 256 texts or 1,000,000 characters. | Raise the two bounds: see [Known limits](#known-limits). |
+| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs one WARNING line that names the setting and its value. | Raise that setting: see [Known limits](#known-limits). |
 
 Only the first row means data is reaching the provider. In the other four the request is
 redacted or blocked.
@@ -225,15 +225,16 @@ mapping and that the naive single-call version really does reproduce that defect
 
 ## Known limits
 
-- **A request with more than 256 texts, or more than 1,000,000 characters, is blocked.** The
+- **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
   one batch: every message, tool argument and tool result. System prompts and tool
-  definitions go in a second batch. A long agent session can pass 256 texts. The Shield
-  answers `HTTP 413` and the guardrail blocks the request with this message:
-  `LLM Shield Proxy returned 413; blocking the request.`
-  Raise `GUARD_MAX_TEXTS_PER_REQUEST` and `GUARD_MAX_TOTAL_TEXT_CHARS` on the Shield and
-  restart it. The Guard API table in [Deployment Configuration](/docs/deployment) describes
-  both. The generic guardrail shim keeps its own copy of the two limits in
+  definitions go in a second batch. The Shield answers `HTTP 413` and the guardrail blocks the
+  request with this message: `LLM Shield Proxy returned 413; blocking the request.` The
+  Shield's 413 message and one WARNING line in its log name the limit, the setting that raises
+  it and its current value. Raise `GUARD_MAX_TEXTS_PER_REQUEST` or `GUARD_MAX_TOTAL_TEXT_CHARS`
+  on the Shield and restart it. The Guard API table in [Deployment Configuration](/docs/deployment)
+  describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
+  keeps its own copy of the two limits (still 256 and 1,000,000) in
   `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash

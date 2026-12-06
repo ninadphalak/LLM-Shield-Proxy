@@ -521,27 +521,26 @@ class Settings(BaseSettings):
             "within 5 s. 0 removes the total limit, as in 1.8.0."
         ),
     )
-    # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement
-    # about how large a conversation may be: a gateway that posts one text per
-    # message for the WHOLE conversation (LiteLLM's llm_shield_proxy adapter and
-    # similar) reaches them on ordinary agent traffic and then cannot use the
-    # guard at all, because its adapter turns the 413 into a refused request.
-    # Raise both when the caller batches conversations; keep them low otherwise.
+    # Guard-API batch bounds. These are per-call anti-DoS limits. A gateway that posts
+    # one text per message for the WHOLE conversation (LiteLLM's llm_shield_proxy
+    # adapter and similar) needs them to fit a long agent session, because its adapter
+    # turns the 413 into a refused request. The defaults stay below the body and scan
+    # limits that also apply (MAX_PAYLOAD_SIZE_BYTES, PAYLOAD_MAX_SCAN_CHARS: 10 MiB).
     GUARD_MAX_TEXTS_PER_REQUEST: int = Field(
-        default=256,
+        default=4096,
         gt=0,
         description=(
             "Maximum number of texts accepted by one /v1/guard/redact or /v1/guard/rehydrate "
-            "call. Default is a per-call bound; raise it when the gateway posts a whole "
-            "conversation as one batch. Read at startup."
+            "call. The default fits a long agent session that a gateway posts as one batch. "
+            "1.8.0 used 256. Read at startup."
         ),
     )
     GUARD_MAX_TOTAL_TEXT_CHARS: int = Field(
-        default=1_000_000,
+        default=8_000_000,
         gt=0,
         description=(
             "Maximum total characters accepted by one /v1/guard call. Bounds the memory and "
-            "scan time of a single call; raise it for whole-conversation gateways. Scan cost is "
+            "scan time of a single call. 1.8.0 used 1,000,000. Scan cost is "
             "superlinear in match count, so a large raise trades latency for coverage. The body "
             "is still capped by MAX_PAYLOAD_SIZE_BYTES, so a value above that cap has no effect. "
             "Read at startup."

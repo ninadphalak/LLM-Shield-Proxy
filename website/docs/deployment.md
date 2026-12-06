@@ -131,7 +131,7 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
-| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits a full default `/v1/guard/redact` batch (1,000,000 characters) with one value every 100 characters. Start a new session id for unrelated work rather than raising it. |
+| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |
@@ -168,15 +168,17 @@ after the error event.
 ### Guard API
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
-| `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+| `GUARD_MAX_TEXTS_PER_REQUEST` | `4096` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `256`. |
+| `GUARD_MAX_TOTAL_TEXT_CHARS` | `8000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `1000000`. |
 
 `PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
 `GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
 
-Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
-conversation in one call, and only as far as your largest real request needs: every key that
-can call the guard API gets the new bound, and scan time grows with the characters sent.
+Both are per-call limits against oversized batches. The defaults fit a long agent session
+that a gateway sends as one call. Raise them only as far as your largest real request needs:
+every key that can call the guard API gets the new bound, and scan time grows with the
+characters sent. To keep the 1.8.0 limits, set `GUARD_MAX_TEXTS_PER_REQUEST=256` and
+`GUARD_MAX_TOTAL_TEXT_CHARS=1000000`.
 Neither value has an upper limit. The request body is still capped by
 `MAX_PAYLOAD_SIZE_BYTES` (10 MiB by default), so a character bound above that cap has no
 effect unless the cap is raised too. Both are read at startup, so a change needs a restart.

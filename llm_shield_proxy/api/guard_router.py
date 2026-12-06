@@ -58,12 +58,10 @@ guard_router = APIRouter()
 # Bounds. Invariant 1 (no unbounded buffering) applies to this surface exactly as
 # it does to the proxy path; a gateway is free to send a pathological batch.
 #
-# Bound from Settings rather than hardcoded: the defaults (256 texts / 1M chars)
-# are correct for a caller sending one message batch, but a gateway that posts a
-# WHOLE conversation per request (LiteLLM's llm_shield_proxy adapter does) hits
-# them on ordinary traffic, and its adapter turns the resulting 413 into a refused
-# request rather than a skipped guard. Operators raise GUARD_MAX_TEXTS_PER_REQUEST
-# and GUARD_MAX_TOTAL_TEXT_CHARS for that integration; a restart is required
+# Bound from Settings rather than hardcoded. A gateway that posts a WHOLE
+# conversation per request (LiteLLM's llm_shield_proxy adapter does) turns a 413
+# into a refused request rather than a skipped guard, so the defaults (4096 texts /
+# 8M chars; 256 / 1M in 1.8.0) fit a long agent session. A restart is required
 # because these are bound at import. PAYLOAD_MAX_SCAN_CHARS applies to the same
 # batch as well (the request's scan budget, counted after Unicode normalization), so
 # raising GUARD_MAX_TOTAL_TEXT_CHARS past it moves the refusal, not the bound.
