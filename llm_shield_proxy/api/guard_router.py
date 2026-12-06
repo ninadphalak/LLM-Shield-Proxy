@@ -424,8 +424,22 @@ async def guard_redact(
         # asyncio.to_thread carries the context, so the budget still applies.
         redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
+        _warn_rate_limited(
+            ("/v1/guard/redact", "PAYLOAD_MAX_SCAN_CHARS"),
+            "%s refused a request with 413: PAYLOAD_MAX_SCAN_CHARS is %d, the most text one request "
+            "may scan. Raise PAYLOAD_MAX_SCAN_CHARS to accept it.",
+            "/v1/guard/redact",
+            budget_error.limit,
+        )
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except VaultEntryLimitExceeded as limit_error:
+        _warn_rate_limited(
+            ("/v1/guard/redact", "VAULT_MAX_ENTRIES_PER_SESSION"),
+            "%s refused a request with 413: VAULT_MAX_ENTRIES_PER_SESSION is %d, and the session "
+            "would hold more values. Raise VAULT_MAX_ENTRIES_PER_SESSION to accept it.",
+            "/v1/guard/redact",
+            limit_error.limit,
+        )
         return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
     except session_vaults.STORE_ERRORS as store_error:
         # The session store failed while new values were claimed in it: the same 503 as a
@@ -503,7 +517,13 @@ async def guard_rehydrate(
         # Off the event loop: CPU-bound on large batches.
         restored = await asyncio.to_thread(_rehydrate_bounded, vault, texts, MAX_REHYDRATED_OUTPUT_BYTES)
     except ValueError:
-        logger.warning("guard.rehydrate refused a batch: output limit")
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate", "output-limit"),
+            "%s refused a request with 413: the restored texts would pass %d bytes, the most one "
+            "call may return. This limit has no setting: send fewer texts per call.",
+            "/v1/guard/rehydrate",
+            MAX_REHYDRATED_OUTPUT_BYTES,
+        )
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
     except Exception as exc:
         # Type name only: the batch holds restored values, and an error raised while
@@ -552,6 +572,14 @@ async def guard_rehydrate_stream(
     if not isinstance(text, str) or not isinstance(carry, str):
         return _error(400, "'text' and 'carry' must be strings", "invalid_request_error")
     if len(carry) > MAX_CARRY_CHARS:
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate/stream", "carry"),
+            "%s refused a step with 413: 'carry' has %d characters, over %d. This limit has no "
+            "setting: the gateway must send back the carry it was given.",
+            "/v1/guard/rehydrate/stream",
+            len(carry),
+            MAX_CARRY_CHARS,
+        )
         return _error(413, f"'carry' exceeds {MAX_CARRY_CHARS} characters", "invalid_request_error")
     if len(text) > MAX_TOTAL_TEXT_CHARS:
         return _limit_error(
@@ -590,8 +618,12 @@ async def guard_rehydrate_stream(
         # value under inspection ends up in the error envelope. The caller gets
         # the limit class, which is all it can act on; the operator gets the type
         # name, and the frame locations remain available from the access log.
-        logger.warning(
-            "guard.rehydrate_stream refused a delta: %s", type(ve).__name__
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate/stream", type(ve).__name__),
+            "%s refused a step with 413 (%s): the held text or the restored text passed a stream "
+            "limit. These limits have no setting: send smaller steps.",
+            "/v1/guard/rehydrate/stream",
+            type(ve).__name__,
         )
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
     except Exception as exc:

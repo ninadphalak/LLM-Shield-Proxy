@@ -142,3 +142,83 @@ def test_a_batch_within_the_limits_is_unchanged(small, caplog):
     assert response.json() == {"texts": ["hello", "world"]}
     assert response.headers["content-type"] == "application/json"
     assert not [r for r in caplog.records if r.name == module.logger.name]
+
+
+def _limit_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == module.logger.name and r.levelno == logging.WARNING]
+
+
+def test_a_batch_over_the_scan_budget_is_logged_once_with_the_setting(monkeypatch, caplog):
+    """PAYLOAD_MAX_SCAN_CHARS also bounds a guard batch; its 413 is logged like the others."""
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    monkeypatch.setattr(settings, "PAYLOAD_MAX_SCAN_CHARS", 100)
+    for _ in range(3):
+        response = client.post("/v1/guard/redact", headers=SESSION, json={"texts": [f"word {EMAIL} " * 10]})
+        assert response.status_code == 413
+        assert response.json()["error"]["type"] == "scan_budget_exceeded"
+    lines = _limit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "PAYLOAD_MAX_SCAN_CHARS" in lines[0] and "100" in lines[0]
+    assert "/v1/guard/redact" in lines[0]
+    assert EMAIL not in caplog.text
+
+
+def test_a_batch_over_the_vault_entry_limit_is_logged_once_with_the_setting(monkeypatch, caplog):
+    """With large batches VAULT_MAX_ENTRIES_PER_SESSION is often the first limit reached."""
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    monkeypatch.setattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 3)
+    for attempt in range(3):
+        texts = [f"user{attempt}x{i}" + "@" + "example.org" for i in range(10)]
+        headers = {**SESSION, "X-Session-ID": f"guard-vault-full-{attempt}"}
+        response = client.post("/v1/guard/redact", headers=headers, json={"texts": texts})
+        assert response.status_code == 413
+        assert response.json()["error"]["type"] == "vault_entry_limit_exceeded"
+    lines = _limit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "VAULT_MAX_ENTRIES_PER_SESSION" in lines[0] and " 3" in lines[0]
+    assert "@" not in caplog.text
+
+
+def test_a_restore_over_the_output_limit_is_logged_once(monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    headers = {**SESSION, "X-Session-ID": "guard-output-limit"}
+    redacted = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"mail {EMAIL}"]})
+    assert redacted.status_code == 200
+    monkeypatch.setattr(module, "MAX_REHYDRATED_OUTPUT_BYTES", 10)
+    for _ in range(3):
+        response = client.post("/v1/guard/rehydrate", headers=headers, json=redacted.json())
+        assert response.status_code == 413
+    lines = _limit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "/v1/guard/rehydrate" in lines[0] and "16 MiB" not in lines[0]
+    assert "10 bytes" in lines[0]
+    assert EMAIL not in caplog.text
+
+
+def test_a_stream_step_refusal_is_logged_once(caplog):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    for _ in range(3):
+        response = client.post(
+            "/v1/guard/rehydrate/stream",
+            headers=SESSION,
+            json={"text": f"mail {EMAIL} " * 4000, "carry": "", "final": False},
+        )
+        assert response.status_code == 413
+    lines = _limit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "/v1/guard/rehydrate/stream" in lines[0]
+    assert EMAIL not in caplog.text
+
+
+def test_a_carry_over_its_limit_is_logged_once(caplog):
+    caplog.set_level(logging.WARNING, logger=module.logger.name)
+    for _ in range(3):
+        response = client.post(
+            "/v1/guard/rehydrate/stream",
+            headers=SESSION,
+            json={"text": "", "carry": "c" * (module.MAX_CARRY_CHARS + 1), "final": False},
+        )
+        assert response.status_code == 413
+    lines = _limit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "carry" in lines[0] and str(module.MAX_CARRY_CHARS) in lines[0]
