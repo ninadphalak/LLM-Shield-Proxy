@@ -373,6 +373,8 @@ _IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9
 
 # IPv6 in the RFC 4291 text forms: eight groups, "::" compression, an embedded IPv4 tail
 # ("::ffff:192.0.2.1", "1:2:3:4:5:6:192.0.2.1"), and an optional zone id ("fe80::1%eth0").
+# A zone id is an interface name or number: 1 to 15 letters and digits. It stops at "-",
+# "." or "_", so a value written after it ("fe80::1%eth0-<key>") is not part of the address.
 # Inside brackets with a port ("[2001:db8::1]:443") the address itself is matched. A group
 # may have one to four hex digits in every form.
 #
@@ -399,7 +401,7 @@ _IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9
 # port; ten or more groups are not matched.
 _H16 = r"[0-9A-Fa-f]{1,4}"
 _IPV6_PREFILTER = r"(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)"
-_IPV6_ZONE = r"(?:%[0-9A-Za-z._~-]{1,32})?"
+_IPV6_ZONE = r"(?:%[0-9A-Za-z]{1,15})?"
 _IPV6_HEX = "|".join(
     [
         # Eight groups.
@@ -709,7 +711,7 @@ _UNDERSCORE_ANCHORS: Dict[str, Tuple[str, int]] = {
     "PHONE": (r"\d", 80),
 }
 # IPv4 ends in ".<digits>"; IPv6 in a hex group after ":", an IPv4 tail, or a zone id.
-_UNDERSCORE_IP_ANCHOR = (r"(?:\.\d{1,3}|:[0-9A-Fa-f]{0,4})(?:%[0-9A-Za-z.~-]{1,32})?", 90)
+_UNDERSCORE_IP_ANCHOR = (r"(?:\.\d{1,3}|:[0-9A-Fa-f]{0,4})(?:%[0-9A-Za-z]{1,15})?", 90)
 
 
 def _underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
@@ -749,7 +751,7 @@ def _one_named_group(source: str, name: str) -> str:
 _UNDERSCORE_ENDS = (
     re.compile(r"[0-9A-Z](?=_)"),
     re.compile(r"-\d{2}[a-z](?=_)"),
-    re.compile(r":[0-9A-Fa-f]{0,3}[a-f](?=_)|:(?=_)|%[0-9A-Za-z.~-]{0,31}[a-z.~-](?=_)"),
+    re.compile(r":[0-9A-Fa-f]{0,3}[a-f](?=_)|:(?=_)|%[0-9A-Za-z]{0,14}[a-z](?=_)"),
 )
 
 
@@ -769,7 +771,7 @@ def _may_end_before(entity_type: str, text: str, end: int) -> bool:
     if entity_type == "MRN":
         return end >= 4 and text[end - 4] == "-"
     if entity_type == "IP_ADDRESS":
-        return ":" in text[max(0, end - 5) : end] or "." in text[max(0, end - 4) : end] or "%" in text[max(0, end - 33) : end]
+        return ":" in text[max(0, end - 5) : end] or "." in text[max(0, end - 4) : end] or "%" in text[max(0, end - 16) : end]
     return True
 
 
@@ -1067,6 +1069,16 @@ _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )
+
+
+
+def _trusted_in_a_key(span: _Span) -> bool:
+    """Whether a detection is acted on in a JSON object key (see detect_key_spans)."""
+    entity_type = span[2]
+    if entity_type in _LOW_CONFIDENCE_KEY_ENTITIES:
+        return False
+    return entity_type != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high"
+
 
 # Numeric request settings whose value is never an identifier, wherever they appear. A
 # random `seed` is routinely 9+ digits and would otherwise read as a phone number.
@@ -1384,6 +1396,76 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
         else:
             joined.append(span)
     return joined
+
+
+def _kept_before_resolving(text: str, raw_spans: List[_Span], keep: Callable[[_Span], bool]) -> List[_Span]:
+    """The detections a field acts on, judged each one whole, before overlaps are resolved.
+
+    A JSON object key or a request header ignores some detections (see detect_key_spans and
+    header_scan). Filtering after the resolver let an ignored detection win an overlap and
+    take the value it overlapped with it: an international phone number over an SSN in a
+    key, an IPv6 zone over an email in a header. Each detection is judged as 1.8.0 judged
+    the span it kept: whole, grown over the rest of its digit run up to the next detection
+    (the growth _resolve_overlaps gives a kept span), so a card's confidence is read from
+    the whole number, never from the part left past an overlap.
+    """
+    starts = sorted(span[0] for span in raw_spans)
+    kept: List[_Span] = []
+    for span in raw_spans:
+        start, end, entity_type, _matched = span
+        judged = span
+        if end > start and text[end - 1].isdigit():
+            index = bisect.bisect_left(starts, end)
+            grown = _extend_span_over_digit_run(text, end, starts[index] if index < len(starts) else len(text))
+            if grown != end:
+                judged = (start, grown, entity_type, text[start:grown])
+        if keep(judged):
+            kept.append(span)
+    return kept
+
+
+def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
+    """The spans to replace, in text order, from every detection (see below)."""
+    # Resolve overlapping spans: the earliest start wins, then the longest span. A span
+    # that overlaps a kept one used to be dropped whole, and the part of it past the
+    # kept span reached the provider: an entropy token ending inside an email
+    # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
+    # (see _with_uncovered_parts).
+    #
+    # One exception to "the longest first": where an SSN and a card start at the same
+    # character, the SSN goes first. The card pattern allows a dash or a space between
+    # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
+    # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
+    # covered: they are the part past a kept span.
+    ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
+    raw_spans.sort(
+        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+    )
+    non_overlapping: List[Tuple[int, int, str, str]] = []
+    dropped: List[Tuple[int, int, str, str]] = []
+    last_end = -1
+
+    for span in raw_spans:
+        start, end, entity_type, matched_text = span
+        if start >= last_end:
+            non_overlapping.append(span)
+            last_end = end
+        elif end > last_end:
+            dropped.append(span)
+    if dropped and not formats_of_1_8:
+        non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
+
+    # A span that ends on a digit while the run continues is a partial match.
+    completed: List[Tuple[int, int, str, str]] = []
+    for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
+        if end > start and text[end - 1].isdigit():
+            limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
+            grown = _extend_span_over_digit_run(text, end, limit)
+            if grown != end:
+                end, matched_text = grown, text[start:grown]
+        completed.append((start, end, entity_type, matched_text))
+
+    return completed
 
 
 class UnmappedBlobError(ValueError):
@@ -1971,6 +2053,8 @@ class PIIEngine:
         metered: bool = True,
         tier1_only: bool = False,
         formats_of_1_8: bool = False,
+        keep: Optional[Callable[[_Span], bool]] = None,
+        unfiltered: Optional[List[_Span]] = None,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1991,6 +2075,11 @@ class PIIEngine:
                 only, and a span that overlaps an earlier one is dropped. For decisions
                 about encoded data that must not change (see _handle_unmapped_blob and the
                 media-field check in redact_payload).
+            keep: the rule of a field that acts on fewer detections than message text
+                (JSON object keys, request headers). Applied to each detection whole,
+                before overlaps are resolved, so a detection the field ignores never hides
+                another one there (see _kept_before_resolving).
+            unfiltered: with `keep`, a list that receives the spans found without it.
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -2243,46 +2332,11 @@ class PIIEngine:
                         exc,
                     )
 
-        # Resolve overlapping spans: the earliest start wins, then the longest span. A span
-        # that overlaps a kept one used to be dropped whole, and the part of it past the
-        # kept span reached the provider: an entropy token ending inside an email
-        # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
-        # (see _with_uncovered_parts).
-        #
-        # One exception to "the longest first": where an SSN and a card start at the same
-        # character, the SSN goes first. The card pattern allows a dash or a space between
-        # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
-        # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
-        # covered: they are the part past a kept span.
-        ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
-        raw_spans.sort(
-            key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
-        )
-        non_overlapping: List[Tuple[int, int, str, str]] = []
-        dropped: List[Tuple[int, int, str, str]] = []
-        last_end = -1
-
-        for span in raw_spans:
-            start, end, entity_type, matched_text = span
-            if start >= last_end:
-                non_overlapping.append(span)
-                last_end = end
-            elif end > last_end:
-                dropped.append(span)
-        if dropped and not formats_of_1_8:
-            non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
-
-        # A span that ends on a digit while the run continues is a partial match.
-        completed: List[Tuple[int, int, str, str]] = []
-        for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
-            if end > start and text[end - 1].isdigit():
-                limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
-                grown = _extend_span_over_digit_run(text, end, limit)
-                if grown != end:
-                    end, matched_text = grown, text[start:grown]
-            completed.append((start, end, entity_type, matched_text))
-
-        return completed
+        if keep is not None:
+            if unfiltered is not None:
+                unfiltered.extend(_resolve_overlaps(text, list(raw_spans), formats_of_1_8))
+            raw_spans = _kept_before_resolving(text, raw_spans, keep)
+        return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 
     def redact_text(
         self,
@@ -2687,13 +2741,7 @@ class PIIEngine:
     ) -> Tuple[str, List[Tuple[int, int, str, str]]]:
         """(normalized key, high-confidence spans in it); see _LOW_CONFIDENCE_KEY_ENTITIES."""
         working = normalize_and_desmuggle(key)
-        spans = [
-            span
-            for span in self.detect_spans(working, active_profile)
-            if span[2] not in _LOW_CONFIDENCE_KEY_ENTITIES
-            and (span[2] != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high")
-        ]
-        return working, spans
+        return working, self.detect_spans(working, active_profile, keep=_trusted_in_a_key)
 
     def redact_key_text(
         self,

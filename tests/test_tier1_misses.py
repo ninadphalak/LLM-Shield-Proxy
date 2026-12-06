@@ -627,8 +627,8 @@ def test_colon_separated_text_that_is_not_an_ipv6_address_is_forwarded_unchanged
 
 
 # The longest address the rule matches: eight groups' worth with an IPv4 tail and a
-# 32-character zone id, 78 characters, longer than the 64-character reply hold-back window.
-_LONGEST_IPV6 = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%" + "enp0s31f6.vlan100-uplink-backup1"
+# 15-character zone id, 61 characters, close to the 64-character reply hold-back window.
+_LONGEST_IPV6 = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%" + "enp0s31f6vlan10"
 _PROSE = "The monitoring job lists the host below as not responding since the last restart. "
 
 
@@ -655,13 +655,13 @@ def _streamed_reply_content(pieces: list[str], httpx_mock, monkeypatch) -> str:
 @pytest.mark.parametrize("chunk", [1, 7, 16])
 @pytest.mark.parametrize("before", [70, 140], ids=["70 chars before", "140 chars before"])
 @pytest.mark.parametrize(
-    "address", ["1:2:3:4:5:6:1.2.3.4", "0:0:0:0:0:0:0:1", _LONGEST_IPV6], ids=["ipv4 tail", "loopback", "78 chars"]
+    "address", ["1:2:3:4:5:6:1.2.3.4", "0:0:0:0:0:0:0:1", _LONGEST_IPV6], ids=["ipv4 tail", "loopback", "61 chars"]
 )
 def test_an_ipv6_address_split_across_streamed_reply_events_is_redacted_whole(
     address, before, chunk, httpx_mock, monkeypatch
 ):
     """More than the 64-character hold-back window comes first, so the cut lands inside the address."""
-    assert len(_LONGEST_IPV6) == 78
+    assert len(_LONGEST_IPV6) == 61
     prefix = (_PROSE * 2)[: before - 1] + " "
     text = f"{prefix}{address} is down."
     pieces = [text[i : i + chunk] for i in range(0, len(text), chunk)]

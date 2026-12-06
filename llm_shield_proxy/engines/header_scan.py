@@ -366,12 +366,21 @@ def _scan_piece(
     if not text.strip():
         return text, [], False
     working = normalize_and_desmuggle(text)
-    spans = pii_engine.detect_spans(working, profile, tier1_only=True)
-    if not spans:
-        return text, [], False
     uuids = [match.span() for match in _UUID.finditer(working)]
     whole = working.strip()
-    kept = [span for span in spans if _keep(span, uuids, client_ip, whole, payment_name)]
+    # The header's rule is applied to each detection before overlaps are resolved, so a
+    # detection it ignores (an IPv6 address in a header that is not a client-IP header, a
+    # card below high confidence) never hides another value (see detect_spans `keep`).
+    spans: List[Tuple[int, int, str, str]] = []
+    kept = pii_engine.detect_spans(
+        working,
+        profile,
+        tier1_only=True,
+        keep=lambda span: _keep(span, uuids, client_ip, whole, payment_name),
+        unfiltered=spans,
+    )
+    if not spans:
+        return text, [], False
     possible = not payment_name and any(
         span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
         for span in spans
