@@ -21,9 +21,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
   SSN split by a line break. IPv6 addresses are not detected.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
-- The Tier 1 formats added in 1.9.0 are found in text. Base64, percent-encoded and HTML-entity
-  text is decoded and checked for the 1.8.0 formats only, and the edge check of an attachment
-  counts the 1.8.0 formats only.
+- The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
+  headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
+  Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
+  only, and the edge check of an attachment counts the 1.8.0 formats only.
+- The international phone format also matches a signed amount written in digit groups
+  (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
+  this format alone; a policy profile without `PHONE` stops every phone format for the client
+  keys mapped to it, and `PAYLOAD_PROTECTED_KEYS` can exempt a field.
 - Custom rules inherit the quality and scope of the supplied patterns.
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced

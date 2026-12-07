@@ -341,10 +341,12 @@ How header values are scanned:
   number must have a card prefix and a valid check digit, digits inside a UUID and bare
   digit runs other than card numbers are ignored, and an IP address is acted on only in a client IP header
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
-  similar). Elsewhere an IP-shaped value is usually a version number. These rules are applied
-  to each detection before overlapping detections are resolved (since 1.9.0), so an ignored
-  detection, such as a card number below high confidence, does not hide the value it
-  overlaps.
+  similar). Elsewhere an IP-shaped value is usually a version number.
+- Header values and names are read with the Tier 1 formats and the overlap rule of 1.8.0, as
+  are JSON object keys, session ids, MCP tool names and the keys of a JSON path in a record.
+  The formats added in 1.9.0 (spaced SSNs, phone extensions, international phone numbers,
+  the newer key prefixes, whole private keys, more dash characters) apply to text values
+  only, so an id such as `20230403-010545` or `5037009x224` is handled as in 1.8.0.
 - A card number written with spaces or dashes is redacted in any scanned header. A card
   number written as bare digits is acted on only in a payment header: one whose name has a
   `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,

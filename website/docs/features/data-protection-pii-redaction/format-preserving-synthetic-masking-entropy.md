@@ -35,7 +35,7 @@ flowchart LR
 ## Implementation Details & Edge Cases
 * **Referential Consistency:** Mapping consistency is scoped to the specific request or vault configuration. While it preserves basic relationships in the text, it does not guarantee unchanged model reasoning.
 * **Stream Fragmentation:** Because synthetic substitutes lack explicit brackets (unlike `[TAGS]`), detecting them in fragmented SSE streams requires precise sliding window buffers. The proxy handles this transparently, but explicitly overlapping language tokens can cause edge cases.
-* **Values With Nothing Between Them:** Two values written with nothing between them get one synthetic value, of the first value's type, and the reply restores both. Before 1.9.0 each got its own synthetic value; the two ran together as one word, and the reply did not restore either. Audit counts then count one value. Bracket tags (`[EMAIL_1][SECRET_KEY_1]`) are not joined.
+* **Values With Nothing Between Them:** Two values written with nothing between them get one synthetic value, of the first value's type, and the reply restores both. Before 1.9.0 each got its own synthetic value; the two ran together as one word, and the reply did not restore either. Audit counts then count one value. Bracket tags (`[EMAIL_1][SECRET_KEY_1]`) are not joined. The part of an overlapping detection that a letter or digit touches, such as a private-key header written against a word after a secret, is left as it is, as in 1.8.0, so the value before it is still restored.
 
 ## FAQ
 
