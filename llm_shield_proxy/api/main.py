@@ -91,6 +91,7 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.responses_api import restore_response_object
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
@@ -101,7 +102,6 @@ from llm_shield_proxy.streaming.streaming import (
     rehydrate_sse_stream,
     sealed_keys,
 )
-from llm_shield_proxy.streaming.responses_api import restore_response_object
 
 logger = logging.getLogger(__name__)
 

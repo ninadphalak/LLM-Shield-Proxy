@@ -55,8 +55,9 @@ cache does not match.
   value is split across deltas. The proxy holds back the last characters of a delta while they
   could be the start of a value. It sends what it held as one more delta event, just before the
   event that ends that text. That extra event has no `sequence_number`. Every event the provider
-  sent reaches the agent in the same order, with its own `sequence_number`. A stream with
-  nothing to put back reaches the agent byte for byte.
+  sent reaches the agent in the same order, with its own `sequence_number`. With
+  `ENABLE_RESPONSE_PII_REDACTION` off (the default), a stream with nothing to put back reaches
+  the agent byte for byte.
 - **The Anthropic Messages API, for Claude Code and the Anthropic SDKs.** A request to
   `/v1/messages` or `/v1/messages/count_tokens` reaches the provider as the agent sent it, with
   only the detected values replaced. That holds for system blocks with `cache_control`, tools,

@@ -122,7 +122,7 @@ class ResponsesStreamRestorer:
 
     def __init__(self, vault: Any, max_output_bytes: int, canary: Optional[str], tails: _SiblingPathTails) -> None:
         self._vault = vault
-        self._json_vault = _JsonStringVaultView(vault)
+        self._json_vault: Any = _JsonStringVaultView(vault)
         self._max_output_bytes = max_output_bytes
         self._canary = canary
         self._tails = tails
@@ -167,7 +167,7 @@ class ResponsesStreamRestorer:
         window = SSERehydrationBuffer(
             self._json_vault if is_json else self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary
         )
-        identity = {"type": f"{key[1]}.delta"}
+        identity: Dict[str, Any] = {"type": f"{key[1]}.delta"}
         for field in ("item_id", "output_index", sub_key):
             if field and field in event:
                 identity[field] = event[field]

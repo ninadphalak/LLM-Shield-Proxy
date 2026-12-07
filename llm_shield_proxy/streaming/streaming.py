@@ -797,6 +797,7 @@ async def rehydrate_sse_stream(
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
+
     # Imported here: that module builds on the classes above.
     from llm_shield_proxy.streaming.responses_api import ResponsesStreamRestorer, is_responses_event
 
