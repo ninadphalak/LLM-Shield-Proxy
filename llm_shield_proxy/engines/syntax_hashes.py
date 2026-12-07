@@ -54,12 +54,24 @@ SYNTAX_HASH_SHAPES: Tuple[Tuple[str, str, "re.Pattern[str]", bool], ...] = (
     ("git log Merge line", "Merge: ", re.compile(r"(?m)^Merge: [0-9a-f]{7,40}(?: [0-9a-f]{7,40})+(?=\r?$)"), True),
 )
 
-# A shape next to one of these words is a credential, whatever its syntax says.
+# A shape next to one of these words is a credential, whatever its syntax says. Matched
+# inside longer words too: "pass" covers password, passwd and passphrase, "cred" credential.
 _KEY_WORDS: Tuple[str, ...] = (
-    "key", "token", "secret", "password", "passwd", "pwd", "auth", "bearer", "credential", "api", "private"
+    "key", "token", "secret", "pass", "pwd", "psk", "auth", "bearer", "cred", "api", "private",
+    "session", "cookie", "jwt", "salt", "hmac", "sig",
 )
+# A hash right after "<label>:" or "<label>=" ("alice:sha256:...", "DB_PASS=md5:...") is a
+# credential too, unless the label is one lock files and image manifests use for a hash:
+# uv.lock and poetry.lock "hash =", pip "--hash=", npm and pnpm "integrity", OCI and Docker
+# "digest", "image" and "Id", Cargo "checksum", npm "resolved".
+_LABEL = re.compile(r"([A-Za-z0-9_.-]+)[\"']?[ \t]*[:=][ \t]*[\"'{(\[]?[ \t]*$")
+_HASH_LABELS: frozenset[str] = frozenset({"hash", "integrity", "digest", "image", "id", "checksum", "resolved"})
+# Key and token formats found anywhere inside a shape make it no shape: the entropy check is
+# what replaced a key glued inside a digest, since the key's own pattern needs a boundary.
+_NAMED_INSIDE = re.compile(r"A[KS]IA[0-9A-Z]{16}|gh[pousr]_|github_pat_|xox[baprse]-|xapp-|sk-|-----BEGIN")
 _BEFORE = 64
 _AFTER = 32
+_VALUE_PADDING = " \t\r\n\"'"
 
 # Detectors that read a digest as something it is not. Named formats (keys with a known
 # prefix, emails, private keys, custom patterns) are still found inside these spans.
@@ -86,18 +98,33 @@ def _next_to_key_word(text: str, start: int, end: int, whole_line: bool) -> bool
     line_end = text.find("\n", end, end + _AFTER)
     after = text[end : line_end if line_end >= 0 else end + _AFTER]
     near = f"{before}\n{after}".lower()
-    return any(word in near for word in _KEY_WORDS)
+    if any(word in near for word in _KEY_WORDS):
+        return True
+    label = None if whole_line else _LABEL.search(before)
+    return label is not None and label.group(1).strip("-_.").lower() not in _HASH_LABELS
+
+
+def _whole_value(text: str, start: int, end: int) -> bool:
+    """The match is all the text holds, but for spaces and quotes: a JSON or form value whose
+    key the check cannot see ({"api_key": "sha256:..."}). Such a value is read as in 1.8.0."""
+    return not text[:start].strip(_VALUE_PADDING) and not text[end:].strip(_VALUE_PADDING)
 
 
 def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
-    """The spans of `text` that SYNTAX_HASH_SHAPES match with no key-like word next to them."""
+    """The spans of `text` that SYNTAX_HASH_SHAPES match inside larger text, with no key-like
+    word or credential label next to them and no key format inside them."""
     regions: List[Tuple[int, int]] = []
     for _name, needs, pattern, whole_line in SYNTAX_HASH_SHAPES:
         if needs not in text:
             continue
         for match in pattern.finditer(text):
-            if not _next_to_key_word(text, match.start(), match.end(), whole_line):
-                regions.append(match.span())
+            start, end = match.span()
+            if not (
+                _whole_value(text, start, end)
+                or _NAMED_INSIDE.search(match.group(0))
+                or _next_to_key_word(text, start, end, whole_line)
+            ):
+                regions.append((start, end))
     merged: List[Tuple[int, int]] = []
     for start, end in sorted(regions):
         if merged and start < merged[-1][1]:
@@ -108,16 +135,19 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
 
 
 def uuid_regions(text: str) -> List[Tuple[int, int]]:
-    """Canonical UUIDs with a hex letter and no key-like word next to them (some services
-    issue UUIDs as API keys)."""
+    """Canonical UUIDs with a hex letter, inside larger text, with no key-like word next to
+    them (some services issue UUIDs as API keys)."""
     regions: List[Tuple[int, int]] = []
     if "-" not in text:
         return regions
     for match in _UUID.finditer(text):
-        if not match.group(0).replace("-", "").isdigit() and not _next_to_key_word(
-            text, match.start(), match.end(), False
+        start, end = match.span()
+        if not (
+            match.group(0).replace("-", "").isdigit()
+            or _whole_value(text, start, end)
+            or _next_to_key_word(text, start, end, False)
         ):
-            regions.append(match.span())
+            regions.append((start, end))
     return regions
 
 
@@ -128,8 +158,12 @@ def without_regions(spans: Iterable[_Span], regions: List[Tuple[int, int]], type
     does not vouch for, and cutting it would leave a stand-in glued to the region's text.
     `regions` are sorted and do not overlap.
     """
+    spans = list(spans)
+    # A region that overlaps a detection of another type (an email, a key format) is no region.
+    others = [(start, end) for start, end, entity_type, _matched in spans if entity_type not in types]
+    regions = [(rs, re_) for rs, re_ in regions if not any(s0 < re_ and rs < s1 for s0, s1 in others)]
     if not regions:
-        return list(spans)
+        return spans
     starts = [region[0] for region in regions]
     kept: List[_Span] = []
     for span in spans:

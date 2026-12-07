@@ -1850,6 +1850,8 @@ class PIIEngine:
             metered: False only for text that is not request text (a provider reply),
                 which other limits bound. Request text is always charged: to the
                 request's budget when one is open, else to a budget for this call alone.
+                Hashes and UUIDs are left alone (see _without_hashes_and_ids) in request
+                text only.
             tier1_only: True runs Tier 1 and the base64, percent and HTML-entity decoders
                 only, not the entropy tier or NER. For text where those two fire on what
                 is not personal data: request headers (ids, hashes) and the edges of an
@@ -2112,7 +2114,9 @@ class PIIEngine:
                         exc,
                     )
 
-        if not formats_of_1_8:
+        # Request text only: a reply scan reads a held window of a stream, too short for the
+        # key-word check, so replies are read as in 1.8.0, streamed or not.
+        if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
         return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 

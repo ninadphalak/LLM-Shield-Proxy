@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import header_scan
+from tests import test_tier1_misses as tier1_misses
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
 from tests.test_tier1_misses import _guard_redacted, _reply_seen_by_client
 
@@ -113,7 +114,7 @@ def test_identifiers_still_grow_a_key_over_a_space_as_in_1_8():
 def test_a_hash_before_a_word_is_restored_in_every_restoring_mode(mode, stream, httpx_mock, monkeypatch):
     header, synthetic = RESTORING_MODES[mode]
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
-    text = f"{SHA} 4bae2c7d83 feat(duckdb): x\nuuid=09758340-03ed-404b-ab12-a8ee4e83fa40 ok"
+    text = f"{SHA} 4bae2c7d83 feat(duckdb): x\nrun 09758340-03ed-404b-ab12-a8ee4e83fa40 ok"
 
     sent, got = _round_trip(text, header, f"code-{mode}-{stream}", httpx_mock, _one_by_one if stream else None)
 
@@ -128,7 +129,7 @@ UUID = "123e4567-e89b-12d3-a456-426614174000"
 
 @pytest.mark.parametrize(
     "text",
-    [f"uuid={UUID}", f"id {UUID.upper()} ok", "run a8ee4e83-fa40-4910-9888-2446a091dc7d done"],
+    [f"id: {UUID}", f"id {UUID.upper()} ok", "run a8ee4e83-fa40-4910-9888-2446a091dc7d done"],
     ids=["uuid", "upper-case uuid", "uuid with digit groups"],
 )
 def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
@@ -235,19 +236,151 @@ def test_a_hash_under_a_key_word_on_the_line_above_is_replaced(httpx_mock):
     assert H64 not in sent, sent
 
 
-# Every text path reads through the same detector: the guard API and a provider reply with
-# response redaction on. The secret after the hash is replaced on each.
-OTHER_PATHS = {
-    "guard api": lambda text, m, p: _guard_redacted(text, p),
-    "model reply": lambda text, m, p: _reply_seen_by_client(text, m, p),
+def test_the_guard_api_leaves_the_hash_and_replaces_the_secret(httpx_mock, monkeypatch):
+    secret = "gh" + "p_" + _hex(10, 36)
+    seen = _guard_redacted(f"FROM python@sha256:{H64}\nRUN login {secret}", monkeypatch)
+    assert f"sha256:{H64}" in seen and secret not in seen, seen
+
+
+def _streamed_reply(text: str, httpx_mock, monkeypatch) -> str:
+    """A provider reply streamed one character per event, with response redaction on."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    events = "".join(
+        "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": c}}]}) + "\n\n" for c in text
+    )
+    httpx_mock.add_response(
+        method="POST", url=OPENAI_CHAT, text=events + "data: [DONE]\n\n", headers={"content-type": "text/event-stream"}
+    )
+    body = {"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "go"}]}
+    raw = client.post("/v1/chat/completions", headers=BYOK, json=body).text
+    return "".join(
+        (choice.get("delta") or {}).get("content") or ""
+        for line in raw.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", [])
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_a_reply_is_read_as_in_1_8(stream, httpx_mock, monkeypatch):
+    """Response redaction scans a held window of a stream, too short for the key-word check,
+    so a reply keeps the 1.8.0 rules, streamed or not."""
+    for reply in (f"api_key {'x' * 50} md5:{H32} ok", f"digest sha256:{H64} ok"):
+        httpx_mock.reset()
+        if stream:
+            seen = _streamed_reply(reply, httpx_mock, monkeypatch)
+        else:
+            seen = _reply_seen_by_client(reply, httpx_mock, monkeypatch)
+        assert H32 not in seen and H64 not in seen, seen
+
+
+# Near misses: a shape that is a little off is no shape, and is replaced as in 1.8.0.
+NEAR_MISSES = {
+    "sha256 prefix, 32 hex": (f"digest sha256:{H32} ok", H32),
+    "sha256 prefix, 48 hex": (f"digest sha256:{H64[:48]} ok", H64[:48]),
+    "sha256 prefix, 128 hex": (f"digest sha256:{H128} ok", H128),
+    "sha256 prefix, slash after": (f"blob sha256:{H64}/x", H64),
+    "sha512 integrity, short": (f"integrity sha512-{B512[:40]}", B512[:40]),
+    "commit mid-line": (f"the commit {H40} fixed it", H40),
+    "commit line, 32 hex": (f"commit {H32}\nAuthor: Dev", H32),
+    "commit line, 64 hex": (f"commit {H64}\nAuthor: Dev", H64),
 }
 
 
-@pytest.mark.parametrize("path", sorted(OTHER_PATHS))
-def test_other_paths_leave_the_hash_and_replace_the_secret(path, httpx_mock, monkeypatch):
-    secret = "gh" + "p_" + _hex(10, 36)
-    seen = OTHER_PATHS[path](f"FROM python@sha256:{H64}\nRUN login {secret}", httpx_mock, monkeypatch)
-    assert f"sha256:{H64}" in seen and secret not in seen, seen
+@pytest.mark.parametrize("shape", sorted(NEAR_MISSES))
+def test_a_near_miss_of_a_hash_shape_is_replaced(shape, httpx_mock):
+    text, digest = NEAR_MISSES[shape]
+    assert digest not in _forwarded(text, httpx_mock)
+
+
+# A hash right after a label that is not a lock-file or manifest hash label is a credential:
+# a users file, an htpasswd-like line, an env file.
+CREDENTIAL_LABELS = [
+    f"alice:sha256:{H64}",
+    f"admin:md5:{H32}",
+    f"DB_PASS=md5:{H32}",
+    f"SESSION=sha256:{H64}",
+    f"Cookie: sid=sha256:{H64}",
+    f"WIFI_PSK=sha256:{H64}",
+    f"HMAC=sha256:{H64}",
+    f"SALT=sha1:{H40}",
+    f"JWT=sha256:{H64}",
+    f"CRED=sha256:{H64}",
+    f"X-Upload-Signature: sha256:{H64}",
+    f"credentials:\n  prod:\n    value: sha256:{H64}",
+]
+
+
+@pytest.mark.parametrize("text", CREDENTIAL_LABELS)
+def test_a_hash_after_a_credential_label_is_replaced(text, httpx_mock):
+    sent = _forwarded(text, httpx_mock)
+    assert H64 not in sent and H32 not in sent and H40 not in sent, sent
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f'"digest": "sha256:{H64}",', f"Digest: sha256:{H64}", f'"Id": "sha256:{H64}",', f"  image: app@sha256:{H64}"],
+)
+def test_a_hash_after_a_manifest_label_is_left_alone(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_key_glued_inside_an_integrity_string_is_replaced(httpx_mock):
+    key = "AK" + "IA" + "Q4IV4ZSFS22U95W1"
+    integrity = "sha512-" + B512[:20] + key + B512[40:]
+    assert len(integrity) == len("sha512-" + B512)
+    sent = _forwarded(f"  integrity {integrity}\n", httpx_mock)
+    assert key not in sent and key[4:] not in sent, sent
+
+
+def test_a_key_growth_does_not_count_an_underscore_as_a_word(httpx_mock):
+    assert _forwarded(f"key {AWS_KEY}.12_x", httpx_mock) == "key [AWS_API_KEY_1]_x"
+
+
+# A value that is only a hash, with no text around it: a JSON value whose key the check cannot
+# see. It is replaced as in 1.8.0 on every structured path.
+def test_a_structured_value_that_is_only_a_hash_is_replaced(httpx_mock):
+    values = [f"sha256:{_hex(20 + i, 64)}" for i in range(5)]
+    body = {
+        "model": "gpt-4o",
+        "metadata": {"user_api_key": values[0]},
+        "tools": [{"type": "function", "function": {"name": "deploy", "parameters": {
+            "type": "object", "properties": {"api_key": {"type": "string", "default": values[1]}}}}}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": values[2]}]},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": "deploy", "arguments": json.dumps({"api_key": values[3]})}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"DB_PASSWORD": values[4]})},
+        ],
+    }
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    assert client.post("/v1/chat/completions", headers=BYOK, json=body).status_code == 200
+    sent = httpx_mock.get_requests()[-1].content.decode()
+    assert not [value for value in values if value[7:] in sent], sent
+
+
+def test_an_anthropic_tool_input_that_is_only_a_hash_is_replaced(httpx_mock, monkeypatch):
+    anthropic = "https://api.anthropic.com"
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", anthropic)
+    values = [f"sha256:{_hex(30 + i, 64)}" for i in range(3)]
+    body = {"model": "claude-x", "max_tokens": 10, "messages": [
+        {"role": "user", "content": "deploy"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "deploy",
+                                           "input": {"api_key": values[0], "env": {"DB_PASSWORD": values[1]}}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                      "content": [{"type": "text", "text": values[2]}]}]},
+    ]}
+    httpx_mock.add_response(method="POST", url=f"{anthropic}/v1/messages", json={"content": []})
+    headers = {"x-api-key": "sk-" + "ant-" + "api03-" + "callers-test-key", "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}
+    assert client.post("/v1/messages", headers=headers, json=body).status_code == 200
+    sent = httpx_mock.get_requests()[-1].content.decode()
+    assert not [value for value in values if value[7:] in sent], sent
+
+
+def test_an_mcp_argument_that_is_only_a_hash_is_replaced(httpx_mock, monkeypatch):
+    value = f"sha256:{_hex(40, 64)}"
+    monkeypatch.setattr(tier1_misses, "NEW_FORMAT_TEXT", value)
+    assert value[7:] not in tier1_misses._through_mcp(httpx_mock, monkeypatch)
 
 
 def test_a_secret_after_a_hash_on_the_same_line_is_replaced(httpx_mock):
