@@ -46,6 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
 from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -264,26 +265,36 @@ def _host_prepared_for_ext_proc() -> bool:
 def _load_ext_proc() -> Any:
     """The ext_proc server entry point, or None when its libraries are not installed.
 
-    Missing libraries are a startup error when anything says the listener is wanted: an
-    explicit ext_proc setting, or a host prepared for it. Otherwise ENABLE_EXT_PROC is only
-    on by default, nothing uses the listener, and a plain `pip install` must still start:
-    the state is then reported on /healthz, /readyz and the llm_shield_ext_proc_listener
-    metric, and logged once at WARNING.
+    Missing libraries are a startup error when a setting asks for the listener
+    (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
+    Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
+    start: the state is then reported on /healthz, /readyz and the
+    llm_shield_ext_proc_listener metric, and logged once at WARNING. The default socket
+    directory existing is not a setting: up to 1.8.0 it also stopped the start, and a
+    directory left by an earlier run refused a plain pip install. It is named in the warning.
     """
     try:
         from llm_shield_proxy.api.grpc_service import serve_ext_proc
     except ModuleNotFoundError as exc:
         if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
             raise
-        if _ext_proc_explicitly_configured() or _host_prepared_for_ext_proc():
-            raise RuntimeError(
+        if _ext_proc_explicitly_configured():
+            raise StartupRefusal(
                 "The Envoy ext_proc listener is configured but its gRPC libraries are not "
                 f"installed. {_EXT_PROC_FIX}"
             ) from exc
+        prepared = ""
+        if _host_prepared_for_ext_proc():
+            prepared = (
+                f" The socket directory {os.path.dirname(settings.EXT_PROC_SOCK_PATH)} exists (an earlier "
+                "run or a container may have made it); if Envoy uses it, set ENABLE_EXT_PROC=true "
+                "to make this a startup error."
+            )
         logger.warning(
             "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
-            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s",
+            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s%s",
             _EXT_PROC_FIX,
+            prepared,
         )
         _set_ext_proc_state("not_installed")
         return None
@@ -386,6 +397,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_state.shutdown_requested = False
     app_state.shutdown_event = asyncio.Event()
 
+    # A settings file rejected at import, custom patterns that did not load: stop here.
+    check_before_serving(settings)
+
     # Snapshot ENABLE_EXT_PROC to prevent mid-startup race conditions from hot reloads.
     enable_ext_proc = settings.ENABLE_EXT_PROC
     if not enable_ext_proc:
@@ -401,7 +415,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 Cryptographic Integrity Self-Test Failed. Halting."
             )
-            raise RuntimeError("FIPS 140-3 Cryptographic Integrity Self-Test Failed")
+            raise StartupRefusal(
+                "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
+                "Reinstall the cryptography package and its OpenSSL, then start again."
+            )
         else:
             logging.getLogger("llm_shield.audit").critical(
                 "FIPS 140-3 KAT Failed, but FIPS_STRICT_MODE=False. Continuing."
@@ -447,8 +464,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await vault_provider.fetch_secrets()
             vault_provider.start_background_refresh()
         except Exception as e:
-            logger.error(f"Failed to fetch initial secrets from Vault: {e}")
-            raise RuntimeError(f"Vault initialization failed: {e}")
+            # The client's own setting errors are fixed texts; for anything else only the type,
+            # as the client logs it, so no reply from Vault is printed.
+            reason = type(e).__name__
+            if isinstance(e, ValueError):
+                reason += ": " + " ".join(str(e).split())
+            raise StartupRefusal(
+                f"Could not load the secrets from Vault at start-up ({reason}). "
+                "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
+            ) from e
 
     # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
     # which can supply the key).
@@ -507,7 +531,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # serving a request. An operator who set ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH
             # still gets the error.
             if _ext_proc_explicitly_configured():
-                raise
+                raise StartupRefusal(
+                    f"The Envoy ext_proc listener could not start at {sock_path} ({type(exc).__name__}). "
+                    "Set EXT_PROC_SOCK_PATH to a path this user can write, or ENABLE_EXT_PROC=false "
+                    "if no Envoy uses it."
+                ) from exc
             _set_ext_proc_state("not_started")
             logger.warning(
                 "Envoy ext_proc listener not started (%s at %s). The HTTP proxy is unaffected. "
@@ -567,6 +595,8 @@ app = FastAPI(
     version=APP_VERSION,
     lifespan=lifespan,
 )
+# A start-up refusal is reported as one line instead of a traceback.
+app.add_middleware(StartupRefusalReporter)
 
 
 app.include_router(health_router)
@@ -881,6 +911,92 @@ def client_api_format(path: str) -> str:
     return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
+def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
+    """True when the request is converted from the OpenAI format into the Messages format.
+
+    Only an OpenAI chat-completions call is. A native Messages call (`v1/messages`,
+    `v1/messages/count_tokens`) is already in the provider's format and goes up as it came,
+    after redaction. ANTHROPIC_ADAPTER_ALL_ROUTES converts every route, as 1.8.0 did.
+    """
+    if target_provider != "anthropic":
+        return False
+    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
+
+
+def _prepare_native_anthropic_headers(headers: Dict[str, Any], target_provider: Optional[str]) -> None:
+    """Credential and version headers for a native Messages request bound for Anthropic.
+
+    A bearer credential (the proxy's injected key, or a caller's own) moves into
+    `x-api-key`, as on the converted route. The client's own `anthropic-version` is kept,
+    since its body is written for that version; ANTHROPIC_API_VERSION fills in a missing one.
+    Any other provider's headers are left as they are.
+    """
+    if target_provider != "anthropic":
+        return
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+    if not headers.get("anthropic-version"):
+        headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
+
+
+def sends_messages_format(path: str, converted: bool) -> bool:
+    """True when the body goes up in the Anthropic Messages format as the client sent it.
+
+    That is a native `v1/messages` or `v1/messages/count_tokens` call, to Anthropic or to
+    a gateway that speaks the same format. A request the adapter converts is not: the
+    adapter builds the system field from the system messages.
+    """
+    route = path.strip("/")
+    return not converted and (route.endswith("v1/messages") or route.endswith("v1/messages/count_tokens"))
+
+
+def _add_canary(payload: Dict[str, Any], directive: str, messages_format: bool) -> None:
+    """Puts the canary directive into the request body's system prompt.
+
+    A Messages-format body takes it in its top-level system prompt and never in
+    `messages`, which accepts only user and assistant roles: a string grows, a list of
+    blocks gets one more text block (earlier blocks and their cache marks stay as they
+    are), and a body with messages and no system prompt gets one. Any other body takes it
+    as before: at the end of a leading string system message, or as a new one in front.
+    A body with neither messages nor system (a legacy completions prompt) is left alone.
+    """
+    system = payload.get("system")
+    if messages_format:
+        if isinstance(system, str):
+            payload["system"] = system + directive
+        elif isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+        elif system is None and isinstance(payload.get("messages"), list):
+            payload["system"] = directive
+        return
+    if "messages" in payload and isinstance(payload["messages"], list):
+        first = payload["messages"][0] if payload["messages"] else None
+        if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+            payload["messages"][0]["content"] += directive
+        else:
+            payload["messages"].insert(0, {"role": "system", "content": directive})
+    elif "system" in payload:
+        if isinstance(system, str):
+            payload["system"] += directive
+        elif isinstance(system, list):
+            system.append({"type": "text", "text": directive})
+
+
+def adds_stream_options(path: str, metering: bool) -> bool:
+    """True when FinOps metering adds `stream_options.include_usage` to a streamed request.
+
+    Only the OpenAI completions APIs (chat and legacy) define that field. The Anthropic
+    Messages API answers an unknown field with 400; the OpenAI Responses API defines
+    `stream_options` with `include_obfuscation` only. FINOPS_STREAM_OPTIONS_ALL_ROUTES adds
+    it everywhere, as 1.8.0 did.
+    """
+    if not metering:
+        return False
+    return settings.FINOPS_STREAM_OPTIONS_ALL_ROUTES or path.strip("/").endswith("completions")
+
+
 def build_target_url(upstream_base: str, path: str) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
@@ -1127,6 +1243,7 @@ async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
     matched_key: Optional[str] = None,
+    take_rate_token: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Response]]:
     """The per-key policy layer every route that accepts a virtual key must run.
 
@@ -1139,7 +1256,8 @@ async def enforce_key_policy(
          overrides from here on; a lowercase `upstream_api_key` is exposed as
          `UPSTREAM_API_KEY`. Call this BEFORE choosing any upstream credential.
       4. verify_agent_identity(request, role): raises HTTPException(401) on failure.
-      5. The per-key rate limiter: a 429 response when exhausted.
+      5. The per-key rate limiter: a 429 response when exhausted. Skipped when
+         `take_rate_token` is False: the caller then takes a token from its own bucket.
 
     Args:
         request: the incoming request. Sets request.state.applied_role_name (a role
@@ -1187,7 +1305,7 @@ async def enforce_key_policy(
 
     from llm_shield_proxy.security.rate_limit import rate_limiter
 
-    if not await rate_limiter.acquire(virtual_key_id):
+    if take_rate_token and not await rate_limiter.acquire(virtual_key_id):
         return resolved_role, JSONResponse(
             status_code=429,
             content={"error": {"message": "Rate limit exceeded", "type": "rate_limit_error"}},
@@ -1779,8 +1897,8 @@ async def _proxy_catch_all_internal(
 
             is_streaming = bool(payload.get("stream", False))
 
-            # Inject stream_options for FinOps usage extraction
-            if is_streaming and enable_finops_metering:
+            # Inject stream_options for FinOps usage extraction, only where the API defines it
+            if is_streaming and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -1794,6 +1912,9 @@ async def _proxy_catch_all_internal(
             # without the assignment having run. None falls through to the default
             # OpenAI-shaped branch, which is the safe answer when the provider is unknown.
             target_provider = None
+            # True only when an OpenAI chat request was rewritten into the Messages format,
+            # so the reply is rewritten back. A native Messages request keeps its reply shape.
+            converted_to_anthropic = False
             try:
                 is_json_rpc = isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
                 # The stateless branch is restorable by design: a SCRUB or HMAC mode must
@@ -1927,11 +2048,17 @@ async def _proxy_catch_all_internal(
                             headers={"Retry-After": "60"},
                         )
 
+                # target_provider is refined with payload
+                target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
+                converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
+
                 # Inject the canary after PII redaction, so redaction cannot rewrite it. The
                 # response check looks for CANARY_TOKEN, so CANARY_TOKEN is what goes in: the
                 # invisible watermark alone could never be matched, and the tripwire never
                 # fired. The watermark still follows it when a secret is set, so an echoed
-                # prompt also says which key and session it came from.
+                # prompt also says which key and session it came from. A body that goes up
+                # in the Messages format takes it in its top-level system field: that API
+                # accepts only user and assistant roles in messages.
                 if enable_canary_tripwire and settings.CANARY_TOKEN:
                     directive = f"\n{settings.CANARY_TOKEN}"
                     if settings.SHIELD_WATERMARK_SECRET:
@@ -1941,21 +2068,9 @@ async def _proxy_catch_all_internal(
                             virtual_key_id=virtual_key_id,
                         )
                     if isinstance(redacted_payload, dict):
-                        if "messages" in redacted_payload and isinstance(redacted_payload["messages"], list):
-                            first = redacted_payload["messages"][0] if redacted_payload["messages"] else None
-                            if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
-                                redacted_payload["messages"][0]["content"] += directive
-                            else:
-                                redacted_payload["messages"].insert(0, {"role": "system", "content": directive})
-                        elif "system" in redacted_payload:
-                            if isinstance(redacted_payload["system"], str):
-                                redacted_payload["system"] += directive
-                            elif isinstance(redacted_payload["system"], list):
-                                redacted_payload["system"].append({"type": "text", "text": directive})
+                        _add_canary(redacted_payload, directive, sends_messages_format(path, converted_to_anthropic))
 
-                # target_provider is refined with payload
-                target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                if target_provider == "anthropic":
+                if converted_to_anthropic:
                     anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
                     redacted_bytes = orjson.dumps(anthropic_payload)
                     # Swap the path, never the destination. This used to hardcode
@@ -1975,6 +2090,9 @@ async def _proxy_catch_all_internal(
                         headers["x-api-key"] = bearer
                     headers.pop("authorization", None)
                 else:
+                    # A native Messages call keeps its body, path and reply shape; only the
+                    # credential and version headers are made right for Anthropic.
+                    _prepare_native_anthropic_headers(headers, target_provider)
                     redacted_bytes = orjson.dumps(redacted_payload)
             except ValueError as ve:
                 # Includes ScanBudgetExceeded from any engine on this path (the stateless
@@ -2442,7 +2560,7 @@ async def _proxy_catch_all_internal(
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if target_provider == "anthropic":
+                        if converted_to_anthropic:
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:
@@ -2780,11 +2898,14 @@ def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:
             msg["content"] += watermark_text
         return
 
+    # A native Messages reply can open with a thinking or tool_use block; the watermark
+    # goes on the first block that holds text.
     blocks = res.get("content")
-    if isinstance(blocks, list) and blocks:
-        block = blocks[0]
-        if isinstance(block, dict) and isinstance(block.get("text"), str):
-            block["text"] += watermark_text
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                block["text"] += watermark_text
+                return
 
 
 # Matches the ceiling `NonStreamingRehydrator` already applies to decoded payloads. The

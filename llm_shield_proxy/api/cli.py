@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import inspect
 import sys
+import traceback
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
@@ -17,22 +18,17 @@ from llm_shield_proxy.core.config import settings
 
 def main() -> None:
     """Parses command-line arguments and launches the Uvicorn server (or a subcommand)."""
-    operator_commands = {
-        "assess",
-        "audit-verify",
-        "audit-checkpoint",
-        "audit-checkpoint-verify",
-        "compliance-report",
-        "benchmark",
-    }
-    if len(sys.argv) > 1 and sys.argv[1] in operator_commands:
-        from llm_shield_proxy.cli import operator_main
+    from llm_shield_proxy.cli import OPERATOR_COMMANDS, operator_main, subcommand_help
 
+    if len(sys.argv) > 1 and sys.argv[1] in OPERATOR_COMMANDS:
         sys.exit(operator_main(sys.argv[1:]))
 
     parser = argparse.ArgumentParser(
         prog="llm-shield-proxy",
         description="LLM-Shield-Proxy: streaming privacy transformation proxy",
+        # The subcommands, so `--help` shows them as well as the server options.
+        epilog=subcommand_help(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--host",
@@ -113,7 +109,26 @@ def main() -> None:
             import ssl
             kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
 
-    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, URL_CHECK_WARN_HINT, url_setting_problems
+    from llm_shield_proxy.core import startup_checks
+    from llm_shield_proxy.core.startup_checks import (
+        EXIT_BAD_SETTING,
+        URL_CHECK_WARN_HINT,
+        StartupRefusal,
+        refused_at_startup,
+        settings_file_refusal,
+        url_setting_problems,
+    )
+
+    # For the start-up summary the app logs (one worker: the app runs in this process).
+    bind_host = f"[{args.host}]" if ":" in args.host else args.host
+    scheme = "https" if "ssl_certfile" in kwargs else "http"
+    startup_checks.LISTEN_ADDRESS = f"{scheme}://{bind_host}:{args.port}"
+
+    # A config.yaml or parent-folder .env the load at import rejected (see Settings.reload).
+    refusal = settings_file_refusal(settings)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(EXIT_BAD_SETTING)
 
     problems = url_setting_problems(settings)
     if problems:
@@ -128,6 +143,16 @@ def main() -> None:
         if not warn_only:
             sys.exit(EXIT_BAD_SETTING)
 
+    if args.workers > 1 and not settings.REDIS_URL:
+        # Each worker keeps its own vault: a restore that reaches another worker finds no
+        # values and the reply keeps the stand-ins. Started anyway, as 1.8.0 did.
+        print(
+            f"WARNING: {args.workers} worker processes and no REDIS_URL. Each worker keeps its own "
+            "stored values, so a reply restored by another worker keeps the stand-ins. Set REDIS_URL "
+            "so all workers share one store.",
+            file=sys.stderr,
+        )
+
     # SIGTERM drain: uvicorn waits this long for open requests and streams, then cancels
     # them, so a stream that never ends cannot hold the process. The app ends its streams
     # with an error event shortly before (see main.lifespan). Older uvicorn releases do
@@ -135,7 +160,20 @@ def main() -> None:
     if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters and settings.DRAIN_TIMEOUT_SECONDS > 0:
         kwargs["timeout_graceful_shutdown"] = settings.DRAIN_TIMEOUT_SECONDS
 
-    uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
+    try:
+        uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
+    except StartupRefusal as refused:
+        # Raised while the app module loads (an audit setting, for example): the same one
+        # line as a refusal in the app's start-up. The traceback only at debug level.
+        if args.log_level in ("debug", "trace"):
+            traceback.print_exc()
+        print(str(refused), file=sys.stderr)
+        sys.exit(EXIT_BAD_SETTING)
+    except SystemExit:
+        # The app refused to start and the server has printed the one line saying why.
+        if refused_at_startup():
+            sys.exit(EXIT_BAD_SETTING)
+        raise
 
 
 if __name__ == "__main__":

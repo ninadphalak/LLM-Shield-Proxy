@@ -216,7 +216,7 @@ def test_passing_sse_check_requires_success_status():
 def test_emitted_http_report_validates():
     from pii_leak_benchmark.http_profile import run_http_conformance
 
-    report = run_http_conformance("capture://self", iterations=1, capture_port=8793)
+    report = run_http_conformance("capture://self", iterations=1, capture_port=0)
     assert _errors(HTTP_SCHEMA, report) == []
     assert report["passed"] is False
 
@@ -224,7 +224,7 @@ def test_emitted_http_report_validates():
 def test_passing_http_report_requires_per_check_evidence():
     from pii_leak_benchmark.http_profile import run_http_conformance
 
-    hollow = run_http_conformance("capture://self", iterations=1, capture_port=8794)
+    hollow = run_http_conformance("capture://self", iterations=1, capture_port=0)
     hollow["checks"] = {
         "configured_upstream_boundary": {
             "passed": True,

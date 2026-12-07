@@ -1,11 +1,15 @@
 /**
  * Lightweight, client-side illustration of the proxy's Tier-1 (regex) and
  * Tier-2 (format-preserving synthesis) detection logic. This is NOT the
- * production engine - it exists only to give homepage visitors a live,
- * in-browser feel for the four masking modes described in the docs. The
- * real engine additionally runs a local ONNX NER model (Tier 3) for
- * contextual name/organization detection across arbitrary free text, and
- * uses real AES-256-GCM for the AES-256-GCM mode rather than this demo's
+ * production engine. It exists only to give homepage visitors a live,
+ * in-browser feel for the four masking modes described in the docs.
+ *
+ * The patterns below are a small copy of the proxy's default patterns for these
+ * types. On the example texts they mask only values a default install also masks
+ * (tests/test_examples_show_default_coverage.py checks this). People's names are masked
+ * only when `names` is on: the proxy finds names with an optional local ONNX
+ * model, which is off by default, so a default install sends names unchanged.
+ * The real AES-256-GCM mode uses real encryption, not this demo's
  * illustrative hash-based placeholder.
  */
 
@@ -28,8 +32,8 @@ export interface Segment {
   type: EntityType | null;
 }
 
-// A small illustrative name dictionary so the browser demo can show
-// PERSON-entity redaction without shipping a real NER model. Each known
+// A small illustrative name dictionary so the browser demo can show what the
+// optional name model adds, without shipping a real NER model. Each known
 // name deterministically maps to a synthetic partner, mirroring the
 // production engine's format-preserving substitution behavior.
 const NAME_SYNTH_MAP: Record<string, string> = {
@@ -141,7 +145,9 @@ const PATTERNS: Array<{type: EntityType; regex: RegExp}> = [
   {type: 'EMAIL', regex: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g},
   {type: 'SSN', regex: /\b\d{3}-\d{2}-\d{4}\b/g},
   {type: 'CREDIT_CARD', regex: /\b(?:\d[ -]?){13,16}\b/g},
-  {type: 'API_KEY', regex: /\b(?:sk|key|token)[-_][A-Za-z0-9_-]{10,}\b/gi},
+  // Key formats the proxy knows by default (OpenAI-style, AWS, GitHub). A generic
+  // "sk-live-..." or "token-..." string is not one of them, so the preview leaves it too.
+  {type: 'API_KEY', regex: /\b(?:sk-[A-Za-z0-9]{32,48}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36})\b/g},
   {type: 'IP_ADDRESS', regex: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g},
   {type: 'PHONE', regex: /\b\d{3}[-.]\d{3}[-.]\d{4}\b/g},
 ];
@@ -187,8 +193,9 @@ export interface RedactionResult {
   totalEntities: number;
 }
 
-export function analyzeAndMask(text: string, mode: MaskMode): RedactionResult {
-  const matches = resolveOverlaps([...findNameMatches(text), ...findRegexMatches(text)]);
+export function analyzeAndMask(text: string, mode: MaskMode, names = false): RedactionResult {
+  const nameMatches = names ? findNameMatches(text) : [];
+  const matches = resolveOverlaps([...nameMatches, ...findRegexMatches(text)]);
 
   const segments: Segment[] = [];
   const counts: Partial<Record<EntityType, number>> = {};

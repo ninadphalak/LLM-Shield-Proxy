@@ -33,18 +33,25 @@ def make_settings(**env) -> Settings:
     return Settings(_env_file=None, **env)
 
 
-def test_defaults_are_the_historical_values():
+def test_defaults_fit_a_long_agent_session():
+    # 1.9.0 raised them from 256 / 1,000,000; an operator sets those back by env.
     settings = make_settings()
+    assert settings.GUARD_MAX_TEXTS_PER_REQUEST == 4096
+    assert settings.GUARD_MAX_TOTAL_TEXT_CHARS == 8_000_000
+
+
+def test_the_1_8_0_values_can_be_set_back():
+    settings = make_settings(GUARD_MAX_TEXTS_PER_REQUEST=256, GUARD_MAX_TOTAL_TEXT_CHARS=1_000_000)
     assert settings.GUARD_MAX_TEXTS_PER_REQUEST == 256
     assert settings.GUARD_MAX_TOTAL_TEXT_CHARS == 1_000_000
 
 
 def test_env_vars_override(monkeypatch):
-    monkeypatch.setenv("GUARD_MAX_TEXTS_PER_REQUEST", "4096")
-    monkeypatch.setenv("GUARD_MAX_TOTAL_TEXT_CHARS", "8000000")
+    monkeypatch.setenv("GUARD_MAX_TEXTS_PER_REQUEST", "8192")
+    monkeypatch.setenv("GUARD_MAX_TOTAL_TEXT_CHARS", "9000000")
     settings = make_settings()
-    assert settings.GUARD_MAX_TEXTS_PER_REQUEST == 4096
-    assert settings.GUARD_MAX_TOTAL_TEXT_CHARS == 8_000_000
+    assert settings.GUARD_MAX_TEXTS_PER_REQUEST == 8192
+    assert settings.GUARD_MAX_TOTAL_TEXT_CHARS == 9_000_000
 
 
 @pytest.mark.parametrize("name", LIMIT_VARS)
@@ -148,7 +155,8 @@ def test_text_count_boundary_on_the_batch_routes(guard, route):
 
     over = guard.post(route, headers=SESSION, json={"texts": ["x"] * 4})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'texts' exceeds 3 entries"
+    # 1.8.0's sentence still opens the message; the rest names the setting.
+    assert over.json()["error"]["message"].startswith("'texts' exceeds 3 entries (")
 
 
 @pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate"])
@@ -158,7 +166,7 @@ def test_character_boundary_on_the_batch_routes(guard, route):
 
     over = guard.post(route, headers=SESSION, json={"texts": ["x" * 5, "y" * 6]})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'texts' exceeds 10 total characters"
+    assert over.json()["error"]["message"].startswith("'texts' exceeds 10 total characters (")
 
 
 def test_character_boundary_on_the_streaming_route(guard):
@@ -168,4 +176,4 @@ def test_character_boundary_on_the_streaming_route(guard):
 
     over = guard.post(route, headers=SESSION, json={"text": "x" * 11, "carry": "", "final": True})
     assert over.status_code == 413
-    assert over.json()["error"]["message"] == "'text' exceeds 10 characters"
+    assert over.json()["error"]["message"].startswith("'text' exceeds 10 characters (")

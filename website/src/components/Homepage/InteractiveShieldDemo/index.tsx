@@ -13,7 +13,7 @@ type Phase = 'idle' | 'typing' | 'sent' | 'received';
 
 const MODE_OPTIONS: {value: MaskMode; label: string; blurb: string}[] = [
   {value: 'SYNTHETIC', label: 'Synthetic', blurb: 'Fictional values with a similar format.'},
-  {value: 'STRUCTURAL_TAG', label: 'Structural', blurb: 'Explicit bracketed tags like [PERSON_1].'},
+  {value: 'STRUCTURAL_TAG', label: 'Structural', blurb: 'Explicit bracketed tags like [EMAIL_1].'},
   {value: 'SCRUB', label: 'Scrub', blurb: 'One-way removal. The original value cannot be restored.'},
   {value: 'STATELESS_CRYPTO', label: 'AES-256-GCM', blurb: 'Encrypted text carried in the request. Redis is not required.'},
 ];
@@ -36,7 +36,7 @@ const PHASE_LABEL: Record<Phase, string> = {
 };
 
 const AGENT_PHASE_LABEL: Record<Phase, string> = {
-  idle: 'Pick a Tier 3 example above to load a tool-call payload',
+  idle: 'Pick an example above to load a tool-call payload',
   typing: '⏳ Building JSON-RPC payload…',
   sent: '🛰️ Masked request sent to the simulated model',
   received: '✅ Response received and allowed values restored',
@@ -206,6 +206,8 @@ export default function InteractiveShieldDemo(): ReactNode {
   const [text, setText] = useState(TEMPLATES[0].text);
   const [trafficType, setTrafficType] = useState<TrafficType>('CHAT');
   const [maskModeSelection, setMaskModeSelection] = useState<MaskMode>('SYNTHETIC');
+  // Off by default, as in the proxy: names are found only by the optional name model.
+  const [names, setNames] = useState(false);
   const [activeTemplate, setActiveTemplate] = useState(TEMPLATES[0].key);
   const [phase, setPhase] = useState<Phase>('idle');
   const [sentResult, setSentResult] = useState<RedactionResult | null>(null);
@@ -220,7 +222,7 @@ export default function InteractiveShieldDemo(): ReactNode {
 
   // Real-time highlighting inside the input box itself - recomputed on every
   // keystroke, independent of the debounced "send to LLM" simulation below.
-  const liveResult = useMemo(() => analyzeAndMask(text, mode), [text, mode]);
+  const liveResult = useMemo(() => analyzeAndMask(text, mode, names), [text, mode, names]);
 
   useEffect(() => {
     clearTimeout(debounceRef.current);
@@ -234,7 +236,7 @@ export default function InteractiveShieldDemo(): ReactNode {
 
     setPhase('typing');
     debounceRef.current = setTimeout(() => {
-      setSentResult(analyzeAndMask(text, mode));
+      setSentResult(analyzeAndMask(text, mode, names));
       setPhase('sent');
       llmRef.current = setTimeout(() => setPhase('received'), SIMULATED_LLM_LATENCY_MS);
     }, STOP_TYPING_DELAY_MS);
@@ -243,7 +245,7 @@ export default function InteractiveShieldDemo(): ReactNode {
       clearTimeout(debounceRef.current);
       clearTimeout(llmRef.current);
     };
-  }, [text, mode]);
+  }, [text, mode, names]);
 
   const syncScroll = () => {
     if (backdropRef.current && textareaRef.current) {
@@ -266,8 +268,10 @@ export default function InteractiveShieldDemo(): ReactNode {
           </Heading>
           <p className={styles.subtitle}>
             This preview runs in your browser. It does not contact a model or send data anywhere.
-            It demonstrates the regex and synthetic-value paths with fictional examples. The server
-            can also use an optional local ONNX model and real AES-256-GCM encryption. Choose{' '}
+            Its patterns are a small copy of the default patterns of the proxy, and on the examples
+            here it masks only values a default install also masks. Names of people are masked only with the
+            name model, which is off by default: tick <strong>Names</strong> to see what it adds. The
+            server uses real AES-256-GCM encryption. Choose{' '}
             <strong>Agent tool call</strong> to see how string values in JSON are handled.
           </p>
         </div>
@@ -301,7 +305,7 @@ export default function InteractiveShieldDemo(): ReactNode {
           </label>
 
           <label className={styles.controlGroup}>
-            <span className={styles.controlLabel}>Tier 3 · ONNX NER examples</span>
+            <span className={styles.controlLabel}>Examples</span>
             <select
               className={styles.select}
               value={activeTemplate}
@@ -318,6 +322,14 @@ export default function InteractiveShieldDemo(): ReactNode {
                 </option>
               ))}
             </select>
+          </label>
+
+          <label className={styles.controlGroup}>
+            <span className={styles.controlLabel}>Names</span>
+            <span>
+              <input type="checkbox" checked={names} onChange={(e) => setNames(e.target.checked)} />{' '}
+              Only with the name model, which is off by default
+            </span>
           </label>
         </div>
         {activeModeBlurb && (

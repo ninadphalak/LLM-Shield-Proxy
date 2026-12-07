@@ -14,6 +14,7 @@ from typing import Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
     encryption_key_problem,
@@ -39,7 +40,7 @@ def enforce_encryption_key_policy() -> None:
     """Startup check: refuse a published or one-byte key, unless the operator overrides it.
 
     A key that is only shorter than 32 bytes starts, with one ERROR line on every start.
-    Raises RuntimeError with weak_key_message(). With ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
+    Raises StartupRefusal (a RuntimeError) with weak_key_message(). With ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
     the proxy starts and logs the same text at ERROR on every start.
     """
     key_src = configured_key_source()
@@ -54,7 +55,7 @@ def enforce_encryption_key_policy() -> None:
     if settings.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
         logger.error("Starting with ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true. %s", message)
         return
-    raise RuntimeError(message)
+    raise StartupRefusal(message)
 
 
 def get_crypto_dek() -> bytes:

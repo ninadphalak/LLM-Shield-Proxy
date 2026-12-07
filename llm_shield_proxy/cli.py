@@ -13,7 +13,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Dict, Optional, Sequence, Tuple
 from urllib.parse import urlencode, urlsplit
 
 
@@ -576,30 +576,49 @@ def adopters_main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
-OPERATOR_COMMANDS = (
-    "assess",
-    "audit-verify",
-    "audit-checkpoint",
-    "audit-checkpoint-verify",
-    "compliance-report",
-    "benchmark",
-    "subscribe",
-    "adopters",
-)
+def demo_main(argv: Optional[Sequence[str]] = None) -> int:
+    from llm_shield_proxy.demo import demo_main as run_demo
 
-_OPERATOR_HELP = """llm-shield-proxy: streaming privacy gateway
+    return run_demo(argv)
 
-Operator subcommands:
-  benchmark                 run the local in-process conformance profile
-  assess                    offline aggregate-only pilot assessment
-  audit-verify              verify a WORM audit log
-  audit-checkpoint          checkpoint and sign closed audit chains
-  audit-checkpoint-verify   verify a signed checkpoint
-  compliance-report         build a compliance evidence pack
-  subscribe [EMAIL]         sign up for security announcements (asks first)
-  adopters                  how to add yourself to the list of users
 
-Run `llm-shield-proxy <subcommand> --help` for a subcommand's options.
+def redact_main(argv: Optional[Sequence[str]] = None) -> int:
+    from llm_shield_proxy.demo import redact_main as run_redact
+
+    return run_redact(argv)
+
+
+# Every subcommand: its name, one line of help and its entry point. The dispatcher, the
+# --help list and the server's --help all read this table, so a new subcommand added here
+# cannot be left out of the help.
+SUBCOMMANDS: Dict[str, Tuple[str, Callable[[Optional[Sequence[str]]], int]]] = {
+    "demo": ("see a request redacted and restored, with no provider key", demo_main),
+    "redact": ("print a text as the provider would receive it", redact_main),
+    "benchmark": ("run the local in-process conformance profile", benchmark_main),
+    "assess": ("offline aggregate-only pilot assessment", assess_main),
+    "audit-verify": ("verify a WORM audit log", audit_verify_main),
+    "audit-checkpoint": ("checkpoint and sign closed audit chains", audit_checkpoint_main),
+    "audit-checkpoint-verify": ("verify a signed checkpoint", checkpoint_verify_main),
+    "compliance-report": ("build a compliance evidence pack", compliance_report_main),
+    "subscribe": ("sign up for security announcements (asks first)", subscribe_main),
+    "adopters": ("how to add yourself to the list of users", adopters_main),
+}
+OPERATOR_COMMANDS = tuple(SUBCOMMANDS)
+
+
+def subcommand_help() -> str:
+    """The subcommand list for --help, one line each."""
+    lines = ["Subcommands:"]
+    lines += [f"  {name:<25} {text}" for name, (text, _) in SUBCOMMANDS.items()]
+    lines.append("")
+    lines.append("Run `llm-shield-proxy <subcommand> --help` for a subcommand's options.")
+    return "\n".join(lines)
+
+
+_OPERATOR_HELP = f"""llm-shield-proxy: streaming privacy gateway
+
+{subcommand_help()}
+
 Anything else is passed to the server entry point: `llm-shield-proxy --host 0.0.0.0
 --port 8000`.
 
@@ -654,29 +673,14 @@ def main() -> int:
 def operator_main(argv: Optional[Sequence[str]] = None) -> int:
     arguments = list(argv if argv is not None else sys.argv[1:])
     if not arguments:
-        print(
-            "Expected a subcommand: assess, audit-verify, audit-checkpoint, "
-            "audit-checkpoint-verify, benchmark, compliance-report, subscribe, adopters",
-            file=sys.stderr,
-        )
+        print(f"Expected a subcommand: {', '.join(OPERATOR_COMMANDS)}", file=sys.stderr)
         return 2
     command, command_args = arguments[0], arguments[1:]
-    if command == "assess":
-        return assess_main(command_args)
-    if command == "audit-verify":
-        return audit_verify_main(command_args)
-    if command == "audit-checkpoint":
-        return audit_checkpoint_main(command_args)
-    if command == "audit-checkpoint-verify":
-        return checkpoint_verify_main(command_args)
-    if command == "compliance-report":
-        return compliance_report_main(command_args)
-    if command == "benchmark":
-        return benchmark_main(command_args)
-    if command == "subscribe":
-        return subscribe_main(command_args)
-    if command == "adopters":
-        return adopters_main(command_args)
+    if command in SUBCOMMANDS:
+        from llm_shield_proxy.core.startup_checks import report_load_problems
+
+        report_load_problems()  # a skipped settings or patterns file is named, as on 1.8.0
+        return SUBCOMMANDS[command][1](command_args)
     print(f"Unknown operator subcommand: {command}", file=sys.stderr)
     return 2
 

@@ -75,12 +75,19 @@ class DistributedRateLimiter:
         self._lua_sha: Optional[str] = None
         self._lock = asyncio.Lock()
 
-    async def acquire(self, virtual_key_id: str) -> bool:
+    async def acquire(
+        self, virtual_key_id: str, rpm: Optional[float] = None, burst_size: Optional[int] = None
+    ) -> bool:
+        """Takes one token from the bucket named `virtual_key_id`.
+
+        `rpm` and `burst_size` default to RATE_LIMIT_RPM and RATE_LIMIT_BURST. A caller that
+        passes its own values uses its own bucket name, so the two never share tokens.
+        """
         if not settings.ENABLE_RATE_LIMITING:
             return True
 
-        rate_per_sec = settings.RATE_LIMIT_RPM / 60.0
-        burst = settings.RATE_LIMIT_BURST
+        rate_per_sec = (rpm if rpm is not None else settings.RATE_LIMIT_RPM) / 60.0
+        burst = burst_size if burst_size is not None else settings.RATE_LIMIT_BURST
 
         vs = vault_store
         if isinstance(vs, RedisVaultStore) and getattr(vs, "async_client", None) is not None:

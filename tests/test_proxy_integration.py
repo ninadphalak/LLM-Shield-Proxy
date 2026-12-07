@@ -262,7 +262,8 @@ def test_explicit_ext_proc_that_cannot_bind_still_fails_startup(monkeypatch):
 
     original = _ext_proc_refused(monkeypatch, explicit=True)
     try:
-        with pytest.raises(PermissionError):
+        # One line naming the socket, the error and the fix (see tests/test_first_hour_startup.py).
+        with pytest.raises(RuntimeError, match=r"could not start at .*\(PermissionError\)"):
             with TestClient(app):
                 pass
     finally:

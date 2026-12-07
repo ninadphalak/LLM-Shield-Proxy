@@ -5,9 +5,9 @@ them). A plain `pip install` without the extra must still start, so a listener t
 on by default and has no libraries is skipped with a warning. Everyone who wants the listener
 is protected another way:
 
-- any explicit ext_proc setting (ENABLE_EXT_PROC, EXT_PROC_SOCK_PATH), or a host prepared for
-  the listener (the default socket directory already exists, as in the image), makes missing
-  libraries a startup error that names the fix;
+- any explicit ext_proc setting (ENABLE_EXT_PROC, EXT_PROC_SOCK_PATH) makes missing libraries
+  a startup error that names the fix. The default socket directory existing (for example left
+  by an earlier run) is named in the warning; up to 1.8.0 it also stopped the start;
 - the state is visible to machines: `/healthz`, `/readyz` (component and warning) and the
   `llm_shield_ext_proc_listener` metric, plus one WARNING line at startup.
 """
@@ -93,15 +93,36 @@ def test_any_explicit_ext_proc_setting_makes_missing_libraries_a_startup_error(e
             pass
 
 
-def test_a_host_prepared_for_the_listener_makes_missing_libraries_a_startup_error(
-    ext_proc_on, without_grpc_libraries, monkeypatch, tmp_path
+@pytest.fixture
+def leftover_socket_dir(monkeypatch, tmp_path):
+    """The default socket directory exists, for example left by an earlier run."""
+    leftover = tmp_path / "leftover"
+    leftover.mkdir()
+    monkeypatch.setattr(main, "_DEFAULT_EXT_PROC_SOCK_PATH", str(leftover / "ext_proc.sock"))
+    settings.EXT_PROC_SOCK_PATH = str(leftover / "ext_proc.sock")
+    return leftover
+
+
+def test_a_leftover_socket_directory_alone_does_not_stop_the_start(
+    ext_proc_on, without_grpc_libraries, leftover_socket_dir, caplog
 ):
-    """The default socket directory exists (the image creates it): the host expects a listener."""
-    prepared = tmp_path / "prepared"
-    prepared.mkdir()
-    monkeypatch.setattr(main, "_DEFAULT_EXT_PROC_SOCK_PATH", str(prepared / "ext_proc.sock"))
-    settings.EXT_PROC_SOCK_PATH = str(prepared / "ext_proc.sock")
+    """Up to 1.8.0 the directory alone refused a plain pip install. Now nothing in the
+    settings asks for the listener, so the proxy starts and names the directory once."""
     ext_proc_on()
+
+    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.api.main"):
+        with TestClient(main.app) as client:
+            _assert_state(client, "not_installed")
+    lines = [r.getMessage() for r in caplog.records if "ext_proc" in r.getMessage()]
+    assert len(lines) == 1
+    assert str(leftover_socket_dir) in lines[0] and "ENABLE_EXT_PROC=true" in lines[0]
+
+
+def test_an_explicit_setting_with_the_socket_directory_still_refuses(
+    ext_proc_on, without_grpc_libraries, leftover_socket_dir
+):
+    """A deployment that asks for the listener keeps its startup error."""
+    ext_proc_on("ENABLE_EXT_PROC")
 
     with pytest.raises(RuntimeError, match="ext-proc"):
         with TestClient(main.app):

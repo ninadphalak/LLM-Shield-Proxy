@@ -14,6 +14,17 @@ llm_shield_pii_redacted_total = Counter(
     ["entity_type"],
 )
 
+llm_shield_guard_restore_without_vault_total = Counter(
+    "llm_shield_guard_restore_without_vault_total",
+    (
+        "Guard API restores (/v1/guard/rehydrate and each /v1/guard/rehydrate/stream step) "
+        "that found no stored values for their session in this process, so the text came back "
+        "unchanged. Counted without REDIS_URL only. Above zero usually means several workers or "
+        "replicas, a restart or eviction: set REDIS_URL."
+    ),
+    ["route"],
+)
+
 llm_shield_ext_proc_listener = Gauge(
     "llm_shield_ext_proc_listener",
     (

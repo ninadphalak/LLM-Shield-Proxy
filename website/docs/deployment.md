@@ -2,11 +2,12 @@
 
 # Deployment Configuration
 
-LLM-Shield-Proxy is configured entirely via environment variables, following 12-factor app principles. Configuration governs upstream routing, cryptographic keys, performance thresholds, and security policies.
+LLM-Shield-Proxy is configured with environment variables, and optionally with the [settings files](#settings-files) below. Configuration governs upstream routing, cryptographic keys, performance thresholds, and security policies.
 
 ## Minimum configuration
 
-The proxy answers every request with a 401 until it has both of these:
+The proxy needs both of these before it forwards a request. Without a client key it answers
+401; without a provider key it answers 500.
 
 1. **A client key.** `VALID_VIRTUAL_KEYS` lists the keys your clients send as their bearer
    token. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
@@ -30,9 +31,11 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 | :--- | :--- | :--- |
 | `HOST` | `0.0.0.0` | IP address to bind the server. |
 | `PORT` | `8000` | Port to bind the server. |
-| `WORKERS` | `1` | Number of Uvicorn worker processes. |
+| `WORKERS` | `1` | Number of Uvicorn worker processes. Above 1, set `REDIS_URL` so the workers share stored values; without it a reply restored by another worker keeps the stand-ins, and the proxy prints a WARNING at start-up. |
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
+| `ANTHROPIC_ADAPTER_ALL_ROUTES` | `False` | With the upstream at an Anthropic host, only `chat/completions` requests are converted from the OpenAI format. A native `/v1/messages` or `/v1/messages/count_tokens` request goes up in its own format and its reply keeps the Anthropic shape. `True` converts every request and answers in the OpenAI shape, as 1.8.0 did. |
+| `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `False` | With `ENABLE_FINOPS_METERING` on, `stream_options.include_usage` is added only to streamed requests whose path ends in `completions`. `True` adds it to every streamed JSON request, as 1.8.0 did. Only the OpenAI chat and legacy completions APIs define that field: the Anthropic Messages API answers an unknown field with HTTP 400, and the OpenAI Responses API defines `stream_options` with `include_obfuscation` only. |
 
 `HOST`, `PORT`, `WORKERS`, `LOG_LEVEL` and the `TLS_*` settings are read by the
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
@@ -46,6 +49,52 @@ status 2. The value is not printed. With `STARTUP_URL_CHECK=warn` a URL setting 
 and host is reported the same way, as a warning, and the proxy starts, as 1.8.0 did; requests
 that need that URL then fail. The default is `refuse`; its line for a URL setting also names
 `STARTUP_URL_CHECK=warn`.
+
+A settings file the proxy rejects also stops the start: a `config.yaml` or `.env` file (see
+[Settings files](#settings-files)) with a value that is not valid, or with a weak
+`SHIELD_ENCRYPTION_KEY`. One line names the file and the setting, never the value, and the exit
+status is 2. Starting the app with `uvicorn` directly refuses the same way. With
+`STARTUP_SETTINGS_FILE_CHECK=warn` the proxy logs the same line as a warning and starts without
+that file, as 1.8.0 did. Set it in the environment or in `./.env`. Unlike 1.8.0, the client keys
+in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request with 401.
+
+The other start-up refusals also print one line that says what is wrong and what to change:
+a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but that cannot
+run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
+`AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
+be used. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
+traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
+Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the two
+`AUDIT_SIGNING_KEY_FILE` refusals and the audit-log one still print a traceback, because they
+happen while the app is loaded.
+
+## Settings files
+
+Besides the environment, the proxy reads settings from files. When two places set the same
+setting, the later one in this list wins:
+
+1. The default value.
+2. A `.env` file inside the installed `llm_shield_proxy` package folder, if there is one.
+3. `.env` in the working folder.
+4. Only when the working folder has no `config.yaml`: the nearest `.env` file in the working
+   folder or in any folder above it. A `.env` in a parent folder is read this way.
+5. The process environment.
+6. `config.yaml` in the working folder. Its keys are setting names, in any case
+   (`max_retries: 0`). A key with no value leaves the setting as the steps above set it.
+
+At start-up the proxy logs a short summary at INFO level. Its last line, `Settings files read:`,
+gives the paths of the files it read, or `none`. It never logs what the files contain. To keep
+a parent folder's `.env` out, put a `.env` file (it can be empty) or a `config.yaml` in the
+working folder. A setting made in any of these files counts as set, the same as in the
+environment (for example `ENABLE_EXT_PROC=true`, below).
+
+The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
+refuse. They log a settings file or a custom patterns file they could not use as one warning
+line, and carry on without it.
+
+While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
+the settings again. A new set with a value it rejects is logged as a warning and not applied.
+`HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
@@ -78,12 +127,13 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |
+| `CUSTOM_REGEX_ON_ERROR` | `refuse` | When `CUSTOM_REGEX_PATH` is set but the file is missing, cannot be read, is empty, has a top-level key other than `custom_patterns`, `profiles` and `tenant_mappings`, or has an entry the proxy cannot use: `refuse` stops the start with one line naming the file and the entry (exit status 2); `warn` logs that line and starts with the entries that did load. Up to 1.8.0 the proxy always started. See [custom rules](features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md). |
 | `ENABLE_SYNTHETIC_SWAPPING` | `True` | Replace detected entities with format-preserving synthetic data. |
 | `SHIELD_DEFAULT_MASKING_MODE` | `SYNTHETIC` | The default masking strategy (`SYNTHETIC`, `SCRUB`, `STATELESS_CRYPTO`). |
 | `ENABLE_RESPONSE_PII_REDACTION` | `False` | Redact personal data the model produced, values that were never in the request and so cannot be restored, before the reply reaches the client. Off by default because a value the model rephrases rather than quotes is redacted and not restored. Sealed reasoning fields (a thinking `signature`, `redacted_thinking` `data`, Responses `encrypted_content`, Gemini `thoughtSignature`, encrypted `reasoning_details`) are never rewritten, so a client can replay the turn; before 1.8.0 they could be. A match that lies inside one of the session's own stand-ins is left alone, so the stand-in is still restored; in 1.8.0 such a match was replaced. The request path is redacted either way. The benchmark's response-split profile passes only with this on. |
 | `RELAY_UPSTREAM_ERROR_MESSAGES` | `True` | When the provider answers 4xx or 5xx, the client gets the provider's reason (`Upstream provider answered HTTP 401: Incorrect API key provided: [REDACTED] ...`) with every credential the proxy sent removed, the text scrubbed one-way by the PII engine and cut at 512 characters, plus the provider's `type` and `code` under `error.upstream`. Off, the client gets only the status and `Failed to communicate with upstream provider.` |
 | `ENABLE_DEEP_PAYLOAD_REDACTION` | `True` | Walk fields outside the known request shapes: `metadata`, `response_format`, and any field this proxy does not know by name. Turning it off lets those fields reach the provider unredacted. Message text of every provider shape the proxy routes (including Gemini `contents` and `systemInstruction`, Cohere `message`, `chat_history`, `preamble` and `documents`, and Bedrock `inputText`), tool definitions and `user` are redacted either way. Before 1.8.0, turning it off also left the Gemini, Cohere and Bedrock fields unredacted. |
-| `PAYLOAD_PROTECTED_KEYS` | `""` | Extra JSON keys deep redaction must never rewrite, comma separated, added to the built-in structural set (`model`, `type`, `enum`, `$ref`, and similar). Per-role equivalent: `payload_skip_keys`. |
+| `PAYLOAD_PROTECTED_KEYS` | `""` | Extra JSON keys deep redaction must never rewrite, comma separated, added to the built-in structural set (`model`, `type`, `format`, `$ref`, and similar). Per-role equivalent: `payload_skip_keys`. A built-in key that holds an object or a list, such as a structured-output schema under `format`, is scanned like other data; 1.8.0 sent it unscanned. List the key here to send it unscanned again. |
 | `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Applies to blobs only, outside a field known to hold media: a base64 `data:` URI, or a string longer than this that behaves like encoded binary (one base64 alphabet throughout, both letter cases, at most 30 percent digits, the same length on every wrapped line, a valid base64 length, and sample windows that decode to bytes that are not mostly printable text). Only its first and last 256 characters are inspected. Everything else is text and is scanned in full whatever its length: message text in every provider shape, tool-call arguments, tool results, and lists of numbers or identifiers one per line. |
 | `UNMAPPED_BLOB_POLICY` | `warn` | What happens to such a blob (a base64 `data:` URI counts only when its payload is binary; a `data:` URI holding text is scanned, and refused under `block`). `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path (a blob whose edges carry PII is replaced, not forwarded), `block` rejects the request with `HTTP 413`. Media in known media fields (`image_url`, `input_audio`, `file`, a base64 `source`) is not a blob and goes out unchanged. |
 | `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of request text one request may pass through the detectors, on every route that scans request text (the provider routes for any method and body type, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`). A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`) and nothing is forwarded, under `FAIL_OPEN` too. Text scanned on the way back (provider replies, upstream error messages, MCP tool results) is not counted. Characters are counted after Unicode normalization, once per scan; the default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits, except text that normalization lengthens or that is scanned twice. Lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). See [the scan budget](features/data-protection-pii-redaction/request-field-coverage.md#scan-budget). |
@@ -132,9 +182,11 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
-| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits a full default `/v1/guard/redact` batch (1,000,000 characters) with one value every 100 characters. Start a new session id for unrelated work rather than raising it. |
+| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
+| `GUARD_STREAM_RATE_LIMIT_RPM` | unset | Calls per minute per virtual key to `/v1/guard/rehydrate/stream`, which a gateway makes once per streamed chunk. These calls have their own bucket and do not use up `RATE_LIMIT_RPM`. Unset means ten times `RATE_LIMIT_RPM`. In 1.8.0 each call took a request token, so a long stream was cut part-way; to hold stream calls to the request numbers again, set this and the burst below to the values of `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` (they still use their own bucket). |
+| `GUARD_STREAM_RATE_LIMIT_BURST` | unset | Burst size of that bucket. Unset means ten times `RATE_LIMIT_BURST`. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |
 | `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. |
 
@@ -160,7 +212,7 @@ after the error event.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. |
-| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener: then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set, or when the default socket directory `/var/run/llm-shield` already exists. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
+| `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener (in the environment, a `.env` file or `config.yaml`): then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one warning, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set. When the default socket directory `/var/run/llm-shield` already exists and neither setting is set, the warning names the directory and the proxy starts; up to 1.8.0 that directory alone stopped the start. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
 | `EXT_PROC_SOCK_PATH` | `/var/run/llm-shield/ext_proc.sock`| Unix Domain Socket path for Envoy `ext_proc`. |
 | `TELEMETRY_ENABLED` | `False` | Enable OpenTelemetry (OTLP) tracing exports. |
 | `ENABLE_VAULT_SECRETS` | `False` | Enable HashiCorp Vault integration for dynamic secrets. |
@@ -169,15 +221,19 @@ after the error event.
 ### Guard API
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
-| `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+| `GUARD_MAX_TEXTS_PER_REQUEST` | `4096` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `256`. |
+| `GUARD_MAX_TOTAL_TEXT_CHARS` | `8000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `1000000`. |
+| `GUARD_MAX_CONCURRENT_BATCHES` | `2` | Most large `/v1/guard/redact` and `/v1/guard/rehydrate` batches one process works on at the same time. The others wait their turn; none is refused for waiting. The work shares one Python interpreter lock with the server, so many large batches at once stall every other request and let uploads still in progress time out with `408`. A `/v1/guard/rehydrate/stream` step counts the same way, by its carry plus its text. Batches and stream steps of at most `GUARD_SMALL_BATCH_MAX_CHARS` characters are not counted. `0` means no bound, as in 1.8.0. |
+| `GUARD_SMALL_BATCH_MAX_CHARS` | `1000000` | A redact or rehydrate batch of at most this many characters in total, or a stream step whose carry and text together are at most this many, never waits for a `GUARD_MAX_CONCURRENT_BATCHES` slot, so ordinary calls and streamed chunks are not held behind queued large ones. The default is the 1.8.0 size limit, so every batch 1.8.0 accepted runs at once as it did then. `0` makes every batch and stream step wait its turn. |
 
 `PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
 `GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
 
-Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
-conversation in one call, and only as far as your largest real request needs: every key that
-can call the guard API gets the new bound, and scan time grows with the characters sent.
+Both are per-call limits against oversized batches. The defaults fit a long agent session
+that a gateway sends as one call. Raise them only as far as your largest real request needs:
+every key that can call the guard API gets the new bound, and scan time grows with the
+characters sent. To keep the 1.8.0 limits, set `GUARD_MAX_TEXTS_PER_REQUEST=256` and
+`GUARD_MAX_TOTAL_TEXT_CHARS=1000000`.
 Neither value has an upper limit. The request body is still capped by
 `MAX_PAYLOAD_SIZE_BYTES` (10 MiB by default), so a character bound above that cap has no
 effect unless the cap is raised too. Both are read at startup, so a change needs a restart.

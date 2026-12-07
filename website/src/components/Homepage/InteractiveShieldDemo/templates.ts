@@ -1,9 +1,8 @@
 /**
- * Canned prompts for the "Tier 3 · ONNX NER" example dropdown. The real
- * proxy runs a local ONNX NER model to catch free-text names, orgs, and
- * addresses that regex alone would miss - that model doesn't ship to the
- * browser, so these templates are pre-written to *look* like the kind of
- * unstructured, real-world text Tier 3 is built for.
+ * Canned prompts for the "Examples" dropdown. They hold people's names, which the
+ * proxy masks only with its optional name model (off by default), and a generic
+ * service token, which the default patterns do not match. The preview shows both
+ * as a default install sends them: unchanged, unless "Names" is ticked.
  */
 
 export interface DemoTemplate {

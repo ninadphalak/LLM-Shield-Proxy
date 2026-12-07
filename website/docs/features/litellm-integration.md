@@ -70,8 +70,8 @@ Three lines decide whether it works:
   reply.
 - `default_on: true` runs the guardrail on every request. Without it LiteLLM runs the
   guardrail only for requests that name it.
-- `api_base` is the Shield's address as LiteLLM sees it. If LiteLLM runs in a container,
-  `localhost` is that container, not the Shield.
+- `api_base` is the Shield's root URL as LiteLLM sees it, without `/v1`. If LiteLLM runs in
+  a container, `localhost` is that container, not the Shield.
 
 ### Step 3: start LiteLLM with the same key
 
@@ -103,14 +103,61 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 | A `redact` line and no `rehydrate` line. Replies contain made-up emails or numbers. | `mode` lists `pre_call` only. | Set `mode: [pre_call, post_call]`. |
 | Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
 | Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
-| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request carried more than 256 texts or 1,000,000 characters. | Raise the two bounds: see [Known limits](#known-limits). |
+| A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs a WARNING line that names the limit, the setting that raises it and its value (at most one a minute for each route and setting). | Raise that setting: see [Known limits](#known-limits). |
+| Every request fails with `LLM Shield Proxy returned 404; blocking the request.` | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. Before 1.9.0 the Shield answered `500`, or passed the call to the provider when a provider key was set. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
+| Some replies hold made-up emails or numbers, while `redact` and `rehydrate` lines are there | The restore reached a Shield process that does not hold the values: another worker or replica, or a restart. | Set `REDIS_URL`: see [Before you send real traffic](#before-you-send-real-traffic). |
+| A streamed reply stops part-way with `returned 429` or `is unreachable` | The Shield refused or missed one of the per-chunk calls. | See [Before you send real traffic](#before-you-send-real-traffic). |
 
-Only the first row means data is reaching the provider. In the other four the request is
-redacted or blocked.
+Only the first row means data is reaching the provider. In the others the request is
+redacted or blocked, or the reply is not fully restored.
 
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
 Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
+
+## Before you send real traffic
+
+- **LiteLLM 1.106.0 or later.** Check that LiteLLM's startup log has no `Skipping guardrail`
+  line. An older LiteLLM starts without the guardrail and sends everything unredacted.
+- **Set `REDIS_URL` when the Shield can restart or runs more than one process** (`WORKERS`
+  above 1, or several replicas). Without it each process keeps its own stored values. A
+  restore that reaches another process, or comes after a restart, gives the text back
+  unchanged, so the reply keeps the made-up values with no error. The container image and
+  the `llm-shield-proxy` command print a WARNING at start-up when `WORKERS` is above 1
+  without `REDIS_URL`. The Shield counts each such restore in
+  `llm_shield_guard_restore_without_vault_total` and logs it at most once a minute.
+- **Size the two guard limits.** One request may carry 4096 texts and 8,000,000 characters
+  (`GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`). The time a call takes grows
+  with its size. A restore also grows with the number of values stored for the session.
+  LiteLLM waits at most 10 s for each Shield call; this is fixed in its code. A slower call
+  shows as `LLM Shield Proxy is unreachable`, not as `413`. Set both limits to the largest
+  request you really send, and time that request against your own Shield: a request over
+  the limits then gets a clear `413` instead of a timeout.
+- **Large batches queue; ordinary ones do not.** One process works on at most
+  `GUARD_MAX_CONCURRENT_BATCHES` (2) batches of more than `GUARD_SMALL_BATCH_MAX_CHARS`
+  (1,000,000) characters at a time and queues the other large ones. A stream step counts
+  the same way, by its carry plus its text. A batch or stream step of up to 1,000,000
+  characters, the most 1.8.0 accepted, never waits for a slot. A large batch waits for the
+  large ones queued before it, so its answer can come after LiteLLM's 10 s even when its
+  own work is shorter; LiteLLM then blocks that request. If large requests often arrive
+  together, add processes or replicas with `REDIS_URL`.
+- **A 413 means one request was over a limit.** LiteLLM shows only `returned 413`. The
+  Shield's log has a WARNING line naming the limit, the setting to raise and its current
+  value. It can be `GUARD_MAX_TEXTS_PER_REQUEST`, `GUARD_MAX_TOTAL_TEXT_CHARS`,
+  `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS` or `VAULT_MAX_ENTRIES_PER_SESSION`. A
+  restore over its 16 MiB output limit has no setting; the line says so.
+- **Check that it ran** with one line: `docker logs --since 1m shield 2>&1 | grep guard/redact`
+  shows a `POST /v1/guard/redact` line for each redact call. A request with a system prompt
+  can make two redact calls, so two lines.
+- **The guard API writes no audit record and no redaction metric yet.** The guard routes
+  write no `PII_REDACTION_EVENT` line and do not count `llm_shield_pii_redacted_total`; only
+  the provider routes do. Behind a gateway, the record of each request is in the gateway's
+  own logs.
+- **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
+  cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
+  other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket
+  (`GUARD_STREAM_RATE_LIMIT_RPM`, `GUARD_STREAM_RATE_LIMIT_BURST`, ten times the request limit
+  by default), so a long stream is not cut by the request limit.
 
 ## Older LiteLLM versions
 
@@ -225,15 +272,16 @@ mapping and that the naive single-call version really does reproduce that defect
 
 ## Known limits
 
-- **A request with more than 256 texts, or more than 1,000,000 characters, is blocked.** The
+- **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
   one batch: every message, tool argument and tool result. System prompts and tool
-  definitions go in a second batch. A long agent session can pass 256 texts. The Shield
-  answers `HTTP 413` and the guardrail blocks the request with this message:
-  `LLM Shield Proxy returned 413; blocking the request.`
-  Raise `GUARD_MAX_TEXTS_PER_REQUEST` and `GUARD_MAX_TOTAL_TEXT_CHARS` on the Shield and
-  restart it. The Guard API table in [Deployment Configuration](/docs/deployment) describes
-  both. The generic guardrail shim keeps its own copy of the two limits in
+  definitions go in a second batch. The Shield answers `HTTP 413` and the guardrail blocks the
+  request with this message: `LLM Shield Proxy returned 413; blocking the request.` The
+  Shield's 413 message and one WARNING line in its log name the limit, the setting that raises
+  it and its current value. Raise `GUARD_MAX_TEXTS_PER_REQUEST` or `GUARD_MAX_TOTAL_TEXT_CHARS`
+  on the Shield and restart it. The Guard API table in [Deployment Configuration](/docs/deployment)
+  describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
+  keeps its own copy of the two limits (still 256 and 1,000,000) in
   `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash

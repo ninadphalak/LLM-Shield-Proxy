@@ -36,17 +36,27 @@ FAIL_CLOSED 403, agent identity, rate limit), and bodies are read under
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+import time
+import weakref
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
-from llm_shield_proxy.engines.vault import Vault, VaultEntryLimitExceeded, vault_entry_limit_message, vault_store
+from llm_shield_proxy.engines.vault import (
+    Vault,
+    VaultEntryLimitExceeded,
+    VaultStore,
+    vault_entry_limit_message,
+    vault_store,
+)
 from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
@@ -57,12 +67,10 @@ guard_router = APIRouter()
 # Bounds. Invariant 1 (no unbounded buffering) applies to this surface exactly as
 # it does to the proxy path; a gateway is free to send a pathological batch.
 #
-# Bound from Settings rather than hardcoded: the defaults (256 texts / 1M chars)
-# are correct for a caller sending one message batch, but a gateway that posts a
-# WHOLE conversation per request (LiteLLM's llm_shield_proxy adapter does) hits
-# them on ordinary traffic, and its adapter turns the resulting 413 into a refused
-# request rather than a skipped guard. Operators raise GUARD_MAX_TEXTS_PER_REQUEST
-# and GUARD_MAX_TOTAL_TEXT_CHARS for that integration; a restart is required
+# Bound from Settings rather than hardcoded. A gateway that posts a WHOLE
+# conversation per request (LiteLLM's llm_shield_proxy adapter does) turns a 413
+# into a refused request rather than a skipped guard, so the defaults (4096 texts /
+# 8M chars; 256 / 1M in 1.8.0) fit a long agent session. A restart is required
 # because these are bound at import. PAYLOAD_MAX_SCAN_CHARS applies to the same
 # batch as well (the request's scan budget, counted after Unicode normalization), so
 # raising GUARD_MAX_TOTAL_TEXT_CHARS past it moves the refusal, not the bound.
@@ -77,6 +85,39 @@ MAX_CARRY_CHARS = 64 * 1024
 # Output ceiling for one rehydrate call (all texts together, UTF-8 bytes). Short
 # placeholders can stand for long values, so the output is bounded on its own.
 MAX_REHYDRATED_OUTPUT_BYTES = 16 * 1024 * 1024
+
+# Batch work runs in worker threads, which share the interpreter lock with the event
+# loop. Many maximum-size batches at once leave the loop too little time: other requests
+# stall for seconds and bodies still uploading hit the 5 s body timer (408). So at most
+# this many redact or rehydrate batches run at once per process; the others wait their
+# turn with their body already read. 0 means no bound (1.8.0). Only large batches are
+# counted. A gateway waits a fixed time for each call (LiteLLM: 10 s), so an ordinary call
+# held behind queued large batches would fail although it worked on 1.8.0. A batch of at
+# most SMALL_BATCH_MAX_CHARS characters (the 1.8.0 size limit by default) runs at once,
+# as it did then. A stream step follows the same rule, sized by the text it scans (its
+# carry plus its text): an ordinary streamed chunk never waits, a large step takes a slot.
+MAX_CONCURRENT_BATCHES = settings.GUARD_MAX_CONCURRENT_BATCHES
+SMALL_BATCH_MAX_CHARS = settings.GUARD_SMALL_BATCH_MAX_CHARS
+_batch_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[int, asyncio.Semaphore]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+@contextlib.asynccontextmanager
+async def _batch_slot(texts: List[str]) -> AsyncIterator[None]:
+    """Waits for one of MAX_CONCURRENT_BATCHES slots (none when it is 0 or the batch is small)."""
+    limit = MAX_CONCURRENT_BATCHES
+    if limit <= 0 or sum(len(text) for text in texts) <= SMALL_BATCH_MAX_CHARS:
+        yield
+        return
+    # One semaphore per event loop: an asyncio semaphore must not be shared across loops.
+    loop = asyncio.get_running_loop()
+    entry = _batch_slots.get(loop)
+    if entry is None or entry[0] != limit:
+        entry = (limit, asyncio.Semaphore(limit))
+        _batch_slots[loop] = entry
+    async with entry[1]:
+        yield
 
 
 def _rehydrate_bounded(vault: Any, texts: List[str], budget: int) -> List[str]:
@@ -105,6 +146,64 @@ def _error(status: int, message: str, err_type: str) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         content={"error": {"message": message, "type": err_type}},
+    )
+
+
+# A gateway shows its user only "returned 413", so the proxy's log is where the operator
+# learns which limit was hit. One WARNING per (route, setting) per interval, so a flood of
+# refusals cannot fill the log; the next line says how many were not logged.
+LIMIT_LOG_INTERVAL_SECONDS = 60.0
+_limit_log_last: Dict[Tuple[str, str], float] = {}
+_limit_log_suppressed: Dict[Tuple[str, str], int] = {}
+
+
+def _limit_error(route: str, setting: str, limit: int, actual: Optional[int], sentence: str) -> JSONResponse:
+    """A 413 that names the limit, the setting that raises it and its value. Sizes only.
+
+    ``actual`` is the request's size or count, or None when it is not known (a body sent
+    without Content-Length is refused as soon as it passes the limit).
+    """
+    size = str(actual) if actual is not None else f"more than {limit}"
+    message = f"{sentence} (this request: {size}). Raise {setting} (now {limit}) on the proxy to accept more."
+    _warn_rate_limited(
+        (route, setting),
+        "%s refused a request with 413: %s is %d, this request has %s. Raise %s to accept it.",
+        route,
+        setting,
+        limit,
+        size,
+        setting,
+    )
+    return _error(413, message, "invalid_request_error")
+
+
+def _warn_rate_limited(key: Tuple[str, str], fmt: str, *args: Any) -> None:
+    """One WARNING per key per LIMIT_LOG_INTERVAL_SECONDS; the next says how many were skipped.
+
+    The keys are a fixed set (route, setting), so the two dicts stay small.
+    """
+    now = time.monotonic()
+    last = _limit_log_last.get(key)
+    if last is not None and now - last < LIMIT_LOG_INTERVAL_SECONDS:
+        _limit_log_suppressed[key] = _limit_log_suppressed.get(key, 0) + 1
+        return
+    quiet = _limit_log_suppressed.pop(key, 0)
+    _limit_log_last[key] = now
+    logger.warning(fmt + "%s", *args, f" {quiet} more like this were not logged." if quiet else "")
+
+
+def _note_restore_without_vault(route: str) -> None:
+    """A restore found no stored values for its session in this process: count and warn."""
+    from llm_shield_proxy.observability.metrics import llm_shield_guard_restore_without_vault_total
+
+    llm_shield_guard_restore_without_vault_total.labels(route=route).inc()
+    _warn_rate_limited(
+        (route, "no-stored-values"),
+        "%s found no stored values for its session in this process and returned the text "
+        "unchanged. The X-Session-ID was missing, or the values were stored by another worker "
+        "or replica, before a restart, or evicted. Set REDIS_URL when the proxy runs more than "
+        "one process or can restart.",
+        route,
     )
 
 
@@ -151,12 +250,14 @@ def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optio
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
-async def _authorize(request: Request) -> Tuple[Optional[str], Optional[Response]]:
+async def _authorize(request: Request, stream_step: bool = False) -> Tuple[Optional[str], Optional[Response]]:
     """Authenticates the caller, then runs the same per-key policy layer as the proxy.
 
     enforce_key_policy applies the role lookup (FAIL_CLOSED 403 for an unmapped key),
     sets request_policy_ctx so the role's settings apply here, verifies the agent
-    identity (JWT/DPoP) and takes a rate-limit token.
+    identity (JWT/DPoP) and takes a rate-limit token. A stream step (one call per streamed
+    chunk) takes its token from the key's own stream bucket instead, so a long stream that
+    was admitted does not use up the request limit; that bucket is bounded too.
     """
     virtual_key_id, matched_key, auth_error = _authenticate(request)
     if auth_error is not None:
@@ -167,9 +268,23 @@ async def _authorize(request: Request) -> Tuple[Optional[str], Optional[Response
     # Imported here: api.main imports this module.
     from llm_shield_proxy.api.main import enforce_key_policy
 
-    _, policy_error = await enforce_key_policy(request, virtual_key_id, matched_key)
+    _, policy_error = await enforce_key_policy(
+        request, virtual_key_id, matched_key, take_rate_token=not stream_step
+    )
     if policy_error is not None:
         return None, policy_error
+    if stream_step:
+        from llm_shield_proxy.security.rate_limit import rate_limiter
+
+        # Read after enforce_key_policy, so a role's own rate settings apply.
+        rpm = settings.GUARD_STREAM_RATE_LIMIT_RPM or 10 * settings.RATE_LIMIT_RPM
+        burst = settings.GUARD_STREAM_RATE_LIMIT_BURST or 10 * settings.RATE_LIMIT_BURST
+        if not await rate_limiter.acquire(f"{virtual_key_id}:guard-stream", rpm=rpm, burst_size=burst):
+            return None, JSONResponse(
+                status_code=429,
+                content={"error": {"message": "Rate limit exceeded", "type": "rate_limit_error"}},
+                headers={"Retry-After": "1"},
+            )
     return virtual_key_id, None
 
 
@@ -178,12 +293,17 @@ async def _resolve_vault(
     virtual_key_id: str,
     masking_mode_header: Optional[str],
     create: bool = True,
+    restore_route: Optional[str] = None,
 ) -> Tuple[Any, Optional[Response]]:
     """Selects the vault for this session, mirroring the proxy path's selection.
 
     ``create=False`` (rehydration, or a redact with nothing to redact) never
     allocates a store slot: a missing session gets an empty, unstored vault, so
     cheap requests cannot fill the store and evict other sessions.
+
+    ``restore_route`` names a restore. When the in-process store has no vault for it,
+    the restore cannot give back any value, so it is counted and logged. With REDIS_URL
+    a redact that stored nothing leaves no key, so a missing vault is not a signal there.
 
     Returns ``(vault, None)``, or ``(None, response)`` when the role does not allow
     the requested masking mode.
@@ -219,12 +339,14 @@ async def _resolve_vault(
     except session_vaults.SessionStoreUnavailable:
         return None, _error(503, session_vaults.STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
     if vault is None:
+        if restore_route is not None and isinstance(vault_store, VaultStore):
+            _note_restore_without_vault(restore_route)
         vault = Vault(virtual_key_id=virtual_key_id)
     vault.synthetic = masking_mode != MaskingMode.STRUCTURAL_TAG
     return vault, None
 
 
-async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
+async def _read_json(request: Request, route: str = "/v1/guard") -> Tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
     """Parses the request body as a JSON object, read under MAX_PAYLOAD_SIZE_BYTES."""
     from fastapi import HTTPException
 
@@ -233,10 +355,14 @@ async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Option
     try:
         raw = await read_body_with_limit(request)
     except ValueError:
-        return None, _error(
-            413,
-            f"Request payload exceeds maximum allowed limit of {settings.MAX_PAYLOAD_SIZE_BYTES} bytes",
-            "invalid_request_error",
+        limit = settings.MAX_PAYLOAD_SIZE_BYTES
+        declared = request.headers.get("content-length", "").strip()
+        return None, _limit_error(
+            route,
+            "MAX_PAYLOAD_SIZE_BYTES",
+            limit,
+            int(declared) if declared.isdigit() and int(declared) > limit else None,
+            f"Request payload exceeds maximum allowed limit of {limit} bytes",
         )
     except HTTPException:
         raise
@@ -253,16 +379,20 @@ async def _read_json(request: Request) -> Tuple[Optional[Dict[str, Any]], Option
     return payload, None
 
 
-def _extract_texts(payload: Dict[str, Any]) -> Tuple[Optional[List[str]], Optional[JSONResponse]]:
+def _extract_texts(
+    payload: Dict[str, Any], route: str = "/v1/guard"
+) -> Tuple[Optional[List[str]], Optional[JSONResponse]]:
     """Validates and bounds the ``texts`` array."""
     texts = payload.get("texts")
     if not isinstance(texts, list):
         return None, _error(400, "'texts' must be an array of strings", "invalid_request_error")
     if len(texts) > MAX_TEXTS_PER_REQUEST:
-        return None, _error(
-            413,
+        return None, _limit_error(
+            route,
+            "GUARD_MAX_TEXTS_PER_REQUEST",
+            MAX_TEXTS_PER_REQUEST,
+            len(texts),
             f"'texts' exceeds {MAX_TEXTS_PER_REQUEST} entries",
-            "invalid_request_error",
         )
 
     total = 0
@@ -271,10 +401,15 @@ def _extract_texts(payload: Dict[str, Any]) -> Tuple[Optional[List[str]], Option
             return None, _error(400, "'texts' must contain only strings", "invalid_request_error")
         total += len(item)
         if total > MAX_TOTAL_TEXT_CHARS:
-            return None, _error(
-                413,
+            # The whole batch's size, so the operator knows what to raise the setting to.
+            # Lengths only; the 413 still wins over a non-string later in the batch.
+            total = sum(len(t) for t in texts if isinstance(t, str))
+            return None, _limit_error(
+                route,
+                "GUARD_MAX_TOTAL_TEXT_CHARS",
+                MAX_TOTAL_TEXT_CHARS,
+                total,
                 f"'texts' exceeds {MAX_TOTAL_TEXT_CHARS} total characters",
-                "invalid_request_error",
             )
     return texts, None
 
@@ -296,12 +431,12 @@ async def guard_redact(
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/redact")
     if parse_error is not None:
         return parse_error
     assert payload is not None
 
-    texts, text_error = _extract_texts(payload)
+    texts, text_error = _extract_texts(payload, "/v1/guard/redact")
     if text_error is not None:
         return text_error
     assert texts is not None
@@ -321,10 +456,25 @@ async def guard_redact(
         # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
         # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
         # asyncio.to_thread carries the context, so the budget still applies.
-        redacted = await asyncio.to_thread(_redact_batch)
+        async with _batch_slot(texts):
+            redacted = await asyncio.to_thread(_redact_batch)
     except ScanBudgetExceeded as budget_error:
+        _warn_rate_limited(
+            ("/v1/guard/redact", "PAYLOAD_MAX_SCAN_CHARS"),
+            "%s refused a request with 413: PAYLOAD_MAX_SCAN_CHARS is %d, the most text one request "
+            "may scan. Raise PAYLOAD_MAX_SCAN_CHARS to accept it.",
+            "/v1/guard/redact",
+            budget_error.limit,
+        )
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except VaultEntryLimitExceeded as limit_error:
+        _warn_rate_limited(
+            ("/v1/guard/redact", "VAULT_MAX_ENTRIES_PER_SESSION"),
+            "%s refused a request with 413: VAULT_MAX_ENTRIES_PER_SESSION is %d, and the session "
+            "would hold more values. Raise VAULT_MAX_ENTRIES_PER_SESSION to accept it.",
+            "/v1/guard/redact",
+            limit_error.limit,
+        )
         return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
     except session_vaults.STORE_ERRORS as store_error:
         # The session store failed while new values were claimed in it: the same 503 as a
@@ -356,27 +506,34 @@ async def guard_rehydrate(
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/rehydrate")
     if parse_error is not None:
         return parse_error
     assert payload is not None
 
-    texts, text_error = _extract_texts(payload)
+    texts, text_error = _extract_texts(payload, "/v1/guard/rehydrate")
     if text_error is not None:
         return text_error
     assert texts is not None
 
     vault, mode_error = await _resolve_vault(
-        x_session_id, virtual_key_id, x_shield_masking_mode, create=False
+        x_session_id, virtual_key_id, x_shield_masking_mode, create=False, restore_route="/v1/guard/rehydrate"
     )
     if mode_error is not None:
         return mode_error
 
     try:
         # Off the event loop: CPU-bound on large batches.
-        restored = await asyncio.to_thread(_rehydrate_bounded, vault, texts, MAX_REHYDRATED_OUTPUT_BYTES)
+        async with _batch_slot(texts):
+            restored = await asyncio.to_thread(_rehydrate_bounded, vault, texts, MAX_REHYDRATED_OUTPUT_BYTES)
     except ValueError:
-        logger.warning("guard.rehydrate refused a batch: output limit")
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate", "output-limit"),
+            "%s refused a request with 413: the restored texts would pass %d bytes, the most one "
+            "call may return. This limit has no setting: send fewer texts per call.",
+            "/v1/guard/rehydrate",
+            MAX_REHYDRATED_OUTPUT_BYTES,
+        )
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
     except Exception as exc:
         # Type name only: the batch holds restored values, and an error raised while
@@ -408,12 +565,12 @@ async def guard_rehydrate_stream(
         client immediately; ``carry`` must be sent back on the next delta. When
         ``final`` is true the carry is flushed and comes back empty.
     """
-    virtual_key_id, auth_error = await _authorize(request)
+    virtual_key_id, auth_error = await _authorize(request, stream_step=True)
     if auth_error is not None:
         return auth_error
     assert virtual_key_id is not None
 
-    payload, parse_error = await _read_json(request)
+    payload, parse_error = await _read_json(request, "/v1/guard/rehydrate/stream")
     if parse_error is not None:
         return parse_error
     assert payload is not None
@@ -425,14 +582,30 @@ async def guard_rehydrate_stream(
     if not isinstance(text, str) or not isinstance(carry, str):
         return _error(400, "'text' and 'carry' must be strings", "invalid_request_error")
     if len(carry) > MAX_CARRY_CHARS:
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate/stream", "carry"),
+            "%s refused a step with 413: 'carry' has %d characters, over %d. This limit has no "
+            "setting: the gateway must send back the carry it was given.",
+            "/v1/guard/rehydrate/stream",
+            len(carry),
+            MAX_CARRY_CHARS,
+        )
         return _error(413, f"'carry' exceeds {MAX_CARRY_CHARS} characters", "invalid_request_error")
     if len(text) > MAX_TOTAL_TEXT_CHARS:
-        return _error(
-            413, f"'text' exceeds {MAX_TOTAL_TEXT_CHARS} characters", "invalid_request_error"
+        return _limit_error(
+            "/v1/guard/rehydrate/stream",
+            "GUARD_MAX_TOTAL_TEXT_CHARS",
+            MAX_TOTAL_TEXT_CHARS,
+            len(text),
+            f"'text' exceeds {MAX_TOTAL_TEXT_CHARS} characters",
         )
 
     vault, mode_error = await _resolve_vault(
-        x_session_id, virtual_key_id, x_shield_masking_mode, create=False
+        x_session_id,
+        virtual_key_id,
+        x_shield_masking_mode,
+        create=False,
+        restore_route="/v1/guard/rehydrate/stream",
     )
     if mode_error is not None:
         return mode_error
@@ -441,7 +614,9 @@ async def guard_rehydrate_stream(
     buffer.content_buffer = carry
 
     try:
-        emitted = await asyncio.to_thread(buffer.process_delta_text, text, is_final)
+        # The step scans the carry and the text together, so both count toward the size.
+        async with _batch_slot([carry, text]):
+            emitted = await asyncio.to_thread(buffer.process_delta_text, text, is_final)
     except ValueError as ve:
         # Backpressure ceiling or output-bound breach. Both are fail-closed by
         # design; do not emit the buffer.
@@ -455,8 +630,12 @@ async def guard_rehydrate_stream(
         # value under inspection ends up in the error envelope. The caller gets
         # the limit class, which is all it can act on; the operator gets the type
         # name, and the frame locations remain available from the access log.
-        logger.warning(
-            "guard.rehydrate_stream refused a delta: %s", type(ve).__name__
+        _warn_rate_limited(
+            ("/v1/guard/rehydrate/stream", type(ve).__name__),
+            "%s refused a step with 413 (%s): the held text or the restored text passed a stream "
+            "limit. These limits have no setting: send smaller steps.",
+            "/v1/guard/rehydrate/stream",
+            type(ve).__name__,
         )
         return _error(413, "Rehydration limit exceeded", "invalid_request_error")
     except Exception as exc:
@@ -465,3 +644,46 @@ async def guard_rehydrate_stream(
         return _error(500, "Rehydration failed", "rehydration_error")
 
     return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
+
+
+# The real guard routes. Any other path under /v1/guard/, or one that ends in a guard
+# route behind a prefix (a gateway whose base URL wrongly ends in /v1 calls
+# /v1/v1/guard/redact), with a doubled slash or in another letter case, is answered
+# here and never reaches the provider catch-all, which would forward the guard body
+# upstream or fail with a confusing 500.
+_GUARD_ROUTES = frozenset({"/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream"})
+_ALL_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
+WRONG_GUARD_PATH_MESSAGE = (
+    "No guard route at this path. The guard API is at /v1/guard/redact, /v1/guard/rehydrate "
+    "and /v1/guard/rehydrate/stream. Set the gateway's base URL (api_base) to the proxy's "
+    "root URL, without /v1."
+)
+
+
+class _GuardPathConvertor(Convertor[str]):
+    """Any path that ends in v1/guard/<something>, behind any prefix, in any letter case
+    and with doubled slashes (/v1//guard/redact, //v1/guard/redact, /V1/guard/redact).
+    The possessive ``/++`` keeps the match linear in the path length."""
+
+    regex = r"(?i:(?:.*/)?v1/++guard/.*)"
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("shield_guard_path", _GuardPathConvertor())
+
+
+@guard_router.api_route("/{guard_path:shield_guard_path}", methods=_ALL_METHODS, include_in_schema=False)
+async def guard_wrong_path(request: Request) -> Response:
+    """404 (405 for a real guard route called with another method); never forwarded."""
+    if request.url.path in _GUARD_ROUTES:
+        return JSONResponse(
+            status_code=405,
+            content={"error": {"message": "The guard API accepts POST only.", "type": "invalid_request_error"}},
+            headers={"Allow": "POST"},
+        )
+    return _error(404, WRONG_GUARD_PATH_MESSAGE, "not_found_error")

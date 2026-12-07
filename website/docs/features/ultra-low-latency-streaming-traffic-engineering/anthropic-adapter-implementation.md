@@ -25,11 +25,12 @@ flowchart TD
 - **Overhead:** The translation occurs in-memory. It introduces minor CPU allocations for string manipulation and JSON reconstruction.
 
 ## Configuration Flags
-The adapter engages automatically when the proxy detects an Anthropic target URL.
+The adapter engages automatically when the proxy detects an Anthropic target URL and the client called a `chat/completions` path. A client that already speaks the Messages API (a `/v1/messages` or `/v1/messages/count_tokens` call, as the Anthropic SDKs and coding agents make) is not converted: its body goes up as it came, after redaction, and its reply keeps the Anthropic shape, with values restored. A bearer credential moves into `x-api-key`, and `ANTHROPIC_API_VERSION` fills in `anthropic-version` only when the client did not send one.
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `ANTHROPIC_API_VERSION` | Sets the `anthropic-version` HTTP header sent upstream (Default: `2023-06-01`). | [View in deployment.md](/docs/deployment) |
+| `ANTHROPIC_API_VERSION` | Sets the `anthropic-version` HTTP header sent upstream on a converted request, and on a native request that has none (Default: `2023-06-01`). | [View in deployment.md](/docs/deployment) |
+| `ANTHROPIC_ADAPTER_ALL_ROUTES` | Default `False`. `True` converts every request bound for an Anthropic host and answers in the OpenAI shape, as 1.8.0 did. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Tool Calling Mapping:** The adapter translates supported tool-definition and tool-use fields. You must test parallel calls, IDs, and validation errors for the exact Anthropic version you pin, as tool behavior differs slightly from OpenAI.

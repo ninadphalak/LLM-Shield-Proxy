@@ -62,6 +62,63 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
+    return frozenset(k.strip() for k in (value or "").split(",") if k.strip())
+
+
+def _existing_files(paths: list[str]) -> list[str]:
+    """Absolute paths of the files that exist, in order, without repeats."""
+    found = [os.path.abspath(path) for path in paths if path and os.path.isfile(path)]
+    return list(dict.fromkeys(found))
+
+
+def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str]) -> str:
+    """The file a setting came from: config.yaml, else the last .env that names it.
+
+    Only the names in each file are compared; no value is kept.
+    """
+    if config_path:
+        return os.path.abspath(config_path)
+    try:
+        from dotenv import dotenv_values
+    except ImportError:  # pragma: no cover - python-dotenv is a dependency
+        return ""
+    for path in reversed(_existing_files(env_files)):
+        try:
+            names = {key.upper() for key in dotenv_values(path)}
+        except Exception:  # nosec B112 noqa: S112 - an unreadable file names nothing
+            continue
+        if name.upper() in names:
+            return path
+    return ""
+
+
+def _not_applied(path: str) -> str:
+    return f"Settings file {path} was not applied" if path else "A settings file was not applied"
+
+
+def _rejected_file_line(
+    errors: Any, source: Any, has_yaml: bool, config_path: str, env_files: list[str], base_files: list[str]
+) -> str:
+    """One line for a load pydantic rejected: the file, the setting and why, never the value."""
+    from llm_shield_proxy.core.startup_checks import validation_message
+
+    first = errors[0]
+    # Only the setting's name (location[0]) is shown: a deeper part can be a key inside it.
+    location = first.get("loc") or ()
+    message = validation_message(first, own_rules=True)
+    more = f" ({len(errors) - 1} more problem(s) after this one)" if len(errors) > 1 else ""
+    if location:
+        name = str(location[0])
+        return (
+            f"{_not_applied(source(name))}: setting {name} is not valid: {message}{more}. "
+            f"Fix {name} in that file or remove it from the file."
+        )
+    # A rule across several settings: name the files this load added to the first one.
+    added = [f for f in _existing_files(env_files + ([config_path] if has_yaml else [])) if f not in base_files]
+    return f"{_not_applied(', '.join(added))}: {message}{more}. Fix the settings it names in that file."
+
+
 class Settings(BaseSettings):
     """Centralized, validated runtime configuration schema for LLM-Shield-Proxy."""
 
@@ -119,6 +176,14 @@ class Settings(BaseSettings):
         default="openai", description="Default upstream provider type"
     )
     ANTHROPIC_API_VERSION: str = Field(default="2023-06-01", description="Anthropic API version header")
+    ANTHROPIC_ADAPTER_ALL_ROUTES: bool = Field(
+        default=False,
+        description=(
+            "Convert every request bound for an Anthropic host with the OpenAI-to-Anthropic adapter, "
+            "as 1.8.0 did. Off: only chat/completions requests are converted, and a native "
+            "/v1/messages request goes up in its own format."
+        ),
+    )
     AWS_REGION: str = Field(default="us-east-1", description="AWS Region for Bedrock")
     UPSTREAM_BASE_URL: str = Field(
         default="https://api.openai.com", description="Default upstream LLM provider base URL"
@@ -283,6 +348,24 @@ class Settings(BaseSettings):
     ENABLE_RATE_LIMITING: bool = Field(default=False, description="Enable distributed Token Bucket rate limiter")
     RATE_LIMIT_RPM: int = Field(default=6000, description="Requests per minute per virtual key")
     RATE_LIMIT_BURST: int = Field(default=200, description="Maximum burst size for rate limiter")
+    GUARD_STREAM_RATE_LIMIT_RPM: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Rate of /v1/guard/rehydrate/stream calls per minute per virtual key, under "
+            "ENABLE_RATE_LIMITING. A gateway makes one such call per streamed chunk, so these "
+            "calls have their own bucket and do not use up RATE_LIMIT_RPM. Unset: ten times "
+            "RATE_LIMIT_RPM. In 1.8.0 they took tokens from the request bucket."
+        ),
+    )
+    GUARD_STREAM_RATE_LIMIT_BURST: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Burst size of the /v1/guard/rehydrate/stream bucket per virtual key, under "
+            "ENABLE_RATE_LIMITING. Unset: ten times RATE_LIMIT_BURST."
+        ),
+    )
     RATE_LIMIT_LOCAL_CACHE_MAXSIZE: int = Field(
         default=50_000,
         description="Maximum local in-memory fallback tenant buckets cached per process before LRU eviction (used when REDIS_URL is unset)",
@@ -302,6 +385,14 @@ class Settings(BaseSettings):
             "What the llm-shield-proxy command does when UPSTREAM_BASE_URL, FALLBACK_BASE_URL, "
             "REDIS_URL or EGRESS_GATEWAY_URL has no scheme and host: refuse to start (exit "
             "status 2), or warn and start, as 1.8.0 did."
+        ),
+    )
+    STARTUP_SETTINGS_FILE_CHECK: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does at start-up when config.yaml or a .env file from a parent "
+            "folder has a value it rejects: refuse to start (exit status 2), or warn, ignore "
+            "that file and start, as 1.8.0 did. Read from the environment or ./.env only."
         ),
     )
     DRAIN_TIMEOUT_SECONDS: int = Field(
@@ -435,6 +526,14 @@ class Settings(BaseSettings):
     CUSTOM_REGEX_PATH: Optional[str] = Field(
         default=None, description="Path to custom_regex.yaml containing BYOR rules"
     )
+    CUSTOM_REGEX_ON_ERROR: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does at start-up when CUSTOM_REGEX_PATH is set but the file is "
+            "missing, unreadable or has an entry it cannot use: refuse to start (exit status 2), "
+            "or warn and start with the patterns that did load, as 1.8.0 started."
+        ),
+    )
 
     # Agent Circuit Breaker Settings
     ENABLE_AGENT_BREAKER: bool = Field(
@@ -533,29 +632,54 @@ class Settings(BaseSettings):
             "within 5 s. 0 removes the total limit, as in 1.8.0."
         ),
     )
-    # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement
-    # about how large a conversation may be: a gateway that posts one text per
-    # message for the WHOLE conversation (LiteLLM's llm_shield_proxy adapter and
-    # similar) reaches them on ordinary agent traffic and then cannot use the
-    # guard at all, because its adapter turns the 413 into a refused request.
-    # Raise both when the caller batches conversations; keep them low otherwise.
+    # Guard-API batch bounds. These are per-call anti-DoS limits. A gateway that posts
+    # one text per message for the WHOLE conversation (LiteLLM's llm_shield_proxy
+    # adapter and similar) needs them to fit a long agent session, because its adapter
+    # turns the 413 into a refused request. The defaults stay below the body and scan
+    # limits that also apply (MAX_PAYLOAD_SIZE_BYTES, PAYLOAD_MAX_SCAN_CHARS: 10 MiB).
     GUARD_MAX_TEXTS_PER_REQUEST: int = Field(
-        default=256,
+        default=4096,
         gt=0,
         description=(
             "Maximum number of texts accepted by one /v1/guard/redact or /v1/guard/rehydrate "
-            "call. Default is a per-call bound; raise it when the gateway posts a whole "
-            "conversation as one batch. Read at startup."
+            "call. The default fits a long agent session that a gateway posts as one batch. "
+            "1.8.0 used 256. Read at startup."
         ),
     )
     GUARD_MAX_TOTAL_TEXT_CHARS: int = Field(
-        default=1_000_000,
+        default=8_000_000,
         gt=0,
         description=(
             "Maximum total characters accepted by one /v1/guard call. Bounds the memory and "
-            "scan time of a single call; raise it for whole-conversation gateways. Scan cost is "
+            "scan time of a single call. 1.8.0 used 1,000,000. Scan cost is "
             "superlinear in match count, so a large raise trades latency for coverage. The body "
             "is still capped by MAX_PAYLOAD_SIZE_BYTES, so a value above that cap has no effect. "
+            "Read at startup."
+        ),
+    )
+    GUARD_MAX_CONCURRENT_BATCHES: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "Most /v1/guard/redact and /v1/guard/rehydrate batches and /v1/guard/rehydrate/stream "
+            "steps one process works on at the same time; the others wait their turn. The work "
+            "runs in threads that share one Python interpreter lock with the event loop, so many "
+            "large batches at once stall every other request and let uploads time out. Batches, "
+            "and stream steps counted by carry plus text, of at most GUARD_SMALL_BATCH_MAX_CHARS "
+            "characters do not wait. 0 means no bound, as in 1.8.0. "
+            "Read at startup."
+        ),
+    )
+    GUARD_SMALL_BATCH_MAX_CHARS: int = Field(
+        default=1_000_000,
+        ge=0,
+        description=(
+            "A /v1/guard/redact or /v1/guard/rehydrate batch of at most this many characters in "
+            "total, or a /v1/guard/rehydrate/stream step whose carry and text together are at "
+            "most this many, never waits for a GUARD_MAX_CONCURRENT_BATCHES slot, so ordinary "
+            "calls and streamed chunks are not held behind queued large ones. The default is the "
+            "1.8.0 size limit, so every batch 1.8.0 accepted runs as it did then. 0 makes every "
+            "batch and step wait its turn. "
             "Read at startup."
         ),
     )
@@ -583,6 +707,13 @@ class Settings(BaseSettings):
 
     # FinOps & Chargeback Metering
     ENABLE_FINOPS_METERING: bool = Field(default=True, description="Enable token metering and FinOps telemetry")
+    FINOPS_STREAM_OPTIONS_ALL_ROUTES: bool = Field(
+        default=False,
+        description=(
+            "Add stream_options.include_usage to every streamed JSON request, as 1.8.0 did. "
+            "Off: only requests to an OpenAI completions path get it."
+        ),
+    )
 
     # Dynamic Policies
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
@@ -605,6 +736,8 @@ class Settings(BaseSettings):
     _policies_path: str = ""  # Track last-seen path to invalidate the change cache on path change
     _policies_digest: str = ""  # SHA-256 of the last loaded policies file content
     _canary_token_generated: bool = False
+    _settings_files_read: tuple[str, ...] = ()  # paths only, for the start-up summary
+    _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
 
     # Assignment validation is intentionally disabled. Configuration-file values
     # are validated as one complete candidate in reload() before the live state is
@@ -616,6 +749,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def compute_valid_virtual_keys_set(self) -> "Settings":
+        # Every Settings object carries the key set of its own VALID_VIRTUAL_KEYS. It used
+        # to be filled only by a successful reload(), so a reload rejected at import left
+        # it empty and every request was answered 401 although the keys were set.
+        self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+        return self
 
     @model_validator(mode="after")
     def validate_watermark_secret(self) -> "Settings":
@@ -718,19 +859,26 @@ class Settings(BaseSettings):
         """Allows direct mutation of valid virtual keys set for testing/dynamic configuration."""
         self._valid_virtual_keys_set = frozenset(keys)
 
-    def reload(self) -> None:
+    def reload(self, *, initial: bool = False) -> None:
         """Rebuild configuration from its sources as one validated, all-or-nothing swap.
 
         The candidate is built the way a fresh start builds it (defaults, then .env,
         then process env, then config.yaml), never from the live state. Overlaying
         files onto the live state kept values whose line had been deleted, so a
         revoked VALID_VIRTUAL_KEYS or OVERRIDE_CLIENT_AUTH stayed in force.
+
+        A rejected candidate leaves the live state as it was. With ``initial`` (the load
+        at import) the rejection is not logged: one line naming the file and the setting,
+        never the value, is kept in ``initial_load_problem``, and the start-up checks
+        refuse to start with it (see core/startup_checks.py).
         """
         with _config_reload_lock:
             yaml_overrides: dict[str, Any] = {}
             field_names = type(self).model_fields
             config_path = "config.yaml"
             has_yaml = os.path.exists(config_path)
+            # The files the first Settings() reads; a rejected reload keeps only these.
+            base_files = _existing_files([_ENV_FILE_PATH, ".env"])
             if has_yaml:
                 try:
                     import yaml
@@ -739,7 +887,14 @@ class Settings(BaseSettings):
                         yaml_config = yaml.safe_load(f)
                 except Exception as exc:
                     # Do not log the exception text: it may quote raw operator values.
-                    logger.warning("Rejected configuration reload: config.yaml is unreadable (%s)", type(exc).__name__)
+                    self._rejected(
+                        initial,
+                        base_files,
+                        f"Settings file {os.path.abspath(config_path)} could not be read "
+                        f"({type(exc).__name__}). Fix the file or remove it.",
+                        "Rejected configuration reload: config.yaml is unreadable (%s)",
+                        type(exc).__name__,
+                    )
                     return
                 if yaml_config is None:
                     yaml_config = {}  # An empty file means no overrides.
@@ -765,19 +920,25 @@ class Settings(BaseSettings):
                 except Exception:  # nosec B110 noqa: S110
                     pass
 
+            def source(name: str) -> str:
+                return _file_that_sets(name, config_path if name in yaml_overrides else None, env_files)
+
             try:
                 candidate = type(self)(_env_file=tuple(env_files), **yaml_overrides)  # type: ignore[call-arg]
             except Exception as exc:
                 # Keep the last-known-good live state. Log field names only, never input.
                 locs = ""
+                line = f"Settings were not applied ({type(exc).__name__})."
                 errors = getattr(exc, "errors", None)
                 if callable(errors):
                     try:
                         error_list: Any = errors(include_input=False)
-                        locs = ", ".join(".".join(map(str, e.get("loc", ()))) for e in error_list)
+                        # The setting's name only: a deeper part can be a key inside its value.
+                        locs = ", ".join(str((e.get("loc") or ("",))[0]) for e in error_list)
+                        line = _rejected_file_line(error_list, source, has_yaml, config_path, env_files, base_files)
                     except Exception:  # nosec B110 noqa: S110
                         locs = ""
-                logger.warning("Rejected configuration reload (%s) %s", type(exc).__name__, locs)
+                self._rejected(initial, base_files, line, "Rejected configuration reload (%s) %s", type(exc).__name__, locs)
                 return
 
             # A reload never installs a key the startup check would refuse. The running key
@@ -787,7 +948,14 @@ class Settings(BaseSettings):
 
                 reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
                 if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
-                    logger.warning("Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s", reason)
+                    self._rejected(
+                        initial,
+                        base_files,
+                        f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
+                        "Fix SHIELD_ENCRYPTION_KEY in that file or remove it from the file.",
+                        "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
+                        reason,
+                    )
                     return
 
             # A token generated at startup stays stable across reloads unless one is configured.
@@ -798,13 +966,47 @@ class Settings(BaseSettings):
             # field dictionary prevents requests from observing a partially applied
             # state and preserves the Settings object's identity for importers.
             object.__setattr__(self, "__dict__", candidate.__dict__)
+            # Which settings a source set (model_fields_set) is kept apart from __dict__.
+            # Without this it stayed the first load's, and a setting made only in
+            # config.yaml or a parent-folder .env did not count as set (ext_proc start-up).
+            object.__setattr__(self, "__pydantic_fields_set__", set(candidate.model_fields_set))
             self._canary_token_generated = candidate._canary_token_generated
+            self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+            self._settings_files_read = tuple(
+                _existing_files(env_files + ([config_path] if has_yaml else []))
+            )
 
-            if self.VALID_VIRTUAL_KEYS:
-                keys = [k.strip() for k in self.VALID_VIRTUAL_KEYS.split(",") if k.strip()]
-                self._valid_virtual_keys_set = frozenset(keys)
-            else:
-                self._valid_virtual_keys_set = frozenset()
+    def use_settings_of(self, other: "Settings") -> None:
+        """Take every value of `other` in one swap, as reload() does, and no settings file.
+
+        For the `demo` command, which runs the proxy on the built-in defaults.
+        """
+        with _config_reload_lock:
+            object.__setattr__(self, "__dict__", other.__dict__)
+            self._canary_token_generated = other._canary_token_generated
+            self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+            self._settings_files_read = ()
+            self._initial_load_problem = ""
+
+    def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
+        if initial:
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
+            self._initial_load_problem = line
+            self._settings_files_read = tuple(base_files)
+            load_problem_found(line)  # logged only by commands that serve no traffic
+        else:
+            logger.warning(log_text, *log_args)
+
+    @property
+    def initial_load_problem(self) -> str:
+        """The settings file the load at import rejected, as one line; empty when none."""
+        return self._initial_load_problem
+
+    @property
+    def settings_files_read(self) -> tuple[str, ...]:
+        """The .env and config.yaml files the live settings were built from (paths only)."""
+        return self._settings_files_read
 
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.
@@ -930,5 +1132,5 @@ class DynamicSettingsProxy:
         setattr(self._base, name, value)
 
 _global_settings = Settings()
-_global_settings.reload()
+_global_settings.reload(initial=True)
 settings = DynamicSettingsProxy(_global_settings)
