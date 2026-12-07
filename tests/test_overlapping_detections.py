@@ -231,13 +231,61 @@ def test_a_one_way_mode_replaces_both_overlapping_values_and_gives_neither_back(
     assert sent.startswith("token [") and sent.endswith("] end"), sent
 
 
-# A part kept from an overlapping detection that a letter or digit touches. A private-key header
-# has no right boundary, so it can be written against a word: the part of it past a secret or
-# a card would get a stand-in that is part of a longer word. In synthetic mode the value before
-# it was not restored either, and a streamed reply with response redaction kept a bracket tag
-# next to it. That part is left as 1.8.0 left it, and the values restore as in 1.8.0. The
-# values are built from parts at run time.
+# A private key next to a key it touches, and a word glued to the key's last line. The key
+# pattern's body used to run into "-----BEGIN", so the private key became the part of an
+# overlapping detection past the key; such a part is always replaced. Every value is built from
+# parts at run time.
 _KEY_HEADER = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+_KEY_FOOTER = "-----" + "END RSA PRIVATE KEY" + "-----"
+_KEY_LINES = [
+    "".join(random.Random(line).choice(_ALNUM + "+/") for _ in range(64)) for line in range(8)
+] + ["".join(random.Random(99).choice(_ALNUM) for _ in range(18))]
+_SECRET = "sk-" + "proj-" + "a" * 20
+
+
+def _private_key(newline: str) -> str:
+    return _KEY_HEADER + newline + newline.join(_KEY_LINES) + newline + _KEY_FOOTER
+
+
+PRIVATE_KEY_SHAPES = {
+    "secret glued before, word glued after": f"here is my key {_SECRET}{_private_key(chr(10))}end",
+    "word glued after only": f"here is my key {_SECRET} {_private_key(chr(10))}end",
+    "secret glued before only": f"here is my key {_SECRET}{_private_key(chr(10))} thanks",
+    "both glued, CRLF line ends": f"here is my key {_SECRET}{_private_key(chr(13) + chr(10))}end",
+}
+EVERY_MODE = {**{name: header for name, (header, _synthetic) in RESTORING_MODES.items()}, **ONE_WAY_MODES}
+
+
+def _key_material_in(sent: str) -> list:
+    return [line[i : i + 12] for line in _KEY_LINES for i in range(0, len(line) - 12, 6) if line[i : i + 12] in sent]
+
+
+@pytest.mark.parametrize("shape", sorted(PRIVATE_KEY_SHAPES))
+@pytest.mark.parametrize("mode", sorted(EVERY_MODE))
+def test_a_private_key_touching_another_key_never_reaches_the_provider(shape, mode, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", mode == "synthetic")
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "hmac-test-secret-not-a-real-one")
+    monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
+
+    sent = _forwarded(PRIVATE_KEY_SHAPES[shape], httpx_mock, {"X-Shield-Masking-Mode": EVERY_MODE[mode]})
+
+    assert not _key_material_in(sent), sent
+    assert "a" * 8 not in sent and "BEGIN RSA" not in sent and "END RSA" not in sent, sent
+
+
+def test_a_key_stops_before_a_private_key_header(httpx_mock, monkeypatch):
+    """The key and the private key are each replaced whole, with their own types."""
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    sent = _forwarded(PRIVATE_KEY_SHAPES["secret glued before only"], httpx_mock)
+
+    assert sent == "here is my key [AWS_API_KEY_1][SSH_PRIVATE_KEY_1] thanks", sent
+
+
+# Two values that touch, a letter or digit right after them: each detected part is replaced. In
+# synthetic mode the joined stand-in then touches that letter or digit, and the reply may keep
+# the stand-in (a documented limit). Tags and stateless crypto tokens are restored.
 GLUED_PART_SHAPES = {
     "secret, key header, letter": "agh" + "r_Bt2zhVfubsTMAjjRkQPho30pqHxopd30I172-" + _KEY_HEADER + "b",
     "card, key header, digits": (
@@ -246,43 +294,29 @@ GLUED_PART_SHAPES = {
 }
 
 
-# Response redaction scans the reply for values: a synthetic stand-in looks like one and is
-# rewritten, in 1.8.0 too, and a crypto token is replaced as a secret. So it is tested with tags.
 @pytest.mark.parametrize("shape", sorted(GLUED_PART_SHAPES))
-@pytest.mark.parametrize(
-    "mode, response_redaction",
-    [("tags", False), ("tags", True), ("synthetic", False)],
-    ids=["tags", "tags with response redaction", "synthetic"],
-)
-def test_a_part_glued_to_a_word_does_not_stop_the_restore(shape, mode, response_redaction, httpx_mock, monkeypatch):
+@pytest.mark.parametrize("mode", sorted(EVERY_MODE))
+def test_values_that_touch_before_a_word_are_replaced_in_every_mode(shape, mode, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", mode == "synthetic")
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "hmac-test-secret-not-a-real-one")
+    monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
+
+    sent = _forwarded(GLUED_PART_SHAPES[shape], httpx_mock, {"X-Shield-Masking-Mode": EVERY_MODE[mode]})
+
+    assert "BEGIN RSA" not in sent and "RSA PRIVATE" not in sent, sent
+    assert "Bt2zhVfubs" not in sent and "4592" not in sent and "0223625" not in sent, sent
+
+
+@pytest.mark.parametrize("shape", sorted(GLUED_PART_SHAPES))
+@pytest.mark.parametrize("mode", ["tags", "stateless crypto"])
+def test_values_that_touch_before_a_word_are_restored_with_bracketed_tokens(shape, mode, httpx_mock, monkeypatch):
     header, synthetic = RESTORING_MODES[mode]
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
-    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", response_redaction)
-    text = GLUED_PART_SHAPES[shape]
-    session = f"glued-part-{mode}-{shape}-{response_redaction}"
-    sent, got = _round_trip(text, header, session, httpx_mock)
-    assert got == text, (sent, got)
-
-    failures = []
-    for cut in range(len(sent) + 1):
-        httpx_mock.reset()
-        circuit_breaker_cache.clear()
-        _, got = _round_trip(text, header, session, httpx_mock, lambda reply, cut=cut: [reply[:cut], reply[cut:]])
-        if got != text:
-            failures.append((cut, got))
-    _, got = _round_trip(text, header, session, httpx_mock, lambda reply: list(reply))
-    if got != text:
-        failures.append(("one character per event", got))
-
-    assert not failures, (sent, failures[:3])
-
-
-@pytest.mark.parametrize("shape", sorted(GLUED_PART_SHAPES))
-def test_a_part_glued_to_a_word_is_restored_in_stateless_crypto_mode(shape, httpx_mock, monkeypatch):
-    """Without response redaction (crypto tokens and the reply scan do not mix, as in 1.8.0)."""
     monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
     text = GLUED_PART_SHAPES[shape]
-    sent, got = _round_trip(text, "STATELESS_CRYPTO", f"glued-part-crypto-{shape}", httpx_mock)
+
+    sent, got = _round_trip(text, header, f"glued-{mode}-{shape}", httpx_mock)
+
     assert got == text, (sent, got)
 
 

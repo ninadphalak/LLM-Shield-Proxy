@@ -473,12 +473,13 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
         # characters) so the rule cannot run on through a long run of text after a key, and
         # it stops before "-sk-", so keys joined by dashes are matched one by one rather than
-        # the bound cutting one of them in two.
+        # the bound cutting one of them in two. It also stops before "-----BEGIN", so a
+        # private key written right after it is matched whole by its own pattern.
         "AWS_API_KEY",
         _Gated(
             re.compile(
                 _ASCII_LEFT_BOUNDARY
-                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)(?:(?!-sk-)[A-Za-z0-9_-]){20,256}"
+                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)(?:(?!-sk-|-----BEGIN)[A-Za-z0-9_-]){20,256}"
                 + _ASCII_RIGHT_BOUNDARY
             ),
             ("sk-",),
@@ -1057,38 +1058,6 @@ def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) ->
     return sorted(kept + found, key=lambda span: span[0])
 
 
-class _Spans(list):
-    """The spans detect_spans returns, and the starts of the parts kept from overlapping
-    detections (see _with_uncovered_parts), which 1.8.0 did not replace."""
-
-    parts: frozenset = frozenset()
-
-
-def _without_glued_parts(spans: List[Tuple[int, int, str, str]], text: str) -> List[Tuple[int, int, str, str]]:
-    """`spans` without the parts kept from overlapping detections that a letter or digit
-    touches, which 1.8.0 did not replace either.
-
-    A private-key header has no right boundary, so it can be written against a word after
-    a secret or a card: "<secret>-----BEGIN RSA PRIVATE KEY-----b". The part of the header
-    past the secret would get a stand-in that is part of a longer word: a synthetic stand-in
-    there is not restored, nor is the one before it, and a streamed reply with response
-    redaction lost a bracket tag next to it. Such a part is left as it is, as in 1.8.0.
-    """
-    parts = getattr(spans, "parts", frozenset())
-    if not parts:
-        return spans
-    starts = {span[0] for span in spans}
-    ends = {span[1] for span in spans}
-
-    def glued(span: Tuple[int, int, str, str]) -> bool:
-        start, end = span[0], span[1]
-        left = start > 0 and start not in ends and text[start - 1].isalnum()
-        right = end < len(text) and end not in starts and text[end].isalnum()
-        return left or right
-
-    return [span for span in spans if span[0] not in parts or not glued(span)]
-
-
 def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
     """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
 
@@ -1139,9 +1108,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
             last_end = end
         elif end > last_end and not formats_of_1_8:
             dropped.append(span)
-    kept_starts: Optional[set] = None
     if dropped:
-        kept_starts = {span[0] for span in non_overlapping}
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
     # A span that ends on a digit while the run continues is a partial match.
@@ -1154,10 +1121,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    resolved = _Spans(completed)
-    if kept_starts is not None:
-        resolved.parts = frozenset(span[0] for span in completed if span[0] not in kept_starts)
-    return resolved
+    return completed
 
 
 def safe_json_path(json_path: str) -> str:
@@ -2172,7 +2136,7 @@ class PIIEngine:
         spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
             return working_text, 0
-        spans = _spans_for_vault(_without_glued_parts(spans, working_text), working_text, vault)
+        spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
 
