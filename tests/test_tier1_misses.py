@@ -239,6 +239,25 @@ def test_a_provider_key_or_github_token_never_reaches_the_provider_with_tier1_al
     assert re.fullmatch(r'export TOKEN="\[(AWS_API_KEY|GITHUB_PAT)_\d+\]"', sent), sent
 
 
+@pytest.mark.parametrize(
+    "name, lookalike",
+    [("openai project key", ("s", "ѕ")), ("github oauth token", ("gho", "ghо"))],
+    ids=["sk-proj key with a Cyrillic s", "gho token with a Cyrillic o"],
+)
+def test_a_new_prefix_written_with_a_look_alike_letter_never_reaches_the_provider(name, lookalike, httpx_mock, monkeypatch):
+    """The added formats are scanned on the confusables-folded copy too: the check that skips a
+    pattern whose prefix is absent reads the folded text, not the text as sent."""
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+    token = TOKENS[name]
+    spelled = token.replace(lookalike[0], lookalike[1], 1)
+    assert spelled != token and spelled.isascii() is False
+
+    sent = _forwarded(f"key {spelled} end", httpx_mock)
+
+    assert token[-16:] not in sent and spelled not in sent, sent
+    assert re.fullmatch(r"key \[(AWS_API_KEY|GITHUB_PAT)_\d+\] end", sent), sent
+
+
 def test_words_with_the_same_prefixes_are_not_tokens(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
     text = "see sk-proj-readme, sk-ant-docs, gho_short and the ghs_ prefix"

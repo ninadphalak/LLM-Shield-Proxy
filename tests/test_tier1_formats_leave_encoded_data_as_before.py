@@ -82,8 +82,9 @@ def test_a_file_whose_text_held_a_value_1_8_counted_is_still_replaced(name, http
         "Call +44 20 7946 0958 now",
         "id 536 22 8147 end",
         "Call 555-0134x12",
+        "ids 219-09-1000-219-09-1001 end",
     ],
-    ids=["international phone", "spaced ssn shape", "extension only"],
+    ids=["international phone", "spaced ssn shape", "extension only", "ssns joined by a dash"],
 )
 def test_a_file_whose_text_holds_only_a_newer_format_goes_out_as_in_1_8(comment, httpx_mock):
     uri = _photo_with_comment(comment)
