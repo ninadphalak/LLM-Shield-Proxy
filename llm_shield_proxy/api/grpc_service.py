@@ -30,17 +30,10 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ProcessingResponse,
     TrailersResponse,
 )
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
-from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
-from llm_shield_proxy.engines.pii_engine import (
-    ScanBudgetExceeded,
-    pii_engine,
-    request_scan_budget,
-    scan_budget_error_message,
-)
+from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
@@ -168,23 +161,12 @@ class ExtProcService(ExternalProcessorBase):
             logger.error("Error in ext_proc stream: %s", type(exc).__name__)
 
     def _process_request_body(self, raw_body: bytes, vault: Any) -> bytes:
-        """Executes the 3-Tier cascade on the request body (Runs in threadpool)."""
-        try:
-            payload = json.loads(raw_body.decode("utf-8"))
-            # redact_payload opens the scan budget for this body: one body per request.
-            redacted_payload = pii_engine.redact_payload(payload, vault)  # type: ignore
-            return json.dumps(redacted_payload).encode("utf-8")
-        except ScanBudgetExceeded:
-            raise
-        except json.JSONDecodeError as e:
-            logger.error(f"Malformed JSON payload blocked: {e}")
-            # CRITICAL: Do not fail open! Return safe sanitized error to prevent smuggling.
-            return json.dumps({"error": "Malformed JSON payload blocked by LLM-Shield"}).encode("utf-8")
-        except Exception as e:
-            # Type name only: the message of an error raised by the walk can quote the body.
-            logger.error("Failed to redact request payload: %s", type(e).__name__)
-            # Failsafe drop
-            return b'{"error": "Internal Shield Processing Error"}'
+        """The body to send upstream, from the request scan (runs in the thread pool).
+
+        Any JSON root is scanned. A body that cannot be read or scanned is replaced by an
+        error body, never forwarded. ScanBudgetExceeded propagates: Envoy answers 413.
+        """
+        return request_scan.scan_request_sync(route=request_scan.ROUTE_EXT_PROC, raw_body=raw_body, vault=vault).content
 
 
 def _has_content_length(http_headers: Any) -> bool:
@@ -214,12 +196,13 @@ def _immediate_json(status: int, error_type: str, message: str) -> ProcessingRes
 
 
 def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
-    """The headers-phase reply: the same header rules as the proxy routes (engines/header_scan.py).
+    """The headers-phase reply: the request scan's header rules (engines/request_scan.py).
 
     Runs in the thread pool. Pseudo-headers (`:path`, `:authority`) are Envoy's and are left
-    alone. A header sent more than once is combined with ", " for the scan and, if a value in
-    it changes, written back combined. The headers phase is its own message, so it is charged
-    to a scan budget of its own; Envoy bounds the header block (60 KiB by default).
+    alone: the URL path and query are not scanned in this version. A header sent more than
+    once is combined with ", " for the scan and, if a value in it changes, written back
+    combined. The headers phase is its own message, so it is charged to a scan budget of its
+    own; Envoy bounds the header block (60 KiB by default).
     """
     raw_values = {}
     names: dict = {}
@@ -232,25 +215,12 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
     headers = {name: ", ".join(values) for name, values in names.items()}
 
     try:
-        with request_scan_budget(separate=True):
-            result = scan_request_headers(headers, drop_hop_by_hop=False)
-    except ScanBudgetExceeded as budget_error:
-        return _scan_budget_immediate_response(budget_error)
-    except Exception as exc:  # noqa: BLE001
-        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-            logger.error("ext_proc header scan failed (FAIL_CLOSED): %s", type(exc).__name__)
-            return _immediate_json(
-                503, "dlp_failure", "DLP Inspection Failure: Request blocked by security policy"
-            )
-        logger.error("ext_proc header scan failed (FAIL_OPEN), unscanned headers removed: %s", type(exc).__name__)
-        result = scan_request_headers(headers, scan_failed_drops=True, drop_hop_by_hop=False)
-
-    for finding in result.findings:
-        AuditLogger.log_request_header_pii(
-            header=finding.header, entity_types=finding.entity_types, action=finding.action
+        scanned = request_scan.scan_request_sync(
+            route=request_scan.ROUTE_EXT_PROC, headers=headers, drop_hop_by_hop=False, separate_budget=True
         )
-    if result.refusal is not None:
-        return _immediate_json(400, "request_header_pii", refusal_message(result))
+    except request_scan.RequestRefused as refusal:
+        return _refusal_immediate_response(refusal)
+    forwarded = scanned.headers
 
     mutation = HeaderMutation(
         set_headers=[
@@ -262,15 +232,22 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
                 ),
                 append_action=HeaderValueOptionHeaderAppendAction.OVERWRITE_IF_EXISTS_OR_ADD,
             )
-            for name, value in result.headers.items()
+            for name, value in forwarded.items()
             if value != headers[name]
         ],
-        remove_headers=[name for name in headers if name not in result.headers],
+        remove_headers=[name for name in headers if name not in forwarded],
     )
     common = CommonResponse(status=CommonResponseStatus.CONTINUE)
     if mutation.set_headers or mutation.remove_headers:
         common.header_mutation = mutation
     return ProcessingResponse(request_headers=HeadersResponse(response=common))
+
+
+def _refusal_immediate_response(refusal: "request_scan.RequestRefused") -> ProcessingResponse:
+    """A request the scan refused, answered to the client by Envoy; nothing goes upstream."""
+    error = refusal.content.get("error")
+    message = str(error.get("message", "")) if isinstance(error, dict) else ""
+    return _immediate_json(refusal.status_code, refusal.error_type, message)
 
 
 def _scan_budget_immediate_response(error: ScanBudgetExceeded) -> ProcessingResponse:

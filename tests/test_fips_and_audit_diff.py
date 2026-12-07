@@ -3,6 +3,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.fips_kat import run_fips_kat_self_test
 
@@ -45,9 +46,13 @@ def test_audit_logger_rfc6902_diff_and_chaining(caplog):
 
     patch_ops = [{"op": "replace", "path": "/messages/0/content", "value": "[SSN_1]"}]
 
+    # The proxy passes the session reference it made during the request scan (off the event
+    # loop), so the timed call is what a request pays here: no detector call in the sink.
+    session = request_scan.session_ref("test_session")
+
     start_time = time.perf_counter()
     AuditLogger.log_redaction_event(
-        session_id="test_session", entity_counts={"SSN": 1}, path="/v1/chat/completions", patch_operations=patch_ops
+        session_id=session, entity_counts={"SSN": 1}, path="/v1/chat/completions", patch_operations=patch_ops
     )
     duration = (time.perf_counter() - start_time) * 1000  # in ms
 

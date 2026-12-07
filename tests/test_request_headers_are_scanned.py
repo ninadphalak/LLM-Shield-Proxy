@@ -255,7 +255,7 @@ def test_the_session_id_still_keys_the_session_inside_the_proxy(httpx_mock, vk):
     """The header is consumed before it is removed: the circuit breaker and vault still see it."""
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
 
-    with patch("llm_shield_proxy.api.main.check_circuit_breaker") as breaker:
+    with patch("llm_shield_proxy.api.main.record_breaker_step") as breaker:
         response = client.post("/v1/chat/completions", headers={**vk, "X-Session-ID": "conv-1"}, json=CHAT)
 
     assert response.status_code == 200
@@ -481,7 +481,8 @@ def test_a_header_name_carrying_data_is_dropped_and_not_named(httpx_mock, vk, au
 
     assert "x-user-415-555-0100" not in _sent(httpx_mock)
     assert _header_events(audit)[0]["header"] == header_scan.NAME_REDACTED
-    assert "555" not in json.dumps(audit)
+    # The header name's number, not "555": a timestamp's microseconds can hold "555".
+    assert "555-0100" not in json.dumps(audit)
 
 
 def test_a_signed_header_with_personal_data_is_refused_not_rewritten(httpx_mock, vk, monkeypatch):

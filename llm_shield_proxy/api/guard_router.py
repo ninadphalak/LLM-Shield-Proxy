@@ -49,6 +49,7 @@ from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
 from llm_shield_proxy.engines.vault import (
     Vault,
@@ -448,16 +449,18 @@ async def guard_redact(
         return mode_error
     profile = pii_engine.get_profile(virtual_key_id)
 
-    def _redact_batch() -> List[str]:
-        return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
-
     try:
-        # Charged to the request's scan budget, opened by the HTTP middleware: the batch
-        # as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
-        # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis.
-        # asyncio.to_thread carries the context, so the budget still applies.
+        # The request scan entry, for `texts[]` only: nothing else in this body is used or
+        # returned. Charged to the request's scan budget, opened by the HTTP middleware: the
+        # batch as a whole, after the GUARD_MAX_TOTAL_TEXT_CHARS check above. Off the event
+        # loop: CPU-bound, and with REDIS_URL each new value is claimed in Redis. The
+        # context is carried into the worker thread, so the budget still applies. A large
+        # batch waits for one of the GUARD_MAX_CONCURRENT_BATCHES slots first.
         async with _batch_slot(texts):
-            redacted = await asyncio.to_thread(_redact_batch)
+            scanned = await request_scan.scan_request(
+                route=request_scan.ROUTE_GUARD, texts=texts, vault=vault, profile=profile, virtual_key_id=virtual_key_id
+            )
+        redacted = scanned.body
     except ScanBudgetExceeded as budget_error:
         _warn_rate_limited(
             ("/v1/guard/redact", "PAYLOAD_MAX_SCAN_CHARS"),

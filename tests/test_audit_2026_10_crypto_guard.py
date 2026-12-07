@@ -409,16 +409,17 @@ def test_v3_cipher_is_bound_to_the_virtual_key(session):
 
 
 def test_proxy_v3_cipher_receives_the_virtual_key(two_keys, monkeypatch, httpx_mock, upstream):
-    import llm_shield_proxy.api.main as main_mod
+    # The stateless branch is built by the request scan entry, which looks the class up here.
+    import llm_shield_proxy.engines.stateless_mutation_engine.crypto as crypto_mod
 
     seen = []
-    real = main_mod.StatelessPIICipher
+    real = crypto_mod.StatelessPIICipher
 
     def spy(*args, **kwargs):
         seen.append(kwargs)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(main_mod, "StatelessPIICipher", spy)
+    monkeypatch.setattr(crypto_mod, "StatelessPIICipher", spy)
     httpx_mock.add_response(
         url="https://api.openai.com/v1/mcp-upstream", json={"jsonrpc": "2.0", "id": 1, "result": {}}
     )
