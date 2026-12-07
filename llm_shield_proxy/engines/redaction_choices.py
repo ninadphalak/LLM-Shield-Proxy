@@ -131,15 +131,26 @@ def _hashable(configured: Any) -> Any:
     return tuple(str(item) for item in configured) if isinstance(configured, list) else configured
 
 
+# The last values seen and their choices: a role's list from policies.yaml is the same object
+# on every request, so the common case costs three identity checks, not a hash of the list.
+_last: Tuple[Any, ...] = (None, None, None, None)
+
+
 def current(allow_value: Any, disabled_value: Any, known: FrozenSet[str]) -> Optional[Choices]:
     """The choices in force for this request, or None when both settings are empty."""
+    global _last
     if not allow_value and not disabled_value:
         return None
+    last = _last
+    if last[0] is allow_value and last[1] is disabled_value and last[2] is known:
+        return last[3]
     try:
-        return _parsed(_hashable(allow_value), _hashable(disabled_value), known)
+        choices = _parsed(_hashable(allow_value), _hashable(disabled_value), known)
     except TypeError:  # an unhashable value of another type: nothing kept, nothing off
         logger.warning("REDACTION_ALLOW_VALUES or REDACTION_DISABLED_TYPES is not a string or a list; it is not used.")
         return None
+    _last = (allow_value, disabled_value, known, choices)
+    return choices
 
 
 @functools.lru_cache(maxsize=64)

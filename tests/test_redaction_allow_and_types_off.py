@@ -148,6 +148,35 @@ def test_over_the_bounds_or_an_unknown_wildcard_is_refused_with_one_line(value, 
     assert "@example.com" not in str(refused.value)
 
 
+def test_headers_and_json_keys_are_read_as_before(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", ALLOWED)
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "EMAIL")
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "metadata": {ALLOWED: "x"}}
+
+    client.post("/v1/chat/completions", headers={"Authorization": "Bearer sk-proj-abc123", "X-Customer": ALLOWED}, json=body)
+
+    upstream = httpx_mock.get_requests()[-1]
+    assert ALLOWED not in upstream.content.decode() and ALLOWED not in upstream.headers.get("x-customer", "")
+
+
+def test_config_yaml_takes_a_list(tmp_path, monkeypatch):
+    from llm_shield_proxy.core.config import Settings
+
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump({"REDACTION_ALLOW_VALUES": [ALLOWED, "*@example.org"], "REDACTION_DISABLED_TYPES": ["PHONE"]})
+    )
+    monkeypatch.chdir(tmp_path)
+    loaded = Settings()
+    loaded.reload()
+    assert loaded.REDACTION_ALLOW_VALUES == [ALLOWED, "*@example.org"]
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", loaded.REDACTION_ALLOW_VALUES)
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", loaded.REDACTION_DISABLED_TYPES)
+    check_before_serving(settings)
+    found = pii_engine.detect_spans(f"{ALLOWED} {OTHER} a@example.org {PHONE}", metered=False)
+    assert [span[3] for span in found] == [OTHER]
+
+
 def test_a_thousand_entries_load_and_pass_the_start_up_check(monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", ",".join(f"user{n}@example.com" for n in range(1000)))
     check_before_serving(settings)
