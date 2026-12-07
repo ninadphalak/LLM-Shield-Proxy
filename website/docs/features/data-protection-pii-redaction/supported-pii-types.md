@@ -109,7 +109,7 @@ Two settings let a value or a whole type reach the provider unchanged. Both are 
 - At most 1,000 entries of at most 256 characters. More, or a `*` in any other place, stops start-up with one line and exit status 2.
 - The audit record of the request gets `allowed_breakdown`: how many detections each type kept, never the values.
 
-**`REDACTION_DISABLED_TYPES`** lists type names that are not replaced, comma-separated, by their exact names. An unknown name stops start-up, and the line lists the valid names, so a typo cannot leave a type on or off unnoticed. Turning off a key or token type, or an encoded-text type, sends those keys to the provider: start-up logs one warning that names them, and the start-up summary shows a `Types off:` line. A type turned off does not stop other detectors: a 16-digit number is still a `CREDIT_CARD` with `PHONE` off.
+**`REDACTION_DISABLED_TYPES`** lists type names that are not replaced, comma-separated, by their exact names. An unknown name stops start-up, and the line lists the valid names, so a typo cannot leave a type on or off unnoticed. Turning off a key or token type, or an encoded-text type, sends those keys to the provider: start-up logs one warning that names them, and the start-up summary shows a `Types off:` line. For a role, the warning is logged when its value is first used. A type turned off does not stop other detectors: a 16-digit number is still a `CREDIT_CARD` with `PHONE` off.
 
 The three common cases:
 
