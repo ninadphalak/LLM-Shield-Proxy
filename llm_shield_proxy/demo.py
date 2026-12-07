@@ -494,6 +494,15 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_COULD_NOT_RUN
     if problem:
         print(f"{problem} Going on without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", file=sys.stderr)
+    # REDACTION_ALLOW_VALUES and REDACTION_DISABLED_TYPES apply here as in the proxy.
+    from llm_shield_proxy.core.startup_checks import redaction_choices_check
+
+    refusal, warning = redaction_choices_check(settings, pii_engine)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
+    if warning:
+        print(warning, file=sys.stderr)
 
     vault = _CountingVault(_vault_for_default_mode())
     # The proxy's call for one text, with the profile a key without its own profile gets.

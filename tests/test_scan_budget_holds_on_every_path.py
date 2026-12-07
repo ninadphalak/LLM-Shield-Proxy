@@ -420,6 +420,9 @@ CALLERS = {
     ("conformance/local.py", "_egress_conformance", "redact_payload"): "charged: offline conformance vectors",
     ("demo.py", "demo_main", "detect_spans"): "charged: demo command text, own budget, 20,000 chars at most",
     ("demo.py", "redact_main", "redact_text"): "charged: redact command text, own budget, 20,000 chars at most",
+    ("core/startup_checks.py", "redaction_choices_check", "detect_spans"): (
+        "charged: one REDACTION_ALLOW_VALUES entry per call, own budget, 256 chars at most"
+    ),
 }
 
 # Every scan that passes metered=False, which only reply-side text may do.

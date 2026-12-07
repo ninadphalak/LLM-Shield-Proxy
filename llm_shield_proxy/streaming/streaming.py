@@ -621,7 +621,8 @@ class SSERehydrationBuffer:
         from llm_shield_proxy.engines.pii_engine import pii_engine
 
         try:
-            spans = pii_engine.detect_spans(text, metered=False)
+            # Every detection, kept or not: the hold is the same with REDACTION_* settings.
+            spans = pii_engine.detect_spans(text, metered=False, operator_choices=False)
         except Exception:  # noqa: BLE001
             # The prefix scan that follows fails the same way and logs it; holding the
             # window here keeps this path no worse than that one.
