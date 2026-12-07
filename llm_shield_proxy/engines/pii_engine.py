@@ -787,14 +787,32 @@ def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
     return getattr(vault, "get_or_create_one_way_token", None) or (lambda _value, _type: "[REDACTED]")
 
 
+def safe_json_path(json_path: str) -> str:
+    """A JSON path as an audit record or an error body may carry it.
+
+    The path is built from the client's object keys, and a key can be an identifier (an
+    email used as a map key). Each detection under the header rules is written as `[key]`.
+    A path that cannot be scanned is not written at all.
+    """
+    from llm_shield_proxy.engines.header_scan import replace_identifier_spans
+
+    try:
+        return replace_identifier_spans(json_path, "[key]")
+    except ScanBudgetExceeded:
+        raise
+    except Exception:  # noqa: BLE001
+        return "[path not recorded]"
+
+
 class UnmappedBlobError(ValueError):
     """A blob was found in a field no policy claims, under UNMAPPED_BLOB_POLICY=block.
 
-    Carries the JSON path so the operator can add it to `payload_skip_keys` rather
-    than guessing which field tripped.
+    Carries the JSON path (keys with personal data written as `[key]`) so the operator can
+    add it to `payload_skip_keys` rather than guessing which field tripped.
     """
 
     def __init__(self, json_path: str, size_bytes: int) -> None:
+        json_path = safe_json_path(json_path)
         self.json_path = json_path
         self.size_bytes = size_bytes
         super().__init__(f"Unmapped blob at {json_path} ({size_bytes} bytes)")
@@ -2644,7 +2662,7 @@ class PIIEngine:
             edge_scan = "failed"
 
         AuditLogger.log_unmapped_blob(
-            json_path=json_path or "<root>",
+            json_path=safe_json_path(json_path or "<root>"),
             size_bytes=len(blob),
             # Different events for telemetry.
             edge_scan=edge_scan,

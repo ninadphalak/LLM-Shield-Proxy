@@ -43,6 +43,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from llm_shield_proxy.api import upstream_io
+from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.masking import ScrubVault
 from llm_shield_proxy.engines.pii_engine import (
     ScanBudgetExceeded,
@@ -388,11 +389,12 @@ async def _sanitize_async(value: Any, vault: Any, profile: Any, *, metered: bool
     return await loop.run_in_executor(None, contextvars.copy_context().run, work)
 
 
-def _inbound_scan_chars(req_data: Any) -> int:
+def _inbound_scan_chars(req_data: Any, count_keys: bool = True) -> int:
     """Characters inbound sanitization would charge for every call in `req_data`, at most.
 
-    Counts every string in each call's `params` after normalization, as redact_text
-    charges it: a superset of what is scanned, so the check below can only be stricter.
+    Counts every string and (`count_keys`, MCP_KEY_PII_POLICY=redact) every key in each
+    call's `params` after normalization, as the scan charges them: a superset of what is
+    scanned, so the check below can only be stricter.
     """
     total = 0
     stack: List[Any] = [
@@ -403,6 +405,8 @@ def _inbound_scan_chars(req_data: Any) -> int:
         if isinstance(node, str):
             total += len(normalize_and_desmuggle(node)) if node else 0
         elif isinstance(node, dict):
+            if count_keys:  # keys are scanned too
+                stack.extend(key for key in node if isinstance(key, str))
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
@@ -444,6 +448,29 @@ def _prune_tools(tools: List[Dict[str, Any]], allowed: set, blocked: set) -> Lis
     return pruned
 
 
+def _key_policy_role(virtual_key: str, audit_id: str) -> Dict[str, Any]:
+    """The caller's policies.yaml role, looked up as the provider routes look it up (the
+    configured key, its fingerprint, then default_role); {} when there is none. Membership
+    decides, as in enforce_key_policy: a key mapped to an empty role gets that role, never
+    default_role's."""
+    from llm_shield_proxy.core.config import settings
+
+    policies = getattr(settings, "_flattened_policies", None) or {}
+    role: Any = None
+    for name in (virtual_key, audit_id, "default_role"):
+        if name and name in policies:
+            role = policies[name]
+            break
+    return role if isinstance(role, dict) else {}
+
+
+def _mcp_scans_keys(virtual_key: str, audit_id: str) -> bool:
+    """MCP_KEY_PII_POLICY for this caller: the role's value, else the global one."""
+    from llm_shield_proxy.core.config import settings
+
+    return _key_policy_role(virtual_key, audit_id).get("MCP_KEY_PII_POLICY", settings.MCP_KEY_PII_POLICY) != "pass"
+
+
 def _jsonrpc_error(req_id: Any, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
@@ -460,6 +487,7 @@ async def _process_single_call(
     upstream: Optional[PinnedTarget],
     http_client: httpx.AsyncClient,
     egress_policy: Dict[str, Any],
+    scan_keys: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
@@ -483,21 +511,34 @@ async def _process_single_call(
     # Audit records carry only the key fingerprint, never the credential itself.
     audit_id = get_virtual_key_id(virtual_key)
 
-    # Fail-Closed Gate: tool authorization is checked BEFORE any upstream routing,
-    # sanitization, or attacker-controlled DNS resolution.
+    # Fail-Closed Gate: tool authorization is checked BEFORE the scan, any upstream routing
+    # or attacker-controlled DNS resolution, on the tool name alone.
     #
     # The ordering is the point. When the egress scan below sat above this block, a
     # caller whose role forbids the tool could still make the gateway resolve any
     # hostname it put in `params`: an outbound DNS probe performed on behalf of someone
     # not authorised to call anything. Resolution is attacker-directed work, so it
-    # happens only once the caller has been allowed to make the call at all.
+    # happens only once the caller has been allowed to make the call at all. Before the
+    # scan as well: a forbidden call costs no scan of its arguments, and its CRITICAL
+    # record is written whatever the rest of the call holds (deep nesting, personal data,
+    # a detector that fails). The record names the tool only when the name carries no
+    # personal data; otherwise it names the entity types.
     tool_name = params.get("name") if method == "tools/call" else None
     if method == "tools/call":
-        if not tool_name or _is_tool_forbidden(tool_name, allowed, blocked):
+        if not isinstance(tool_name, str) or not tool_name or _is_tool_forbidden(tool_name, allowed, blocked):
+            # A detector call: off the event loop, like the request scan (a batch holds up
+            # to MAX_BATCH_SIZE forbidden calls).
+            audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
+            named, name_types = await asyncio.get_running_loop().run_in_executor(
+                None, contextvars.copy_context().run, audit_name
+            )
+            details: Dict[str, Any] = {"reason": "Tool forbidden for active role", "tool_name": named, "method": method}
+            if name_types:
+                details["tool_name_entity_types"] = name_types
             AuditLogger.log_security_event(
                 event_type="mcp_tool_forbidden",
                 severity="CRITICAL",
-                details={"reason": "Tool forbidden for active role", "tool_name": tool_name, "method": method},
+                details=details,
                 virtual_key_id=audit_id,
             )
             return _jsonrpc_error(req_id, JSONRPC_TOOL_FORBIDDEN, "Tool forbidden for active role") if has_id else None
@@ -525,12 +566,41 @@ async def _process_single_call(
         )
         return _jsonrpc_error(req_id, JSONRPC_TOOL_FORBIDDEN, "Resource forbidden for active role") if has_id else None
 
-    # One depth limit over everything that will be forwarded, so the egress scan below
-    # can never be cut short by nesting (it fails closed past the same limit anyway).
+    # One depth limit over everything that will be forwarded, so neither the scan nor the
+    # egress scan below can be cut short by nesting (both fail closed past it anyway).
     try:
         _check_depth(params)
     except ValueError:
         return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Payload nesting depth exceeded") if has_id else None
+
+    # The request scan, before anything below reads, logs or audits the call's values. Every
+    # string in params is scanned and every key is scanned like a body key
+    # (MCP_KEY_PII_POLICY): `arguments`, `_meta` and every other sibling. A tool name with
+    # personal data refuses the call: a rewritten name could not match a tool. Inbound
+    # values get Faker-backed synthetic stand-ins (not a literal "[REDACTED]" marker) so
+    # they keep passing strict upstream tool schemas (EmailStr, phone/SSN formats, etc.).
+    # Tenant profiles are keyed by the fingerprint, as on every other path.
+    active_profile = pii_engine.get_profile(audit_id)
+    inbound_vault = Vault(synthetic=True)
+    try:
+        scanned = await request_scan.scan_request(
+            route=request_scan.ROUTE_MCP,
+            method=method,
+            body=params,
+            vault=inbound_vault,
+            profile=active_profile,
+            virtual_key_id=audit_id,
+            max_depth=MAX_SANITIZE_DEPTH,
+            mcp_scan_keys=scan_keys,
+        )
+    except request_scan.RequestRefused as refusal:
+        error = refusal.content.get("error", {})
+        return _jsonrpc_error(req_id, int(error.get("code", JSONRPC_INVALID_REQUEST)), str(error.get("message", ""))) if has_id else None
+    except ScanBudgetExceeded:
+        raise  # refused for the whole request by the gateway, not as this call's error
+    except ValueError:
+        return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Payload nesting depth exceeded") if has_id else None
+    forward_params: Dict[str, Any] = scanned.body
 
     # SSRF / DNS-rebinding gate, for EVERY supported method rather than only
     # `tools/call`. `resources/read` exists to fetch a URI, and it used to skip this
@@ -573,24 +643,6 @@ async def _process_single_call(
 
     if upstream is None:
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "No upstream MCP server configured") if has_id else None
-
-    # Tenant profiles are keyed by the fingerprint, as on every other path.
-    active_profile = pii_engine.get_profile(audit_id)
-
-    # Inbound Sanitization: 3-Tier cascade over params before forwarding upstream.
-    # Uses Faker-backed synthetic substitution (not a literal "[REDACTED]" marker) so
-    # values keep passing strict upstream tool schemas (EmailStr, phone/SSN formats, etc.).
-    inbound_vault = Vault(synthetic=True)
-    try:
-        if method == "tools/call":
-            sanitized_arguments = await _sanitize_async(params.get("arguments", {}), inbound_vault, active_profile)
-            forward_params: Dict[str, Any] = {**params, "arguments": sanitized_arguments}
-        else:
-            forward_params = await _sanitize_async(params, inbound_vault, active_profile)
-    except ScanBudgetExceeded:
-        raise  # refused for the whole request by the gateway, not as this call's error
-    except ValueError:
-        return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Payload nesting depth exceeded") if has_id else None
 
     # SSRF Gate, second half: re-check anything sanitization INTRODUCED.
     #
@@ -764,8 +816,9 @@ async def mcp_gateway(
     # The whole request is checked against its scan budget before any call is forwarded:
     # a batch goes upstream one call at a time, so a budget hit on a later call would
     # come after earlier calls had already left.
+    scan_keys = _mcp_scans_keys(virtual_key, audit_id)
     try:
-        check_scan_budget(_inbound_scan_chars(req_data))
+        check_scan_budget(_inbound_scan_chars(req_data, count_keys=scan_keys))
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
 
@@ -824,7 +877,9 @@ async def mcp_gateway(
         responses = []
         try:
             for item in req_data:
-                resp = await _process_single_call(item, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
+                resp = await _process_single_call(
+                    item, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys
+                )
                 if resp is not None:
                     responses.append(resp)
         except ScanBudgetExceeded as budget_error:
@@ -837,7 +892,9 @@ async def mcp_gateway(
         return JSONResponse(status_code=200, content=responses)
 
     try:
-        resp = await _process_single_call(req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy)
+        resp = await _process_single_call(
+            req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys
+        )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
     if resp is None:

@@ -17,6 +17,13 @@ values. Session ids are stored only as a keyed digest too.
 A step counts as a repeat when its tool calls are the same as the last tool calls the
 session sent, or when the whole body is byte for byte the same as the previous body. A body
 that differs anywhere, digits included, is a new step: pagination is not a loop.
+
+On the provider routes the digests are made by the request scan entry
+(`engines/request_scan.py`) from the body as the client sent it, before any value is
+replaced, and only the digests leave the entry. So two requests that differ only in a
+personal value are two steps in every masking mode, as in 1.8.0, even in SCRUB (every value
+becomes the same token) or STATELESS_CRYPTO (every token differs). The scan runs first, so a
+step the breaker refuses has been scanned too.
 """
 
 from __future__ import annotations
@@ -130,8 +137,11 @@ def _state_id(key: bytes, virtual_key_id: str, session_id: str) -> str:
     return f"{virtual_key_id}:{_digest(key, b'session', session_id.encode('utf-8'))[:32]}"
 
 
-def _digests(payload: dict, key: bytes) -> Optional[tuple[str, str]]:
-    """(tool digest, body digest), or None for a body too short to track. CPU only."""
+def request_digests(payload: dict, key: bytes) -> Optional[tuple[str, str]]:
+    """(tool digest, body digest), or None for a body too short to track. CPU only.
+
+    `key` comes from `digest_key()`. Called by the request scan on the body as received.
+    """
     try:
         body = orjson.dumps(payload)
     except (TypeError, ValueError):
@@ -177,6 +187,17 @@ def breaker_applies(client_bypass_header: Optional[str]) -> bool:
     return True
 
 
+def _redis_client() -> Any:
+    vs = vault_store
+    return vs.async_client if isinstance(vs, RedisVaultStore) else None
+
+
+async def digest_key() -> bytes:
+    """The key the step digests are made with: shared by every replica on one Redis."""
+    client = _redis_client()
+    return await _shared_digest_key(client) if client is not None else _local_digest_key()
+
+
 async def check_circuit_breaker(session_id: str, payload: dict, virtual_key_id: str = "default") -> None:
     """Records this request's step for (virtual_key_id, session_id) and trips on a loop.
 
@@ -186,15 +207,21 @@ async def check_circuit_breaker(session_id: str, payload: dict, virtual_key_id: 
     """
     if not session_id or not settings.ENABLE_AGENT_BREAKER:
         return
+    key = await digest_key()
+    digests = await asyncio.get_running_loop().run_in_executor(None, request_digests, payload, key)
+    await record_breaker_step(session_id, digests, virtual_key_id, key)
 
-    vs = vault_store
-    client = vs.async_client if isinstance(vs, RedisVaultStore) else None
-    key = await _shared_digest_key(client) if client is not None else _local_digest_key()
 
-    loop = asyncio.get_running_loop()
-    digests = await loop.run_in_executor(None, _digests, payload, key)
-    if digests is None:
+async def record_breaker_step(
+    session_id: str, digests: Optional[tuple[str, str]], virtual_key_id: str, key: bytes
+) -> None:
+    """`check_circuit_breaker` for digests already made with `key` (see `request_digests`).
+
+    `digests` None (a body too short to track) records nothing.
+    """
+    if not session_id or not settings.ENABLE_AGENT_BREAKER or digests is None:
         return
+    client = _redis_client()
     tool_digest, body_digest = digests
     state_id = _state_id(key, virtual_key_id, session_id)
 
