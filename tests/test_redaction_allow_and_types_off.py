@@ -138,6 +138,7 @@ def test_an_entry_shaped_like_a_key_is_refused_at_start_up_and_never_kept(entry,
         (f"{ALLOWED},*@com", "entry 2 has a '*'"),
         ("user*@example.com", "entry 1 has a '*'"),
     ],
+    ids=["1001 entries", "257 characters", "one-label domain", "star in the local part"],
 )
 def test_over_the_bounds_or_an_unknown_wildcard_is_refused_with_one_line(value, message, monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", value)
