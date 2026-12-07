@@ -74,8 +74,9 @@ _MIN_ID_HEX_DIGITS = 32
 def _next_to_key_word(text: str, start: int, end: int, whole_line: bool) -> bool:
     line_start = text.rfind("\n", 0, start) + 1
     before = text[max(line_start, start - _BEFORE) : start]
-    if not whole_line and not before.strip(" \t\"'"):
-        # The value starts its line: its key may end the line above ("api_key:\n  sha256:...").
+    if not whole_line and not before.strip(" \t\"'-[,"):
+        # The value starts its line, or a list item: its key may end the line above
+        # ("api_key:\n  sha256:...").
         above = text.rfind("\n", 0, max(line_start - 1, 0)) + 1
         before = text[max(above, start - _BEFORE) : start]
     line_end = text.find("\n", end)
@@ -102,13 +103,19 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
 
 
 def hex_id_regions(text: str) -> List[Tuple[int, int]]:
-    """Dash-joined hex runs with at least 32 hex digits and a letter: UUIDs and trace ids."""
+    """Dash-joined hex runs with at least 32 hex digits and a letter: UUIDs and trace ids.
+
+    A run next to a key-like word is not one: some services issue UUIDs as API keys."""
     regions: List[Tuple[int, int]] = []
     if "-" not in text:
         return regions
     for match in _HEX_ID_RUN.finditer(text):
         run = match.group(0)
-        if len(run) - run.count("-") >= _MIN_ID_HEX_DIGITS and not run.replace("-", "").isdigit():
+        if (
+            len(run) - run.count("-") >= _MIN_ID_HEX_DIGITS
+            and not run.replace("-", "").isdigit()
+            and not _next_to_key_word(text, match.start(), match.end(), False)
+        ):
             regions.append(match.span())
     return regions
 

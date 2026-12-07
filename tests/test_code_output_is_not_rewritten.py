@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
+from tests.test_tier1_misses import _guard_redacted, _reply_seen_by_client
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -105,8 +106,9 @@ def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
     [
         (f"call 415-555-2671 about {UUID}", "415-555-2671"),
         ("4155552671-4155552672-4155552673-4155552674", "4155552671"),
+        (f"X-Api-Key: {UUID}", "426614174000"),
     ],
-    ids=["phone next to a uuid", "phones joined by dashes, no letter"],
+    ids=["phone next to a uuid", "phones joined by dashes, no letter", "uuid next to a key word, as in 1.8.0"],
 )
 def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock):
     sent = _forwarded(text, httpx_mock)
@@ -164,6 +166,26 @@ def test_a_bare_value_of_the_same_length_is_replaced(shape, httpx_mock):
     _text, digest, _keyed = SHAPES[shape]
     sent = _forwarded(f"value {digest} end", httpx_mock)
     assert digest not in sent and digest[:16] not in sent, sent
+
+
+def test_a_hash_under_a_key_word_on_the_line_above_is_replaced(httpx_mock):
+    sent = _forwarded(f"api_keys:\n  - sha256:{H64}\n", httpx_mock)
+    assert H64 not in sent, sent
+
+
+# Every text path reads through the same detector: the guard API and a provider reply with
+# response redaction on. The secret after the hash is replaced on each.
+OTHER_PATHS = {
+    "guard api": lambda text, m, p: _guard_redacted(text, p),
+    "model reply": lambda text, m, p: _reply_seen_by_client(text, m, p),
+}
+
+
+@pytest.mark.parametrize("path", sorted(OTHER_PATHS))
+def test_other_paths_leave_the_hash_and_replace_the_secret(path, httpx_mock, monkeypatch):
+    secret = "gh" + "p_" + _hex(10, 36)
+    seen = OTHER_PATHS[path](f"FROM python@sha256:{H64}\nRUN login {secret}", httpx_mock, monkeypatch)
+    assert f"sha256:{H64}" in seen and secret not in seen, seen
 
 
 def test_a_secret_after_a_hash_on_the_same_line_is_replaced(httpx_mock):
