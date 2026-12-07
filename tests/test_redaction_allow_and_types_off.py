@@ -110,6 +110,7 @@ def test_the_domain_and_host_wildcards_keep_exactly_their_domain(monkeypatch, ht
         f"{TOKEN}={ALLOWED}",  # a key detection ends inside the address
         f"call {PHONE} 99 now",  # the phone grows over the digits after it
         f"ip 10.0.0.1-{PHONE} x",  # a phone detection starts inside the allowed address and runs past it
+        f"ids 219-09-1000-{PHONE} here",  # a card match covers the SSN and the allowed phone
     ],
 )
 def test_an_allowed_value_inside_a_longer_or_overlapping_detection_is_replaced(text, monkeypatch, httpx_mock):
@@ -120,14 +121,21 @@ def test_an_allowed_value_inside_a_longer_or_overlapping_detection_is_replaced(t
     assert ALLOWED not in sent and PHONE not in sent and TOKEN not in sent and "10.0.0.1" not in sent, sent
 
 
-def test_a_non_ascii_case_variant_in_a_reply_is_replaced(monkeypatch, httpx_mock):
-    """Only ASCII letters fold: the Kelvin sign lower-cases to "k" under Unicode rules."""
-    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "kim" + "@example.com")
-    variant = "Kim" + "@example.com"
+def test_a_non_ascii_case_variant_in_a_reply_is_replaced(monkeypatch, httpx_mock, tmp_path):
+    """Only ASCII letters fold: the Kelvin sign lower-cases to "k" under Unicode rules. Reply text
+    is scanned as received, so a custom pattern that reads any letter sees the sign itself."""
+    patterns = tmp_path / "patterns.yaml"
+    patterns.write_text(yaml.safe_dump({"custom_patterns": [{"name": "HANDLE", "pattern": r"handle-\pL{1,20}"}]}))
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(patterns))
+    engine = PIIEngine()
+    monkeypatch.setattr(pii_engine, "_global_strict_profile", engine._global_strict_profile)
+    monkeypatch.setattr(pii_engine, "entity_types", engine.entity_types)
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "handle-kim")
+    variant = "handle-\u212aim"
 
-    seen = _reply_seen_by_client(f"Write to {variant} now.", httpx_mock, monkeypatch)
+    seen = _reply_seen_by_client(f"Ask handle-kim or {variant} now.", httpx_mock, monkeypatch)
 
-    assert variant not in seen, seen
+    assert "handle-kim" in seen and variant not in seen, seen
 
 
 @pytest.mark.parametrize(
