@@ -134,7 +134,7 @@ What these settings do not do:
 
 - They do not apply to JSON object keys, request headers, session ids, MCP tool names, JSON paths, or the URL query and path. Those are read as before, and a value there is replaced even when it is allowed.
 - A value that appears only inside base64, percent-encoded or HTML-entity text is replaced, allowed or not.
-- A role's values in `policies.yaml` are read when the file loads, not at start-up. An entry there that would stop start-up is left out with one warning: its value is replaced, and an unknown type name turns nothing off.
+- A role's values in `policies.yaml` are read when the file loads and are not checked at start-up. An entry there that is too long or has a wrong `*`, or an unknown type name, is left out with a warning naming its number: its value is replaced, and the unknown name turns nothing off. A list of more than 1,000 entries is not used at all. A key or token is never kept, whatever an entry says.
 - Neither setting changes a default.
 
 ---
