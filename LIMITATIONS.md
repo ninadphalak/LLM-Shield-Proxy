@@ -27,7 +27,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   only, and the edge check of an attachment counts the 1.8.0 formats only.
 - With synthetic masking, when two detected values touch each other and a letter or digit
   follows directly (a key glued to a private-key header glued to a word), the reply may keep
-  the stand-in: it reads as part of a longer word. Both values are still replaced in the
+  the stand-in: it reads as part of a longer word. With `ENABLE_RESPONSE_PII_REDACTION` on, a
+  streamed reply may keep a bracket tag there too. Both values are still replaced in the
   request.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
