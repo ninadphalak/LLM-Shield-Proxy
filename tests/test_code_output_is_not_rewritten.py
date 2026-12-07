@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines import header_scan
+from llm_shield_proxy.engines import header_scan, syntax_hashes
 from tests import test_tier1_misses as tier1_misses
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
 from tests.test_tier1_misses import _guard_redacted, _reply_seen_by_client
@@ -308,6 +308,7 @@ CREDENTIAL_LABELS = [
     f"SALT=sha1:{H40}",
     f"JWT=sha256:{H64}",
     f"CRED=sha256:{H64}",
+    f"the passphrase is sha256:{H64}",
     f"X-Upload-Signature: sha256:{H64}",
     f"credentials:\n  prod:\n    value: sha256:{H64}",
 ]
@@ -325,6 +326,21 @@ def test_a_hash_after_a_credential_label_is_replaced(text, httpx_mock):
 )
 def test_a_hash_after_a_manifest_label_is_left_alone(text, httpx_mock):
     assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_secret_glued_to_a_hash_by_a_dash_is_replaced(httpx_mock):
+    """The entropy span runs past the commit line's hash, so it is kept whole."""
+    rng = random.Random(13)
+    secret = "Q" + "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789") for _ in range(47))
+    sent = _forwarded(f"commit {H40}-{secret}\nAuthor: Dev", httpx_mock)
+    assert secret[:16] not in sent and secret[-16:] not in sent, sent
+
+
+def test_a_region_another_detection_overlaps_is_not_left_alone():
+    """Defence for custom patterns: any detection of another type inside a shape voids it."""
+    spans = [(10, 30, "SECRET_KEY", "x" * 20), (12, 20, "EMPLOYEE_ID", "y" * 8)]
+    assert syntax_hashes.without_regions(spans, [(5, 40)], syntax_hashes.HASH_EXEMPT_TYPES) == spans
+    assert syntax_hashes.without_regions(spans[:1], [(5, 40)], syntax_hashes.HASH_EXEMPT_TYPES) == []
 
 
 def test_a_key_glued_inside_an_integrity_string_is_replaced(httpx_mock):
