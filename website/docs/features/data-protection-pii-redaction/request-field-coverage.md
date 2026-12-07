@@ -27,6 +27,86 @@ Values redacted out of `system`, `instructions`, a system or developer turn, Gem
 application's text, not the caller's. Before 1.8.0 values from `systemInstruction` and
 `preamble` were restored.
 
+## One scan before anything else
+
+Since 1.9.0 every route that carries request data scans the request first, in one place
+(`llm_shield_proxy/engines/request_scan.py`), and works only on the scanned result after that:
+
+| Route | What is scanned |
+| :--- | :--- |
+| Provider routes (every method) | Headers, URL path, body: a JSON object by request shape, a JSON `"jsonrpc": "2.0"` object by the stateless branch, any other JSON root (list, string, number) by the generic walk, plain text under `FAIL_OPEN` by one text pass. |
+| Envoy `ext_proc` | Headers phase: headers and `:path` with its query. Body phase: any JSON root. |
+| `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
+| `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
+
+On the provider routes these steps now run after the scan, on the scanned body: the
+watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
+canary, the Anthropic adapter, retries and failover. The agent loop breaker also runs after
+the scan, but it gets only two keyed digests that the scan makes from the body as received,
+so it compares requests as 1.8.0 did in every masking mode. Before 1.9.0 the breaker and the
+FinOps injection ran on the raw body before the scan, and the `PROXY_TRAFFIC_EVENT` audit
+record named the raw path and session id before any scan.
+
+`PROXY_TRAFFIC_EVENT` is still written for every request other than POST that passes
+authentication and the key policy, refused or forwarded, as in 1.8.0. It is now written once
+the request has its answer, with the status the client got (1.8.0 wrote `200` before the
+body was read, even for a request it then refused). It names the scanned path, or
+`[path not recorded]` when the path scan itself refused the request or failed.
+
+Before 1.9.0 three request shapes went out unscanned or failed:
+
+- A POST whose JSON root was not an object answered `HTTP 500`. It is now scanned like the
+  same body on any other method and forwarded (or refused as the failure mode says). A
+  forwarded one leaves a `PROXY_TRAFFIC_EVENT` with the status the client got, as the same
+  body sent with PUT does.
+- An `ext_proc` body that was a JSON list, string or number went upstream unchanged. It is
+  now scanned.
+- An MCP `tools/call` forwarded the tool name, `_meta` and every other sibling of
+  `arguments` as sent, and no object key was scanned. Now every string in `params` is
+  scanned and every key is scanned like a request body key. A tool name cannot be rewritten
+  and still match a tool, so a tool name with personal data gets a JSON-RPC error
+  (`-32602`, "tool name contains personal data") and the call is not forwarded. The name is
+  checked with the header rules below. The `jsonrpc`, `method` and `id` members are handled
+  as before.
+
+On `/v1/mcp` the role check on the tool name still comes first, before the depth check and
+the scan, as in 1.8.0: a forbidden call gets `-32003` and a CRITICAL `mcp_tool_forbidden`
+record without a scan of its arguments, whatever they hold. The record names the tool only
+when the name carries no personal data; otherwise it gives `tool_name_entity_types`. A
+`tools/call` without `arguments` is forwarded with `"arguments": {}`, as in 1.8.0.
+
+`MCP_KEY_PII_POLICY` decides what happens to object keys in `params`: `redact` (default)
+scans each key with the request body key rules and replaces one with a detection by a
+stand-in, and counts keys toward `PAYLOAD_MAX_SCAN_CHARS`; `pass` forwards keys as sent and
+does not count them, as 1.8.0 did. Overridable per virtual key. The body key rules act on
+high-confidence detections (emails, SSNs, formatted cards, secrets); a key that holds only a
+phone number, an IP address or a base64-encoded value still reaches the MCP server as sent.
+Nothing restores a rewritten key in the reply, so a tool that looks records up by such a key
+sees the stand-in.
+
+Smaller changes that come with the single scan, with no setting:
+
+- The body is read before the headers are scanned. A request with both a header that
+  `REQUEST_HEADER_PII_POLICY=block` refuses and a body over `MAX_PAYLOAD_SIZE_BYTES` now gets
+  `HTTP 413`, not `HTTP 400`. A masking mode the key's role does not allow (`HTTP 403`) and a
+  session store that cannot be reached (`HTTP 503`) are also answered before a header refusal.
+- URL path segments count toward `PAYLOAD_MAX_SCAN_CHARS`, as headers do. At the default
+  budget this changes nothing; a request close to a small budget can now get `HTTP 413`.
+- If a detector fails while the path is scanned, the request gets `HTTP 503` under
+  `FAIL_OPEN` too: a path cannot be removed like a header, and an unscanned one is not
+  forwarded. A path whose segments this process already found clean is not scanned again,
+  so a warm process can forward a common path that a fresh one refuses during the same
+  failure. `REQUEST_PATH_PII_POLICY=pass` keeps the 1.8.0 behaviour.
+- The refusal lines "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS" and
+  "PII Engine failure (FAIL_OPEN)" / "(FAIL_CLOSED)" for a request body now come from the
+  logger `llm_shield_proxy.engines.request_scan`, not `llm_shield_proxy.api.main`. The text
+  is the same. A log filter or alert that matches the logger name needs the new name.
+- A per-key value of `REQUEST_PATH_PII_POLICY`, `AUDIT_SESSION_ID`, `REQUEST_HEADER_FORWARD`
+  or `MCP_KEY_PII_POLICY` in `policies.yaml` that is not one of the documented values is not
+  rejected: it behaves like the default.
+- On `/v1/mcp` the SSRF check, the `resources/read` resource check and their audit records
+  still read the call as sent, as in 1.8.0; the records write a URL only in its redacted form.
+
 ## Tool Definitions
 
 A tool's `description`, and the `description` and `title` of every schema inside it,
@@ -293,6 +373,156 @@ The Envoy `ext_proc` listener applies the same rules in the request headers phas
 Envoy which headers to remove and which values to replace, or answers the client itself in
 `block` mode.
 
+### Allowlist mode
+
+`REQUEST_HEADER_FORWARD=allowlist` (since 1.9.0, off by default) forwards only:
+
+- credential headers and protocol, SDK, platform and tracing headers (the two unscanned
+  groups above);
+- names in `REQUEST_HEADER_SCAN_EXEMPT`;
+- names in `REQUEST_HEADER_FORWARD_ALLOW` (comma separated, a trailing `*` matches a prefix),
+  still scanned under `REQUEST_HEADER_PII_POLICY`;
+- AWS service headers starting with `x-amzn-` (such as the Bedrock guardrail headers
+  `x-amzn-bedrock-guardrailidentifier`, `-guardrailversion` and `-trace`), still scanned;
+- every header an AWS SigV4 `Authorization` header lists in `SignedHeaders`, still scanned:
+  removing a signed header breaks the signature;
+- `X-Session-ID` when `FORWARD_SESSION_ID_HEADER=true`.
+
+Every other header is removed, including `User-Agent`, and each removed name gets a
+`REQUEST_HEADER_NOT_FORWARDED` audit record and one WARNING per name. A name that carries
+personal data, or holds a run of seven or more digits, is recorded as
+`[redacted header name]`. The default, `scan`, is the behaviour described above. Both
+settings are overridable per virtual key and apply to `ext_proc` too.
+
+Headers that real clients send and that this mode removes unless you list them in
+`REQUEST_HEADER_FORWARD_ALLOW`:
+
+| Client or gateway | Headers removed by default |
+| :--- | :--- |
+| Any HTTP client | `User-Agent` (on the HTTP route the proxy's client then sends its own) |
+| W3C trace context | `tracestate`, `baggage` (`traceparent` is forwarded) |
+| OpenRouter | `HTTP-Referer`, `X-Title` (app attribution) |
+| Cohere | `X-Client-Name` |
+| Portkey | `x-portkey-*` routing and config headers (its key headers are credentials and forwarded) |
+| LiteLLM | `x-litellm-*` (for example `x-litellm-tags`) |
+| Helicone | `helicone-*` other than its auth header |
+
+To keep all of them: `REQUEST_HEADER_FORWARD_ALLOW=user-agent,tracestate,baggage,http-referer,x-title,x-client-name,x-portkey-*,x-litellm-*,helicone-*`.
+The OpenAI, Anthropic, Gemini and Azure OpenAI SDK headers are forwarded without a list.
+
+## URL path
+
+Since 1.9.0 the URL path is scanned before it is forwarded or written anywhere. Before, a
+path such as `/v1/users/bob@example.com/files` reached the provider, the audit records, the
+retry and failover records and the server's access log as sent.
+
+Each path segment is percent-decoded and scanned with the header rules above: the structured
+detectors and their decoders only, without bare digit runs, UUIDs, bare-digit phone and card
+numbers, and IP addresses. Three more things are not acted on in a URL:
+
+- Credentials: AWS and OpenAI-style keys, GitHub and Slack tokens, JWTs, private keys and
+  high-entropy secrets. A credential in a URL is meant for the upstream (a presigned link's
+  key id, `?access_token=`, `?key=`), as a credential header is, and rewriting it breaks the
+  call.
+- A phone or card match inside a longer id, joined to it by a letter, a digit, `-` or `_`.
+  An OpenRouter generation id such as `gen-1743464097-8jzPde0IgxLd6GncfBAe` holds a
+  timestamp and a digit that look like a phone number. The same holds for an MCP tool name,
+  which must still match on the server. Where a value is only written (a session id or a
+  JSON path in an audit record) such a match still counts.
+- A base64 run that does not decode to readable text (at least 90 percent printable
+  characters or whitespace): about 2 in 100,000 random provider ids decode to bytes in which
+  a short `x@y.zz` appears.
+
+The `REDACTED_<TYPE>` marker holds only capital letters, digits and underscores; a custom
+pattern named `INT#ID` is written `REDACTED_INT_ID`. `REQUEST_PATH_PII_POLICY` decides what
+happens when a segment carries personal data:
+
+| Value | Behaviour |
+| :--- | :--- |
+| `redact` (default) | The segment is replaced by `REDACTED_<TYPE>` (for example `/v1/users/REDACTED_EMAIL/files`). One `REQUEST_PATH_PII` audit record per URL part (`path` or `query`) names the route, how many segments or pairs had a detection (`findings`), the index of the first (`segment_index`, from 0, after the leading slash), the first 20 indexes (`segment_indexes`) and the entity types, never the value. A URL with thousands of detections still writes one record per part. |
+| `block` | The request is rejected with `HTTP 400`, type `request_path_pii`. The error names the segment index and entity type. Nothing is forwarded. |
+| `pass` | The path is forwarded as sent, as in 1.8.0. |
+
+The setting is overridable per virtual key. The first changed path per route is logged once
+as a WARNING with the entity types, never the path.
+
+- After the scan, the provider routes use only the scanned path: the upstream URL, every
+  retry and failover URL, audit records and log lines. The unhandled-error log line and the
+  ASGI server's access line (`uvicorn.access`) are written with the scanned path too; a
+  request target longer than 2,048 characters is not written in those two lines.
+- The access line runs outside the request, so it cannot know which key sent it. Its target,
+  query included, is scanned unless `REQUEST_PATH_PII_POLICY` is `pass` globally and no role
+  in `policies.yaml` sets another value. The scan is one detector pass over the whole decoded
+  target, with `/`, `?`, `&` and the `=` of each query pair read as spaces, so each segment
+  and query value is scanned as a token of its own, as in the forwarded path. A base64 value
+  is caught there too (`/` and `=` are base64 characters). A target with a detection is written decoded, with each detection replaced and the
+  rest percent-encoded again. Unlike the forwarded path, credentials in a logged target are
+  replaced too: changing a log line breaks no provider call.
+- The provider routes do not forward the query string; that is unchanged. On `ext_proc` the
+  query of `:path` is scanned pair by pair: a name or value with a detection becomes
+  `REDACTED_<TYPE>`, every other pair is kept byte for byte. A changed `:path` is sent back to
+  Envoy as a header mutation, with the route cache cleared. Bytes of a `:path` that are not
+  UTF-8 are kept as they are in every segment the scan does not change.
+- If a detector fails while scanning the path, the request is rejected with `HTTP 503` in
+  both failure modes. Unlike a header, a path cannot be removed.
+- The work per URL is bounded. At most 256 path segments, query names and query values are
+  scanned one by one; a piece already seen in the same URL, or already found clean on an
+  earlier request, is not scanned again. All pieces past those 256 are scanned together in
+  one more detector pass. Personal data found in that pass cannot be put in its place, so
+  under `redact` the request is rejected with `HTTP 414`, type `request_path_pii`, naming
+  `REQUEST_PATH_PII_POLICY` (under `block` it is `HTTP 400` as above). Nothing is forwarded,
+  and the `REQUEST_PATH_PII` record says `BLOCKED`. In that pass the pieces are separated by
+  spaces, so a formatted phone number spread over three segments (`/415/555/0100`) past the
+  first 256 pieces is found there and refuses the URL.
+- A `REDACTED_<TYPE>` marker can be longer than the value it replaces. When the markers make
+  the request target longer than 61,440 characters (the HTTP client accepts at most 65,536,
+  upstream base URL included), the request is rejected with `HTTP 414` naming
+  `REQUEST_PATH_PII_POLICY` instead of failing with `HTTP 500`.
+
+Measured on the false-positive corpus in `scripts/path_scan_corpus.py`: the paths of the
+OpenAI, Anthropic, Gemini, Vertex AI, Azure OpenAI, Bedrock, Mistral, Cohere, Ollama and
+LiteLLM APIs plus 100,000 random provider-style ids (file, batch, assistant, thread, run,
+vector store, message, response, fine-tune and tool-call ids, UUIDs, Bedrock ARNs, Azure
+deployment names, model names with dates, OpenRouter generation ids) changed 0 of 364,529
+segments, with two different seeds. Provider query strings (presigned links, access tokens,
+GitHub tokens, Gemini `key=`, Azure SAS signatures, OpenRouter ids, paging cursors) changed
+0 of 290,000 pairs. Emails, US SSNs, formatted phone numbers and formatted card numbers in a
+segment, raw, percent-encoded once or twice, or base64url-encoded, were all caught (16,000 of
+16,000), and as query values, percent-encoded, `+`-encoded or base64url-encoded (12,000 of
+12,000). The target a log line writes hid every one of them too.
+A name in a path is not found (the name model does not run), and a phone number written
+as bare digits is not acted on. A value split across two segments
+(`/users/bob.smith@/example.com`), glued to other text by `_` (`user_123-45-6789`), written
+with `+` between its groups in a path, hex-encoded, base64 of UTF-16 text, or base64 in a
+path parameter (`/users;id=<base64>`) is not found either, by the forwarding scan or in a
+log line. A JWT in a URL is a credential and is left alone in the forwarded URL; its claims
+are not read, so an email inside a JWT's payload is forwarded as sent.
+
+## Session ids in audit records
+
+Before 1.9.0 every audit record that names a session (`PROXY_TRAFFIC_EVENT`,
+`PII_REDACTION_EVENT`, retry, failover, breaker, blast-radius, FinOps and canary records)
+wrote the client's `X-Session-ID` as sent. An email or a name used as a session id was
+written to the audit trail on every request.
+
+`AUDIT_SESSION_ID` decides how records name a session:
+
+| Value | Behaviour |
+| :--- | :--- |
+| `auto` (default) | An id made only of letters, digits and `._:-`, at most 128 characters, with no finding under the header rules, is written as sent, so UUIDs and request ids read as before. The header rules do not act on names, bare digit runs or IP addresses, so `john.smith`, `5551234567`, `4111111111111111` and `10.0.0.1` are written as sent too. Any other id (an email, a formatted phone number or SSN, also when joined to other text as in `cust-415-555-0100` or `order_4111-1111-1111-1111`) is written as `sid-` and 16 hex characters of an HMAC-SHA256 under a key derived from the audit signing key. Within one process one id gives the same digest, so a session can still be followed. |
+| `digest` | Every id is written as its digest. Use this when session ids can be names, bare numbers or IP addresses, or can hold an SSN glued to other text by `_` (`user_123-45-6789`), which the header rules do not find. |
+| `raw` | The id is written as sent, as in 1.8.0. |
+
+The digest is the same across processes, workers, replicas and restarts only when
+`AUDIT_SIGNING_PRIVATE_KEY` or `AUDIT_SIGNING_KEY_FILE` is set; with the default ephemeral
+key every process has its own. The same setting applies to the `stream_digest_receipt` line
+written for each streamed reply when `SHIELD_ENCRYPTION_KEY` is set. The session id still
+keys the session vault and the breaker state as before; no log line or metric label names it.
+
+The JSON path in an `UNMAPPED_BLOB_FORWARDED` record, and in the `HTTP 413` that names it
+under `UNMAPPED_BLOB_POLICY=block`, is built from the client's object keys. Since 1.9.0 a
+detection in it is written as `[key]`.
+
 ## Limitations
 
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
@@ -304,7 +534,11 @@ Envoy which headers to remove and which values to replace, or answers the client
 
 ## Related Implementation & Tests
 
+- `llm_shield_proxy/engines/request_scan.py` (`scan_request`, `scan_path`, `session_ref`)
 - `llm_shield_proxy/engines/pii_engine.py` (`redact_payload`, `_deep_redact`)
+- `scripts/path_scan_corpus.py`
+- `tests/test_request_scan_entry.py`, `tests/test_request_path_is_scanned.py`,
+  `tests/test_session_id_is_not_written_raw.py`, `tests/test_request_header_allowlist.py`
 - `benchmarks/payload_walk_latency.py`
 - `tests/test_pii_engine.py`
 - `tests/test_tool_definition_redaction.py`

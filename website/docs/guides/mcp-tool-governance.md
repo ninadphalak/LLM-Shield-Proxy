@@ -29,11 +29,11 @@ sequenceDiagram
     Agent->>Shield: POST /v1/mcp<br/>tools/call "update_customer_record"<br/>{ssn, email}
     Shield->>RBAC: resolve_policy(virtual_key)
     RBAC-->>Shield: allowed_tools / blocked_tools / egress policy
+    Note over Shield: request scan, before the gate reads the call: every member of params (strings and keys)<br/>3-Tier PII cascade (regex, entropy, ONNX-NER)<br/>Synthetic Vault: SSN/email → format-preserving fakes<br/>tool name with personal data: JSON-RPC error, nothing forwarded
     Note over Shield: Fail-closed gate:<br/>tool authorized, continue
     Note over Shield: SSRF gate: AST-walk params.arguments for http(s) URLs<br/>(none here) - no-op pass-through
 
-    Note over Shield: AST-walk params.arguments<br/>3-Tier PII cascade (regex, entropy, ONNX-NER)<br/>Synthetic Vault: SSN/email → format-preserving fakes
-    Shield->>Tool: forward sanitized JSON-RPC request<br/>(same id, arguments replaced)
+    Shield->>Tool: forward sanitized JSON-RPC request<br/>(same id and tool name, params replaced)
     Tool-->>Shield: JSON-RPC result<br/>(may contain PII/secrets)
     Note over Shield: Outbound scan: AST-walk result<br/>ScrubVault neutralizes leaked data
     Shield-->>Agent: JSON-RPC result (sanitized)
@@ -61,7 +61,7 @@ sequenceDiagram
     Shield-->>Agent: JSON-RPC error -32003<br/>"Tool forbidden for active role"
 ```
 
-The RBAC check executes before sanitization and upstream routing. Denied calls stop immediately without contacting the tool server.
+The RBAC check executes before the depth check, the request scan and upstream routing, on the tool name alone. Denied calls stop immediately without contacting the tool server, and the record is written whatever the arguments hold. It names the tool only when the name carries no personal data; otherwise it gives the entity types in `tool_name_entity_types`.
 
 ### 1.3 SSRF-Blocked Tool Call (Egress Policy Violation)
 
