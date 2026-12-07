@@ -39,7 +39,8 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 | `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
 
-The URL path and query are not scanned, as in 1.8.0. See [URL path](#url-path).
+The URL path is not scanned, as in 1.8.0. See [URL path](#url-path). Only named query
+parameters are forwarded, with their values checked. See [URL query](#url-query).
 
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
@@ -415,11 +416,41 @@ The OpenAI, Anthropic, Gemini and Azure OpenAI SDK headers are forwarded without
 
 ## URL path
 
-The URL path and query are not scanned, as in 1.8.0. A path such as
+The URL path is not scanned, as in 1.8.0. A path such as
 `/v1/users/bob@example.com/files` reaches the provider, the audit records that name a path
 (`PROXY_TRAFFIC_EVENT`, the unhandled-error record, retry and failover URLs) and the
-server's access log as sent. The Envoy `ext_proc` listener leaves `:path` and its query
-alone. Keep personal data out of request URLs.
+server's access log as sent. The server's access log also shows the query as sent. The
+Envoy `ext_proc` listener leaves `:path` and its query alone. Keep personal data out of
+request URLs.
+
+## URL query
+
+1.8.0 forwarded no query parameter on the provider routes. Since 1.9.0
+(`QUERY_FORWARD=allowlist`, the default) only these named parameters are forwarded, their
+values are checked with the identifier rules, and the rest of the query is dropped:
+
+- `alt` (Gemini `alt=sse`), `api-version` (Azure OpenAI), `beta` (Anthropic SDK beta calls),
+- `limit`, `after`, `before`, `order`, `after_id`, `before_id`, `page`, `page_size`,
+  `pageSize`, `pageToken`, `page_token`, `offset` (list pagination),
+- `stream`, `starting_after`, `include_obfuscation`, `include`, `include[]`, `purpose`,
+  `model`, `run_id`, `filter`, `status`, `updateMask`, `view`, `endpoint`,
+- names in `QUERY_FORWARD_ALLOW`.
+
+Names are case-sensitive and compared after one percent-decoding. A named pair is dropped,
+with one `QUERY_PARAMETER_DROPPED` audit record that names the parameter and the reason
+and never the value, when its value has a finding under the identifier rules or is a card
+number (`personal_data`), is longer than 256 characters (`too_long`), holds `&`, `%` or a
+control character after one decoding (`unsafe_characters`), cannot be checked
+(`scan_failed`), or comes after the first 32 named pairs (`too_many`, one record). The
+request is still forwarded. A forwarded pair keeps its position and its bytes.
+
+A parameter that carries a credential (`key`, `api_key`, `access_token`, `token`, `sig`,
+`signature` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` stops
+start-up; in `policies.yaml` it is ignored. The proxy does not read a client key from the
+query either: a Gemini client that sends `?key=` must send its key in a header, as before.
+
+`QUERY_FORWARD=none` drops the whole query, as 1.8.0 did. The Envoy `ext_proc` listener,
+`/v1/mcp` and `/v1/guard/redact` are unchanged.
 
 ## Session ids in audit records
 
