@@ -62,6 +62,72 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
 )
 
 
+# Query parameters the provider routes forward under QUERY_FORWARD=allowlist, with the
+# provider and route of the public API reference that uses each one (case-sensitive):
+#   alt                         Gemini, Vertex AI: models/*:streamGenerateContent (alt=sse)
+#   api-version                 Azure OpenAI: every route
+#   beta                        Anthropic SDKs' beta namespace (Claude Code): /v1/messages, /v1/models
+#   limit                       OpenAI: list routes (files, batches, fine_tuning/jobs,
+#                               vector_stores, chat/completions, responses/{id}/input_items,
+#                               conversations/{id}/items, assistants, threads/{id}/messages, runs);
+#                               Anthropic: /v1/models, /v1/messages/batches, /v1/files;
+#                               Cohere: /v1/datasets
+#   after, before, order        OpenAI: the same list routes
+#   after_id, before_id         Anthropic: /v1/models, /v1/messages/batches, /v1/files
+#   stream, starting_after,     OpenAI: GET /v1/responses/{id} (resume a stream)
+#   include_obfuscation
+#   include, include[]          OpenAI: GET /v1/responses/{id}, responses/{id}/input_items,
+#                               threads/{id}/runs/{id}/steps
+#   purpose                     OpenAI, Mistral: GET /v1/files
+#   model                       OpenAI: GET /v1/chat/completions; Mistral: fine_tuning/jobs, batch/jobs
+#   run_id                      OpenAI: GET /v1/threads/{id}/messages
+#   filter                      OpenAI: vector_stores/{id}/files; Gemini, Vertex AI: list routes
+#   status                      Mistral: GET /v1/batch/jobs, /v1/fine_tuning/jobs
+#   pageSize, pageToken         Gemini, Vertex AI: models, files, cachedContents, tunedModels, batches lists
+#   updateMask                  Gemini: PATCH cachedContents/{id}
+#   view                        Vertex AI: publishers/*/models/* get
+#   page, page_size             Mistral: /v1/files, /v1/fine_tuning/jobs, /v1/batch/jobs
+#   page_token, endpoint        Cohere: GET /v1/models (with page_size)
+#   offset                      Cohere: GET /v1/datasets
+# Ollama's API takes no query parameters on the routes its clients call.
+BUILTIN_QUERY_PARAMETERS: frozenset[str] = frozenset(
+    {
+        "alt", "api-version", "beta", "limit", "after", "before", "order", "after_id", "before_id",
+        "stream", "starting_after", "include_obfuscation", "include", "include[]", "purpose", "model",
+        "run_id", "filter", "status", "pageSize", "pageToken", "updateMask", "view", "page",
+        "page_size", "page_token", "endpoint", "offset",
+    }
+)
+
+# A query parameter name that carries a credential, compared in lower case without `-`, `_`,
+# `.`, `[` and `]`: never forwarded, and refused in QUERY_FORWARD_ALLOW.
+_CREDENTIAL_QUERY_NAMES = frozenset(
+    {"key", "apikey", "xapikey", "xgoogapikey", "accesstoken", "token", "sig", "signature", "auth",
+     "authorization", "password", "passwd", "secret", "clientsecret", "code", "jwt", "bearer",
+     "credential", "credentials", "session", "sessionid", "subscriptionkey"}
+)
+_CREDENTIAL_QUERY_PARTS = ("apikey", "secret", "password", "credential", "signature")
+_CREDENTIAL_QUERY_ENDS = ("key", "token", "sig", "auth", "authorization", "jwt")
+
+
+def is_credential_query_name(name: str) -> bool:
+    folded = name.lower()
+    for character in "-_.[]":
+        folded = folded.replace(character, "")
+    return (
+        folded in _CREDENTIAL_QUERY_NAMES
+        or any(part in folded for part in _CREDENTIAL_QUERY_PARTS)
+        or folded.endswith(_CREDENTIAL_QUERY_ENDS)
+        or folded.startswith("auth")
+    )
+
+
+def credential_query_names(configured: Optional[str]) -> list[str]:
+    """The names in a QUERY_FORWARD_ALLOW value that carry a credential (built-in names excepted)."""
+    names = [part.strip() for part in (configured or "").split(",") if part.strip()]
+    return [name for name in names if name not in BUILTIN_QUERY_PARAMETERS and is_credential_query_name(name)]
+
+
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
     return frozenset(k.strip() for k in (value or "").split(",") if k.strip())
 
@@ -332,6 +398,29 @@ class Settings(BaseSettings):
             "Comma-separated request header names forwarded under REQUEST_HEADER_FORWARD=allowlist, "
             "added to the credential, protocol and exempt headers. Case-insensitive; a trailing * "
             "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
+        ),
+    )
+    QUERY_FORWARD: Literal["allowlist", "none"] = Field(
+        default="allowlist",
+        description=(
+            "Which URL query parameters the provider routes forward. 'allowlist' forwards a "
+            "parameter only when its name is on the built-in list (alt, api-version, beta, limit, "
+            "after and the other pagination and version parameters of the provider APIs) or in "
+            "QUERY_FORWARD_ALLOW, and only when its value is at most 256 characters with no "
+            "finding under the identifier rules; at most 32 such pairs per request. A pair that "
+            "fails is dropped with a QUERY_PARAMETER_DROPPED audit record that names the "
+            "parameter and the reason, never the value. Every other parameter is dropped. "
+            "'none' drops the whole query, as 1.8.0 did. Overridable per virtual key."
+        ),
+    )
+    QUERY_FORWARD_ALLOW: str = Field(
+        default="",
+        description=(
+            "Comma-separated query parameter names forwarded under QUERY_FORWARD=allowlist, added "
+            "to the built-in list. Case-sensitive, compared after one percent-decoding. Their "
+            "values are still checked. A name that carries a credential (key, api_key, token, sig, "
+            "signature and the like) is refused at start-up and ignored in policies.yaml: a "
+            "credential never travels in a forwarded query. Overridable per virtual key."
         ),
     )
     MCP_KEY_PII_POLICY: Literal["redact", "pass"] = Field(
@@ -786,6 +875,16 @@ class Settings(BaseSettings):
         # to be filled only by a successful reload(), so a reload rejected at import left
         # it empty and every request was answered 401 although the keys were set.
         self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+        return self
+
+    @model_validator(mode="after")
+    def refuse_credential_query_names(self) -> "Settings":
+        refused = credential_query_names(self.QUERY_FORWARD_ALLOW)
+        if refused:
+            raise ValueError(
+                f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential. A credential "
+                "never travels in a forwarded query; remove the name."
+            )
         return self
 
     @model_validator(mode="after")

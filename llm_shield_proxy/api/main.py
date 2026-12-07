@@ -46,7 +46,7 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
-from llm_shield_proxy.engines import request_scan
+from llm_shield_proxy.engines import query_scan, request_scan
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
@@ -991,6 +991,22 @@ def adds_stream_options(path: str, metering: bool) -> bool:
     return settings.FINOPS_STREAM_OPTIONS_ALL_ROUTES or path.strip("/").endswith("completions")
 
 
+def _with_query(url: str, pairs: List[Tuple[str, Optional[str]]]) -> str:
+    """The upstream URL with the query pairs the request scan allowed, bytes as sent.
+
+    Only the request itself carries the query: retry and failover records, and log lines,
+    name the URL without it.
+    """
+    query = query_scan.query_string(pairs)
+    return f"{url}?{query}" if query else url
+
+
+def _attempt_error(err: Exception) -> str:
+    if isinstance(err, httpx.HTTPStatusError):
+        return f"HTTP {err.response.status_code}"
+    return type(err).__name__
+
+
 def build_target_url(upstream_base: str, path: str) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
@@ -1736,7 +1752,8 @@ async def _proxy_catch_all_internal(
             route=request_scan.ROUTE_CATCH_ALL,
             method=request.method,
             path=path,
-            query=[],
+            # The raw query; only the pairs the scan allows come back (scanned.query).
+            query=request.scope.get("query_string", b"").decode("latin-1"),
             headers=headers,
             raw_body=body_bytes,
             vault=vault,
@@ -2040,7 +2057,7 @@ async def _proxy_catch_all_internal(
                 while True:
                     req = http_client.build_request(
                         method=request.method,
-                        url=current_target_url,
+                        url=_with_query(current_target_url, scanned.query),
                         headers=current_headers,
                         content=redacted_bytes,
                         extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
@@ -2060,7 +2077,8 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning(f"Upstream streaming attempt failed: {err}")
+                        # Type and status only: an HTTPStatusError names the URL with its query.
+                        logger.warning("Upstream streaming attempt failed (%s)", _attempt_error(err))
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2227,7 +2245,7 @@ async def _proxy_catch_all_internal(
                             http_client,
                             http_client.build_request(
                                 method=request.method,
-                                url=current_target_url,
+                                url=_with_query(current_target_url, scanned.query),
                                 headers=current_headers,
                                 content=redacted_bytes,
                                 extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
@@ -2248,7 +2266,7 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(502)
                         return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning(f"Upstream request attempt failed: {err}")
+                        logger.warning("Upstream request attempt failed (%s)", _attempt_error(err))
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2487,7 +2505,7 @@ async def _proxy_catch_all_internal(
             http_client,
             http_client.build_request(
                 method=request.method,
-                url=target_url,
+                url=_with_query(target_url, scanned.query),
                 headers=headers,
                 content=body_bytes,
                 extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
