@@ -691,6 +691,17 @@ class Settings(BaseSettings):
         default=4.5, description="Entropy threshold in bits/symbol (tau_H >= 4.5) for flagging raw secrets"
     )
     SHANNON_MIN_LENGTH: int = Field(default=16, description="Minimum token length to apply Shannon entropy analysis")
+    SYNTAX_HASHES: Literal["keep", "redact"] = Field(
+        default="redact",
+        description=(
+            "Hashes whose syntax says they are hashes: 'sha256:<hex>' and the other algorithm "
+            "prefixes, image digests, 'sha512-' integrity strings, and git's 'commit', 'index' "
+            "and 'Merge:' lines. 'redact' (default) replaces them as 1.8.0 did. 'keep' sends "
+            "them unchanged when they sit inside larger text with no key-like word or credential "
+            "label near them, which includes a password hash written with its algorithm prefix. "
+            "Bare hex is replaced either way."
+        ),
+    )
     ENABLE_TIER3_ONNX_NER: bool = Field(
         default=False, description="Enable Tier 3 ONNX Runtime contextual Named Entity Recognition"
     )

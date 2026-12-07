@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
+from llm_shield_proxy.engines import syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -576,25 +577,35 @@ CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
 # Separators that may appear inside a single printed identifier.
 _DIGIT_RUN_SEPARATORS = "-. "
 
+# Keys and tokens hold no space, so their spans never grow over one, nor into a word: "<hash>
+# 4bae2c7d83" used to become one span over the hash, the space and the "4". Phone, card and
+# other number spans grow as in 1.8.0: the digits they take are the value's own.
+_NO_SPACE_TYPES: frozenset[str] = frozenset(
+    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY"}
+)
 
-def _extend_span_over_digit_run(text: str, end: int, limit: int) -> int:
+
+def _extend_span_over_digit_run(
+    text: str, end: int, limit: int, *, spaces: bool = True, whole_words: bool = False
+) -> int:
     """Grow a span rightwards while the digit run it ended in continues.
 
     ``limit`` is the start of the next accepted span (or the end of the text), so growth
-    can never create an overlap or steal a neighbouring identifier.
+    can never create an overlap or steal a neighbouring identifier. With ``whole_words``,
+    a group after a separator is taken only when no letter or digit follows it ("_" does
+    not count): a span that ends inside a word ("4bae2c7d83") leaves a stand-in glued to
+    the rest of the word, which the reply cannot restore.
     """
-    while end < limit:
-        character = text[end]
-        if character.isdigit():
-            end += 1
-        elif (
-            character in _DIGIT_RUN_SEPARATORS
-            and end + 1 < limit
-            and text[end + 1].isdigit()
-        ):
-            end += 2
-        else:
+    separators = _DIGIT_RUN_SEPARATORS if spaces else _DIGIT_RUN_SEPARATORS.replace(" ", "")
+    while end < limit and text[end].isdigit():
+        end += 1
+    while end + 1 < limit and text[end] in separators and text[end + 1].isdigit():
+        group_end = end + 1
+        while group_end < limit and text[group_end].isdigit():
+            group_end += 1
+        if whole_words and group_end < limit and text[group_end].isalnum():
             break
+        end = group_end
     return end
 
 
@@ -1080,6 +1091,23 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     return joined
 
 
+def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans` without what the entropy and digit-run detectors found inside a hash whose
+    syntax says it is one ("sha256:<hex>", "commit <hex>", see syntax_hashes) or inside a
+    UUID. Only a span wholly inside one is left out. SYNTAX_HASHES=redact keeps the hashes
+    as before."""
+    found = {span[2] for span in raw_spans}
+    if found & syntax_hashes.ID_EXEMPT_TYPES:
+        raw_spans = syntax_hashes.without_regions(
+            raw_spans, syntax_hashes.uuid_regions(text), syntax_hashes.ID_EXEMPT_TYPES
+        )
+    if found & syntax_hashes.HASH_EXEMPT_TYPES and settings.SYNTAX_HASHES == "keep":
+        raw_spans = syntax_hashes.without_regions(
+            raw_spans, syntax_hashes.syntax_hash_regions(text), syntax_hashes.HASH_EXEMPT_TYPES
+        )
+    return raw_spans
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -1116,7 +1144,11 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
         if end > start and text[end - 1].isdigit():
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
-            grown = _extend_span_over_digit_run(text, end, limit)
+            if formats_of_1_8:
+                grown = _extend_span_over_digit_run(text, end, limit)
+            else:
+                key = entity_type in _NO_SPACE_TYPES
+                grown = _extend_span_over_digit_run(text, end, limit, spaces=not key, whole_words=key)
             if grown != end:
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
@@ -1818,6 +1850,8 @@ class PIIEngine:
             metered: False only for text that is not request text (a provider reply),
                 which other limits bound. Request text is always charged: to the
                 request's budget when one is open, else to a budget for this call alone.
+                Hashes and UUIDs are left alone (see _without_hashes_and_ids) in request
+                text only.
             tier1_only: True runs Tier 1 and the base64, percent and HTML-entity decoders
                 only, not the entropy tier or NER. For text where those two fire on what
                 is not personal data: request headers (ids, hashes) and the edges of an
@@ -2080,6 +2114,10 @@ class PIIEngine:
                         exc,
                     )
 
+        # Request text only: a reply scan reads a held window of a stream, too short for the
+        # key-word check, so replies are read as in 1.8.0, streamed or not.
+        if metered and not formats_of_1_8:
+            raw_spans = _without_hashes_and_ids(text, raw_spans)
         return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 
     def redact_text(
