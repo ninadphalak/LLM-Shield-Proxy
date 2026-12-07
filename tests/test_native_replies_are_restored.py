@@ -94,9 +94,12 @@ def ollama_line(route: str, text: str = "", thinking: Optional[str] = None, **ex
     return {**line, "done": False, **extra}
 
 
-def reply_events(route: str, text: str, email: str, card: str, width: int = 3, offset: int = 0) -> List[dict]:
+def reply_events(route: str, text: str, email: str, card: str, width: int = 3, offset: int = 0,
+                 note: str = "") -> List[dict]:
     """The reply as the API sends it: one object (non-streamed) or its stream of chunks."""
     thought, args = "Thinking about " + text, {"to": email, "card": card, "cc": [email], "n": 2}
+    if note:
+        args["note"] = note
     call = {"functionCall": {"name": "send", "args": args}}
     if route == "gemini":
         return [gemini_chunk([{"text": thought, "thought": True}, {"text": text, "thoughtSignature": SEALED}, call,
@@ -447,3 +450,72 @@ def test_a_reply_past_the_upstream_size_limit_is_refused_as_on_chat(httpx_mock, 
     response = call("gemini-array")
 
     assert response.status_code == 502 and "upstream_reply_too_large" in response.text
+
+
+def test_restoring_past_the_reply_ceiling_is_refused(httpx_mock, monkeypatch):
+    from llm_shield_proxy.api import main as proxy_main
+
+    monkeypatch.setattr(proxy_main, "MAX_REHYDRATED_REPLY_BYTES", 2000)
+    mock(httpx_mock, "gemini-array", provider("gemini-array", said=" ".join(["{e}"] * 200) + " " + SAID, width=7))
+
+    response = call("gemini-array", {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
+
+    assert response.status_code == 502 and EMAIL not in response.text
+
+
+def note_reply(route: str, note: str):
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        events = reply_events(route, SAID.format(e=email, c=card), email, card, 1000, 0, note.format(e=email))
+        return httpx.Response(200, headers=provider(route)(request).headers, stream=IteratorStream(wire(route, events)))
+
+    return reply
+
+
+@pytest.mark.parametrize("route", ["gemini-sse", "ollama-chat-stream"])
+def test_an_event_that_restores_past_the_output_bound_ends_the_stream(httpx_mock, monkeypatch, route):
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 1000)
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
+    mock(httpx_mock, route, note_reply(route, " ".join(["{e}"] * 400)))
+
+    response = call(route, {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
+
+    assert response.text.count(EMAIL) < 3 and "could not be safely processed" in response.text
+
+
+@pytest.mark.parametrize("route", ["gemini-sse", "ollama-chat-stream"])
+def test_a_large_event_is_restored_off_the_event_loop_and_in_order(httpx_mock, monkeypatch, route):
+    import asyncio
+
+    from llm_shield_proxy.streaming import native_formats
+
+    original, seen = native_formats.NativeRestorer.process, []
+
+    def recording(self, event, redact):
+        try:
+            on_loop = asyncio.get_running_loop() is not None
+        except RuntimeError:
+            on_loop = False
+        seen.append((len(json.dumps(event)) > native_formats.RESPONSES_INLINE_EVENT_CHARS, on_loop))
+        return original(self, event, redact)
+
+    monkeypatch.setattr(native_formats.NativeRestorer, "process", recording)
+    mock(httpx_mock, route, note_reply(route, " ".join(["write to {e}"] * 4000)))
+
+    _thought, text, args = collected(received(route, call(route)))
+
+    assert (True, False) in seen and (True, True) not in seen and (False, True) in seen
+    assert text == PROMPT and args[-1]["note"] == " ".join([f"write to {EMAIL}"] * 4000)
+
+
+def test_a_stream_that_opens_more_than_256_channels_is_stopped(httpx_mock):
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, _card = stand_ins(request)
+        event = {"candidates": [{"index": i, "content": {"parts": [{"text": email}]}} for i in range(257)]}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(wire("gemini-sse", [event])))
+
+    mock(httpx_mock, "gemini-sse", reply)
+
+    response = call("gemini-sse")
+
+    assert EMAIL not in response.text and "could not be safely processed" in response.text
