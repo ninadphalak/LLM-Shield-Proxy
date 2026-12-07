@@ -625,16 +625,20 @@ def test_a_query_of_20000_pairs_costs_bounded_work_and_one_small_record(monkeypa
 
     monkeypatch.setattr(query_scan, "unquote_plus", decode)
     monkeypatch.setattr(query_scan, "_value_problem", value)
-    raw = "&".join(["after=bob%40example.com"] + ["limit=1"] * 19999)
+    counts = ["limit", "page", "offset", "pageSize", "page_size", "expiry", "starting_after"]
+    named = [counts[i % len(counts)] for i in range(19999)]
+    raw = "&".join(["after=bob%40example.com"] + [f"{name}=1" for name in named])
 
     pairs = query_scan.scan_query(raw, None, "vk", None)
 
     # The first 32 named pairs are judged as usual: the e-mail is dropped, 31 limits go through.
-    assert pairs == [("limit", "1")] * 31
+    assert pairs == [(name, "1") for name in named[:31]]
     assert calls["value"] == 32
     assert calls["decode"] <= query_scan.QUERY_MAX_SEGMENTS + 32
     records = [(e["parameter"], e["reason"], e["count"]) for e in audit]
-    assert records == [("after", "personal_data", 1), ("limit", "too_many", 20000 - 32)]
+    assert records[0] == ("after", "personal_data", 1)
+    assert records[1][1:] == ("too_many", 20000 - 32) and len(records[1][0].split(",")) <= 4
+    assert len(records) == 2
     assert all(len(json.dumps(e)) < 600 for e in audit)
 
 
