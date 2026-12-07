@@ -325,3 +325,21 @@ def test_auto_writes_any_other_id_as_its_digest(session):
     from llm_shield_proxy.engines.request_scan import session_ref
 
     assert session_ref(session, "auto").startswith("sid-")
+
+
+# The identifier rules (session ids, tool names, JSON paths): base64 of a value.
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"bob@x.io\n", b"john.doe@example.com\r\n", b"555-123-4567\r\n", b"\xffbob.smith@example.com"],
+    ids=["email-newline", "email-crlf", "phone-crlf", "one-stray-byte"],
+)
+def test_a_base64_value_with_a_line_break_or_one_stray_byte_is_found(raw):
+    """`echo value | base64` adds a line break, and one byte that is not UTF-8 may sit in
+    front: the decoded text is still mostly printable, so the detection counts."""
+    from llm_shield_proxy.engines.header_scan import identifier_entities
+
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    assert identifier_entities(encoded) == ["BASE64_OBFUSCATED_PII"]
