@@ -95,7 +95,10 @@ Smaller changes that come with the single scan, with no setting:
 - The refusal lines "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS" and
   "PII Engine failure (FAIL_OPEN)" / "(FAIL_CLOSED)" for a request body now come from the
   logger `llm_shield_proxy.engines.request_scan`, not `llm_shield_proxy.api.main`. The text
-  is the same. A log filter or alert that matches the logger name needs the new name.
+  is the same. On `ext_proc` the body-phase lines "Malformed JSON payload blocked" and
+  "Failed to redact request payload" moved from `llm_shield_proxy.api.grpc_service` to the
+  same logger, and the first now names the error type only. A log filter or alert that
+  matches the logger name needs the new name.
 - A per-key value of `AUDIT_SESSION_ID`, `REQUEST_HEADER_FORWARD` or `MCP_KEY_PII_POLICY` in `policies.yaml` that is not one of the documented values is not
   rejected: it behaves like the default.
 - On `/v1/mcp` the SSRF check, the `resources/read` resource check and their audit records
