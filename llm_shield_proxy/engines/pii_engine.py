@@ -1137,10 +1137,10 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
         if start >= last_end:
             non_overlapping.append(span)
             last_end = end
-        elif end > last_end:
+        elif end > last_end and not formats_of_1_8:
             dropped.append(span)
     kept_starts: Optional[set] = None
-    if dropped and not formats_of_1_8:
+    if dropped:
         kept_starts = {span[0] for span in non_overlapping}
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
