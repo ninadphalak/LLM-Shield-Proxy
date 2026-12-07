@@ -1131,8 +1131,9 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
             last_end = end
         elif end > last_end:
             dropped.append(span)
-    kept_starts = {span[0] for span in non_overlapping}
+    kept_starts: Optional[set] = None
     if dropped and not formats_of_1_8:
+        kept_starts = {span[0] for span in non_overlapping}
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
     # A span that ends on a digit while the run continues is a partial match.
@@ -1146,7 +1147,8 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
         completed.append((start, end, entity_type, matched_text))
 
     resolved = _Spans(completed)
-    resolved.parts = frozenset(span[0] for span in completed if span[0] not in kept_starts)
+    if kept_starts is not None:
+        resolved.parts = frozenset(span[0] for span in completed if span[0] not in kept_starts)
     return resolved
 
 
