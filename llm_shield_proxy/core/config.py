@@ -63,38 +63,38 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
 
 
 # Query parameters the provider routes forward under QUERY_FORWARD=allowlist, with the
-# provider and route of the public API reference that uses each one (case-sensitive):
-#   alt                         Gemini, Vertex AI: models/*:streamGenerateContent (alt=sse)
-#   api-version                 Azure OpenAI: every route
-#   beta                        Anthropic SDKs' beta namespace (Claude Code): /v1/messages, /v1/models
-#   limit                       OpenAI: list routes (files, batches, fine_tuning/jobs,
-#                               vector_stores, chat/completions, responses/{id}/input_items,
-#                               conversations/{id}/items, assistants, threads/{id}/messages, runs);
-#                               Anthropic: /v1/models, /v1/messages/batches, /v1/files;
-#                               Cohere: /v1/datasets
-#   after, before, order        OpenAI: the same list routes
-#   after_id, before_id         Anthropic: /v1/models, /v1/messages/batches, /v1/files
-#   stream, starting_after,     OpenAI: GET /v1/responses/{id} (resume a stream)
-#   include_obfuscation
-#   include, include[]          OpenAI: GET /v1/responses/{id}, responses/{id}/input_items,
-#                               threads/{id}/runs/{id}/steps
-#   purpose                     OpenAI, Mistral: GET /v1/files
-#   model                       OpenAI: GET /v1/chat/completions; Mistral: fine_tuning/jobs, batch/jobs
-#   run_id                      OpenAI: GET /v1/threads/{id}/messages
-#   filter                      OpenAI: vector_stores/{id}/files; Gemini, Vertex AI: list routes
-#   status                      Mistral: GET /v1/batch/jobs, /v1/fine_tuning/jobs
-#   pageSize, pageToken         Gemini, Vertex AI: models, files, cachedContents, tunedModels, batches lists
-#   updateMask                  Gemini: PATCH cachedContents/{id}
-#   view                        Vertex AI: publishers/*/models/* get
-#   page, page_size             Mistral: /v1/files, /v1/fine_tuning/jobs, /v1/batch/jobs
-#   page_token, endpoint        Cohere: GET /v1/models (with page_size)
-#   offset                      Cohere: GET /v1/datasets
+# provider and route that uses each one, and what its value is (case-sensitive). None of them
+# takes free text, so their values are also held to letters, digits and . _ - : , [ ] / * = +
+# (query_scan). `filter` is free text (a Gemini or Vertex AI list filter, an OpenAI attribute
+# filter can hold a name) and is not listed: an operator can add it with QUERY_FORWARD_ALLOW.
+#   alt                         Gemini, Vertex AI: :streamGenerateContent. Enum (sse, json).
+#   api-version                 Azure OpenAI: every route. A date, maybe with -preview.
+#   beta                        Anthropic SDK beta calls: /v1/messages, /v1/models. true.
+#   limit                       OpenAI list routes (files, batches, fine_tuning/jobs, vector_stores,
+#                               chat/completions, responses/{id}/input_items, conversations/{id}/items,
+#                               assistants, threads/{id}/messages, runs); Anthropic: /v1/models,
+#                               /v1/messages/batches, /v1/files; Cohere: /v1/datasets. A number.
+#   after, before               OpenAI: the same list routes. An object id.
+#   order                       OpenAI: the same list routes. Enum (asc, desc).
+#   after_id, before_id         Anthropic: /v1/models, /v1/messages/batches, /v1/files. An object id.
+#   stream, include_obfuscation OpenAI: GET /v1/responses/{id}. true or false.
+#   starting_after              OpenAI: GET /v1/responses/{id}. A number.
+#   include, include[]          OpenAI: responses/{id}, input_items, run steps. Enum of field paths.
+#   purpose                     OpenAI, Mistral: GET /v1/files. Enum.
+#   model                       OpenAI: GET /v1/chat/completions; Mistral: job lists. A model id.
+#   run_id                      OpenAI: GET /v1/threads/{id}/messages. An object id.
+#   status                      Mistral: GET /v1/batch/jobs, /v1/fine_tuning/jobs. Enum.
+#   pageSize, pageToken         Gemini, Vertex AI lists. A number; an opaque base64 cursor.
+#   updateMask                  Gemini: PATCH cachedContents/{id}. Field paths.
+#   view                        Vertex AI: publishers/*/models/* get. Enum.
+#   page, page_size, offset     Mistral lists; Cohere: /v1/datasets. A number.
+#   page_token, endpoint        Cohere: GET /v1/models. An opaque cursor; enum.
 # Ollama's API takes no query parameters on the routes its clients call.
 BUILTIN_QUERY_PARAMETERS: frozenset[str] = frozenset(
     {
         "alt", "api-version", "beta", "limit", "after", "before", "order", "after_id", "before_id",
         "stream", "starting_after", "include_obfuscation", "include", "include[]", "purpose", "model",
-        "run_id", "filter", "status", "pageSize", "pageToken", "updateMask", "view", "page",
+        "run_id", "status", "pageSize", "pageToken", "updateMask", "view", "page",
         "page_size", "page_token", "endpoint", "offset",
     }
 )

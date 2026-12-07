@@ -392,3 +392,26 @@ def test_provider_ids_cursors_and_enums_are_still_forwarded(httpx_mock, vk, audi
 
     assert _dropped(audit) == []
     assert _queries(httpx_mock) == sent
+
+
+def test_filter_is_free_text_and_forwarded_only_when_the_operator_adds_it(httpx_mock, vk, monkeypatch, audit):
+    httpx_mock.add_response(json={"models": []})
+    httpx_mock.add_response(json={"models": []})
+    query = "filter=displayName%3D%22Ann%20Lee%22&pageSize=5"
+
+    client.get(f"/v1beta/tunedModels?{query}", headers=vk)
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "filter")
+    client.get(f"/v1beta/tunedModels?{query}", headers=vk)
+
+    assert _queries(httpx_mock) == ["pageSize=5", query]
+    assert _dropped(audit) == []
+
+
+@pytest.mark.parametrize("value", ["John%20Smith", "desc%22", "a%40b", "x%3Cy%3E", "(1)", "a%7Eb"])
+def test_a_built_in_value_outside_the_plain_character_set_is_dropped(httpx_mock, vk, audit, value):
+    httpx_mock.add_response(json={"data": []})
+
+    client.get(f"/v1/chat/completions?model={value}&limit=2", headers=vk)
+
+    assert _queries(httpx_mock) == ["limit=2"]
+    assert _dropped(audit) == [("model", "unsafe_characters", [])]

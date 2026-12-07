@@ -10,7 +10,8 @@ the raw query. Under QUERY_FORWARD=allowlist a pair is forwarded when:
 - its value is at most QUERY_MAX_VALUE_CHARS characters after one decoding, holds no `&`, `%`
   or control character after it (a second decoding could make a new parameter or hide a
   value), matches no key or token format (`credential`), and has no finding under the
-  identifier rules, nor is it a bare card number.
+  identifier rules, nor is it a bare card number; a built-in name's value also keeps to the
+  plain characters of `_BUILTIN_VALUE`.
 
 A forwarded pair keeps its bytes and its position. An allowlisted pair that fails is dropped
 with one QUERY_PARAMETER_DROPPED audit record naming the parameter and the reason, never the
@@ -37,6 +38,9 @@ QUERY_MAX_VALUE_CHARS = 256
 # Characters a query may hold as sent (RFC 3986): httpx forwards these unchanged.
 _RAW_SEGMENT = re.compile(r"[A-Za-z0-9\-._~!$'()*+,;=:@/?%\[\]]*")
 _UNSAFE_DECODED = re.compile(r"[&%\x00-\x1f\x7f]")
+# A built-in parameter's value is an enum, a number, an id, a cursor or field paths, never
+# free text: letters, digits and . _ - : , [ ] / *, and = + for base64 cursors.
+_BUILTIN_VALUE = re.compile(r"[A-Za-z0-9._\-:,\[\]/*=+]*")
 # Key and token formats of Tier 1. Not the entropy tier: cursors and ids are random strings.
 _CREDENTIAL_TYPES = frozenset({"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "SSH_PRIVATE_KEY", "JWT_TOKEN"})
 # Google API keys have no Tier 1 pattern.
@@ -59,7 +63,7 @@ def query_string(pairs: List[QueryPair]) -> str:
     return "&".join(name if value is None else f"{name}={value}" for name, value in pairs)
 
 
-def _value_problem(raw_value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str]]:
+def _value_problem(raw_value: str, profile: Optional[CompiledProfile], built_in: bool) -> Tuple[str, List[str]]:
     """("", []) for a value that may be forwarded, else (reason, entity types)."""
     if len(raw_value) > 3 * QUERY_MAX_VALUE_CHARS:
         return "too_long", []
@@ -77,7 +81,11 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile]) -> Tuple[
         types = identifier_entities(value, profile, token_bound=True)
     if not types and value.isdigit() and _card_shaped(value):
         types = ["CREDIT_CARD"]
-    return ("personal_data", sorted(set(types))) if types else ("", [])
+    if types:
+        return "personal_data", sorted(set(types))
+    if built_in and not _BUILTIN_VALUE.fullmatch(value):
+        return "unsafe_characters", []
+    return "", []
 
 
 def scan_query(
@@ -107,7 +115,7 @@ def scan_query(
             continue
         checked += 1
         try:
-            reason, types = _value_problem(raw_value, profile)
+            reason, types = _value_problem(raw_value, profile, name in BUILTIN_QUERY_PARAMETERS)
         except Exception:  # noqa: BLE001 - fail closed: a value that cannot be checked is dropped
             reason, types = "scan_failed", []
         if reason:

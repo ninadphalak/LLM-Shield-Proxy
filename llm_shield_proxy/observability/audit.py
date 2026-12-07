@@ -558,7 +558,8 @@ class AuditLogger:
         """Records an allowlisted URL query parameter that was not forwarded to the provider.
 
         Names the parameter (an allowlisted name) and the reason: personal_data (with the
-        entity types), too_long, unsafe_characters, scan_failed, or too_many (the names past
+        entity types), credential (the key or token formats), too_long, unsafe_characters,
+        scan_failed, or too_many (the names past
         the pair limit, comma-separated, and how many pairs). Never the value.
         """
         log_entry: Dict[str, Any] = {

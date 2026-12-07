@@ -433,14 +433,22 @@ values are checked with the identifier rules, and the rest of the query is dropp
 - `limit`, `after`, `before`, `order`, `after_id`, `before_id`, `page`, `page_size`,
   `pageSize`, `pageToken`, `page_token`, `offset` (list pagination),
 - `stream`, `starting_after`, `include_obfuscation`, `include`, `include[]`, `purpose`,
-  `model`, `run_id`, `filter`, `status`, `updateMask`, `view`, `endpoint`,
+  `model`, `run_id`, `status`, `updateMask`, `view`, `endpoint`,
 - names in `QUERY_FORWARD_ALLOW`.
+
+None of the built-in names takes free text: their values are enums, numbers, ids, cursors
+and field paths. `filter` (Gemini, Vertex AI and OpenAI list filters) is free text that can
+hold a person's name, which the identifier rules do not detect, so it is not built in. An
+operator who needs it adds it with `QUERY_FORWARD_ALLOW=filter`.
 
 Names are case-sensitive and compared after one percent-decoding. A named pair is dropped,
 with one `QUERY_PARAMETER_DROPPED` audit record that names the parameter and the reason
 and never the value, when its value has a finding under the identifier rules or is a card
-number (`personal_data`), is longer than 256 characters (`too_long`), holds `&`, `%` or a
-control character after one decoding (`unsafe_characters`), cannot be checked
+number (`personal_data`), matches a key or token format such as an OpenAI, Anthropic, AWS or
+Google key, a GitHub or Slack token, a JWT or a private-key header (`credential`), is longer
+than 256 characters (`too_long`), holds `&`, `%` or a control character after one decoding,
+or for a built-in name any character but letters, digits and `. _ - : , [ ] / * = +`
+(`unsafe_characters`), cannot be checked
 (`scan_failed`), or comes after the first 32 named pairs (`too_many`, one record). The
 request is still forwarded. A forwarded pair keeps its position and its bytes.
 
