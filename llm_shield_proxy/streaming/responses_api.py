@@ -12,6 +12,7 @@ ids, status, usage, annotations, `encrypted_content`, the echoed `instructions` 
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import orjson as json
@@ -26,6 +27,8 @@ from llm_shield_proxy.streaming.streaming import (
     _redact_sibling_strings,
     _SiblingPathTails,
 )
+
+logger = logging.getLogger(__name__)
 
 Restore = Callable[[str], str]
 
@@ -55,6 +58,11 @@ _PART_END_EVENTS = {
 }
 
 
+def _list(value: Any) -> List[Any]:
+    """`value` when the provider sent a list there, else nothing to walk."""
+    return value if isinstance(value, list) else []
+
+
 def _restore_part(part: Any, restore: Restore) -> None:
     """A content or summary part: its `text` or `refusal`, in place."""
     if not isinstance(part, dict):
@@ -70,7 +78,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
         return
     kind = item.get("type")
     if kind == "message":
-        for part in item.get("content") or ():
+        for part in _list(item.get("content")):
             _restore_part(part, restore)
     elif kind == "function_call" and isinstance(item.get("arguments"), str):
         item["arguments"] = restore_json(item["arguments"])
@@ -79,7 +87,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
     elif kind == "reasoning":
         # The summary and the reasoning text; `encrypted_content` is sealed and never touched.
         for key in ("summary", "content"):
-            for part in item.get(key) or ():
+            for part in _list(item.get(key)):
                 _restore_part(part, restore)
     elif kind == "local_shell_call" and isinstance(item.get("action"), dict):
         command = item["action"].get("command")
@@ -89,7 +97,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
 
 def restore_response_object(response: Dict[str, Any], restore: Restore, restore_json: Restore) -> None:
     """A whole Responses API response object, in place."""
-    for item in response.get("output") or ():
+    for item in _list(response.get("output")):
         restore_output_item(item, restore, restore_json)
     if isinstance(response.get("output_text"), str):
         response["output_text"] = restore(response["output_text"])
@@ -227,8 +235,6 @@ class ResponsesStreamRestorer:
             sub_key, field, is_json = channel
             key = (output_index, prefix, _index(event, sub_key))
             frames = self._flush(lambda k: k == key)
-            if isinstance(event.get(field), str):
-                event[field] = (restore_json if is_json else restore)(event[field])
         elif kind in _PART_END_EVENTS:
             sub_key = _PART_END_EVENTS[kind]
             part = _index(event, sub_key)
@@ -238,10 +244,17 @@ class ResponsesStreamRestorer:
         elif kind in _FINAL_EVENTS:
             frames = self.flush_all()
 
-        if isinstance(event.get("item"), dict):
-            restore_output_item(event["item"], restore, restore_json)
-        if isinstance(event.get("part"), dict):
-            _restore_part(event["part"], restore)
-        if kind in _RESPONSE_EVENTS and isinstance(event.get("response"), dict):
-            restore_response_object(event["response"], restore, restore_json)
+        # The held text (frames) and the scan above are kept whatever happens below: a shape
+        # the walk does not expect leaves the rest of the event unrestored, never unscanned.
+        try:
+            if channel is not None and suffix == "done" and isinstance(event.get(channel[1]), str):
+                event[channel[1]] = (restore_json if channel[2] else restore)(event[channel[1]])
+            if isinstance(event.get("item"), dict):
+                restore_output_item(event["item"], restore, restore_json)
+            if isinstance(event.get("part"), dict):
+                _restore_part(event["part"], restore)
+            if kind in _RESPONSE_EVENTS and isinstance(event.get("response"), dict):
+                restore_response_object(event["response"], restore, restore_json)
+        except (TypeError, KeyError, AttributeError) as exc:
+            logger.warning("A Responses event was not fully restored (%s); sent as scanned", type(exc).__name__)
         return frames, event if self._changed else None
