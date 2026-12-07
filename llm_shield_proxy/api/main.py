@@ -84,10 +84,16 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.native_formats import (
+    native_reply_format,
+    restore_native_reply,
+)
 from llm_shield_proxy.streaming.responses_api import restore_response_object
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
+    CanaryTripped,
+    StreamCapacityExceeded,
     _is_sealed_reasoning,
     json_escaped_vault,
     redact_model_originated_text,
@@ -1815,6 +1821,9 @@ async def _proxy_catch_all_internal(
                         session_id=x_session_id or "unknown_session",
                     )
 
+            # Gemini and Ollama native replies are read and restored in their own shape, chosen
+            # by the path the client called (see native_formats).
+            native_format = native_reply_format(path)
             is_streaming = bool(payload.get("stream", False))
 
             # Inject stream_options for FinOps usage extraction, into the scanned body and
@@ -2374,11 +2383,18 @@ async def _proxy_catch_all_internal(
                         # own token, then rehydrate the caller's own values -- the same order
                         # as the SSE path.
                         scan_target = res_json
-                        if settings.ENABLE_RESPONSE_PII_REDACTION:
+                        if settings.ENABLE_RESPONSE_PII_REDACTION and not native_format:
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if converted_to_anthropic:
+                        if native_format:
+                            # Scanned (with response redaction on) and restored as its stream would be.
+                            rehydrated_res = await loop.run_in_executor(
+                                None, restore_native_reply, native_format, res_json, vault,
+                                settings.ENABLE_RESPONSE_PII_REDACTION,
+                                settings.CANARY_TOKEN if enable_canary_tripwire else None, MAX_REHYDRATED_REPLY_BYTES,
+                            )
+                        elif converted_to_anthropic:
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:
@@ -2432,7 +2448,9 @@ async def _proxy_catch_all_internal(
                         status_code=upstream_res.status_code,
                         headers=res_headers,
                     )
-                except RehydratedOutputTooLarge:
+                except CanaryTripped:
+                    return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+                except (RehydratedOutputTooLarge, StreamCapacityExceeded):
                     logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
                     return _rehydrated_too_large_response()
                 except Exception as exc:

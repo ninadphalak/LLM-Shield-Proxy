@@ -211,9 +211,11 @@ def test_the_deep_walk_on_forwards_what_it_did_before(httpx_mock, vk, name):
 
 
 def _echo_tokens(request: httpx.Request) -> httpx.Response:
-    """A model that repeats every placeholder it was sent, in an OpenAI-shaped reply."""
-    tokens = sorted(set(re.findall(r"\[[A-Z_]+_\d+\]|<[A-Z_]+_\d+>", request.content.decode())))
-    return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": " ".join(tokens)}}]})
+    """A model that repeats every placeholder it was sent, in the reply shape of the API called."""
+    tokens = " ".join(sorted(set(re.findall(r"\[[A-Z_]+_\d+\]|<[A-Z_]+_\d+>", request.content.decode()))))
+    if request.url.path.endswith(":generateContent"):
+        return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": tokens}]}}]})
+    return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": tokens}}]})
 
 
 @pytest.mark.parametrize(
@@ -229,7 +231,8 @@ def test_system_text_is_not_restored_into_the_reply(httpx_mock, vk, name, field_
     finally:
         settings.UPSTREAM_BASE_URL = OPENAI
 
-    reply = response.json()["choices"][0]["message"]["content"]
+    answer = response.json()
+    reply = answer["candidates"][0]["content"]["parts"][0]["text"] if "candidates" in answer else answer["choices"][0]["message"]["content"]
     assert APP_EMAIL not in reply  # one-way: the placeholder stays a placeholder
     assert USER_EMAIL in reply  # the caller's own value is still restored
     sent = json.loads(httpx_mock.get_requests()[0].content)
