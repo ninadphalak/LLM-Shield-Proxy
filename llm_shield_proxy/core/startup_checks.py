@@ -183,7 +183,7 @@ def redaction_choices_check(settings: Any, engine: Any) -> Tuple[str, str]:
             break
         if entry.startswith("*"):
             continue
-        found = engine.detect_spans(unicodedata.normalize("NFKC", entry), metered=False, operator_choices=False)
+        found = engine.detect_spans(unicodedata.normalize("NFKC", entry), operator_choices=False)
         if {span[2] for span in found} & choices.NEVER_ALLOWED_TYPES:
             problems.append(
                 f"REDACTION_ALLOW_VALUES entry {number} looks like a key, a token or an encoded value, "
