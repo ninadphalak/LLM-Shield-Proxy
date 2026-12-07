@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import orjson as json
 
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.security.canary import text_holds_canary
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
     CanaryTripped,
@@ -151,7 +152,7 @@ class ResponsesStreamRestorer:
         """Restores one whole string (a `.done` text, an item field) within the event's budget."""
 
         def restore(text: str) -> str:
-            if self._canary and self._canary in text:
+            if self._canary and text_holds_canary(text, self._canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
             try:
                 if getattr(type(vault), "rehydrate", None) is Vault.rehydrate:
