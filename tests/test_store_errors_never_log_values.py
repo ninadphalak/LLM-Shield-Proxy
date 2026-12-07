@@ -273,8 +273,9 @@ def test_guard_rehydrate_stream_error_is_logged_without_the_value(monkeypatch, c
 
 def test_ext_proc_body_error_is_logged_without_the_value(monkeypatch, caplog):
     from llm_shield_proxy.api import grpc_service
+    from llm_shield_proxy.engines.pii_engine import pii_engine
 
-    monkeypatch.setattr(grpc_service.pii_engine, "redact_payload", _quoting_error)
+    monkeypatch.setattr(pii_engine, "redact_payload", _quoting_error)
     caplog.set_level(logging.DEBUG)
     body = json.dumps({"messages": [{"role": "user", "content": VALUE}]}).encode("utf-8")
     sent = grpc_service.ExtProcService()._process_request_body(body, None)

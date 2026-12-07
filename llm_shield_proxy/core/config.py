@@ -315,6 +315,60 @@ class Settings(BaseSettings):
             "or Envoy route behind the proxy reads it. It is then scanned like any other header."
         ),
     )
+    REQUEST_HEADER_FORWARD: Literal["scan", "allowlist"] = Field(
+        default="scan",
+        description=(
+            "Which request headers reach the provider. 'scan' forwards every header except the "
+            "proxy's own and hop-by-hop headers, after the scan REQUEST_HEADER_PII_POLICY "
+            "describes. 'allowlist' forwards only credential headers, protocol headers, "
+            "REQUEST_HEADER_SCAN_EXEMPT and REQUEST_HEADER_FORWARD_ALLOW names, removes every "
+            "other header, and writes one REQUEST_HEADER_NOT_FORWARDED audit record per removed "
+            "name. Also applies to the Envoy ext_proc listener. Overridable per virtual key."
+        ),
+    )
+    REQUEST_HEADER_FORWARD_ALLOW: str = Field(
+        default="",
+        description=(
+            "Comma-separated request header names forwarded under REQUEST_HEADER_FORWARD=allowlist, "
+            "added to the credential, protocol and exempt headers. Case-insensitive; a trailing * "
+            "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
+        ),
+    )
+    REQUEST_PATH_PII_POLICY: Literal["redact", "block", "pass"] = Field(
+        default="redact",
+        description=(
+            "What happens to personal data in the URL path of a request the proxy forwards, on the "
+            "provider routes and in the Envoy ext_proc listener (`:path`, and its query). Each path "
+            "segment and query value is percent-decoded and scanned with the header rules. 'redact' "
+            "replaces a segment or value with a detection by REDACTED_<TYPE> and writes one "
+            "REQUEST_PATH_PII audit record per URL part (path, query) naming how many segments or "
+            "pairs had a detection, the first 20 indexes and the entity types, never the value. 'block' rejects the request with 400 (type request_path_pii). 'pass' forwards "
+            "the path as sent, as 1.8.0 did. Overridable per virtual key."
+        ),
+    )
+    MCP_KEY_PII_POLICY: Literal["redact", "pass"] = Field(
+        default="redact",
+        description=(
+            "Object keys in the params of an MCP call on /v1/mcp. 'redact' scans each key like a "
+            "request body key (high-confidence detections such as emails, SSNs, cards and secrets) "
+            "and replaces one with a detection by a stand-in; keys count toward "
+            "PAYLOAD_MAX_SCAN_CHARS. 'pass' forwards keys as sent and does not count them, as 1.8.0 "
+            "did. Values are scanned either way. Overridable per virtual key."
+        ),
+    )
+    AUDIT_SESSION_ID: Literal["auto", "digest", "raw"] = Field(
+        default="auto",
+        description=(
+            "How audit records and stream receipts name the client's X-Session-ID. 'auto' writes "
+            "an id made only of letters, digits and ._:- (at most 128 characters) with no finding "
+            "under the header rules as sent, so UUIDs and request ids read as before; bare digit "
+            "runs, IP addresses and dotted names are kept too. Any other id (an email, a formatted "
+            "phone, card or SSN number, also joined to other text) becomes sid- plus 16 hex characters "
+            "of an HMAC-SHA256 under the audit key. 'digest' hides every id. 'raw' writes the id "
+            "as sent, as 1.8.0 did. Without AUDIT_SIGNING_PRIVATE_KEY or AUDIT_SIGNING_KEY_FILE "
+            "the digest differs between processes and restarts. Overridable per virtual key."
+        ),
+    )
     CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")
     ALLOW_CLIENT_UPSTREAM_OVERRIDE: bool = Field(
         default=False,

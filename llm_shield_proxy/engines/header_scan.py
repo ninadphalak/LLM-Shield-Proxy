@@ -23,11 +23,12 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
     CompiledProfile,
+    _decode_base64_candidate,
     _is_payment_iin,
     _luhn_ok,
     classify_tier1_match,
@@ -148,6 +149,15 @@ PROTOCOL_PREFIXES: Tuple[str, ...] = (
     "x-ms-",
 )
 
+# Forwarded under REQUEST_HEADER_FORWARD=allowlist like protocol headers, but still scanned:
+# AWS service headers such as the Bedrock guardrail ones (`x-amzn-bedrock-guardrailidentifier`).
+# Under `scan` they are scanned as before.
+ALLOWLIST_FORWARDED_PREFIXES: Tuple[str, ...] = ("x-amzn-",)
+
+# A header name with a run of this many digits is not written to a record or a log line
+# under allowlist: the header rules do not detect a bare phone number.
+_NAME_DIGIT_RUN = re.compile(r"\d{7,}")
+
 # Headers that carry the end user's IP address. Elsewhere an IP-shaped value is far more
 # often a version number ("Chrome/131.0.0.0"), so IP_ADDRESS is only acted on here.
 CLIENT_IP_HEADERS: frozenset[str] = frozenset(
@@ -207,6 +217,14 @@ def _warn_once(finding: "HeaderFinding") -> None:
         if len(_WARNED_NAMES) > MAX_WARNED_NAMES:
             logger.warning("More request header names changed than are logged; see the REQUEST_HEADER_* audit records")
             return
+    if finding.action == "NOT_ALLOWLISTED":
+        logger.warning(
+            "Request header %s was not forwarded: REQUEST_HEADER_FORWARD=allowlist and the header is "
+            "not a credential, protocol, REQUEST_HEADER_SCAN_EXEMPT or REQUEST_HEADER_FORWARD_ALLOW "
+            "header. Logged once per header name.",
+            finding.header,
+        )
+        return
     if finding.action == "POSSIBLE_CARD":
         logger.warning(
             "Request header %s holds a bare number shaped like a card number. It was forwarded "
@@ -257,7 +275,9 @@ class HeaderFinding:
 
     header: str
     entity_types: List[str]
-    action: str  # REDACTED, BLOCKED, DROPPED, or POSSIBLE_CARD (forwarded unchanged, reported)
+    # REDACTED, BLOCKED, DROPPED, POSSIBLE_CARD (forwarded unchanged, reported), or
+    # NOT_ALLOWLISTED (removed under REQUEST_HEADER_FORWARD=allowlist).
+    action: str
 
 
 @dataclass
@@ -303,6 +323,25 @@ def _is_unscanned(name: str, exempt: Tuple[frozenset[str], Tuple[str, ...]]) -> 
         is_credential_header(lowered)
         or lowered in PROTOCOL_HEADERS
         or lowered.startswith(PROTOCOL_PREFIXES)
+        or lowered in exact
+        or (bool(prefixes) and lowered.startswith(prefixes))
+    )
+
+
+def _is_forwardable(
+    name: str, exempt: Tuple[frozenset[str], Tuple[str, ...]], allowed: Tuple[frozenset[str], Tuple[str, ...]]
+) -> bool:
+    """Under REQUEST_HEADER_FORWARD=allowlist: credential, protocol, exempt and allowed headers.
+
+    The session header reaches here only when FORWARD_SESSION_ID_HEADER is on, which is the
+    operator listing it.
+    """
+    lowered = name.lower()
+    exact, prefixes = allowed
+    return (
+        lowered == SESSION_HEADER
+        or _is_unscanned(lowered, exempt)
+        or lowered.startswith(ALLOWLIST_FORWARDED_PREFIXES)
         or lowered in exact
         or (bool(prefixes) and lowered.startswith(prefixes))
     )
@@ -356,12 +395,21 @@ def _keep(
 
 
 def _scan_piece(
-    text: str, profile: Optional[CompiledProfile], client_ip: bool, payment_name: bool = False
+    text: str,
+    profile: Optional[CompiledProfile],
+    client_ip: bool,
+    payment_name: bool = False,
+    replacement: Callable[[str], str] = marker,
+    also_keep: Optional[Callable[[Tuple[int, int, str, str], str], bool]] = None,
+    written: Optional[str] = None,
 ) -> Tuple[str, List[str], bool]:
     """(text with detections replaced, entity types, possible card); `text` itself when nothing is found.
 
     "Possible card": the whole value is a bare digit run shaped like a card number, in a header
     that is not a payment header. It is forwarded unchanged and reported, never rewritten.
+
+    `written` (see `scan_log_target`): the text to write between detections, the same as
+    `text` but for URL separators that `text` has as spaces.
     """
     if not text.strip():
         return text, [], False
@@ -371,21 +419,45 @@ def _scan_piece(
         return text, [], False
     uuids = [match.span() for match in _UUID.finditer(working)]
     whole = working.strip()
-    kept = [span for span in spans if _keep(span, uuids, client_ip, whole, payment_name)]
+    kept = [
+        span
+        for span in spans
+        if _keep(span, uuids, client_ip, whole, payment_name) and (also_keep is None or also_keep(span, working))
+    ]
     possible = not payment_name and any(
         span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
         for span in spans
     )
     if not kept:
         return text, [], possible
+    gap = _gap_writer(working, written)
     pieces: List[str] = []
     cursor = 0
     for start, end, entity_type, _matched in kept:
-        pieces.append(working[cursor:start])
-        pieces.append(marker(entity_type))
+        pieces.append(gap(cursor, start))
+        pieces.append(replacement(entity_type))
         cursor = end
-    pieces.append(working[cursor:])
+    pieces.append(gap(cursor, len(working)))
     return "".join(pieces), [span[2] for span in kept], possible
+
+
+_URL_SEPARATORS = "/?&="
+
+
+def _gap_writer(working: str, written: Optional[str]) -> Callable[[int, int], str]:
+    """working[start:end], with the URL separators of `written` put back where `working`
+    has a space. Positions line up only when normalising changed no length; otherwise, and
+    for any piece that differs in more than separators, the scanned text is written."""
+    source = normalize_and_desmuggle(written) if written is not None else None
+    if source is None or len(source) != len(working):
+        return lambda start, end: working[start:end]
+
+    def gap(start: int, end: int) -> str:
+        scanned, original = working[start:end], source[start:end]
+        same = all(a == b or (b == " " and a in _URL_SEPARATORS) for a, b in zip(original, scanned))
+        return original if same else scanned
+
+    return gap
 
 
 def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str], bool]:
@@ -409,6 +481,124 @@ def _name_has_pii(name: str, profile: Optional[CompiledProfile]) -> List[str]:
     return _scan_piece(name, profile, client_ip=False)[1]
 
 
+# Credentials a client puts in a URL on purpose (a presigned link's key id, `?access_token=`,
+# `?key=`): the upstream needs them as sent, so URL scans do not act on them, the same way
+# credential headers are not scanned.
+URL_CREDENTIAL_ENTITIES: frozenset[str] = frozenset(
+    {"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "SECRET_KEY"}
+)
+
+# Detections that are part of an id when they sit inside a longer token: a timestamp and the
+# next digit of `gen-1743464097-8jzPde0IgxLd6GncfBAe` match the phone pattern.
+_TOKEN_BOUND_ENTITIES: frozenset[str] = frozenset({"PHONE", "CREDIT_CARD"})
+
+
+def _inside_token(start: int, end: int, text: str) -> bool:
+    """Whether text[start:end] continues a longer token on either side: a letter or digit
+    next to it, or a `-` or `_` joining it to one."""
+
+    def joined(index: int, step: int) -> bool:
+        if not 0 <= index < len(text):
+            return False
+        character = text[index]
+        if character.isalnum():
+            return True
+        nxt = index + step
+        return character in "-_" and 0 <= nxt < len(text) and text[nxt].isalnum()
+
+    return joined(start - 1, -1) or joined(end, 1)
+
+
+def _decodes_to_text(span: Tuple[int, int, str, str]) -> bool:
+    """For a base64 detection in an identifier: whether the run decodes to readable text.
+
+    Provider ids are random base62 (`run_M1M4aUCgj1cuymvddGezoSyE`). About 2 in 100,000 of
+    them decode, as base64, to bytes in which a short `x@y.zz` appears among unprintable
+    bytes, and the decoder reports an email. Base64 that really encodes a value decodes to
+    text that is almost all printable: at least 90 percent printable characters or
+    whitespace (`echo value | base64` adds a line break), a byte that is not UTF-8 counting
+    as unprintable. Other detections are kept as they are.
+    """
+    if span[2] != "BASE64_OBFUSCATED_PII":
+        return True
+    decoded = _decode_base64_candidate(span[3])
+    if decoded is None:
+        return True
+    text = decoded.decode("utf-8", errors="replace")
+    readable = sum(character != "\ufffd" and (character.isprintable() or character.isspace()) for character in text)
+    return bool(text) and readable >= 0.9 * len(text)
+
+
+def _identifier_keep(ignore_credentials: bool, token_bound: bool) -> Callable[[Tuple[int, int, str, str], str], bool]:
+    def keep(span: Tuple[int, int, str, str], working: str) -> bool:
+        if ignore_credentials and span[2] in URL_CREDENTIAL_ENTITIES:
+            return False
+        if token_bound and span[2] in _TOKEN_BOUND_ENTITIES and _inside_token(span[0], span[1], working):
+            return False
+        return _decodes_to_text(span)
+
+    return keep
+
+
+# Values that are only written (session ids, tool names and JSON paths in records): every
+# detection counts, a number joined to a longer name included.
+_IDENTIFIER_KEEP = _identifier_keep(ignore_credentials=False, token_bound=False)
+# Values that must still work after the scan (a tool name the server matches) and URLs
+# written to a log line: a phone or card match inside a longer token is part of an id.
+_TOKEN_KEEP = _identifier_keep(ignore_credentials=False, token_bound=True)
+# URLs forwarded upstream: credentials are meant for the upstream, too.
+_URL_KEEP = _identifier_keep(ignore_credentials=True, token_bound=True)
+
+
+def identifier_entities(
+    text: str, profile: Optional[CompiledProfile] = None, ignore_credentials: bool = False, token_bound: bool = False
+) -> List[str]:
+    """Entity types in a short machine value (a URL path segment, a query value, a session id,
+    a tool name) under the header rules: Tier 1 and its decoders, without the detections
+    `_keep` leaves alone (digit runs, UUIDs, bare-digit phone and card numbers, IP addresses),
+    and without a base64 detection whose run does not decode to text (see `_decodes_to_text`).
+
+    `token_bound` (a value that must still work after the scan: a URL, a tool name) also
+    leaves alone a phone or card match inside a longer token (`_inside_token`), such as the
+    timestamp in `gen-1743464097-8jzPde0IgxLd6GncfBAe`. A value that is only written (a
+    session id in a record) keeps it: there it is personal data. `ignore_credentials` (URL
+    scans; implies `token_bound`) also leaves URL_CREDENTIAL_ENTITIES alone.
+
+    Charged to the request's scan budget like a header value. Raises what the detectors raise.
+    """
+    if ignore_credentials:
+        keep = _URL_KEEP
+    else:
+        keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
+    return _scan_piece(text, profile, client_ip=False, also_keep=keep)[1]
+
+
+def scan_log_target(
+    text: str, scanned: str, profile: Optional[CompiledProfile] = None, replacement: Callable[[str], str] = marker
+) -> Tuple[str, List[str]]:
+    """A decoded request target with each detection replaced by `replacement(entity_type)`,
+    from one detector call, and the entity types. `text` itself when nothing is found.
+
+    `scanned` is `text` with its URL separators (`/`, `?`, `&`, the `=` of a query pair)
+    written as spaces, same length: the detectors see each segment and query value as its
+    own token, as the forwarding scan does. `/` and `=` are base64 characters, so in the
+    target itself a base64 value would run into its neighbours and never decode. The
+    separators are written back around the replacements. A phone or card match inside a
+    longer token is left alone, as in the forwarded URL; credentials are replaced.
+    """
+    replaced, types, _possible = _scan_piece(
+        scanned, profile, client_ip=False, replacement=replacement, also_keep=_TOKEN_KEEP, written=text
+    )
+    return (replaced, types) if types else (text, [])
+
+
+def replace_identifier_spans(text: str, replacement: str, profile: Optional[CompiledProfile] = None) -> str:
+    """`text` with each detection `identifier_entities` would report replaced by `replacement`."""
+    return _scan_piece(
+        text, profile, client_ip=False, replacement=lambda _entity_type: replacement, also_keep=_IDENTIFIER_KEEP
+    )[0]
+
+
 def _record(result: HeaderScanResult, finding: HeaderFinding) -> None:
     result.findings.append(finding)
     _warn_once(finding)
@@ -423,8 +613,14 @@ def scan_request_headers(
 ) -> HeaderScanResult:
     """Applies the header rules to `headers` (the copy about to be forwarded).
 
-    Reads REQUEST_HEADER_PII_POLICY, REQUEST_HEADER_SCAN_EXEMPT and FORWARD_SESSION_ID_HEADER
-    through the per-key settings. Detector work is charged to the request's scan budget.
+    Reads REQUEST_HEADER_PII_POLICY, REQUEST_HEADER_SCAN_EXEMPT, FORWARD_SESSION_ID_HEADER,
+    REQUEST_HEADER_FORWARD and REQUEST_HEADER_FORWARD_ALLOW through the per-key settings.
+    Detector work is charged to the request's scan budget.
+
+    REQUEST_HEADER_FORWARD=allowlist removes every header that is not a credential, protocol,
+    exempt or REQUEST_HEADER_FORWARD_ALLOW header (or the session header when
+    FORWARD_SESSION_ID_HEADER is on), and reports each removed name. Allowed headers are then
+    handled as under `scan`.
 
     `scan_failed_drops` is the FAIL_OPEN fallback after a detector error: every header that
     would have been scanned is removed instead, so nothing unscanned is forwarded.
@@ -440,6 +636,8 @@ def scan_request_headers(
     signed = _signed_headers(headers)
     result = HeaderScanResult(headers={})
     hop_by_hop = HOP_BY_HOP_HEADERS | _connection_named(headers)
+    allowlist = settings.REQUEST_HEADER_FORWARD == "allowlist"
+    allowed = _exempt_names(settings.REQUEST_HEADER_FORWARD_ALLOW)
 
     for name, value in headers.items():
         if is_control_header(name, forward_session):
@@ -447,6 +645,15 @@ def scan_request_headers(
         if name.lower() in hop_by_hop:
             if not drop_hop_by_hop:
                 result.headers[name] = value
+            continue
+        if allowlist and not _is_forwardable(name, exempt, allowed) and name.lower() not in signed:
+            # A header a SigV4 signature covers is never removed (the upstream would refuse
+            # the request); it is scanned below like an allowed header. The name is reported,
+            # unless it carries personal data itself, holds a long digit run (a bare phone
+            # number the rules do not detect), or cannot be scanned because the detectors failed.
+            name_types = [] if scan_failed_drops else _name_has_pii(name, profile)
+            reported = NAME_REDACTED if scan_failed_drops or name_types or _NAME_DIGIT_RUN.search(name) else name
+            _record(result, HeaderFinding(header=reported, entity_types=name_types, action="NOT_ALLOWLISTED"))
             continue
         if policy == "pass" or _is_unscanned(name, exempt) or not isinstance(value, str):
             result.headers[name] = value
