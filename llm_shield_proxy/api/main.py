@@ -101,6 +101,7 @@ from llm_shield_proxy.streaming.streaming import (
     rehydrate_sse_stream,
     sealed_keys,
 )
+from llm_shield_proxy.streaming.responses_api import restore_response_object
 
 logger = logging.getLogger(__name__)
 
@@ -3113,6 +3114,12 @@ def _rehydrate_json_response(
                 # entirely and handed the caller a placeholder as a tool argument. Its
                 # `input` is a decoded object, so its leaves are restored in place.
                 block["input"] = _rehydrate_decoded_leaves(block.get("input"), vault, 0, budget)
+
+    # 3. OpenAI Responses API output items, and its output_text field
+    if isinstance(res_copy.get("output"), list):
+        restore_response_object(
+            res_copy, functools.partial(budget.rehydrate, vault), functools.partial(budget.rehydrate, json_vault)
+        )
 
     return res_copy
 
