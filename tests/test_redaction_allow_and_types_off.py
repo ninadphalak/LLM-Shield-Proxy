@@ -231,6 +231,22 @@ def test_the_summary_has_no_types_line_when_nothing_is_off():
     assert "Types off" not in startup_summary(settings, pii_engine)
 
 
+def test_the_redact_command_applies_both_and_refuses_what_start_up_refuses(tmp_path):
+    from tests.test_demo_and_redact_commands import _run
+
+    text = f"Mail {ALLOWED} or {OTHER}, call {PHONE}."
+    result = _run(
+        tmp_path, ["redact", "--json", text], REDACTION_ALLOW_VALUES=ALLOWED, REDACTION_DISABLED_TYPES="PHONE"
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    report = json.loads(result.stdout)
+    assert ALLOWED in report["text"] and PHONE in report["text"] and OTHER not in report["text"]
+    assert report["found"] == {"EMAIL": 1}
+
+    refused = _run(tmp_path, ["redact", text], REDACTION_DISABLED_TYPES="PHONES")
+    assert refused.returncode != 0 and "entry 1 is not an entity type" in refused.stderr
+
+
 # --- Replies ----------------------------------------------------------------------------------
 
 
