@@ -6,7 +6,6 @@ Redacts protected values from requests and rehydrates them in responses.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import functools
 import random
 import sys
@@ -27,7 +26,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -47,21 +46,13 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
-from llm_shield_proxy.engines.header_scan import refusal_message, scan_request_headers
+from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
-    ScanBudgetExceeded,
-    UnmappedBlobError,
     pii_engine,
     request_scan_budget,
-    scan_budget_error_message,
 )
-from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
-    ASTDepthExceededException,
-    StatelessASTVisitor,
-)
-from llm_shield_proxy.engines.stateless_mutation_engine.crypto import StatelessPIICipher
-from llm_shield_proxy.engines.stateless_mutation_engine.schema_rewriter import DynamicSchemaRewriter
-from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, VaultStore, vault_entry_limit_message, vault_store
+from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
+from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
@@ -73,7 +64,8 @@ from llm_shield_proxy.observability.tracing import propagator, tracer
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
     breaker_applies,
-    check_circuit_breaker,
+    digest_key,
+    record_breaker_step,
 )
 from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
 from llm_shield_proxy.security.egress_guard import is_public_ip
@@ -1315,10 +1307,6 @@ async def enforce_key_policy(
     return resolved_role, None
 
 
-# Exceptions a client-shaped body raises in the redaction walk (e.g. an unhashable `role`).
-_CLIENT_SHAPE_ERRORS = (TypeError, AttributeError, KeyError, IndexError, UnicodeError)
-
-
 def _uninspectable_body_response() -> JSONResponse:
     return JSONResponse(
         status_code=400,
@@ -1343,167 +1331,9 @@ def _dlp_failure_response() -> JSONResponse:
     )
 
 
-async def _scan_forwarded_headers(
-    headers: Dict[str, Any],
-    virtual_key_id: str,
-    request_id: Optional[str],
-    resolved_role: Optional[Dict[str, Any]],
-) -> Optional[Response]:
-    """Applies the request-header rules to `headers` in place; a Response when refused.
-
-    Control headers are removed and the rest are scanned (see engines/header_scan.py). Every
-    branch below forwards a copy of `headers`, so this one call covers them all. The scan is
-    charged to the request's scan budget and runs in the executor, like the body walk.
-    """
-    profile = pii_engine.get_profile(virtual_key_id)
-    if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
-        from llm_shield_proxy.engines.pii_engine import CompiledProfile
-
-        profile = CompiledProfile(name=profile.name, tier1_patterns=profile.tier1_patterns, tier3_ner_entities=set())
-    try:
-        context = contextvars.copy_context()  # the request's scan budget and key policy
-        result = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: context.run(scan_request_headers, headers, profile)
-        )
-    except ScanBudgetExceeded as budget_error:
-        return _scan_budget_response(budget_error, virtual_key_id, request_id)
-    except Exception as exc:  # noqa: BLE001
-        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-            logger.error("Request header scan failed (FAIL_CLOSED): %s", type(exc).__name__)
-            return _dlp_failure_response()
-        # FAIL_OPEN keeps the request flowing, but never with an unscanned header value:
-        # every header that would have been scanned is removed. No detector runs here.
-        logger.error("Request header scan failed (FAIL_OPEN), unscanned headers removed: %s", type(exc).__name__)
-        result = scan_request_headers(headers, profile, scan_failed_drops=True)
-    for finding in result.findings:
-        AuditLogger.log_request_header_pii(
-            header=finding.header,
-            entity_types=finding.entity_types,
-            action=finding.action,
-            virtual_key_id=virtual_key_id,
-            request_id=request_id,
-        )
-    if result.refusal is not None:
-        return JSONResponse(
-            status_code=400,
-            content={"error": {"message": refusal_message(result), "type": "request_header_pii"}},
-        )
-    headers.clear()
-    headers.update(result.headers)
-    return None
-
-
-def _fail_open_text_redaction(payload: Any, vault: Any) -> Optional[bytes]:
-    """FAIL_OPEN's degraded mode: one text-level redaction pass, never the raw body.
-
-    Run over the canonical serialisation, not the client's bytes, so `\\u0040`-style
-    escapes cannot hide an identifier. None when the pass fails or breaks the JSON.
-
-    The pass has a scan budget of its own, as a second pass over the same request: the
-    failed walk may already have spent part of the request's. A serialisation past it
-    raises ScanBudgetExceeded, which the caller turns into a 413, never a forward.
-    """
-    try:
-        with request_scan_budget(separate=True):
-            text = orjson.dumps(payload).decode("utf-8")
-            redacted = pii_engine.redact_text(text, vault)
-        orjson.loads(redacted)
-        return redacted.encode("utf-8")
-    except (ScanBudgetExceeded, VaultEntryLimitExceeded):
-        raise
-    except Exception as exc:  # noqa: BLE001
-        if isinstance(exc, session_vaults.STORE_ERRORS):
-            raise  # the caller answers 503: the store failed, not the scan
-        return None
-
-
-def _vault_entry_limit_response(error: VaultEntryLimitExceeded) -> JSONResponse:
-    """413 for a session vault that already holds VAULT_MAX_ENTRIES_PER_SESSION values."""
-    logger.warning("Request refused: its session vault is full (limit %d)", error.limit)
-    return JSONResponse(
-        status_code=413,
-        content={"error": {"message": vault_entry_limit_message(error.limit), "type": "vault_entry_limit_exceeded"}},
-    )
-
-
-def _walk_value_error_response(
-    error: ValueError, virtual_key_id: str, request_id: Optional[str]
-) -> Optional[JSONResponse]:
-    """The refusal for a ValueError the request walk raises on purpose; None for any other."""
-    if isinstance(error, ScanBudgetExceeded):
-        return _scan_budget_response(error, virtual_key_id, request_id)
-    if isinstance(error, VaultEntryLimitExceeded):
-        return _vault_entry_limit_response(error)
-    if str(error) == "Maximum payload nesting depth exceeded":
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": {
-                    "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
-                    "type": "invalid_request_error",
-                }
-            },
-        )
-    return None
-
-
-async def _fail_open_body(
-    payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
-) -> Union[bytes, Response]:
-    """FAIL_OPEN's fallback, off the event loop: the body to send, or the refusal to return.
-
-    asyncio.to_thread carries the context, so the request's policy (and so a per-key scan
-    budget) stays in force.
-    """
-    try:
-        fallback = await asyncio.to_thread(_fail_open_text_redaction, payload, vault)
-    except ScanBudgetExceeded as budget_error:
-        return _scan_budget_response(budget_error, virtual_key_id, request_id)
-    except VaultEntryLimitExceeded as limit_error:
-        return _vault_entry_limit_response(limit_error)
-    except session_vaults.STORE_ERRORS as store_error:
-        return session_vaults.store_failure_response(client_format, store_error)
-    return _dlp_failure_response() if fallback is None else fallback
-
-
-async def _walk_failure_body(
-    error: Exception, payload: Any, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
-) -> Union[bytes, Response]:
-    """The body to send, or the refusal to return, after the request walk failed unexpectedly.
-
-    A session-store error (a new value could not be claimed in Redis) is HTTP 503 in both
-    failure modes: part of the body may already carry tokens, and a second pass would
-    wait on the same store. Otherwise FAIL_CLOSED refuses with HTTP 503 and FAIL_OPEN
-    makes one text-level pass, never forwarding the raw body. Type names only in the
-    log: an exception's text can quote the request.
-    """
-    if isinstance(error, session_vaults.STORE_ERRORS):
-        return session_vaults.store_failure_response(client_format, error)
-    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
-        logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
-        return _dlp_failure_response()
-    logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
-    return await _fail_open_body(payload, vault, virtual_key_id, request_id, client_format)
-
-
-async def _redact_text_body(
-    text: str, vault: Any, virtual_key_id: str, request_id: Optional[str], client_format: str
-) -> Union[bytes, Response]:
-    """A non-JSON body after one text-level pass, or the refusal to return instead.
-
-    asyncio.to_thread carries the context, so the scan is charged to the request's budget.
-    """
-    try:
-        redacted = await asyncio.to_thread(pii_engine.redact_text, text, vault)
-    except ScanBudgetExceeded as budget_error:
-        return _scan_budget_response(budget_error, virtual_key_id, request_id)
-    except VaultEntryLimitExceeded as limit_error:
-        return _vault_entry_limit_response(limit_error)
-    except session_vaults.STORE_ERRORS as store_error:
-        return session_vaults.store_failure_response(client_format, store_error)
-    except Exception:  # noqa: BLE001
-        return _dlp_failure_response()
-    return redacted.encode("utf-8")
+def _refusal_response(refusal: request_scan.RequestRefused) -> JSONResponse:
+    """The client's answer to a request the scan refused: its status and error body."""
+    return JSONResponse(status_code=refusal.status_code, content=refusal.content, headers=refusal.headers or None)
 
 
 def _unsafe_path_response() -> JSONResponse:
@@ -1547,11 +1377,41 @@ async def proxy_catch_all(
             )
             llm_shield_requests_total.labels(status_code=response.status_code).inc()
             llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
+            _record_traffic(request, path, x_session_id, response.status_code)
             return response
         except Exception as exc:
             llm_shield_requests_total.labels(status_code=500).inc()
             llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
+            status = getattr(exc, "status_code", None)
+            if not isinstance(status, int):
+                # A session-store error is answered 503 by its handler, anything else 500.
+                status = 503 if _RedisError is not None and isinstance(exc, _RedisError) else 500
+            _record_traffic(request, path, x_session_id, status)
             raise exc
+
+
+def _record_traffic(request: Request, path: str, x_session_id: Optional[str], status_code: int) -> None:
+    """The PROXY_TRAFFIC_EVENT of a non-POST request, written once it has its answer.
+
+    1.8.0 wrote it for every non-POST request that got past authentication and key policy,
+    before the body was read, always with status 200. Now it is written for the same
+    requests, refused or forwarded, with the status the client got, and for a forwarded
+    POST whose JSON root is not an object (1.8.0 answered that one 500). It names the path
+    as 1.8.0 did (the URL path is not scanned in this version). The session is named by its
+    reference.
+    """
+    if not getattr(request.state, "traffic_due", False):
+        return
+    request.state.traffic_due = False
+    AuditLogger.log_proxy_event(
+        request_scan.session_ref(x_session_id),
+        path,
+        request.method,
+        getattr(request.state, "virtual_key_id", "BYOK"),
+        status_code,
+        getattr(request.state, "request_id", None),
+        applied_role_name=getattr(request.state, "applied_role_name", "global_env"),
+    )
 
 
 async def _proxy_catch_all_internal(
@@ -1792,12 +1652,6 @@ async def _proxy_catch_all_internal(
 
     headers.pop("x-virtual-key-id", None)
 
-    # Proxy control headers removed, every other client header scanned, before any branch
-    # below copies `headers` into an upstream request.
-    header_refusal = await _scan_forwarded_headers(headers, virtual_key_id, request_id, resolved_role)
-    if header_refusal is not None:
-        return header_refusal
-
     enable_canary_tripwire = settings.ENABLE_CANARY_TRIPWIRE
     enable_blast_radius_limits = settings.ENABLE_BLAST_RADIUS_LIMITS
     enable_finops_metering = settings.ENABLE_FINOPS_METERING
@@ -1833,41 +1687,88 @@ async def _proxy_catch_all_internal(
 
     http_client = get_http_client(request)
 
-    # Handle POST Payload Redaction
-    if request.method == "POST":
-        try:
-            body_bytes = await read_body_with_limit(request)
-            payload = orjson.loads(body_bytes) if body_bytes else {}
-        except ValueError as ve:
-            if str(ve) == "Payload Too Large":
-                return JSONResponse(
-                    status_code=413,
-                    content={
-                        "error": {
-                            "message": f"Request payload exceeds maximum allowed limit of {settings.MAX_PAYLOAD_SIZE_BYTES // (1024 * 1024)}MB",
-                            "type": "invalid_request_error",
-                        }
-                    },
-                )
+    # From here on every non-POST request leaves a PROXY_TRAFFIC_EVENT (see _record_traffic).
+    request.state.traffic_due = request.method != "POST"
+
+    # The body is read, not parsed or inspected: that is the scan's job.
+    try:
+        body_bytes = await read_body_with_limit(request)
+    except ValueError as ve:
+        if str(ve) == "Payload Too Large":
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "message": f"Request payload exceeds maximum allowed limit of {settings.MAX_PAYLOAD_SIZE_BYTES // (1024 * 1024)}MB",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+        if request.method == "POST":
             return JSONResponse(
                 status_code=400,
                 content={"error": {"message": "Invalid JSON body", "type": "invalid_request_error"}},
             )
-        except HTTPException:
+        body_bytes = b""
+    except HTTPException:
+        raise
+    except Exception:
+        if request.method != "POST":
             raise
-        except Exception:
-            return JSONResponse(
-                status_code=400,
-                content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
-            )
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
+        )
 
-        if isinstance(payload, dict):
-            if x_session_id and breaker_applies(request.headers.get("x-shield-bypass-breaker")):
+    # The agent breaker compares digests the scan makes from the body as received; the key
+    # is fetched first (it can live in Redis). Nothing of the request is read for this.
+    breaker_on = bool(x_session_id) and request.method == "POST" and breaker_applies(
+        request.headers.get("x-shield-bypass-breaker")
+    )
+    breaker_key = await digest_key() if breaker_on else None
+
+    # The one request scan: headers (control headers removed, the rest scanned) and the
+    # body, before anything below reads, edits, logs or audits the request. Every branch
+    # below forwards copies of what it returns.
+    try:
+        scanned = await request_scan.scan_request(
+            route=request_scan.ROUTE_CATCH_ALL,
+            method=request.method,
+            path=path,
+            query=[],
+            headers=headers,
+            raw_body=body_bytes,
+            vault=vault,
+            profile=request_scan.profile_for(virtual_key_id, resolved_role),
+            virtual_key_id=virtual_key_id,
+            request_id=request_id,
+            session_id=x_session_id,
+            masking_mode=masking_mode,
+            client_format=client_api_format(path),
+            breaker_key=breaker_key,
+        )
+    except request_scan.RequestRefused as refusal:
+        return _refusal_response(refusal)
+    headers = scanned.headers
+    session_ref = scanned.session_ref
+    target_url = build_target_url(upstream_base, path)
+
+    # Handle POST Payload Redaction
+    if request.method == "POST":
+        # A POST whose JSON root is not an object is forwarded like any other method's body.
+        if scanned.body_kind in ("json-object", "jsonrpc"):
+            payload: Dict[str, Any] = scanned.body
+            is_v3 = scanned.body_kind == "jsonrpc"
+            v3_cipher = scanned.cipher
+            entities_detected = scanned.entities
+            if x_session_id and breaker_key is not None:
                 try:
-                    await check_circuit_breaker(x_session_id, payload, virtual_key_id)
+                    # Digests of the request as received, made by the scan: the 1.8.0
+                    # comparison in every masking mode, with no request text here.
+                    await record_breaker_step(x_session_id, scanned.breaker_digests, virtual_key_id, breaker_key)
                 except CircuitBreakerTrippedException as cb_exc:
                     AuditLogger.log_circuit_breaker_tripped(
-                        session_id=x_session_id,
+                        session_id=session_ref,
                         request_id=request_id,
                         virtual_key_id=virtual_key_id,
                         consecutive_loops=cb_exc.consecutive_turns,
@@ -1888,7 +1789,7 @@ async def _proxy_catch_all_internal(
             if settings.ENABLE_WATERMARKING and settings.SHIELD_WATERMARK_SECRET:
                 response_format = payload.get("response_format", {})
                 fmt_type = response_format.get("type", "") if isinstance(response_format, dict) else ""
-                if "json" not in fmt_type.lower():
+                if isinstance(fmt_type, str) and "json" not in fmt_type.lower():
                     watermark_text = generate_watermark_text(
                         secret=settings.SHIELD_WATERMARK_SECRET,
                         virtual_key_id=virtual_key_id,
@@ -1898,223 +1799,117 @@ async def _proxy_catch_all_internal(
 
             is_streaming = bool(payload.get("stream", False))
 
-            # Inject stream_options for FinOps usage extraction, only where the API defines it
+            # Inject stream_options for FinOps usage extraction, into the scanned body and
+            # only where the API defines it.
             if is_streaming and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
                     payload["stream_options"]["include_usage"] = True
 
-
-            is_v3 = False
-            v3_cipher = None
-            # Pre-bound like the two above. It is assigned further down inside this try,
-            # and read again in the response path, which pyright showed can be reached
-            # without the assignment having run. None falls through to the default
-            # OpenAI-shaped branch, which is the safe answer when the provider is unknown.
+            # Pre-bound: it is assigned further down inside this try, and read again in the
+            # response path, which pyright showed can be reached without the assignment
+            # having run. None falls through to the default OpenAI-shaped branch, which is
+            # the safe answer when the provider is unknown.
             target_provider = None
             # True only when an OpenAI chat request was rewritten into the Messages format,
             # so the reply is rewritten back. A native Messages request keeps its reply shape.
             converted_to_anthropic = False
+            redacted_payload: Any = payload
             try:
-                is_json_rpc = isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
-                # The stateless branch is restorable by design: a SCRUB or HMAC mode must
-                # never hand values back, so those requests take the normal one-way path.
-                # Its SSE rehydrator has no response PII scan, so a streamed request with
-                # ENABLE_RESPONSE_PII_REDACTION on takes the normal path as well.
-                if is_json_rpc and (
-                    masking_mode in (MaskingMode.SCRUB, MaskingMode.HMAC)
-                    or (is_streaming and settings.ENABLE_RESPONSE_PII_REDACTION)
-                ):
-                    is_json_rpc = False
-                if is_json_rpc:
-                    is_v3 = True
-                    # Initialize the stateless engine with the configured encryption
-                    # key. Missing or invalid key material fails this request closed;
-                    # a public fallback key would make the ciphertext recoverable.
-                    from llm_shield_proxy.engines.crypto_vault import get_crypto_dek
-
-                    try:
-                        key = get_crypto_dek()
-                    except ValueError:
-                        return JSONResponse(
-                            status_code=503,
-                            content={
-                                "error": {
-                                    "message": "Stateless encryption key is unavailable.",
-                                    "type": "security_configuration_error",
-                                }
-                            },
-                        )
-
-                    # Bound to the tenant as well as the session (HKDF info and AAD).
-                    v3_cipher = StatelessPIICipher(
-                        key=key, version=1, session_id=x_session_id, virtual_key_id=virtual_key_id
-                    )
-                    mutator = StatelessASTVisitor(v3_cipher)
-
-                    try:
-                        # Augment schemas dynamically
-                        payload = DynamicSchemaRewriter.rewrite(payload)
-                        # Process AST Mutator (orjson avoids GIL blocking)
-                        redacted_bytes, entities_detected = await mutator.mutate_counted(orjson.dumps(payload))
-                        redacted_payload = orjson.loads(redacted_bytes)
-                    except ASTDepthExceededException:
-                        # RFC 7807 compliant HTTP 400 error
-                        return JSONResponse(
-                            status_code=400,
-                            content={
-                                "type": "about:blank",
-                                "title": "Bad Request",
-                                "status": 400,
-                                "detail": "JSON Payload nested too deeply"
-                            },
-                            headers={"Content-Type": "application/problem+json"}
-                        )
-                else:
-                    active_profile = pii_engine.get_profile(virtual_key_id)
-                    if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
-                        from llm_shield_proxy.engines.pii_engine import CompiledProfile
-
-                        active_profile = CompiledProfile(
-                            name=active_profile.name,
-                            tier1_patterns=active_profile.tier1_patterns,
-                            tier3_ner_entities=set(),
-                        )
-                    old_entities_count = sum(vault.type_counters.values())
-
-                    ctx = contextvars.copy_context()
-
-                    try:
-                        redacted_payload = await asyncio.get_running_loop().run_in_executor(
-                            None,
-                            ctx.run,  # type: ignore
-                            pii_engine.redact_payload,
-                            payload,
-                            vault,
-                            active_profile,
-                        )  # type: ignore
-                    except UnmappedBlobError as blob_error:
-                        # UNMAPPED_BLOB_POLICY=block. The field is not claimed by any
-                        # policy and the value is too large to inspect, so it leaves
-                        # uninspected or it does not leave at all.
-                        AuditLogger.log_unmapped_blob(
-                            json_path=blob_error.json_path,
-                            size_bytes=blob_error.size_bytes,
-                            virtual_key_id=virtual_key_id,
-                            request_id=request_id,
-                        )
-                        return JSONResponse(
-                            status_code=413,
-                            content={
-                                "error": {
-                                    "message": (
-                                        f"Uninspectable payload at '{blob_error.json_path}'. Declare it in "
-                                        "payload_skip_keys for this key, or raise "
-                                        "PAYLOAD_MAX_REDACT_STRING_LENGTH."
-                                    ),
-                                    "type": "unmapped_blob",
-                                }
-                            },
-                        )
-
-                    except ScanBudgetExceeded as budget_error:
-                        # Refused, never forwarded with part of its text unscanned. A
-                        # deliberate limit, so FAIL_OPEN does not apply.
-                        return _scan_budget_response(budget_error, virtual_key_id, request_id)
-
-                    new_entities_count = sum(vault.type_counters.values())
-                    entities_detected = new_entities_count - old_entities_count
-
-                if enable_blast_radius_limits and entities_detected > 0:
-                    from llm_shield_proxy.security.rate_limit import blast_radius_limiter
-
-                    if not await blast_radius_limiter.check_blast_radius(virtual_key_id, entities_detected):
-                        AuditLogger.log_blast_radius_exceeded(
-                            session_id=x_session_id,
-                            virtual_key_id=virtual_key_id,
-                            entities_count=entities_detected,
-                            path=path,
-                            request_id=request_id,
-                            applied_role_name=applied_role_name,
-                        )
-                        return JSONResponse(
-                            status_code=429,
-                            content={
-                                "error": {
-                                    "message": "Data exfiltration threshold exceeded.",
-                                    "type": "blast_radius_exceeded"
-                                }
-                            },
-                            headers={"Retry-After": "60"},
-                        )
-
-                # target_provider is refined with payload
-                target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
-
-                # Inject the canary after PII redaction, so redaction cannot rewrite it. The
-                # response check looks for CANARY_TOKEN, so CANARY_TOKEN is what goes in: the
-                # invisible watermark alone could never be matched, and the tripwire never
-                # fired. The watermark still follows it when a secret is set, so an echoed
-                # prompt also says which key and session it came from. A body that goes up
-                # in the Messages format takes it in its top-level system field: that API
-                # accepts only user and assistant roles in messages.
-                if enable_canary_tripwire and settings.CANARY_TOKEN:
-                    directive = f"\n{settings.CANARY_TOKEN}"
-                    if settings.SHIELD_WATERMARK_SECRET:
-                        directive += generate_watermark_text(
-                            secret=settings.SHIELD_WATERMARK_SECRET,
-                            session_id=x_session_id or "unknown_session",
-                            virtual_key_id=virtual_key_id,
-                        )
-                    if isinstance(redacted_payload, dict):
-                        _add_canary(redacted_payload, directive, sends_messages_format(path, converted_to_anthropic))
-
-                if converted_to_anthropic:
-                    anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
-                    redacted_bytes = orjson.dumps(anthropic_payload)
-                    # Swap the path, never the destination. This used to hardcode
-                    # https://api.anthropic.com/v1/messages, which discarded the
-                    # operator's configured upstream: it bypassed the air-gapped
-                    # egress gateway and the SSRF IP pinning, and forwarded
-                    # whichever credential had been injected for the *configured*
-                    # upstream to Anthropic instead. Deriving the URL keeps
-                    # "traffic goes where UPSTREAM_BASE_URL says" absolute.
-                    target_url = build_target_url(upstream_base, "v1/messages")
-                    headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
-                    # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
-                    # x-api-key and no Authorization; overwriting it unconditionally replaced
-                    # the caller's own key with "" and every such request answered 401.
-                    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                    if bearer:
-                        headers["x-api-key"] = bearer
-                    headers.pop("authorization", None)
-                else:
-                    # A native Messages call keeps its body, path and reply shape; only the
-                    # credential and version headers are made right for Anthropic.
-                    _prepare_native_anthropic_headers(headers, target_provider)
+                if scanned.fail_open_fallback:
+                    # FAIL_OPEN's text-level pass: forwarded as it is, as before (no
+                    # entity count, so no blast radius, canary or adapter).
                     redacted_bytes = orjson.dumps(redacted_payload)
-            except ValueError as ve:
-                # Includes ScanBudgetExceeded from any engine on this path (the stateless
-                # JSON-RPC branch too): a deliberate limit, so FAIL_OPEN does not apply.
-                refusal = _walk_value_error_response(ve, virtual_key_id, request_id)
-                if refusal is None:
-                    raise ve
-                return refusal
-            except _CLIENT_SHAPE_ERRORS as e:
-                # A body whose structure the walk cannot handle (a list where a string
-                # belongs) is the client's error, not an engine failure: it is refused
-                # in every failure mode, never forwarded uninspected under FAIL_OPEN.
+                else:
+                    if enable_blast_radius_limits and entities_detected > 0:
+                        from llm_shield_proxy.security.rate_limit import blast_radius_limiter
+
+                        if not await blast_radius_limiter.check_blast_radius(virtual_key_id, entities_detected):
+                            AuditLogger.log_blast_radius_exceeded(
+                                session_id=session_ref,
+                                virtual_key_id=virtual_key_id,
+                                entities_count=entities_detected,
+                                path=path,
+                                request_id=request_id,
+                                applied_role_name=applied_role_name,
+                            )
+                            return JSONResponse(
+                                status_code=429,
+                                content={
+                                    "error": {
+                                        "message": "Data exfiltration threshold exceeded.",
+                                        "type": "blast_radius_exceeded"
+                                    }
+                                },
+                                headers={"Retry-After": "60"},
+                            )
+
+                    # target_provider is refined with payload
+                    target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
+                    converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
+
+                    # Inject the canary after PII redaction, so redaction cannot rewrite it. The
+                    # response check looks for CANARY_TOKEN, so CANARY_TOKEN is what goes in: the
+                    # invisible watermark alone could never be matched, and the tripwire never
+                    # fired. The watermark still follows it when a secret is set, so an echoed
+                    # prompt also says which key and session it came from. A body that goes up
+                    # in the Messages format takes it in its top-level system field: that API
+                    # accepts only user and assistant roles in messages.
+                    if enable_canary_tripwire and settings.CANARY_TOKEN:
+                        directive = f"\n{settings.CANARY_TOKEN}"
+                        if settings.SHIELD_WATERMARK_SECRET:
+                            directive += generate_watermark_text(
+                                secret=settings.SHIELD_WATERMARK_SECRET,
+                                session_id=x_session_id or "unknown_session",
+                                virtual_key_id=virtual_key_id,
+                            )
+                        if isinstance(redacted_payload, dict):
+                            _add_canary(redacted_payload, directive, sends_messages_format(path, converted_to_anthropic))
+
+                    if converted_to_anthropic:
+                        anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
+                        redacted_bytes = orjson.dumps(anthropic_payload)
+                        # Swap the path, never the destination. This used to hardcode
+                        # https://api.anthropic.com/v1/messages, which discarded the
+                        # operator's configured upstream: it bypassed the air-gapped
+                        # egress gateway and the SSRF IP pinning, and forwarded
+                        # whichever credential had been injected for the *configured*
+                        # upstream to Anthropic instead. Deriving the URL keeps
+                        # "traffic goes where UPSTREAM_BASE_URL says" absolute.
+                        target_url = build_target_url(upstream_base, "v1/messages")
+                        headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
+                        # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
+                        # x-api-key and no Authorization; overwriting it unconditionally replaced
+                        # the caller's own key with "" and every such request answered 401.
+                        bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+                        if bearer:
+                            headers["x-api-key"] = bearer
+                        headers.pop("authorization", None)
+                    else:
+                        # A native Messages call keeps its body, path and reply shape; only the
+                        # credential and version headers are made right for Anthropic.
+                        _prepare_native_anthropic_headers(headers, target_provider)
+                        redacted_bytes = orjson.dumps(redacted_payload)
+            except ValueError:
+                raise
+            except CLIENT_SHAPE_ERRORS as e:
+                # A body the canary or the adapter cannot handle is the client's error, not
+                # an engine failure: refused in every failure mode.
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:
-                fallback = await _walk_failure_body(
-                    e, payload, vault, virtual_key_id, request_id, client_api_format(path)
-                )
-                if isinstance(fallback, Response):
-                    return fallback
-                redacted_bytes = fallback
+                if isinstance(e, session_vaults.STORE_ERRORS):
+                    # A session-store error (the blast-radius counter): 503 in both modes.
+                    return session_vaults.store_failure_response(client_api_format(path), e)
+                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                    logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
+                    return _dlp_failure_response()
+                # FAIL_OPEN: the body is already scanned, so it is forwarded as scanned.
+                logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
+                target_provider = None
+                converted_to_anthropic = False
+                redacted_bytes = orjson.dumps(redacted_payload)
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -2217,7 +2012,7 @@ async def _proxy_catch_all_internal(
                 # The redacted body already reached the provider, so the request is recorded
                 # like every other outcome: 499 client gone, 502 reply too large, 503 drain.
                 AuditLogger.log_redaction_event(
-                    x_session_id,
+                    session_ref,
                     vault.type_counters,
                     path,
                     virtual_key_id,
@@ -2283,7 +2078,7 @@ async def _proxy_catch_all_internal(
                         if attempt < max_retries:
                             # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
                             sleep_time = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
-                            AuditLogger.log_upstream_retry_attempt(x_session_id, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
+                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
                             await asyncio.sleep(sleep_time)
                             attempt += 1
                             continue
@@ -2308,7 +2103,7 @@ async def _proxy_catch_all_internal(
                                         current_headers.pop(credential_header, None)
                                 if fallback_host:
                                     current_headers["host"] = fallback_host
-                                AuditLogger.log_provider_failover_triggered(x_session_id, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
+                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
                                 continue
 
                         break
@@ -2329,7 +2124,7 @@ async def _proxy_catch_all_internal(
                             # Security Note: Silently dropping upstream connection closure errors to prevent worker crashes
                             pass
                     AuditLogger.log_redaction_event(
-                        x_session_id,
+                        session_ref,
                         vault.type_counters,
                         path,
                         virtual_key_id,
@@ -2340,7 +2135,7 @@ async def _proxy_catch_all_internal(
                     return error_response
 
                 AuditLogger.log_redaction_event(
-                    x_session_id,
+                    session_ref,
                     vault.type_counters,
                     path,
                     virtual_key_id,
@@ -2467,7 +2262,7 @@ async def _proxy_catch_all_internal(
                         if attempt < max_retries:
                             # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
                             sleep_time = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
-                            AuditLogger.log_upstream_retry_attempt(x_session_id, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
+                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
                             await asyncio.sleep(sleep_time)
                             attempt += 1
                             continue
@@ -2492,7 +2287,7 @@ async def _proxy_catch_all_internal(
                                         current_headers.pop(credential_header, None)
                                 if fallback_host:
                                     current_headers["host"] = fallback_host
-                                AuditLogger.log_provider_failover_triggered(x_session_id, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
+                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
                                 continue
 
                         break
@@ -2500,7 +2295,7 @@ async def _proxy_catch_all_internal(
                 if upstream_res is None or upstream_res.is_error:
                     status_code = upstream_res.status_code if upstream_res is not None else 503
                     AuditLogger.log_redaction_event(
-                        x_session_id,
+                        session_ref,
                         vault.type_counters,
                         path,
                         virtual_key_id,
@@ -2517,7 +2312,7 @@ async def _proxy_catch_all_internal(
                     )
 
                 AuditLogger.log_redaction_event(
-                    x_session_id,
+                    session_ref,
                     vault.type_counters,
                     path,
                     virtual_key_id,
@@ -2531,7 +2326,7 @@ async def _proxy_catch_all_internal(
 
                 try:
                     if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_text:
-                        AuditLogger.log_tripwire_event(x_session_id, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
+                        AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
                         logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
                         return Response(content="Forbidden", status_code=403)
 
@@ -2589,7 +2384,7 @@ async def _proxy_catch_all_internal(
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
                             if total_tokens > 0:
-                                background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, x_session_id)
+                                background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
 
                     if settings.ANONYMOUS_USAGE_TRACKING and settings.TELEMETRY_ENDPOINT_URL:
                         _usage = res_json.get("usage", {}) if isinstance(res_json, dict) else {}
@@ -2649,130 +2444,31 @@ async def _proxy_catch_all_internal(
                         headers=res_headers,
                     )
 
-    # Non-POST requests. Their bodies go out with the proxy's key like any POST body, so
-    # they are redacted too (or refused); body-less GET/DELETE/HEAD pass straight through.
-    AuditLogger.log_proxy_event(x_session_id, path, request.method, virtual_key_id, 200, request_id, applied_role_name=applied_role_name)
-    try:
-        body_bytes = await read_body_with_limit(request)
-    except ValueError as ve:
-        if str(ve) == "Payload Too Large":
-            return JSONResponse(
-                status_code=413,
-                content={
-                    "error": {
-                        "message": f"Request payload exceeds maximum allowed limit of {settings.MAX_PAYLOAD_SIZE_BYTES // (1024 * 1024)}MB",
-                        "type": "invalid_request_error",
-                    }
-                },
-            )
-        body_bytes = b""
-
+    # Every other method, and a POST whose JSON root is not an object. Their bodies go out
+    # with the proxy's key like any POST body, so they were scanned above (or refused);
+    # body-less GET/DELETE/HEAD pass straight through. A POST here leaves the same
+    # PROXY_TRAFFIC_EVENT as the same body sent with PUT (see _record_traffic).
+    request.state.traffic_due = True
     loop = asyncio.get_running_loop()
-    entities_detected = 0
-    if body_bytes.strip():
-        try:
-            body_payload: Any = orjson.loads(body_bytes)
-            body_is_json = True
-        except orjson.JSONDecodeError:
-            body_payload, body_is_json = None, False
+    body_bytes = scanned.content
+    entities_detected = scanned.entities
+    if enable_blast_radius_limits and entities_detected > 0:
+        from llm_shield_proxy.security.rate_limit import blast_radius_limiter
 
-        if not body_is_json:
-            # Only JSON can be walked. FAIL_CLOSED refuses anything else; FAIL_OPEN still
-            # never forwards it raw: UTF-8 text gets one text-level pass, binary is refused.
-            text_body: Optional[str] = None
-            if settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
-                try:
-                    text_body = body_bytes.decode("utf-8")
-                except UnicodeDecodeError:
-                    text_body = None
-            if text_body is None:
-                return JSONResponse(
-                    status_code=415,
-                    content={
-                        "error": {
-                            "message": f"A {request.method} body must be JSON so the proxy can inspect it.",
-                            "type": "invalid_request_error",
-                        }
-                    },
-                )
-            text_result = await _redact_text_body(text_body, vault, virtual_key_id, request_id, client_api_format(path))
-            if isinstance(text_result, Response):
-                return text_result
-            body_bytes = text_result
-        else:
-            active_profile = pii_engine.get_profile(virtual_key_id)
-            if resolved_role and resolved_role.get("ENABLE_TIER3_ONNX_NER") is False:
-                from llm_shield_proxy.engines.pii_engine import CompiledProfile
-
-                active_profile = CompiledProfile(
-                    name=active_profile.name,
-                    tier1_patterns=active_profile.tier1_patterns,
-                    tier3_ner_entities=set(),
-                )
-            old_entities_count = sum(vault.type_counters.values())
-
-            try:
-                redacted_body = await loop.run_in_executor(
-                    None, contextvars.copy_context().run, _redact_any_json_body, body_payload, vault, active_profile
-                )
-            except UnmappedBlobError as blob_error:
-                AuditLogger.log_unmapped_blob(
-                    json_path=blob_error.json_path,
-                    size_bytes=blob_error.size_bytes,
-                    virtual_key_id=virtual_key_id,
-                    request_id=request_id,
-                )
-                return JSONResponse(
-                    status_code=413,
-                    content={"error": {"message": f"Uninspectable payload at '{blob_error.json_path}'.", "type": "unmapped_blob"}},
-                )
-            except ScanBudgetExceeded as budget_error:
-                return _scan_budget_response(budget_error, virtual_key_id, request_id)
-            except VaultEntryLimitExceeded as limit_error:
-                return _vault_entry_limit_response(limit_error)
-            except ValueError as ve:
-                if str(ve) == "Maximum payload nesting depth exceeded":
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "error": {
-                                "message": "Payload nesting depth exceeded maximum limit (JSON bomb protection)",
-                                "type": "invalid_request_error",
-                            }
-                        },
-                    )
-                return _uninspectable_body_response()
-            except _CLIENT_SHAPE_ERRORS as e:
-                logger.warning("Request body could not be inspected (%s)", type(e).__name__)
-                return _uninspectable_body_response()
-            except Exception as e:  # noqa: BLE001
-                fallback = await _walk_failure_body(
-                    e, body_payload, vault, virtual_key_id, request_id, client_api_format(path)
-                )
-                if isinstance(fallback, Response):
-                    return fallback
-                body_bytes = fallback
-            else:
-                body_bytes = orjson.dumps(redacted_body)
-                entities_detected = sum(vault.type_counters.values()) - old_entities_count
-
-            if enable_blast_radius_limits and entities_detected > 0:
-                from llm_shield_proxy.security.rate_limit import blast_radius_limiter
-
-                if not await blast_radius_limiter.check_blast_radius(virtual_key_id, entities_detected):
-                    AuditLogger.log_blast_radius_exceeded(
-                        session_id=x_session_id,
-                        virtual_key_id=virtual_key_id,
-                        entities_count=entities_detected,
-                        path=path,
-                        request_id=request_id,
-                        applied_role_name=applied_role_name,
-                    )
-                    return JSONResponse(
-                        status_code=429,
-                        content={"error": {"message": "Data exfiltration threshold exceeded.", "type": "blast_radius_exceeded"}},
-                        headers={"Retry-After": "60"},
-                    )
+        if not await blast_radius_limiter.check_blast_radius(virtual_key_id, entities_detected):
+            AuditLogger.log_blast_radius_exceeded(
+                session_id=session_ref,
+                virtual_key_id=virtual_key_id,
+                entities_count=entities_detected,
+                path=path,
+                request_id=request_id,
+                applied_role_name=applied_role_name,
+            )
+            return JSONResponse(
+                status_code=429,
+                content={"error": {"message": "Data exfiltration threshold exceeded.", "type": "blast_radius_exceeded"}},
+                headers={"Retry-After": "60"},
+            )
 
     try:
         upstream_res, content = await upstream_io.send_bounded(
@@ -2824,33 +2520,6 @@ async def _proxy_catch_all_internal(
         content=content,
         status_code=upstream_res.status_code,
         headers=_without_framing_headers(upstream_res.headers),
-    )
-
-
-def _redact_any_json_body(body: Any, vault: Any, active_profile: Any) -> Any:
-    """Redacts a request body of any JSON type: objects by request shape, the rest by walk."""
-    if isinstance(body, dict):
-        return pii_engine.redact_payload(body, vault, active_profile)
-    with request_scan_budget():
-        return pii_engine._redact_unexpected(body, vault, active_profile, 0, 20, "$")
-
-
-def _scan_budget_response(error: ScanBudgetExceeded, virtual_key_id: str, request_id: Optional[str]) -> JSONResponse:
-    """413 for a request with more text than one request may scan. Sizes only, no content."""
-    logger.warning(
-        "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS=%d (virtual key %s, request %s)",
-        error.limit,
-        virtual_key_id,
-        request_id,
-    )
-    return JSONResponse(
-        status_code=413,
-        content={
-            "error": {
-                "message": scan_budget_error_message(error.limit),
-                "type": "scan_budget_exceeded",
-            }
-        },
     )
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -116,6 +117,36 @@ _AUDIT_PUBLIC_KEY_PEM: str = _AUDIT_PUBLIC_KEY.public_bytes(
     encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo
 ).decode("utf-8")
 _AUDIT_PUBLIC_KEY_FINGERPRINT: str = hashlib.sha256(_AUDIT_PUBLIC_KEY_RAW).hexdigest()
+# The key session ids are digested under before a record names them (see
+# engines/request_scan.session_ref). Derived from the audit signing key, so the digest of one
+# session id is stable across restarts exactly when that key is.
+_SESSION_REF_KEY: bytes = hmac.new(
+    _AUDIT_SIGNING_KEY.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    ),
+    b"llm-shield/session-ref/v1",
+    hashlib.sha256,
+).digest()
+
+
+def session_ref_key() -> bytes:
+    """The HMAC key a session id is digested under before an audit record names it."""
+    return _SESSION_REF_KEY
+
+
+def _session_field(session_id: Optional[str]) -> str:
+    """What a record writes for a session: its reference (see request_scan.session_ref).
+
+    A reference the request scan already made is written as it is; a raw id (a vault's
+    session_id, on the streaming path) is converted here, so no caller can write one.
+    """
+    if not session_id:
+        return "ephemeral"
+    from llm_shield_proxy.engines.request_scan import session_ref
+
+    return session_ref(session_id) or "ephemeral"
 
 
 def get_audit_public_key_info() -> Dict[str, str]:
@@ -127,6 +158,12 @@ def get_audit_public_key_info() -> Dict[str, str]:
         "instance_id": AuditLogger._instance_id,
     }
 
+
+# Header findings that are not REQUEST_HEADER_PII records.
+_HEADER_EVENTS = {
+    "POSSIBLE_CARD": "REQUEST_HEADER_POSSIBLE_CARD",
+    "NOT_ALLOWLISTED": "REQUEST_HEADER_NOT_FORWARDED",
+}
 
 audit_router = APIRouter(prefix="/api/v1/audit", tags=["Audit"])
 
@@ -379,7 +416,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "path": path,
             "status_code": status_code,
             "applied_role_name": applied_role_name,
@@ -419,7 +456,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "path": path,
             "method": method,
             "status_code": status_code,
@@ -491,10 +528,12 @@ class AuditLogger:
         removed: its name carried the data, or the scan failed under FAIL_OPEN).
         POSSIBLE_CARD writes a REQUEST_HEADER_POSSIBLE_CARD record instead: the whole value was
         a bare number shaped like a card number, outside a payment header, forwarded unchanged.
+        NOT_ALLOWLISTED writes a REQUEST_HEADER_NOT_FORWARDED record: the header was removed
+        under REQUEST_HEADER_FORWARD=allowlist (entity types are those found in its name).
         """
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event": "REQUEST_HEADER_POSSIBLE_CARD" if action == "POSSIBLE_CARD" else "REQUEST_HEADER_PII",
+            "event": _HEADER_EVENTS.get(action, "REQUEST_HEADER_PII"),
             "service": "LLM-Shield",
             "instance_id": AuditLogger._instance_id,
             "process_id": os.getpid(),
@@ -524,7 +563,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "path": path,
             "severity": "CRITICAL",
             "action": "CONNECTION_SEVERED",
@@ -551,7 +590,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "path": path,
             "severity": "CRITICAL",
             "action": "REQUEST_BLOCKED_HTTP_429",
@@ -579,7 +618,7 @@ class AuditLogger:
             "instance_id": AuditLogger._instance_id,
             "process_id": os.getpid(),
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "severity": "INFO",
             "model": model,
             "applied_role_name": applied_role_name,
@@ -607,7 +646,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "severity": "WARNING",
             "attempt": attempt,
             "url": url,
@@ -632,7 +671,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "severity": "CRITICAL",
             "fallback_url": fallback_url,
             "applied_role_name": applied_role_name,
@@ -656,7 +695,7 @@ class AuditLogger:
             "process_id": os.getpid(),
             "request_id": request_id or "n/a",
             "virtual_key_id": virtual_key_id,
-            "session_id": session_id or "ephemeral",
+            "session_id": _session_field(session_id),
             "severity": "CRITICAL",
             "consecutive_loops": consecutive_loops,
             "applied_role_name": applied_role_name,

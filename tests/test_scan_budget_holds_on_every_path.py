@@ -385,15 +385,17 @@ def test_reply_text_is_not_charged_to_the_request_budget():
 # Every reference to a detector entry point outside the engine, and how it is bounded.
 # A new one fails `test_every_detector_entry_point_is_classified` until it is added here.
 CALLERS = {
-    ("api/main.py", "_proxy_catch_all_internal", "redact_payload"): "charged: POST walk",
-    ("api/main.py", "_redact_text_body", "redact_text"): "charged: non-POST plain-text body",
-    ("api/main.py", "_redact_any_json_body", "redact_payload"): "charged: non-POST JSON object",
-    ("api/main.py", "_redact_any_json_body", "_redact_unexpected"): "charged: non-POST JSON of another type",
-    ("api/main.py", "_fail_open_text_redaction", "redact_text"): "charged: FAIL_OPEN fallback, own budget",
+    # The request scan entry (engines/request_scan.py): every request-side scan of the
+    # provider routes, ext_proc, MCP and the guard route.
+    ("engines/request_scan.py", "_scan_post_object", "redact_payload"): "charged: POST object walk",
+    ("engines/request_scan.py", "_scan_text_body", "redact_text"): "charged: plain-text body under FAIL_OPEN",
+    ("engines/request_scan.py", "_redact_any_json", "redact_payload"): "charged: JSON object body (ext_proc, non-POST)",
+    ("engines/request_scan.py", "_redact_any_json", "_redact_unexpected"): "charged: JSON body of another type",
+    ("engines/request_scan.py", "_fail_open_text", "redact_text"): "charged: FAIL_OPEN fallback, own budget",
+    ("engines/request_scan.py", "_mcp_walk", "redact_text"): "charged: MCP params",
+    ("engines/request_scan.py", "_scan_texts", "redact_text"): "charged: /v1/guard/redact texts[]",
     ("api/main.py", "_scrub_provider_text", "redact_text"): "exempt: provider error text, 2048 chars",
-    ("api/guard_router.py", "guard_redact._redact_batch", "redact_text"): "charged: /v1/guard/redact batch (worker thread, context carried)",
-    ("api/mcp_router.py", "_sanitize_json", "redact_text"): "charged: MCP params; exempt: upstream result",
-    ("api/grpc_service.py", "ExtProcService._process_request_body", "redact_payload"): "charged: ext_proc body",
+    ("api/mcp_router.py", "_sanitize_json", "redact_text"): "exempt: upstream MCP result (metered=False)",
     ("engines/header_scan.py", "_scan_piece", "detect_spans"): (
         "charged: request header values and names; ext_proc headers phase, own budget"
     ),

@@ -63,9 +63,12 @@ class StreamDigestReceipt:
 
         final_digest = self.hasher.hexdigest()
 
+        # The session as audit records name it (AUDIT_SESSION_ID), never the raw header.
+        from llm_shield_proxy.engines.request_scan import session_ref
+
         payload = {
             "event": "stream_digest_receipt",
-            "session_id": self.session_id,
+            "session_id": session_ref(self.session_id) or "ephemeral",
             "stream_digest_sha256": final_digest,
             "total_chunks_processed": self.total_chunks_processed,
             "timestamp": datetime.now(timezone.utc).isoformat(),

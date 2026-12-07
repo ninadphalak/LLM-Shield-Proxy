@@ -12,6 +12,8 @@ When given tools, autonomous agents will sometimes repeat failed actions indefin
 2. **Loop Detection:** A request is a repeat when its last tool calls are the same as the session's previous tool calls, or when its body is byte for byte the same as the previous body. A body that differs anywhere, digits included, is a new step, so paging through results is not a loop.
 3. **Circuit Breaking:** When a session has sent the same step `AGENT_BREAKER_THRESHOLD` times in a row, the proxy answers HTTP `429 Too Many Requests` with the header `X-Shield-Circuit-Breaker: TRIPPED` and forwards nothing.
 
+Since 1.9.0 the request scan runs first, and the breaker gets only two keyed digests from it: one of the last tool calls and one of the whole body, both made from the body as the client sent it, before any value is replaced. So the comparison is the same as in 1.8.0 in every masking mode, including `SCRUB` (every value becomes the same token) and `STATELESS_CRYPTO` (every token is different). An agent that calls one tool for a different customer on each turn is not refused. A step the breaker refuses has been scanned first, so a looping agent costs one scan per refused step.
+
 The breaker never keeps request text. The digests are HMAC-SHA256 under a secret: derived from `SHIELD_ENCRYPTION_KEY` when it is set, otherwise a random key that the replicas sharing one Redis create there once. The session id is stored only as a digest. Two virtual keys that send the same session id have separate state.
 
 ```mermaid
