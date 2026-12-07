@@ -62,52 +62,83 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
 )
 
 
-# Query parameters the provider routes forward under QUERY_FORWARD=allowlist, with the
-# provider and route that uses each one, and what its value is (case-sensitive). None of them
-# takes free text, so their values are also held to letters, digits and . _ - : , [ ] / * = +
-# (query_scan). `filter` is free text (a Gemini or Vertex AI list filter, an OpenAI attribute
-# filter can hold a name) and is not listed: an operator can add it with QUERY_FORWARD_ALLOW.
-#   alt                         Gemini, Vertex AI: :streamGenerateContent. Enum (sse, json).
-#   api-version                 Azure OpenAI: every route. A date, maybe with -preview.
-#   beta                        Anthropic SDK beta calls: /v1/messages, /v1/models. true.
-#   limit                       OpenAI list routes (files, batches, fine_tuning/jobs, vector_stores,
-#                               chat/completions, responses/{id}/input_items, conversations/{id}/items,
-#                               assistants, threads/{id}/messages, runs); Anthropic: /v1/models,
-#                               /v1/messages/batches, /v1/files; Cohere: /v1/datasets. A number.
-#   after, before               OpenAI: the same list routes. An object id.
-#   order                       OpenAI: the same list routes. Enum (asc, desc).
-#   after_id, before_id         Anthropic: /v1/models, /v1/messages/batches, /v1/files. An object id.
-#   stream, include_obfuscation OpenAI: GET /v1/responses/{id}. true or false.
-#   starting_after              OpenAI: GET /v1/responses/{id}. A number.
-#   include, include[]          OpenAI: responses/{id}, input_items, run steps. Enum of field paths.
-#   purpose                     OpenAI, Mistral: GET /v1/files. Enum.
-#   model                       OpenAI: GET /v1/chat/completions; Mistral: job lists. A model id.
-#   run_id                      OpenAI: GET /v1/threads/{id}/messages. An object id.
-#   status                      Mistral: GET /v1/batch/jobs, /v1/fine_tuning/jobs. Enum.
-#   pageSize, pageToken         Gemini, Vertex AI lists. A number; an opaque base64 cursor.
-#   updateMask                  Gemini: PATCH cachedContents/{id}. Field paths.
-#   view                        Vertex AI: publishers/*/models/* get. Enum.
-#   page, page_size, offset     Mistral lists; Cohere: /v1/datasets. A number.
-#   page_token, endpoint        Cohere: GET /v1/models. An opaque cursor; enum.
+# Query parameters the provider routes forward under QUERY_FORWARD=allowlist (case-sensitive),
+# each with the shape its value must have (a regular expression the whole decoded value must
+# match; query_scan drops a value that does not, reason unexpected_value). The provider and
+# route of the public API reference that uses each name are in the comment beside it.
+# Opaque cursors and object ids (OPAQUE_QUERY_PARAMETERS) cannot be told from a random secret;
+# query_scan also drops known key formats, bare numbers and IPv4 addresses there.
+# Not built in, an operator adds them with QUERY_FORWARD_ALLOW: `filter` (Gemini, Vertex AI,
+# OpenAI list filters: an expression that can hold a name), `metadata[...]`, `readMask`,
+# `orderBy`, `search`, `created_after`, `upload_id`, `upload_protocol`, OpenRouter's `id`.
 # Ollama's API takes no query parameters on the routes its clients call.
-BUILTIN_QUERY_PARAMETERS: frozenset[str] = frozenset(
-    {
-        "alt", "api-version", "beta", "limit", "after", "before", "order", "after_id", "before_id",
-        "stream", "starting_after", "include_obfuscation", "include", "include[]", "purpose", "model",
-        "run_id", "status", "pageSize", "pageToken", "updateMask", "view", "page",
-        "page_size", "page_token", "endpoint", "offset",
-    }
+_QUERY_BOOL = "true|false"
+_QUERY_COUNT = r"\d{1,6}"
+_QUERY_WORD = r"[a-z][a-z0-9_\-]{0,31}"
+_QUERY_OPAQUE = r"[A-Za-z0-9._\-/+=]{1,256}"
+_QUERY_FIELD_PATH = r"(?=.{1,128}$)[a-z_]+(?:\[\*\])?(?:\.[a-z_]+(?:\[\*\])?)*"
+QUERY_VALUE_SHAPES: dict[str, str] = {
+    "alt": "json|media|proto|sse",  # Gemini, Vertex AI: :streamGenerateContent (alt=sse)
+    "api-version": r"\d{4}-\d{2}-\d{2}(?:-[a-z]+)?|preview|latest|v\d+(?:\.\d+)?",  # Azure OpenAI: every route
+    "beta": _QUERY_BOOL,  # Anthropic SDK beta calls: /v1/messages, /v1/models
+    "stream": _QUERY_BOOL,  # OpenAI: GET /v1/responses/{id}
+    "include_obfuscation": _QUERY_BOOL,  # OpenAI: GET /v1/responses/{id}
+    "created_by_me": _QUERY_BOOL,  # Mistral: GET /v1/fine_tuning/jobs, /v1/batch/jobs
+    "default_only": _QUERY_BOOL,  # Cohere: GET /v1/models
+    # OpenAI list routes (files, batches, fine_tuning/jobs, vector_stores, chat/completions,
+    # responses/{id}/input_items, conversations/{id}/items, assistants, messages, runs);
+    # Anthropic: /v1/models, /v1/messages/batches, /v1/files; Cohere: /v1/datasets.
+    "limit": _QUERY_COUNT,
+    "page": _QUERY_COUNT,  # Mistral: /v1/files, /v1/fine_tuning/jobs, /v1/batch/jobs
+    "page_size": _QUERY_COUNT,  # Mistral lists; Cohere: GET /v1/models
+    "pageSize": _QUERY_COUNT,  # Gemini, Vertex AI lists
+    "offset": _QUERY_COUNT,  # Cohere: GET /v1/datasets
+    "starting_after": _QUERY_COUNT,  # OpenAI: GET /v1/responses/{id}, a stream sequence number
+    "expiry": _QUERY_COUNT,  # Mistral: GET /v1/files/{id}/url, hours
+    "start_time": r"\d{1,10}",  # OpenAI: organization usage and costs, Unix seconds
+    "order": "asc|desc",  # OpenAI list routes
+    "order_by": _QUERY_WORD,  # OpenAI: GET /v1/evals (created_at, updated_at)
+    "bucket_width": "1m|1h|1d",  # OpenAI: organization usage
+    "group_by[]": _QUERY_WORD,  # OpenAI: organization usage (project_id, model, ...)
+    "variant": "video|thumbnail|spritesheet",  # OpenAI: GET /v1/videos/{id}/content
+    "purpose": _QUERY_WORD,  # OpenAI, Mistral: GET /v1/files
+    "status": r"[A-Za-z][A-Za-z_]{0,39}",  # Mistral: job lists (QUEUED, RUNNING, ...)
+    "endpoint": _QUERY_WORD,  # Cohere: GET /v1/models (chat, embed, rerank, ...)
+    "source": _QUERY_WORD,  # Anthropic: GET /v1/skills; Mistral: GET /v1/files
+    "sample_type": _QUERY_WORD,  # Mistral: GET /v1/files
+    "validationStatus": _QUERY_WORD,  # Cohere: GET /v1/datasets
+    "datasetType": r"[a-z][a-z0-9\-]{0,63}",  # Cohere: GET /v1/datasets
+    "category": _QUERY_WORD,  # OpenRouter: GET /api/v1/models
+    "supported_parameters": r"[a-z_]{1,64}(?:,[a-z_]{1,64}){0,15}",  # OpenRouter: GET /api/v1/models
+    "view": r"[A-Z][A-Z_]{0,63}",  # Vertex AI: publishers/*/models/* get
+    "include": _QUERY_FIELD_PATH,  # OpenAI: GET /v1/responses/{id}, input_items, run steps
+    "include[]": _QUERY_FIELD_PATH,
+    "updateMask": r"(?=.{1,128}$)[A-Za-z_]+(?:\.[A-Za-z_]+)*(?:,[A-Za-z_]+(?:\.[A-Za-z_]+)*)*",  # Gemini: PATCH cachedContents
+    # A model id. A fine-tuned model's suffix is chosen by the caller (ft:...:acme:<suffix>:...).
+    "model": r"[A-Za-z0-9._:/\-]{1,128}",  # OpenAI: GET /v1/chat/completions; Mistral: job lists
+    "after": _QUERY_OPAQUE,  # OpenAI list routes: an object id
+    "before": _QUERY_OPAQUE,  # OpenAI list routes: an object id
+    "after_id": _QUERY_OPAQUE,  # Anthropic list routes: an object id
+    "before_id": _QUERY_OPAQUE,  # Anthropic list routes: an object id
+    "run_id": _QUERY_OPAQUE,  # OpenAI: GET /v1/threads/{id}/messages
+    "pageToken": _QUERY_OPAQUE,  # Gemini, Vertex AI lists: an opaque cursor
+    "page_token": _QUERY_OPAQUE,  # Cohere: GET /v1/models: an opaque cursor
+}
+BUILTIN_QUERY_PARAMETERS: frozenset[str] = frozenset(QUERY_VALUE_SHAPES)
+OPAQUE_QUERY_PARAMETERS: frozenset[str] = frozenset(
+    {"after", "before", "after_id", "before_id", "run_id", "pageToken", "page_token", "model"}
 )
 
 # A query parameter name that carries a credential, compared in lower case without `-`, `_`,
-# `.`, `[` and `]`: never forwarded, and refused in QUERY_FORWARD_ALLOW.
+# `.`, `[` and `]`: never forwarded, and refused in QUERY_FORWARD_ALLOW. `nonce` is not one.
 _CREDENTIAL_QUERY_NAMES = frozenset(
     {"key", "apikey", "xapikey", "xgoogapikey", "accesstoken", "token", "sig", "signature", "auth",
-     "authorization", "password", "passwd", "secret", "clientsecret", "code", "jwt", "bearer",
-     "credential", "credentials", "session", "sessionid", "subscriptionkey"}
+     "authorization", "password", "passwd", "pwd", "passphrase", "secret", "clientsecret", "code",
+     "jwt", "bearer", "assertion", "otp", "hmac", "cookie", "credential", "credentials", "session",
+     "sessionid", "subscriptionkey"}
 )
-_CREDENTIAL_QUERY_PARTS = ("apikey", "secret", "password", "credential", "signature")
-_CREDENTIAL_QUERY_ENDS = ("key", "token", "sig", "auth", "authorization", "jwt")
+_CREDENTIAL_QUERY_PARTS = ("apikey", "secret", "password", "passphrase", "credential", "signature")
+_CREDENTIAL_QUERY_ENDS = ("key", "keyid", "token", "sig", "auth", "authorization", "jwt")
 
 
 def is_credential_query_name(name: str) -> bool:
@@ -122,10 +153,25 @@ def is_credential_query_name(name: str) -> bool:
     )
 
 
-def credential_query_names(configured: Optional[str]) -> list[str]:
+def query_allow_names(configured: Any) -> list[str]:
+    """The names of a QUERY_FORWARD_ALLOW value: a comma-separated string or a list (a YAML
+    list in policies.yaml). Any other type gives no names (the caller warns)."""
+    if isinstance(configured, str):
+        parts: list[Any] = configured.split(",")
+    elif isinstance(configured, (list, tuple)):
+        parts = list(configured)
+    else:
+        return []
+    return [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+
+
+def credential_query_names(configured: Any) -> list[str]:
     """The names in a QUERY_FORWARD_ALLOW value that carry a credential (built-in names excepted)."""
-    names = [part.strip() for part in (configured or "").split(",") if part.strip()]
-    return [name for name in names if name not in BUILTIN_QUERY_PARAMETERS and is_credential_query_name(name)]
+    return [
+        name
+        for name in query_allow_names(configured)
+        if name not in BUILTIN_QUERY_PARAMETERS and is_credential_query_name(name)
+    ]
 
 
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:

@@ -4,29 +4,44 @@ Called by the request scan entry only (`request_scan.scan_request_sync`); nothin
 the raw query. Under QUERY_FORWARD=allowlist a pair is forwarded when:
 
 - its name, after one percent-decoding, is exactly a built-in name
-  (`config.BUILTIN_QUERY_PARAMETERS`) or a QUERY_FORWARD_ALLOW name, and is not a credential
-  name (`config.is_credential_query_name`);
+  (`config.QUERY_VALUE_SHAPES`) or a QUERY_FORWARD_ALLOW name, and is not a credential name
+  (`config.is_credential_query_name`);
 - it is one of the first QUERY_MAX_PAIRS such pairs;
-- its value is at most QUERY_MAX_VALUE_CHARS characters after one decoding, holds no `&`, `%`
-  or control character after it (a second decoding could make a new parameter or hide a
-  value), matches no key or token format (`credential`), and has no finding under the
-  identifier rules, nor is it a bare card number; a built-in name's value also keeps to the
-  plain characters of `_BUILTIN_VALUE`.
+- its value, after one decoding, is at most QUERY_MAX_VALUE_CHARS characters and holds no
+  `&`, `%` or control character (a second decoding could make a new parameter or hide a
+  value) (`too_long`, `unsafe_characters`);
+- the value matches no key or token format the proxy knows (`credential`);
+- it has no finding under the identifier rules, is not a bare card number and holds no card
+  number joined to other text (`personal_data`);
+- for a built-in name, the value has that name's shape; for a cursor or object id
+  (`config.OPAQUE_QUERY_PARAMETERS`) it is also not only digits nor an IPv4 address
+  (`unexpected_value`).
 
 A forwarded pair keeps its bytes and its position. An allowlisted pair that fails is dropped
 with one QUERY_PARAMETER_DROPPED audit record naming the parameter and the reason, never the
 value; a detector error drops it too. Every other pair is dropped silently, as in 1.8.0; a
 debug line counts them and names those whose name is a plain lower-case word.
+
+A random-looking secret in a cursor or id cannot be told from a cursor and is forwarded.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
-from typing import List, Optional, Tuple
+import threading
+from typing import Any, List, Optional, Tuple
 from urllib.parse import unquote_plus
 
-from llm_shield_proxy.core.config import BUILTIN_QUERY_PARAMETERS, is_credential_query_name, settings
+from llm_shield_proxy.core.config import (
+    BUILTIN_QUERY_PARAMETERS,
+    OPAQUE_QUERY_PARAMETERS,
+    QUERY_VALUE_SHAPES,
+    is_credential_query_name,
+    query_allow_names,
+    settings,
+)
 from llm_shield_proxy.engines.header_scan import _card_shaped, identifier_entities
 from llm_shield_proxy.engines.pii_engine import CompiledProfile, pii_engine, request_scan_budget
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -38,13 +53,18 @@ QUERY_MAX_VALUE_CHARS = 256
 # Characters a query may hold as sent (RFC 3986): httpx forwards these unchanged.
 _RAW_SEGMENT = re.compile(r"[A-Za-z0-9\-._~!$'()*+,;=:@/?%\[\]]*")
 _UNSAFE_DECODED = re.compile(r"[&%\x00-\x1f\x7f]")
-# A built-in parameter's value is an enum, a number, an id, a cursor or field paths, never
-# free text: letters, digits and . _ - : , [ ] / *, and = + for base64 cursors.
-_BUILTIN_VALUE = re.compile(r"[A-Za-z0-9._\-:,\[\]/*=+]*")
+_SHAPES = {name: re.compile(shape) for name, shape in QUERY_VALUE_SHAPES.items()}
 # Key and token formats of Tier 1. Not the entropy tier: cursors and ids are random strings.
 _CREDENTIAL_TYPES = frozenset({"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "SSH_PRIVATE_KEY", "JWT_TOKEN"})
-# Google API keys have no Tier 1 pattern.
-_GOOGLE_KEY = re.compile(r"AIza[0-9A-Za-z_\-]{35}")
+# Prefixed key formats Tier 1 does not cover: Google, Anthropic OAuth and admin, OpenRouter, a
+# plain sk- key, Stripe, Hugging Face, Groq, xAI, GitLab. A cursor is told from them by the prefix.
+_KEY_PREFIXES = re.compile(
+    r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_\-]{30,}|sk-ant-[a-z]+\d{2}-|sk-or-v\d-|sk-[A-Za-z0-9]{20,}"
+    r"|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}"
+    r"|xai-[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,})"
+)
+_DIGIT_RUN = re.compile(r"(?<!\d)\d{13,19}(?!\d)")
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 # Names written to the debug line: lower-case words only. A name can carry data too, and the
 # identifier rules do not see a key (a client's key sent as a bare segment is mixed case or
 # has digits) or a bare phone number, so anything else is counted, not named.
@@ -53,17 +73,41 @@ _LOGGABLE_NAME = re.compile(r"[a-z][a-z_.\-\[\]]{0,31}")
 # (raw name, raw value or None when the pair had no `=`), as the client sent them.
 QueryPair = Tuple[str, Optional[str]]
 
+_WARNED_KEYS: set = set()
+_WARNED_LOCK = threading.Lock()
 
-def forwarded_names(configured: Optional[str]) -> frozenset[str]:
-    extra = {part.strip() for part in (configured or "").split(",") if part.strip()}
-    return BUILTIN_QUERY_PARAMETERS | {name for name in extra if not is_credential_query_name(name)}
+
+def forwarded_names(configured: Any, virtual_key_id: str = "") -> frozenset[str]:
+    """The built-in names and the QUERY_FORWARD_ALLOW names (a string or a list), credential
+    names left out. Another type adds no name, with one warning per key."""
+    if configured is None or isinstance(configured, str):
+        return _forwarded_names(configured or "")
+    if isinstance(configured, (list, tuple)):
+        return _forwarded_names(tuple(str(name) for name in configured))
+    with _WARNED_LOCK:
+        warn = virtual_key_id not in _WARNED_KEYS and len(_WARNED_KEYS) < 256
+        _WARNED_KEYS.add(virtual_key_id)
+    if warn:
+        logger.warning(
+            "QUERY_FORWARD_ALLOW for virtual key %s is a %s, not a comma-separated string or a list; "
+            "only the built-in query parameters are forwarded for it.",
+            virtual_key_id,
+            type(configured).__name__,
+        )
+    return BUILTIN_QUERY_PARAMETERS
+
+
+@functools.lru_cache(maxsize=64)
+def _forwarded_names(configured: Any) -> frozenset[str]:
+    names = query_allow_names(list(configured) if isinstance(configured, tuple) else configured)
+    return BUILTIN_QUERY_PARAMETERS | {name for name in names if not is_credential_query_name(name)}
 
 
 def query_string(pairs: List[QueryPair]) -> str:
     return "&".join(name if value is None else f"{name}={value}" for name, value in pairs)
 
 
-def _value_problem(raw_value: str, profile: Optional[CompiledProfile], built_in: bool) -> Tuple[str, List[str]]:
+def _value_problem(raw_value: str, profile: Optional[CompiledProfile], name: str) -> Tuple[str, List[str]]:
     """("", []) for a value that may be forwarded, else (reason, entity types)."""
     if len(raw_value) > 3 * QUERY_MAX_VALUE_CHARS:
         return "too_long", []
@@ -76,15 +120,21 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile], built_in:
         return "unsafe_characters", []
     with request_scan_budget(separate=True):
         keys = {span[2] for span in pii_engine.detect_spans(value, None, tier1_only=True)} & _CREDENTIAL_TYPES
-        if keys or _GOOGLE_KEY.search(value):
-            return "credential", sorted(keys) or ["GOOGLE_API_KEY"]
-        types = identifier_entities(value, profile, token_bound=True)
-    if not types and value.isdigit() and _card_shaped(value):
-        types = ["CREDIT_CARD"]
+        if keys or _KEY_PREFIXES.search(value):
+            return "credential", sorted(keys)
+        types = set(identifier_entities(value, profile, token_bound=True))
+        # A card number joined to an id ("file-4111...") is still a card number.
+        types |= set(identifier_entities(value, profile)) & {"CREDIT_CARD"}
+    if any(_card_shaped(run) for run in _DIGIT_RUN.findall(value)):
+        types.add("CREDIT_CARD")
     if types:
-        return "personal_data", sorted(set(types))
-    if built_in and not _BUILTIN_VALUE.fullmatch(value):
-        return "unsafe_characters", []
+        return "personal_data", sorted(types)
+    shape = _SHAPES.get(name)
+    if shape is not None and not shape.fullmatch(value):
+        return "unexpected_value", []
+    if name in OPAQUE_QUERY_PARAMETERS and (value.isdigit() or _IPV4.fullmatch(value)):
+        # A cursor or an id is never a bare number (a phone, an account) or an IP address.
+        return "unexpected_value", []
     return "", []
 
 
@@ -94,7 +144,7 @@ def scan_query(
     """The pairs of `raw_query` (the query as sent, without `?`) that may reach the provider."""
     if not raw_query or settings.QUERY_FORWARD != "allowlist":
         return []
-    allowed = forwarded_names(settings.QUERY_FORWARD_ALLOW)
+    allowed = forwarded_names(settings.QUERY_FORWARD_ALLOW, virtual_key_id)
     forwarded: List[QueryPair] = []
     checked = 0
     over: List[str] = []
@@ -115,7 +165,7 @@ def scan_query(
             continue
         checked += 1
         try:
-            reason, types = _value_problem(raw_value, profile, name in BUILTIN_QUERY_PARAMETERS)
+            reason, types = _value_problem(raw_value, profile, name)
         except Exception:  # noqa: BLE001 - fail closed: a value that cannot be checked is dropped
             reason, types = "scan_failed", []
         if reason:

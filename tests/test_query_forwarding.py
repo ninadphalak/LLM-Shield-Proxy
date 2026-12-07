@@ -17,11 +17,13 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
+from llm_shield_proxy.engines import query_scan
 from llm_shield_proxy.observability.audit import AuditLogger
 
 OPENAI = "https://api.openai.com"
@@ -143,18 +145,83 @@ def test_operator_names_are_forwarded_and_still_checked(httpx_mock, vk, monkeypa
     assert _dropped(audit) == [("region", "personal_data", ["EMAIL"])]
 
 
-@pytest.mark.parametrize("name", ["key", "api_key", "api-key", "access_token", "token", "sig", "signature", "x-goog-api-key"])
-def test_a_credential_name_is_never_forwarded_and_its_value_never_logged(httpx_mock, vk, monkeypatch, audit, caplog, name):
-    # A per-key policy can set QUERY_FORWARD_ALLOW at run time; a credential name in it is ignored.
-    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", f"{name},region")
+CREDENTIAL_NAMES = [
+    "key", "api_key", "api-key", "access_token", "token", "sig", "signature", "x-goog-api-key",
+    "pwd", "passwd", "passphrase", "accessKeyId", "AWSAccessKeyId", "secretAccessKey", "otp", "hmac",
+    "session", "sessionid", "cookie", "jwt", "bearer", "assertion", "code", "refresh_token",
+    "id_token", "client_secret", "Access-Key-Id", "REFRESH-TOKEN", "Client.Secret",
+]
+
+
+@pytest.fixture
+def policies(tmp_path, monkeypatch):
+    saved = (settings._flattened_policies, getattr(settings, "_policies_loaded", False), settings._policies_mtime)
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", str(tmp_path / "policies.yaml"))
+
+    def load(doc: dict) -> None:
+        (tmp_path / "policies.yaml").write_text(yaml.safe_dump(doc))
+        settings.reload_policies(force=True)
+
+    yield load
+    settings._flattened_policies, settings._policies_loaded, settings._policies_mtime = saved
+    request_policy_ctx.set({})
+
+
+def _allow_from(source: str, allow, vk, monkeypatch, policies, tmp_path) -> None:
+    """Puts a QUERY_FORWARD_ALLOW value in force the way `source` would."""
+    if source == "global":
+        monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", allow)
+    elif source == "per-key":
+        policies({"roles": {"r": {"QUERY_FORWARD_ALLOW": allow}}, "virtual_keys": {vk["Authorization"][7:]: "r"}})
+    else:  # a reload of the settings files (no start-up check runs then)
+        (tmp_path / "config.yaml").write_text(f"QUERY_FORWARD_ALLOW: '{allow}'\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        reloaded = Settings()
+        reloaded.reload()
+        monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", reloaded.QUERY_FORWARD_ALLOW)
+
+
+@pytest.mark.parametrize("source", ["global", "per-key", "reload"])
+def test_a_credential_name_is_never_forwarded_even_with_a_clean_value(
+    httpx_mock, vk, monkeypatch, policies, tmp_path, audit, caplog, source
+):
+    _allow_from(source, ",".join(CREDENTIAL_NAMES + ["region"]), vk, monkeypatch, policies, tmp_path)
     httpx_mock.add_response(json={"data": []})
+    # Every value passes every value check: only the name rule can drop these pairs.
+    sent = "&".join(f"{quote(name)}=abc123x{index}" for index, name in enumerate(CREDENTIAL_NAMES[:30]))
 
     with caplog.at_level(logging.DEBUG):
-        client.get(f"/v1/files?{name}={GOOGLE_KEY}&{GOOGLE_KEY}&limit=3", headers=vk)
+        client.get(f"/v1/files?{sent}&{GOOGLE_KEY}&region=eu&limit=3", headers=vk)
 
-    assert _queries(httpx_mock) == ["limit=3"]
-    assert GOOGLE_KEY not in _logs(caplog)
-    assert GOOGLE_KEY not in json.dumps(audit)
+    assert _queries(httpx_mock) == ["region=eu&limit=3"]
+    assert GOOGLE_KEY not in _logs(caplog) and GOOGLE_KEY not in json.dumps(audit)
+    assert _dropped(audit) == []
+
+
+@pytest.mark.parametrize("source", ["global", "per-key"])
+def test_a_list_of_names_works_like_a_comma_separated_string(httpx_mock, vk, monkeypatch, policies, tmp_path, source):
+    _allow_from(source, ["region", "key"], vk, monkeypatch, policies, tmp_path)
+    httpx_mock.add_response(json={"data": []})
+
+    response = client.get("/v1/files?limit=7&region=eu&key=x1", headers=vk)
+
+    assert response.status_code == 200
+    assert _queries(httpx_mock) == ["limit=7&region=eu"]
+
+
+def test_a_setting_of_another_type_adds_no_name_and_warns_once(httpx_mock, vk, monkeypatch, policies, caplog):
+    policies({"roles": {"r": {"QUERY_FORWARD_ALLOW": {"region": True}}}, "virtual_keys": {vk["Authorization"][7:]: "r"}})
+    httpx_mock.add_response(json={"data": []})
+    httpx_mock.add_response(json={"data": []})
+
+    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.engines.query_scan"):
+        first = client.get("/v1/files?limit=7&region=eu", headers=vk)
+        second = client.get("/v1/files?limit=8&region=eu", headers=vk)
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert _queries(httpx_mock) == ["limit=7", "limit=8"]
+    warnings = [r.getMessage() for r in caplog.records if "QUERY_FORWARD_ALLOW for virtual key" in r.getMessage()]
+    assert len(warnings) == 1 and vk["Authorization"][7:] not in warnings[0]
 
 
 @pytest.mark.parametrize("name", ["key", "API_KEY", "access-token", "client_secret", "sig", "my_token", "x-auth"])
@@ -201,11 +268,11 @@ def test_an_allowlisted_pair_with_a_bad_value_is_dropped_with_one_record_and_no_
 
 def test_more_than_32_allowlisted_pairs_drops_the_rest_with_one_record(httpx_mock, vk, audit):
     httpx_mock.add_response(json={"data": []})
-    pairs = "&".join(f"include[]=v{i}" for i in range(40))
+    pairs = "&".join(f"include[]=v{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(40))
 
     client.get(f"/v1/responses/resp_1?{pairs}", headers=vk)
 
-    assert _queries(httpx_mock) == ["&".join(f"include[]=v{i}" for i in range(32))]
+    assert _queries(httpx_mock) == [pairs.rsplit("&", 8)[0]]
     assert _dropped(audit) == [("include[]", "too_many", [])]
 
 
@@ -323,10 +390,19 @@ def test_no_request_value_reaches_a_log_or_audit_line(httpx_mock, vk, monkeypatc
 # Key and token formats: a credential never leaves in a forwarded query, ids and cursors do.
 
 _JWT_HEAD = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+_HEX64 = "0123456789abcdef" * 4
 KEY_VALUES = {
     "openai": "sk-" + "A" * 20 + "b1C2d3E4f5G6h7I8j9K0",
     "openai-project": "sk-" + "proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_-Q",
     "anthropic": "sk-" + "ant-api03-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z",
+    "anthropic-oauth": "sk-" + "ant-oat01-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_-Q",
+    "openrouter": "sk-" + "or-v1-" + _HEX64,
+    "sk-24": "sk-" + "Ab3dEf6hIj9kLm2nOp5qRs8t",
+    "stripe": "sk_" + "live_" + "51Hb3dEf6hIj9kLm2nOp5qRs8t",
+    "stripe-restricted": "rk_" + "live_" + "51Hb3dEf6hIj9kLm2nOp5qRs8t",
+    "huggingface": "hf_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA",
+    "groq": "gsk_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9kLm2nOp5q",
+    "xai": "xai-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9kLm2nOp5q",
     "aws": "AK" + "IA" + "IOSFODNN7EXAMPLE",
     "aws-sts": "AS" + "IA" + "IOSFODNN7EXAMPLE",
     "github": "gh" + "p_" + "a" * 18 + "B" * 18,
@@ -339,21 +415,63 @@ KEY_VALUES = {
 }
 
 
+@pytest.mark.parametrize("name", ["after", "pageToken", "model", "region"])
 @pytest.mark.parametrize("family", sorted(KEY_VALUES))
-def test_a_key_shaped_value_is_dropped_with_one_record_and_no_value(httpx_mock, vk, audit, caplog, family):
+def test_a_key_shaped_value_is_dropped_with_one_record_and_no_value(httpx_mock, vk, monkeypatch, audit, caplog, family, name):
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "region")
     value = KEY_VALUES[family]
     httpx_mock.add_response(json={"data": []})
 
     with caplog.at_level(logging.DEBUG):
-        client.get(f"/v1/files?after={quote(value, safe='')}&limit=7", headers=vk)
+        client.get(f"/v1/files?{name}={quote(value, safe='')}&limit=7", headers=vk)
 
     assert _queries(httpx_mock) == ["limit=7"]
-    assert [(name, reason) for name, reason, _types in _dropped(audit)] == [("after", "credential")]
+    assert [(name, reason) for name, reason, _types in _dropped(audit)] == [(name, "credential")]
     assert value not in _logs(caplog) and value not in json.dumps(audit)
     assert quote(value, safe="") not in _logs(caplog)
 
 
-def _ids() -> List[str]:
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("4155550132", "unexpected_value"),  # a bare phone number
+        ("123456789", "unexpected_value"),  # a bare SSN or account number
+        ("10.1.2.3", "unexpected_value"),
+        ("8.8.8.8", "unexpected_value"),
+        ("file-" + BARE_CARD, "personal_data"),  # a card number joined to an id
+        ("file-4111-1111-" + "1111-1111", "personal_data"),
+    ],
+)
+def test_a_cursor_that_is_a_number_an_address_or_holds_a_card_is_dropped(httpx_mock, vk, audit, value, reason):
+    httpx_mock.add_response(json={"data": []})
+
+    client.get(f"/v1/files?after={value}&limit=7", headers=vk)
+
+    assert _queries(httpx_mock) == ["limit=7"]
+    assert [(name, why) for name, why, _types in _dropped(audit)] == [("after", reason)]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("alt", "xml"), ("alt", "SSE"), ("order", "random"), ("beta", "yes"), ("stream", "1"),
+        ("limit", "abc"), ("limit", "1234567"), ("api-version", "bob"), ("api-version", "2024-10-21x"),
+        ("include[]", "Bob"), ("include[]", "a.b:c"), ("updateMask", "ttl/x"), ("view", "basic"),
+        ("purpose", "Fine Tune"), ("model", "John%20Smith"), ("model", "desc%22"), ("model", "a%40b"),
+        ("model", "x%3Cy%3E"), ("model", "(1)"), ("model", "a%7Eb"), ("after", "a,b"), ("pageToken", "a:b"),
+        ("variant", "full"), ("bucket_width", "2h"), ("status", "a-b"),
+    ],
+)
+def test_a_built_in_value_without_its_shape_is_dropped(httpx_mock, vk, audit, name, value):
+    httpx_mock.add_response(json={"data": []})
+
+    client.get(f"/v1/files?{name}={value}&limit=2", headers=vk)
+
+    assert _queries(httpx_mock) == ["limit=2"]
+    assert _dropped(audit) == [(name, "unexpected_value", [])]
+
+
+def _ids() -> List[tuple]:
     import random
 
     rng = random.Random(20261207)
@@ -363,17 +481,23 @@ def _ids() -> List[str]:
         return "".join(rng.choice(alphabet + extra) for _ in range(size))
 
     fixed = [
-        "msg_01XFDUDYJgAACzvnptvVoYEL", "msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d", "file_011CNha8iCJcU1wXNR6q4V8w",
-        "gen-1743464097-8jzPde0IgxLd6GncfBAe", "ft:gpt-4o-mini-2024-07-18:acme:custom:9a8b7c6d",
-        "chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT", "cachedContents/abc123xyz", "models/gemini-2.5-flash",
-        "files/abc-123def", "2024-10-21", "2025-04-01-preview", "1000", "desc", "sse",
-        "step_details.tool_calls[*].file_search.results[*].content", "ttl,expireTime",
-        "CiAKGnByb2plY3RzL2Zvby9tb2RlbHMvYmFyEgIIAQ==", "Cg4KDGdlbWluaS0xLjUtcHJvEAE+/w==",
-        "3f8e2a1c-6b4d-4e5f-9a7b-1c2d3e4f5a6b", "eyJwYWdlIjoyfQ",
+        ("after", "msg_01XFDUDYJgAACzvnptvVoYEL"), ("after_id", "msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d"),
+        ("before_id", "file_011CNha8iCJcU1wXNR6q4V8w"), ("after", "gen-1743464097-8jzPde0IgxLd6GncfBAe"),
+        ("model", "ft:gpt-4o-mini-2024-07-18:acme:custom:9a8b7c6d"), ("after", "chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT"),
+        ("model", "models/gemini-2.5-flash"), ("model", "claude-sonnet-4-5-20250929"), ("after_id", "claude-3-5-haiku-20241022"),
+        ("api-version", "2024-10-21"), ("api-version", "2025-04-01-preview"), ("api-version", "preview"),
+        ("api-version", "latest"), ("api-version", "v1"), ("limit", "1000"), ("order", "desc"), ("alt", "sse"),
+        ("include[]", "step_details.tool_calls[*].file_search.results[*].content"),
+        ("include", "message.input_image.image_url"), ("updateMask", "ttl,expireTime"),
+        ("pageToken", "CiAKGnByb2plY3RzL2Zvby9tb2RlbHMvYmFyEgIIAQ=="), ("pageToken", "Cg4KDGdlbWluaS0xLjUtcHJvEAE+/w=="),
+        ("after", "3f8e2a1c-6b4d-4e5f-9a7b-1c2d3e4f5a6b"), ("page_token", "eyJwYWdlIjoyfQ"),
+        ("purpose", "fine-tune"), ("status", "QUEUED"), ("view", "PUBLISHER_MODEL_VIEW_BASIC"), ("pageSize", "50"),
+        ("starting_after", "42"), ("datasetType", "embed-input"), ("supported_parameters", "tools,structured_outputs"),
     ]
-    generated = [f"{prefix}{body(24)}" for prefix in ("resp_", "file-", "batch_", "asst_", "thread_", "run_", "vs_")]
-    generated += [f"{prefix}{body(29)}" for prefix in ("msg_", "toolu_", "ftjob-", "conv_", "step_")]
-    generated += [body(80, "-_") for _ in range(6)] + [body(44, "+/") + "==" for _ in range(4)]
+    generated = [("after", f"{prefix}{body(24)}") for prefix in ("resp_", "file-", "batch_", "asst_", "thread_", "vs_")]
+    generated += [("run_id", f"run_{body(24)}")]
+    generated += [("before", f"{prefix}{body(29)}") for prefix in ("msg_", "toolu_", "ftjob-", "conv_", "step_")]
+    generated += [("pageToken", body(80, "-_")) for _ in range(6)] + [("pageToken", body(44, "+/") + "==") for _ in range(4)]
     return fixed + generated
 
 
@@ -386,7 +510,7 @@ def test_provider_ids_cursors_and_enums_are_still_forwarded(httpx_mock, vk, audi
 
     sent = []
     for chunk in chunks:
-        query = "&".join(f"after={quote(value, safe='')}" for value in chunk)
+        query = "&".join(f"{name}={quote(value, safe='')}" for name, value in chunk)
         sent.append(query)
         client.get(f"/v1/files?{query}", headers=vk)
 
@@ -407,11 +531,23 @@ def test_filter_is_free_text_and_forwarded_only_when_the_operator_adds_it(httpx_
     assert _dropped(audit) == []
 
 
-@pytest.mark.parametrize("value", ["John%20Smith", "desc%22", "a%40b", "x%3Cy%3E", "(1)", "a%7Eb"])
-def test_a_built_in_value_outside_the_plain_character_set_is_dropped(httpx_mock, vk, audit, value):
-    httpx_mock.add_response(json={"data": []})
+# The raw character and length guards, on the scan itself: a test client re-encodes raw bytes.
 
-    client.get(f"/v1/chat/completions?model={value}&limit=2", headers=vk)
 
-    assert _queries(httpx_mock) == ["limit=2"]
-    assert _dropped(audit) == [("model", "unsafe_characters", [])]
+def test_raw_characters_and_the_raw_length_bound(monkeypatch, audit):
+    monkeypatch.setattr(settings, "QUERY_FORWARD", "allowlist")
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", 'region,odd"name')
+    decoded: list = []
+    real = query_scan.unquote_plus
+
+    def counting(text: str, *args, **kwargs) -> str:
+        decoded.append(len(text))
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(query_scan, "unquote_plus", counting)
+
+    pairs = query_scan.scan_query('region=a<b&odd"name=1&region=' + "%41" * 257 + "&limit=1", None, "vk", None)
+
+    assert pairs == [("limit", "1")]
+    assert [(e["parameter"], e["reason"]) for e in audit] == [("region", "unsafe_characters"), ("region", "too_long")]
+    assert max(decoded) < 3 * 257  # the 771-character value was refused before any decoding
