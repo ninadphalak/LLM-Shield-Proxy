@@ -505,18 +505,6 @@ class Settings(BaseSettings):
         default=4.5, description="Entropy threshold in bits/symbol (tau_H >= 4.5) for flagging raw secrets"
     )
     SHANNON_MIN_LENGTH: int = Field(default=16, description="Minimum token length to apply Shannon entropy analysis")
-    TIER1_UNDERSCORE_IS_SEPARATOR: bool = Field(
-        default=True,
-        description=(
-            "Read an underscore next to a value as a separator, as a space is read, so an "
-            "SSN, email, IP address, IBAN, National Insurance number, MRN, or a card or "
-            "phone number written in groups or with a leading '+', is found inside a "
-            "snake_case name or a file name. false restores the 1.8.0 behaviour, where an "
-            "underscore counted as part of a word and such values were not redacted. "
-            "With synthetic masking it also decides whether a stand-in next to an "
-            "underscore in the reply is restored. Read at startup."
-        ),
-    )
     ENABLE_TIER3_ONNX_NER: bool = Field(
         default=False, description="Enable Tier 3 ONNX Runtime contextual Named Entity Recognition"
     )

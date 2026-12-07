@@ -185,12 +185,10 @@ def test_two_overlapping_values_are_restored_wherever_the_stream_is_cut(mode, ht
     assert not failures, failures[:3]
 
 
-# Other shapes where one detection starts inside another and the part past it is kept:
-# an email glued to a secret by an underscore, and digits after an SSN that a card match
-# also covered. Each leaves two stand-ins with nothing
+# Another shape where one detection starts inside another and the part past it is kept:
+# digits after an SSN that a card match also covered. It leaves two stand-ins with nothing
 # between them.
 OVERLAP_SHAPES = {
-    "email, underscore, secret": f"from alice@example.com_{TOKEN} ok",
     "ssn then card digits": "ssn 536-22-8147-1234 ok",
 }
 

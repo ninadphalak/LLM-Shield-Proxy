@@ -217,42 +217,13 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
 
     known = getattr(vault, "token_to_original", None) or {}
 
-    def _inside_a_token(source: str, found: list) -> set:
-        """Indexes of the spans that lie inside an occurrence of one of this vault's tokens.
-
-        A detector can match part of a stand-in where the stand-in's own start is not a
-        word boundary for it: after "_", "voicemail_001-275-391-7163x226" holds the phone
-        number "275-391-7163x226". That part is the vault's own value, not one the model
-        produced, and replacing it left the stand-in unrestorable.
-        """
-        rest = [index for index, span in enumerate(found) if span[3] not in known]
-        if not rest:
-            return set()
-        covered: List[Tuple[int, int]] = []
-        for token in known:
-            position = source.find(token)
-            while position != -1:
-                covered.append((position, position + len(token)))
-                position = source.find(token, position + 1)
-        covered.sort()
-        inside = set()
-        reach, next_interval = -1, 0
-        for index in rest:  # spans are sorted by start
-            while next_interval < len(covered) and covered[next_interval][0] <= found[index][0]:
-                reach = max(reach, covered[next_interval][1])
-                next_interval += 1
-            if found[index][1] <= reach:
-                inside.add(index)
-        return inside
-
     def _apply(source: str, found: list) -> str:
         # Built in one pass from the spans, which are sorted and do not overlap. Splicing
         # each marker into a list of characters was quadratic in the number of matches.
         pieces: List[str] = []
         cursor = 0
-        inside = _inside_a_token(source, found)
-        for index, (start, end, entity_type, matched_text) in enumerate(found):
-            if matched_text in known or index in inside:
+        for start, end, entity_type, matched_text in found:
+            if matched_text in known:
                 continue
             pieces.append(source[cursor:start])
             pieces.append(f"[{entity_type}_REDACTED]")

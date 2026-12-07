@@ -340,8 +340,7 @@ class _Gated:
     """A Tier 1 pattern that is scanned only in text holding one of `needs`.
 
     Each format added since 1.8.0 can match only where a certain character or prefix
-    occurs: "+" for an international phone number, "_" for a value next to an underscore,
-    "sk-" for the newer provider keys. A substring test, done in C, skips the scan of text
+    occurs: "+" for an international phone number, "sk-" for the newer provider keys. A substring test, done in C, skips the scan of text
     without one, so such text costs what it cost on 1.8.0. Acts as the compiled pattern
     for the calls the engine makes.
     """
@@ -523,252 +522,6 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ),
 ]
 
-# An underscore as a separator. The patterns above treat "_" as a letter, so a value in a
-# snake_case name or a file name ("w2_219-09-1000.pdf", "export_jane@example.com_2024.csv",
-# "phone_+14155552671") had no boundary and reached the provider. With
-# TIER1_UNDERSCORE_IS_SEPARATOR (the default) each personal-data pattern below gets a second
-# form (_UnderscoreForm) that finds the values an underscore touches.
-#
-# Card and phone numbers get it only when written in groups or with a leading "+": a bare
-# digit run after an underscore is far more often a date, a timestamp or an id
-# ("report_20240115.csv", "app_1705312800.log") than a phone or card number, and stays
-# as it was. Secrets keep their boundaries: their patterns already contain "_".
-_UNDERSCORE_LEFT = r"(?<![A-Za-z0-9])"
-_UNDERSCORE_RIGHT = r"(?![A-Za-z0-9])"
-_UNDERSCORE_BOTH_SIDES = frozenset({"EMAIL", "SSN", "IP_ADDRESS", "MRN", "UK_NINO", "IBAN"})
-_GROUP_SEP = r"(?:[ .]|" + _DASH + r")"
-_CARD_SEP = r"(?:[ ]|" + _DASH + r")"
-_UNDERSCORE_GROUPED: Dict[str, str] = {
-    # 4-4-4-4 and 4-4-4-4-3, Amex 4-6-5, Diners 4-6-4.
-    "CREDIT_CARD": (
-        r"\d{4}(?:" + _CARD_SEP + r"\d{4}(?:" + _CARD_SEP + r"\d{4}){2}(?:" + _CARD_SEP + r"\d{3})?"
-        + r"|" + _CARD_SEP + r"\d{6}" + _CARD_SEP + r"\d{4,5})"
-    ),
-    # E.164 written whole, US 3-3-4 with separators, and the international form.
-    "PHONE": (
-        r"(?:\+[1-9]\d{7,14}"
-        + r"|(?:\+?1" + _GROUP_SEP + r")?\(?\d{3}\)?" + _GROUP_SEP + r"?\d{3}" + _GROUP_SEP + r"\d{4}"
-        + r"|\+(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
-        + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
-        + r"(?:" + _PHONE_EXTENSION + r")?"
-    ),
-}
-
-
-class _Found:
-    """A match of an _UnderscoreForm: the span and text of the value, as a re.Match gives them,
-    and the entity type (see _UnderscoreForms)."""
-
-    __slots__ = ("_start", "_end", "_text", "entity_type")
-
-    def __init__(self, start: int, end: int, text: str, entity_type: str = "") -> None:
-        self._start, self._end, self._text = start, end, text
-        self.entity_type = entity_type
-
-    def start(self) -> int:
-        return self._start
-
-    def end(self) -> int:
-        return self._end
-
-    def span(self) -> Tuple[int, int]:
-        return self._start, self._end
-
-    def group(self, _index: int = 0) -> str:
-        return self._text
-
-
-class _UnderscoreForm(_Gated):
-    """The values of one pattern that an underscore touches, found next to each underscore.
-
-    A value right after "_" is matched at that underscore. A value right before "_" is looked
-    for only where `anchor` (the shape the value ends with, then "_") occurs, in the `back`
-    characters before it. The values neither side of which is "_" are what the 1.8.0 pattern
-    finds. So text with many underscores (source code) costs two short scans per form rather
-    than a second full scan of every pattern.
-    """
-
-    __slots__ = ("body", "left", "right", "anchor", "anchor_at_end", "anchor_width", "back")
-
-    def __init__(self, source: str, anchor: str, back: int) -> None:
-        body = source.replace(_ASCII_LEFT_BOUNDARY, "").replace(_ASCII_RIGHT_BOUNDARY, _UNDERSCORE_RIGHT)
-        self.body = re.compile(body)
-        # An underscore the value follows. The pattern starts with "_", so a scan for it
-        # skips ahead to each underscore. (No group here: UK_NINO refers to its own group 1.)
-        self.left = re.compile("_(?=" + body + ")")
-        self.right = re.compile(source.replace(_ASCII_LEFT_BOUNDARY, _UNDERSCORE_LEFT).replace(_ASCII_RIGHT_BOUNDARY, "(?=_)"))
-        self.anchor = re.compile(anchor + "(?=_)")
-        # The anchor ending exactly where a search stops (endpos): at a given underscore.
-        self.anchor_at_end = re.compile("(?:" + anchor + r")\Z")
-        self.anchor_width = 300 if "@" in anchor else 40
-        self.back = back
-        super().__init__(self.left, ("_",))
-        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
-        self.pattern = self.left.pattern + " | " + self.right.pattern
-
-    def _matches(self, text: str) -> List[_Found]:
-        found: List[_Found] = []
-        for underscore in self.left.finditer(text):
-            value = self.body.match(text, underscore.end())
-            if value is not None:
-                found.append(_Found(value.start(), value.end(), value.group(0)))
-        for anchor in self.anchor.finditer(text):
-            end = anchor.end()
-            for m in self.right.finditer(text, max(0, anchor.start() - self.back), end + 1):
-                if m.end() == end:
-                    found.append(_Found(m.start(), end, m.group(0)))
-        return found
-
-    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        return iter(self._matches(text)) if "_" in text else iter(())
-
-    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
-        found = self.finditer(text)
-        return next(found, None)
-
-    def fullmatch(self, text: str) -> None:  # type: ignore[override]
-        return None
-
-
-# What the value of each type ends with, and how far back from there it can start: the
-# anchor of an _UnderscoreForm. A value that ends right before "_" is looked for only there.
-_UNDERSCORE_ANCHORS: Dict[str, Tuple[str, int]] = {
-    "EMAIL": (r"@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}", 65),
-    "SSN": (r"\d{4}", 8),
-    "MRN": (r"-\d{2}[A-Za-z0-9]", 7),
-    "UK_NINO": (r"\d[ -]?[A-D]", 12),
-    "IBAN": (r"[0-9A-Z]", 42),
-    "CREDIT_CARD": (r"\d", 24),
-    "PHONE": (r"\d", 80),
-}
-# IPv4 ends in ".<digits>"; IPv6 in a hex group after ":", an IPv4 tail, or a zone id.
-_UNDERSCORE_IP_ANCHOR = (r"(?:\.\d{1,3}|:[0-9A-Fa-f]{0,4})(?:%[0-9A-Za-z]{1,15})?", 90)
-
-
-def _underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
-    """The second form of each personal-data pattern, reading "_" as a separator."""
-    forms: List[Tuple[str, Any]] = []
-    for name, pattern in patterns:
-        if name not in _UNDERSCORE_BOTH_SIDES or isinstance(pattern, _UnderscoreForm):
-            continue
-        if _ASCII_LEFT_BOUNDARY not in pattern.pattern and _ASCII_RIGHT_BOUNDARY not in pattern.pattern:
-            continue
-        anchor, back = _UNDERSCORE_IP_ANCHOR if name == "IP_ADDRESS" else _UNDERSCORE_ANCHORS[name]
-        forms.append((name, _UnderscoreForm(pattern.pattern, anchor, back)))
-    for name, grouped in _UNDERSCORE_GROUPED.items():
-        # Written in groups or with a leading "+" only (see above).
-        anchor, back = _UNDERSCORE_ANCHORS[name]
-        forms.append(
-            (name, _UnderscoreForm(_ASCII_LEFT_BOUNDARY + grouped + _ASCII_RIGHT_BOUNDARY, anchor, back))
-        )
-    return forms
-
-
-def _one_named_group(source: str, name: str) -> str:
-    """`source` with its one numbered group, and the back-references to it, named `name`, so
-    it can sit in an alternation with other patterns (UK_NINO refers to its group 1)."""
-    if "\\1" not in source:
-        return source
-    opening = re.search(r"(?<!\\)\((?!\?)", source)
-    assert opening is not None and "\\2" not in source
-    source = source[: opening.start()] + f"(?P<{name}>" + source[opening.end() :]
-    return source.replace("\\1", f"(?P={name})")
-
-
-class _UnderscoreForms(_Gated):
-    """Every _UnderscoreForm of a profile, scanned together: one regex scan per side.
-
-    The left scan stops at each underscore that some value follows; the right scan stops at
-    each position where a value starts that ends right before an underscore. In both, each
-    form is an optional lookahead with a capture group, so one match says which forms match
-    there and where they end, with no Python work per form or per underscore. An email that
-    ends before an underscore is looked for at the "@...domain" its anchor finds instead: its
-    local part may start at almost any character. The cost is one or two scans of the text
-    whatever the number of underscores, so text dense in underscores ("1_1_1_", "a:b:_")
-    costs what any other text does.
-    """
-
-    __slots__ = ("left_scan", "left_names", "right_scan", "right_names", "emails")
-
-    def __init__(self, forms: List[Tuple[str, "_UnderscoreForm"]]) -> None:
-        self.emails = [form for name, form in forms if name == "EMAIL"]
-        right_forms = [(name, form) for name, form in forms if name != "EMAIL"]
-        self.left_names = [name for name, _form in forms]
-        self.right_names = [name for name, _form in right_forms]
-        self.left_scan = self._scan("_", [form.body.pattern for _name, form in forms])
-        self.right_scan = (
-            self._scan("", [form.right.pattern for _name, form in right_forms]) if right_forms else None
-        )
-        super().__init__(self.left_scan, ("_",))
-        self.regex = self  # type: ignore[assignment]
-        self.pattern = " | ".join(form.pattern for _name, form in forms)
-
-    @staticmethod
-    def _scan(lead: str, sources: List[str]) -> re.Pattern[str]:
-        """`lead`, then a position where at least one of `sources` matches, each captured.
-
-        The left boundary every right-hand form starts with is checked once, before the
-        forms, so a position inside a word costs one test.
-        """
-        if not lead and all(source.startswith(_UNDERSCORE_LEFT) for source in sources):
-            lead = _UNDERSCORE_LEFT
-            tried = [source[len(_UNDERSCORE_LEFT) :] for source in sources]
-        else:
-            tried = sources
-        any_form = "|".join(f"(?:{_one_named_group(source, f'a{index}')})" for index, source in enumerate(tried))
-        each_form = "".join(
-            f"(?:(?=(?P<v{index}>{_one_named_group(source, f'b{index}')})))?" for index, source in enumerate(sources)
-        )
-        return re.compile(f"{lead}(?={any_form}){each_form}")
-
-    @staticmethod
-    def _collect(scan: re.Pattern[str], names: List[str], text: str, found: List[_Found]) -> None:
-        groups = [f"v{index}" for index in range(len(names))]
-        for match in scan.finditer(text):
-            values = match.group(*groups) if len(groups) > 1 else (match.group(groups[0]),)
-            for index, value in enumerate(values):
-                if value is not None:
-                    start = match.start(groups[index])
-                    found.append(_Found(start, start + len(value), value, names[index]))
-
-    def _matches(self, text: str) -> List[_Found]:
-        found: List[_Found] = []
-        self._collect(self.left_scan, self.left_names, text, found)
-        if self.right_scan is not None:
-            self._collect(self.right_scan, self.right_names, text, found)
-        for form in self.emails:
-            for anchor in form.anchor.finditer(text):
-                end = anchor.end()
-                tail = form.anchor_at_end.search(text, max(0, end - form.anchor_width), end)
-                if tail is None:
-                    continue
-                for match in form.right.finditer(text, max(0, tail.start() - form.back), end + 1):
-                    if match.end() == end:
-                        found.append(_Found(match.start(), end, match.group(0), "EMAIL"))
-        return found
-
-    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        return iter(self._matches(text)) if "_" in text else iter(())
-
-    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
-        return next(self.finditer(text), None)
-
-    def fullmatch(self, text: str) -> None:  # type: ignore[override]
-        return None
-
-
-def _combine_underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
-    """`patterns` with its _UnderscoreForm entries replaced by one _UnderscoreForms entry.
-
-    The entry's entity type is "": each of its matches carries its own (see detect_spans).
-    """
-    forms = [(name, pattern) for name, pattern in patterns if isinstance(pattern, _UnderscoreForm)]
-    if not forms:
-        return patterns
-    rest = [(name, pattern) for name, pattern in patterns if not isinstance(pattern, _UnderscoreForm)]
-    return [("", _UnderscoreForms(forms))] + rest
-
-
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
     """A form of each 1.8.0 SSN, PHONE and card pattern that also reads the dash characters
     added since (U+2015, U+2043, U+02D7, U+30FC), scanned only in text holding one."""
@@ -780,17 +533,15 @@ def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
     return forms
 
 
-def tier1_patterns(underscore_is_separator: bool = True) -> List[Tuple[str, Any]]:
+def tier1_patterns() -> List[Tuple[str, Any]]:
     """Every Tier 1 pattern, as (entity type, compiled pattern).
 
     An entity type may have more than one pattern. Each is scanned on its own and the
     resolver keeps every character any of them finds, so whatever 1.8.0 matched is still
     matched. The 1.8.0 patterns come last, so `dict(...)[type]` is the 1.8.0 one.
-    `underscore_is_separator` is TIER1_UNDERSCORE_IS_SEPARATOR.
     """
     defined = _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
-    underscore = _underscore_forms(defined) if underscore_is_separator else []
-    return underscore + _wide_dash_forms(defined) + defined
+    return _wide_dash_forms(defined) + defined
 
 
 TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
@@ -1953,7 +1704,7 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        builtin_tier1 = tier1_patterns(settings.TIER1_UNDERSCORE_IS_SEPARATOR)
+        builtin_tier1 = tier1_patterns()
         all_tier1 = list(builtin_tier1)
         all_tier3 = set(TIER3_NER_ENTITIES)
         # Read by the start-up check (core/startup_checks.py), which refuses to start or warns.
@@ -2012,7 +1763,6 @@ class PIIEngine:
                             for pattern in tier1_lookup.get(t1_name, []):
                                 profile.tier1_patterns.append((t1_name, pattern))
                         profile.tier3_ner_entities = set(profile_config.tier2_ner)
-                        profile.tier1_patterns = _combine_underscore_forms(profile.tier1_patterns)
                         self._compiled_profiles[profile.name] = profile
 
                     self._tenant_mappings = config.tenant_mappings
@@ -2030,7 +1780,7 @@ class PIIEngine:
             load_problem_found(self.custom_regex_problem)  # logged only by commands that serve no traffic
 
         self._global_strict_profile = CompiledProfile(
-            name="global_strict", tier1_patterns=_combine_underscore_forms(all_tier1), tier3_ner_entities=all_tier3
+            name="global_strict", tier1_patterns=all_tier1, tier3_ner_entities=all_tier3
         )
 
         # Fires at construction and on every policy hot-reload.
@@ -2185,7 +1935,7 @@ class PIIEngine:
                         matched_text = match.group(0)
                         # classify_tier1_match is deliberately NOT called here.
                         raw_spans.append(
-                            (offset + match.start(), offset + match.end(), entity_type or match.entity_type, matched_text)
+                            (offset + match.start(), offset + match.end(), entity_type, matched_text)
                         )
 
         # Tier 1b: the same patterns over a confusables-folded copy.
@@ -2199,7 +1949,7 @@ class PIIEngine:
                         for match in pattern.finditer(folded_segment):
                             start = offset + match.start()
                             end = offset + match.end()
-                            raw_spans.append((start, end, entity_type or match.entity_type, text[start:end]))
+                            raw_spans.append((start, end, entity_type, text[start:end]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
         if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:

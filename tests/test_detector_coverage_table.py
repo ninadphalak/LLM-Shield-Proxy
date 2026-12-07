@@ -87,9 +87,6 @@ CONTEXTS = {
     "tab": "{v}\t{v}",
     "newline": "{v}\n{v}",
     "crlf": "{v}\r\n{v}",
-    "underscore-joined": "{v}_{v}",
-    "underscore prefix": "customer_{v}",
-    "underscore suffix": "{v}_backup",
     "after colon, no space": "value:{v}.",
     "after period, no space": "Done.{v}",
     "double quotes": '"{v}"',
@@ -117,26 +114,15 @@ CONTEXTS = {
 
 # A value glued to letters or digits has no boundary, and Tier 1 needs one: matching
 # inside a longer word or number is what turns hashes and ids into false positives. These
-# contexts may leak for any format. See LIMITATIONS.md.
+# contexts may leak for any format. An underscore counts as a letter here too, so values
+# joined to a word by an underscore are not in the table. See LIMITATIONS.md.
 NO_BOUNDARY = {"letters glued before", "letters glued after", "back to back, no separator"}
 EVERY_CONTEXT = set(CONTEXTS) - NO_BOUNDARY
 
 # format -> the other contexts where it still reaches the provider. See LIMITATIONS.md.
 KNOWN_LIMITS: dict[str, set[str]] = {
-    "anthropic key": {"underscore prefix"},
-    "aws access key id": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "card visa 13 digits": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "card visa 16 digits": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "email plain": {"dash-joined"},
     "email upper case": {"dash-joined"},
-    "github classic token": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "github fine-grained token": {"underscore prefix"},
-    "github oauth token": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "jwt": {"underscore prefix"},
-    "openai legacy key": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "openai project key": {"underscore prefix"},
-    "slack bot token": {"underscore prefix", "underscore suffix", "underscore-joined"},
-    "ssn digits only": {"underscore prefix", "underscore suffix", "underscore-joined"},
 }
 
 _ALNUM_GROUP = re.compile(r"[A-Za-z0-9]{4,}")

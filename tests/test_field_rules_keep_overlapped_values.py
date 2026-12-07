@@ -31,7 +31,6 @@ client = TestClient(app)
 
 SSN = "219-09" + "-1000"
 VISA = "4111" + "1111" + "1111" + "1111"  # issuer prefix and check digit: high confidence
-CARD = "4306" + "7236" + "7278" + "9581"  # fails the check digit: medium confidence
 
 # name: (text, a piece of a value 1.8.0 replaced in this field, that must not be forwarded)
 KEY_AND_HEADER = {
@@ -41,10 +40,6 @@ KEY_AND_HEADER = {
 KEY_ONLY = {
     "SSN after +1": ("+1 " + SSN, SSN[-4:]),
     "SSN after +44": ("+44 " + SSN, SSN[-4:]),
-}
-HEADER_ONLY = {
-    "grouped card after an underscore": (f"card_{CARD[:4]} {CARD[4:8]} {CARD[8:12]} {CARD[12:]}", CARD[12:]),
-    "dashed card before an underscore": (f"{CARD[:4]}-{CARD[4:8]}-{CARD[8:12]}-{CARD[12:]}_x", CARD[12:]),
 }
 
 
@@ -77,18 +72,18 @@ def test_a_value_overlapped_by_a_detection_keys_ignore_is_not_forwarded_in_a_key
     assert piece not in sent, sent
 
 
-@pytest.mark.parametrize("name", sorted({**KEY_AND_HEADER, **HEADER_ONLY}))
+@pytest.mark.parametrize("name", sorted(KEY_AND_HEADER))
 def test_a_value_overlapped_by_a_detection_headers_ignore_is_not_forwarded_in_a_header(name, httpx_mock):
-    text, piece = {**KEY_AND_HEADER, **HEADER_ONLY}[name]
+    text, piece = KEY_AND_HEADER[name]
 
     sent = _sent(httpx_mock, header=text)
 
     assert piece not in sent, sent
 
 
-@pytest.mark.parametrize("name", sorted({**KEY_AND_HEADER, **KEY_ONLY, **HEADER_ONLY}))
+@pytest.mark.parametrize("name", sorted({**KEY_AND_HEADER, **KEY_ONLY}))
 def test_the_same_values_in_message_text_are_replaced(name, httpx_mock):
-    text, piece = {**KEY_AND_HEADER, **KEY_ONLY, **HEADER_ONLY}[name]
+    text, piece = {**KEY_AND_HEADER, **KEY_ONLY}[name]
 
     sent = _sent(httpx_mock, message=f"note {text} end")
 

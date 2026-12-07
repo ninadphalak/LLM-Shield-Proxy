@@ -63,7 +63,6 @@ def _in_metadata(value: str) -> dict:
 # a longer or earlier match over it. The 1.8.0 value must still replace the file.
 COUNTED_IN_1_8 = {
     "phone with an extension": "Call 415-555-0134 x12 for help",
-    "email after an underscore": "by_jane.doe@example.org today",
 }
 
 
@@ -82,11 +81,9 @@ def test_a_file_whose_text_held_a_value_1_8_counted_is_still_replaced(name, http
     [
         "Call +44 20 7946 0958 now",
         "id 536 22 8147 end",
-        "build_6.20.72.63 ok",
-        "contact_415-555-0134 today",
         "Call 555-0134x12",
     ],
-    ids=["international phone", "spaced ssn shape", "ipv4 after an underscore", "phone after an underscore", "extension only"],
+    ids=["international phone", "spaced ssn shape", "extension only"],
 )
 def test_a_file_whose_text_holds_only_a_newer_format_goes_out_as_in_1_8(comment, httpx_mock):
     uri = _photo_with_comment(comment)

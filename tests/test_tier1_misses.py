@@ -436,82 +436,9 @@ def test_spaced_numbers_outside_the_ssn_rules_are_forwarded_unchanged(httpx_mock
     assert _forwarded(text, httpx_mock) == text
 
 
-# --- Values glued to a word by an underscore --------------------------------------------
-#
-# The boundary check treated "_" as a letter, so a value in a snake_case name or a file name
-# had no boundary and reached the provider: "w2_536-22-8147.pdf", "phone_+14155552671".
-
-GLUED_BY_UNDERSCORE = {
-    "ssn in a file name": ("w2_536-22-8147.pdf", "536-22-8147"),
-    "spaced ssn in a file name": ("w2_536 22 8147.pdf", "536 22 8147"),
-    "email in a file name": ("export_marta.kowalczyk@example.org_2024.csv", "marta.kowalczyk@example.org"),
-    "e164 phone after a word": ("voicemail_+14155552671.wav", "+14155552671"),
-    "grouped phone between words": ("call_415-555-2671_notes", "415-555-2671"),
-    "international phone after a word": ("contact_+44 20 7946 0958", "+44 20 7946 0958"),
-    "grouped card after a word": ("card_4556-7375-8689-9855", "4556-7375-8689-9855"),
-    "ipv4 between words": ("host_203.0.113.47_up", "203.0.113.47"),
-    "nino after a word": ("ni_AB123456C", "AB123456C"),
-    "iban after a word": ("iban_GB82WEST12345698765432", "GB82WEST12345698765432"),
-    "mrn after a word": ("mrn_123-45-67A", "123-45-67A"),
-}
-
-
-@pytest.mark.parametrize("name", sorted(GLUED_BY_UNDERSCORE))
-def test_a_value_glued_to_a_word_by_an_underscore_never_reaches_the_provider(name, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
-    text, value = GLUED_BY_UNDERSCORE[name]
-
-    sent = _forwarded(text, httpx_mock)
-
-    assert value not in sent
-    assert "[" in sent, sent
-
-
-def test_dates_timestamps_and_ids_in_snake_case_names_are_forwarded_unchanged(httpx_mock):
-    """A bare digit run after an underscore is kept as it was: it is usually a date or an id."""
-    text = (
-        "report_20240115.csv app_1705312800.log build_20240115_153000 test_issue_1234567 "
-        "user_123456789 order_4150170102362944 MAX_RETRIES_3 v_1_2_3 __init__"
-    )
-
-    assert _forwarded(text, httpx_mock) == text
-
-
-def test_a_value_next_to_an_underscore_and_a_secret_keeps_both_redacted(httpx_mock):
-    """The underscore form starts a match earlier than the 1.8.0 one did. The secret that
-    1.8.0 found after the value is still replaced."""
-    secret = "Q" + "u8jzV3kq9WmT2xLr7HcN5bYp4FgD6sAe1Rw0ZtKoMv"
-    sent = _forwarded(f"from alice@example.com_{secret} and host 10.1.2.3_{secret} end", httpx_mock)
-
-    assert secret[:12] not in sent and "alice" not in sent and "10.1.2.3" not in sent, sent
-
-
-@pytest.mark.parametrize("separator", [True, False], ids=["underscore is a separator", "1.8.0 rule"])
-def test_the_underscore_setting_decides_at_startup(separator, httpx_mock):
-    """TIER1_UNDERSCORE_IS_SEPARATOR=false: an underscore is part of a word again, as in 1.8.0."""
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    original = settings.TIER1_UNDERSCORE_IS_SEPARATOR
-    settings.TIER1_UNDERSCORE_IS_SEPARATOR = separator
-    pii_engine._init_custom_regex()  # what startup and a policy reload do
-    try:
-        sent = _forwarded("files w2_536-22-8147.pdf host_203.0.113.47_up and ssn 536-22-8148", httpx_mock)
-    finally:
-        settings.TIER1_UNDERSCORE_IS_SEPARATOR = original
-        pii_engine._init_custom_regex()
-
-    if separator:
-        assert re.fullmatch(r"files w2_\[SSN_\d+\]\.pdf host_\[IP_ADDRESS_\d+\]_up and ssn \[SSN_\d+\]", sent), sent
-    else:
-        assert sent == "files w2_536-22-8147.pdf host_203.0.113.47_up and ssn [SSN_1]", sent
-
-
 # --- The added patterns stay linear ------------------------------------------------------
 
 _SEEDS = {
-    "underscored digits": "1_2-3_",
-    "underscored groups": "_4556-7375-",
-    "underscored dots": "_1.2.3.",
     "plus groups": "+44 20 ",
     "plus digits": "+1234567",
     "key prefix": "sk-proj-a_",
@@ -563,14 +490,12 @@ NEW_FORMATS = {
     "ssn with a horizontal bar": "536―22―8149",
     "international phone": "+33 1 42 68 53 07",
     "phone with extension": "415-555-2671x204",
-    "ssn after an underscore": "219-09-1000",
     "openai project key": TOKENS["openai project key"],
     "github oauth token": TOKENS["github oauth token"],
 }
 NEW_FORMAT_TEXT = (
     f"ssn {NEW_FORMATS['ssn with spaces']} and {NEW_FORMATS['ssn with a horizontal bar']}, "
     f"call {NEW_FORMATS['international phone']} or {NEW_FORMATS['phone with extension']}, "
-    f"file w2_{NEW_FORMATS['ssn after an underscore']}.pdf, "
     f"keys {NEW_FORMATS['openai project key']} {NEW_FORMATS['github oauth token']}"
 )
 MCP_URL = "http://93.184.216.34/mcp"
@@ -672,47 +597,3 @@ def test_every_path_redacts_the_new_formats(path, httpx_mock, monkeypatch):
 
     leaked = sorted(name for name, value in NEW_FORMATS.items() if value in seen)
     assert not leaked, f"{path}: {leaked}"
-
-
-# Text dense in underscores and free of values. Each underscore used to cost a Python loop
-# over the forms that could end there: 16 to 21 times the 1.8.0 work per MB.
-_UNDERSCORE_DENSE = {
-    "digits": "1_1_1_1_1_1_1_1_1_1_ ",
-    "colons": "a:b:_",
-    "capitals": "A_A_A_A_A_A_A_A_A_A_ ",
-    "digit groups": "1234_1234_1234_1234_ ",
-    "letters and digits": "AB12_AB12_AB12_ ",
-    "a digit and a capital": "1D_1D_1D_1D_ ",
-    "constants": "MAX_RETRY_COUNT = DEFAULT_TIMEOUT_MS + HTTP_STATUS_OK; ",
-    "source code": "def load_user_profile(user_id, max_retries=3):\n    cache_key = f'user_profile_{user_id}'\n",
-}
-
-
-@pytest.mark.parametrize("shape", sorted(_UNDERSCORE_DENSE))
-def test_underscore_dense_text_costs_about_what_1_8_0_costs(shape, monkeypatch):
-    """Python calls of one detect_spans run, with the underscore forms and without (the 1.8.0
-    rule); counted, not timed. The forms are two regex scans, whatever the underscores."""
-    import sys
-
-    from llm_shield_proxy.engines import pii_engine as module
-
-    text = (_UNDERSCORE_DENSE[shape] * 4000)[:64 * 1024]
-    counts = {}
-    for separator in (True, False):
-        monkeypatch.setattr(settings, "TIER1_UNDERSCORE_IS_SEPARATOR", separator)
-        engine = module.PIIEngine(enable_tier2=True, enable_tier3=False)
-        calls = [0]
-
-        def profile(_frame, event, _arg, calls=calls):
-            if event in ("call", "c_call"):
-                calls[0] += 1
-
-        sys.setprofile(profile)
-        try:
-            spans = engine.detect_spans(text, metered=False)
-        finally:
-            sys.setprofile(None)
-        assert spans == [], spans[:3]
-        counts[separator] = calls[0]
-
-    assert counts[True] <= 1.3 * counts[False] + 1000, counts

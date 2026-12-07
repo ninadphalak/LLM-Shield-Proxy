@@ -17,9 +17,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
-  The same holds for a bare run of digits after an underscore (`customer_4556737586899855`), for
-  keys and tokens next to an underscore (their own bodies contain `_`), and for an SSN split
-  by a line break. IPv6 addresses are not detected.
+  An underscore counts as a letter here, so a value joined to a word by an underscore
+  (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
+  SSN split by a line break. IPv6 addresses are not detected.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - The Tier 1 formats added in 1.9.0 are found in text. Base64, percent-encoded and HTML-entity
   text is decoded and checked for the 1.8.0 formats only, and the edge check of an attachment
