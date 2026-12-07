@@ -58,11 +58,6 @@ FORMATS = {
     "email plus tag and subdomain": "marta+billing@mail.example.co.uk",
     "email upper case": "MARTA.KOWALCZYK@EXAMPLE.ORG",
     "ipv4": "203.0.113.47",
-    "ipv6 full": "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
-    "ipv6 compressed": "2001:db8:85a3::8a2e:370:7334",
-    "ipv6 ipv4-mapped": "::ffff:198.51.100.23",
-    "ipv6 one-digit groups": "0:0:0:0:0:0:0:1",
-    "ipv6 compressed with ipv4 tail": "2001:db8::1:198.51.100.23",
     "aws access key id": "AKIA" + "2E0A8F3B244C9986",
     "openai legacy key": "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0",
     "openai project key": "sk-" + "proj-Ab3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3_rS5tU7vW9xY1zA3bC5dE7",
@@ -128,11 +123,6 @@ EVERY_CONTEXT = set(CONTEXTS) - NO_BOUNDARY
 
 # format -> the other contexts where it still reaches the provider. See LIMITATIONS.md.
 KNOWN_LIMITS: dict[str, set[str]] = {
-    # Right after a colon an IPv6 address cannot be told from the colon-separated text around
-    # it. A form with an IPv4 tail can: the dotted quad anchors it.
-    "ipv6 compressed": {"after colon, no space"},
-    "ipv6 one-digit groups": {"after colon, no space"},
-    "ipv6 full": {"after colon, no space"},
     "anthropic key": {"underscore prefix"},
     "aws access key id": {"underscore prefix", "underscore suffix", "underscore-joined"},
     "card visa 13 digits": {"underscore prefix", "underscore suffix", "underscore-joined"},

@@ -18,12 +18,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
   The same holds for a bare run of digits after an underscore (`customer_4556737586899855`), for
-  keys and tokens next to an underscore (their own bodies contain `_`), for an IPv6 address
-  written directly after a colon (`addr:2001:db8::1`), and for an SSN split by a line break.
+  keys and tokens next to an underscore (their own bodies contain `_`), and for an SSN split
+  by a line break. IPv6 addresses are not detected.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - The Tier 1 formats added in 1.9.0 are found in text. Base64, percent-encoded and HTML-entity
   text is decoded and checked for the 1.8.0 formats only, and the edge check of an attachment
-  counts the 1.8.0 formats and IPv6.
+  counts the 1.8.0 formats only.
 - Custom rules inherit the quality and scope of the supplied patterns.
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced

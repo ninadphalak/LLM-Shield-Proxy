@@ -96,7 +96,7 @@ async def test_interleaved_async_loads_never_share_a_placeholder(server):
 
 def test_colliding_synthetic_stand_ins_for_different_people_stay_distinct(server, monkeypatch):
     # Faker draws from finite lists, so two values can get the same stand-in. Force it.
-    monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed, original="": "Alex")
+    monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed: "Alex")
     replica_a, replica_b = _store(server), _store(server)
     request_a = replica_a.get_vault("conv-3", "key-1")
     request_b = replica_b.get_vault("conv-3", "key-1")

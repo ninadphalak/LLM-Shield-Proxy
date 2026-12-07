@@ -10,10 +10,6 @@ forwarded whole because the international phone number won over the SSN, and the
 ignore phone numbers. The field's rule is now applied before overlaps are resolved, and a
 card's confidence is judged on the whole number.
 
-An IPv6 zone id ("%eth0") is letters and digits only. It took up to 32 characters
-including "-", "." and "_", so in "fe80::1%eth0-<key>" the key was part of the address,
-and keys and headers, which ignore addresses, forwarded it.
-
 Each test sends a request through the proxy to a stub provider. Key-shaped values are
 built from parts at run time.
 """
@@ -36,18 +32,11 @@ client = TestClient(app)
 SSN = "219-09" + "-1000"
 VISA = "4111" + "1111" + "1111" + "1111"  # issuer prefix and check digit: high confidence
 CARD = "4306" + "7236" + "7278" + "9581"  # fails the check digit: medium confidence
-AWS = "AK" + "IA" + "QSMUDI5X12ZZGJM3"
-IBAN = "GB82" + "WEST" + "1234" + "5698" + "7654" + "32"
 
 # name: (text, a piece of a value 1.8.0 replaced in this field, that must not be forwarded)
 KEY_AND_HEADER = {
     "card written 3-2-4-7": (f"{VISA[:3]}-{VISA[3:5]}-{VISA[5:9]}-{VISA[9:]}", VISA[9:]),
     "card written 3 2 4 7": (f"{VISA[:3]} {VISA[3:5]} {VISA[5:9]} {VISA[9:]}", VISA[9:]),
-    "email after an IPv6 zone id": ("fe80::1%" + "alice" + "@example.com", "alice"),
-    "email after a zone id and an underscore": ("fe80::c42d%wlan0_" + "touj+jiq" + "@ibvoqi.co.uk", "touj"),
-    "AWS key after a zone id and a dash": ("fe80::1bd%wlan0-" + AWS, AWS[4:]),
-    "IBAN after a zone id and a dash": ("fe80::aeb7%eth0-" + IBAN, IBAN[4:]),
-    "SSN after a zone id and a dash": ("fe80::1%eth0-" + SSN, SSN[-4:]),
 }
 KEY_ONLY = {
     "SSN after +1": ("+1 " + SSN, SSN[-4:]),
@@ -115,30 +104,8 @@ def test_a_high_confidence_card_keeps_its_type_in_a_key(httpx_mock):
 
 
 @pytest.mark.parametrize(
-    "text, kind",
-    [
-        ("fe80::1%" + "eth0-" + AWS, "AWS_API_KEY"),
-        ("fe80::aeb7%" + "eth0-" + IBAN, "IBAN"),
-        ("fe80::1%" + "eth0-" + SSN, "SSN"),
-    ],
-    ids=["AWS key", "IBAN", "SSN"],
-)
-def test_a_value_after_a_zone_id_keeps_its_own_type_in_message_text(text, kind, httpx_mock):
-    sent = json.loads(_sent(httpx_mock, message=f"see {text} now").split("\n", 1)[0])["messages"][0]["content"]
-
-    assert sent == f"see [IP_ADDRESS_1]-[{kind}_1] now", sent
-
-
-@pytest.mark.parametrize("address", ["fe80::1%eth0", "fe80::1ff:fe23:4567:890a%wlan0", "fe80::1%12", "fe80::1%en0"])
-def test_an_ipv6_address_with_a_zone_id_is_still_replaced_whole(address, httpx_mock):
-    sent = json.loads(_sent(httpx_mock, message=f"ping {address} please").split("\n", 1)[0])["messages"][0]["content"]
-
-    assert sent == "ping [IP_ADDRESS_1] please", sent
-
-
-@pytest.mark.parametrize(
     "key",
-    ["2001:db8::1", "fe80::1%eth0", "415-555-2671", "10.0.0.1", "order_20240115", "550e8400-e29b-41d4-a716-446655440000"],
+    ["415-555-2671", "10.0.0.1", "order_20240115", "550e8400-e29b-41d4-a716-446655440000"],
 )
 def test_keys_the_key_rule_ignores_are_forwarded_unchanged(key, httpx_mock):
     sent = _sent(httpx_mock, key=key)
@@ -146,7 +113,7 @@ def test_keys_the_key_rule_ignores_are_forwarded_unchanged(key, httpx_mock):
     assert json.dumps({key: "v"}, separators=(",", ":")) in sent, sent
 
 
-@pytest.mark.parametrize("value", ["2001:db8::1", "fe80::1%eth0", "4155552671", "req-550e8400-e29b-41d4-a716-446655440000"])
+@pytest.mark.parametrize("value", ["4155552671", "req-550e8400-e29b-41d4-a716-446655440000"])
 def test_header_values_the_header_rule_ignores_are_forwarded_unchanged(value, httpx_mock):
     sent = _sent(httpx_mock, header=value)
 
@@ -154,7 +121,7 @@ def test_header_values_the_header_rule_ignores_are_forwarded_unchanged(value, ht
 
 
 @pytest.mark.parametrize("mode", ["STATELESS_CRYPTO", "SCRUB"])
-@pytest.mark.parametrize("name", ["SSN after +1", "card written 3-2-4-7", "email after an IPv6 zone id"])
+@pytest.mark.parametrize("name", ["SSN after +1", "card written 3-2-4-7"])
 def test_other_masking_modes_apply_the_key_rule_the_same_way(name, mode, httpx_mock):
     text, piece = {**KEY_AND_HEADER, **KEY_ONLY}[name]
     httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
@@ -193,21 +160,3 @@ def test_the_key_and_header_rules_stay_linear_on_long_runs_of_values(unit):
         counts.append(calls[0])
 
     assert counts[1] <= 2.2 * counts[0], counts
-
-
-@pytest.mark.parametrize("separator", [True, False], ids=["underscore is a separator", "1.8.0 rule"])
-def test_a_phone_number_is_judged_over_its_digit_run_even_when_an_address_starts_inside_it(separator, httpx_mock):
-    """1.8.0 grew the phone number over ".2001" and so did not read it as a bare digit run; the
-    IPv6 address that now starts at "2001" must not change that judgement."""
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    original = settings.TIER1_UNDERSCORE_IS_SEPARATOR
-    settings.TIER1_UNDERSCORE_IS_SEPARATOR = separator
-    pii_engine._init_custom_regex()  # what startup and a policy reload do
-    try:
-        sent = _sent(httpx_mock, header="phone_+1" + "4155559018" + ".2001:db8::bfb3")
-    finally:
-        settings.TIER1_UNDERSCORE_IS_SEPARATOR = original
-        pii_engine._init_custom_regex()
-
-    assert "4155559018" not in sent, sent

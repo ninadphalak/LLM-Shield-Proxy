@@ -369,8 +369,8 @@ def _scan_piece(
     uuids = [match.span() for match in _UUID.finditer(working)]
     whole = working.strip()
     # The header's rule is applied to each detection before overlaps are resolved, so a
-    # detection it ignores (an IPv6 address in a header that is not a client-IP header, a
-    # card below high confidence) never hides another value (see detect_spans `keep`).
+    # detection it ignores (a bare-digit phone number, a card below high confidence) never
+    # hides another value (see detect_spans `keep`).
     spans: List[Tuple[int, int, str, str]] = []
     kept = pii_engine.detect_spans(
         working,

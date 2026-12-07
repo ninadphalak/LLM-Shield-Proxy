@@ -97,12 +97,9 @@ whatever followed the comma. Now:
   page text) with the structured detectors (email, SSN, MRN, IP address, API keys, card,
   phone and the like). A card counts only with a valid issuer and checksum, a phone only
   written like one (`415-555-0134`), an IPv4 address only as four octets standing alone,
-  so the numbers inside a PDF do not trip it. These are the formats of 1.8.0; of the formats
-  added in 1.9.0 only IPv6 is counted here. An IPv6 address counts only with an IPv4 tail
-  that passes the same IPv4 check (`::ffff:192.0.2.5`), or with at least three groups
-  (`2001:db8::1`, or all eight written out). Shorter forms such as `2024::`, `::1234` or
-  `1:2::` do not count there: compressed image data holds them by chance. A hit replaces
-  the whole file with the marker; otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
+  so the numbers inside a PDF do not trip it. These are the formats of 1.8.0; the formats
+  added in 1.9.0 are not counted here. A hit replaces the whole file with the marker;
+  otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
   with an author email in its metadata. To forward such attachments unchanged, name the
   field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
   check that the rest of the payload is really that format, so text behind a file signature
@@ -269,8 +266,8 @@ How header values are scanned:
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
   similar). Elsewhere an IP-shaped value is usually a version number. These rules are applied
   to each detection before overlapping detections are resolved (since 1.9.0), so an ignored
-  detection, such as an IPv6 address with a zone id written against an email, does not hide
-  the value it overlaps.
+  detection, such as a card number below high confidence, does not hide the value it
+  overlaps.
 - A card number written with spaces or dashes is redacted in any scanned header. A card
   number written as bare digits is acted on only in a payment header: one whose name has a
   `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,

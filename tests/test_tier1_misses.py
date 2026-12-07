@@ -10,7 +10,6 @@ run time, so the source holds no credential-shaped string.
 from __future__ import annotations
 
 import base64
-import ipaddress
 import json
 import random
 import re
@@ -518,7 +517,6 @@ _SEEDS = {
     "key prefix": "sk-proj-a_",
     "key header": _BEGIN + " RSA PRIVATE KEY-----\n",
     "base64 lines": "QUJD\\n",
-    "colons": "a1:b2:",
 }
 
 
@@ -554,272 +552,6 @@ def test_no_added_pattern_grows_faster_than_its_input(seed):
     assert not offenders, offenders
 
 
-# --- IPv6 addresses ---------------------------------------------------------------------
-#
-# IP_ADDRESS matched IPv4 only. An IPv6 address reached the provider in every form. Every
-# form is redacted as one span: a group may have one to four hex digits, and an address
-# with an IPv4 tail is never cut at the tail, leaving the groups before it in the text.
-
-_PLACEHOLDER = r"\[IP_ADDRESS_[^\]]+\]"
-
-
-def _replaced_whole(text: str, address: str, sent: str) -> bool:
-    """`sent` is `text` with `address` replaced by one placeholder and nothing else changed."""
-    before, after = text.split(address)
-    return re.fullmatch(re.escape(before) + _PLACEHOLDER + re.escape(after), sent) is not None
-
-
-IPV6_FORMS = {
-    "eight groups": "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
-    "eight groups, mixed widths": "2001:DB8:0:0:8:800:200C:417A",
-    "eight one-digit groups, loopback": "0:0:0:0:0:0:0:1",
-    "eight one-digit groups": "1:2:3:4:5:6:7:8",
-    "eight two-digit groups": "fd:12:34:56:78:9a:bc:de",
-    "compressed": "2001:db8:85a3::8a2e:370:7334",
-    "compressed, one-digit groups": "1:2::3",
-    "compressed, leading": "::1:2",
-    "compressed, trailing prefix": "fe80::",
-    "six groups and ipv4": "1:2:3:4:5:6:1.2.3.4",
-    "six groups and ipv4, documentation": "1:2:3:4:5:6:198.51.100.23",
-    "ipv4-mapped": "::ffff:198.51.100.23",
-    "ipv4-compatible": "::198.51.100.23",
-    "nat64 prefix and ipv4": "64:ff9b::198.51.100.23",
-    "compressed, group after it, ipv4": "2001:db8::1:198.51.100.23",
-    "five groups, compressed, ipv4": "1:2:3:4:5::198.51.100.23",
-    "zone id": "fe80::1ff:fe23:4567:890a%eth0",
-    "zone id, one-digit groups": "1:2::3%en0",
-}
-
-
-@pytest.mark.parametrize("name", sorted(IPV6_FORMS))
-def test_an_ipv6_address_never_reaches_the_provider(name, httpx_mock):
-    address = IPV6_FORMS[name]
-    text = f"from {address} today"
-
-    sent = _forwarded(text, httpx_mock)
-
-    assert _replaced_whole(text, address, sent), sent
-
-
-@pytest.mark.parametrize(
-    "text, address",
-    [
-        ("url http://[2001:db8:cafe::17]:8443/health", "2001:db8:cafe::17"),
-        ("url http://[0:0:0:0:0:0:0:1]:8080/", "0:0:0:0:0:0:0:1"),
-        ("log host_2a00:1450:4001:82b::200e_x", "2a00:1450:4001:82b::200e"),
-        ("log host_1:2:3:4:5:6:1.2.3.4.txt", "1:2:3:4:5:6:1.2.3.4"),
-        ("hosts 1:2:3:4:5:6:7:8, all down.", "1:2:3:4:5:6:7:8"),
-        ("peer ::ffff:192.168.1.5:52344 closed", "::ffff:192.168.1.5"),
-        ("peer 1:2:3:4:5:6:1.2.3.4:443 closed", "1:2:3:4:5:6:1.2.3.4"),
-    ],
-)
-def test_an_ipv6_address_in_brackets_a_file_name_or_before_a_port_never_reaches_the_provider(text, address, httpx_mock):
-    sent = _forwarded(text, httpx_mock)
-
-    assert _replaced_whole(text, address, sent), sent
-
-
-@pytest.mark.parametrize(
-    "text, address",
-    [
-        ("addr:1:2:3:4:5:6:198.51.100.23 closed", "1:2:3:4:5:6:198.51.100.23"),
-        ("peer=client:2001:db8::1:198.51.100.23 closed", "2001:db8::1:198.51.100.23"),
-        ("value:::ffff:198.51.100.23.", "::ffff:198.51.100.23"),
-    ],
-)
-def test_an_ipv6_address_with_an_ipv4_tail_after_a_colon_is_redacted_whole(text, address, httpx_mock):
-    """The IPv4 tail alone was redacted and the groups before it were forwarded."""
-    sent = _forwarded(text, httpx_mock)
-
-    assert _replaced_whole(text, address, sent), sent
-
-
-@pytest.mark.parametrize(
-    "text, address",
-    [
-        ("[id: 0x5f3a1b2c, L:/0:0:0:0:0:0:0:1:8080 - R:unresolved]", "0:0:0:0:0:0:0:1"),
-        ("Connection refused: localhost/2001:db8:0:0:0:0:0:1:8080", "2001:db8:0:0:0:0:0:1"),
-        ("bound to /0:0:0:0:0:0:0:1%0:443 ok", "0:0:0:0:0:0:0:1%0"),
-        ("peer /fe80:0:0:0:1ff:fe23:4567:890a%eth0:5432 closed", "fe80:0:0:0:1ff:fe23:4567:890a%eth0"),
-        ("Failed to connect to /2001:db8:0:0:0:0:0:1:8080: Connection refused", "2001:db8:0:0:0:0:0:1"),
-        # Nine colon groups after "/" whose last is all digits read as an address and a port,
-        # whatever they are: the first eight are redacted. Ten or more are not matched.
-        ("id /3f:72:1f:cb:19:71:17:44:94 seen", "3f:72:1f:cb:19:71:17:44"),
-    ],
-)
-def test_a_java_socket_address_with_a_bare_port_never_reaches_the_provider(text, address, httpx_mock):
-    """Java before JDK 14 and Netty print "/", eight groups and ":port" with no brackets."""
-    sent = _forwarded(text, httpx_mock)
-
-    assert _replaced_whole(text, address, sent), sent
-
-
-def test_nine_colon_groups_after_a_slash_that_are_not_a_socket_address_are_forwarded_unchanged(httpx_mock):
-    text = (
-        "ratio /1:2:3:4:5:6:7:8:9:10, id /ab:cd:ef:01:23:45:67:89:ab, "
-        "fp /" + ":".join(["a1"] * 20) + ", v /1:2:3:4:5:6:7:8:443.5, big /1:2:3:4:5:6:7:8:123456"
-    )
-
-    assert _forwarded(text, httpx_mock) == text
-
-
-def test_an_ipv6_address_with_an_ipv4_tail_is_not_cut_at_the_tail(httpx_mock):
-    """The IPv4 part alone was redacted and the six groups before it reached the provider."""
-    text = "host 1:2:3:4:5:6:1.2.3.4 is down"
-
-    sent = _forwarded(text, httpx_mock)
-
-    assert "1:2:3:4:5:6" not in sent
-    assert sent.count("[IP_ADDRESS_") == 1, sent
-    assert _replaced_whole(text, "1:2:3:4:5:6:1.2.3.4", sent), sent
-
-
-def test_colon_separated_text_that_is_not_an_ipv6_address_is_forwarded_unchanged(httpx_mock):
-    text = (
-        "mac 00:1A:2B:3C:4D:5E and 00:1a:2b:3c:4d:5e at 12:30:45.123 and 23:59, "
-        "fingerprint MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48, "
-        "std::vector<int> a::b dead::beef std::io::Error x::Int, x[1::2] a[::2] a[10::] a[::-1], "
-        "ratios 1:2 and 1:2:3:4 and 16:9, seven parts 1:2:3:4:5:6:7, nine parts 1:2:3:4:5:6:7:8:9, "
-        "ports 8080:80, loopback ::1 and ::, John 3:16, versions 1.2.3 and v2.0.1-beta, "
-        "css a:hover::before li::marker"
-    )
-
-    assert _forwarded(text, httpx_mock) == text
-
-
-# The longest address the rule matches: eight groups' worth with an IPv4 tail and a
-# 15-character zone id, 61 characters, close to the 64-character reply hold-back window.
-_LONGEST_IPV6 = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%" + "enp0s31f6vlan10"
-_PROSE = "The monitoring job lists the host below as not responding since the last restart. "
-
-
-def _streamed_reply_content(pieces: list[str], httpx_mock, monkeypatch) -> str:
-    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
-    events = "".join(
-        f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': piece}}]})}\n\n" for piece in pieces
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=OPENAI_CHAT,
-        text=events + "data: [DONE]\n\n",
-        headers={"content-type": "text/event-stream"},
-    )
-    body = {"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "which hosts?"}]}
-    stream = client.post("/v1/chat/completions", headers=BYOK, json=body).text
-    return "".join(
-        json.loads(line[6:])["choices"][0]["delta"].get("content") or ""
-        for line in stream.splitlines()
-        if line.startswith("data: {") and json.loads(line[6:]).get("choices")
-    )
-
-
-@pytest.mark.parametrize("chunk", [1, 7, 16])
-@pytest.mark.parametrize("before", [70, 140], ids=["70 chars before", "140 chars before"])
-@pytest.mark.parametrize(
-    "address", ["1:2:3:4:5:6:1.2.3.4", "0:0:0:0:0:0:0:1", _LONGEST_IPV6], ids=["ipv4 tail", "loopback", "61 chars"]
-)
-def test_an_ipv6_address_split_across_streamed_reply_events_is_redacted_whole(
-    address, before, chunk, httpx_mock, monkeypatch
-):
-    """More than the 64-character hold-back window comes first, so the cut lands inside the address."""
-    assert len(_LONGEST_IPV6) == 61
-    prefix = (_PROSE * 2)[: before - 1] + " "
-    text = f"{prefix}{address} is down."
-    pieces = [text[i : i + chunk] for i in range(0, len(text), chunk)]
-
-    content = _streamed_reply_content(pieces, httpx_mock, monkeypatch)
-
-    assert content.startswith(prefix) and content.endswith(" is down."), content
-    assert content.count("IP_ADDRESS") == 1, content
-    leaked = [address[i : i + 6] for i in range(len(address) - 5) if address[i : i + 6] in content]
-    assert not leaked, (leaked, content)
-
-
-def test_synthetic_mode_gives_an_ipv6_address_an_ipv6_stand_in_and_restores_it(httpx_mock, monkeypatch):
-    """An IPv6 or EUI-64 value used to get an IPv4 stand-in; IPv4 keeps an IPv4 stand-in."""
-    import httpx
-
-    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", True)
-    originals = ["0:0:0:0:0:0:0:1", "de:ad:be:ef:00:11:22:33", "2001:db8::1:198.51.100.23", "198.51.100.7"]
-    text = "hosts " + " ; ".join(originals) + " ; done"
-
-    def echo(request: httpx.Request) -> httpx.Response:
-        content = json.loads(request.content)["messages"][0]["content"]
-        return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]})
-
-    httpx_mock.add_callback(echo, method="POST", url=OPENAI_CHAT)
-    response = client.post(
-        "/v1/chat/completions",
-        headers={**BYOK, "X-Session-ID": "ipv6-synthetic"},
-        json={"model": "gpt-4o", "messages": [{"role": "user", "content": text}]},
-    )
-
-    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
-    stand_ins = sent[len("hosts ") : -len(" ; done")].split(" ; ")
-    assert not set(stand_ins) & set(originals), sent
-    assert [type(ipaddress.ip_address(value)) for value in stand_ins] == [
-        ipaddress.IPv6Address,
-        ipaddress.IPv6Address,
-        ipaddress.IPv6Address,
-        ipaddress.IPv4Address,
-    ], sent
-    assert response.json()["choices"][0]["message"]["content"] == text
-
-
-def test_an_ipv6_address_is_redacted_in_a_client_ip_header_only(httpx_mock):
-    """The header rule for IPv4 holds for IPv6: acted on only in client-IP headers."""
-    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
-    headers = {
-        **BYOK,
-        "X-Forwarded-For": "2001:db8::1, 198.51.100.2",
-        "Forwarded": 'for="[2001:db8:cafe::17]:4711";proto=https',
-        "X-Real-IP": "1:2:3:4:5:6:198.51.100.2",
-        "X-Debug-Node": "node 2001:db8::99 and 0:0:0:0:0:0:0:1",
-    }
-
-    client.post(
-        "/v1/chat/completions",
-        headers=headers,
-        json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
-    )
-
-    sent = httpx_mock.get_requests()[0].headers
-    assert sent["x-forwarded-for"] == "[REDACTED_IP_ADDRESS], [REDACTED_IP_ADDRESS]"
-    assert "2001:db8:cafe::17" not in sent["forwarded"]
-    assert sent["x-real-ip"] == "[REDACTED_IP_ADDRESS]"
-    assert sent["x-debug-node"] == "node 2001:db8::99 and 0:0:0:0:0:0:0:1"
-
-
-_SECRET = "u8jz" + "V3kq9WmT2xLr7HcN5bYp4FgD6sAe1Rw0ZtKoMvQ8nB3cX5yJ7pL2hG4fD6sA9eR1"
-
-
-@pytest.mark.parametrize("joiner", ["=", "-", "_"])
-def test_a_secret_glued_to_an_ipv6_address_is_still_redacted(joiner, httpx_mock):
-    """The IPv6 match starts before the entropy token that 1.8.0 found on the address's last
-    group. Both stay replaced: nothing of the secret reaches the provider."""
-    text = f"addr 2001:db8::1{joiner}{_SECRET} ok"
-
-    sent = _forwarded(text, httpx_mock)
-
-    assert _SECRET[:8] not in sent and _SECRET[-8:] not in sent and "2001:db8" not in sent, sent
-    assert sent.startswith("addr [IP_ADDRESS_") and sent.endswith("] ok"), sent
-
-
-def test_a_secret_glued_to_an_ipv6_address_is_still_redacted_in_metadata(httpx_mock):
-    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
-    note = f"peer 2001:db8::1={_SECRET} ok"
-
-    response = client.post(
-        "/v1/chat/completions",
-        headers=BYOK,
-        json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "metadata": {"note": note}},
-    )
-
-    assert response.status_code == 200, response.text
-    sent = httpx_mock.get_requests()[-1].content.decode()
-    assert _SECRET[:8] not in sent and _SECRET[-8:] not in sent, sent
-
-
 # --- Every path that redacts text uses the same detectors ------------------------------
 #
 # One value from each fix above, through each route that redacts text: the chat request in
@@ -834,16 +566,12 @@ NEW_FORMATS = {
     "ssn after an underscore": "219-09-1000",
     "openai project key": TOKENS["openai project key"],
     "github oauth token": TOKENS["github oauth token"],
-    "ipv6, one-digit groups": "0:0:0:0:0:0:0:1",
-    # The groups before an IPv4 tail: what leaked when only the tail was redacted.
-    "ipv6 with an ipv4 tail, its groups": "1:2:3:4:5:6:",
 }
 NEW_FORMAT_TEXT = (
     f"ssn {NEW_FORMATS['ssn with spaces']} and {NEW_FORMATS['ssn with a horizontal bar']}, "
     f"call {NEW_FORMATS['international phone']} or {NEW_FORMATS['phone with extension']}, "
     f"file w2_{NEW_FORMATS['ssn after an underscore']}.pdf, "
-    f"keys {NEW_FORMATS['openai project key']} {NEW_FORMATS['github oauth token']}, "
-    f"hosts {NEW_FORMATS['ipv6, one-digit groups']} and {NEW_FORMATS['ipv6 with an ipv4 tail, its groups']}198.51.100.23"
+    f"keys {NEW_FORMATS['openai project key']} {NEW_FORMATS['github oauth token']}"
 )
 MCP_URL = "http://93.184.216.34/mcp"
 

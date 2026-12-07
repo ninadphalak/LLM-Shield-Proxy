@@ -186,11 +186,10 @@ def test_two_overlapping_values_are_restored_wherever_the_stream_is_cut(mode, ht
 
 
 # Other shapes where one detection starts inside another and the part past it is kept:
-# an IPv6 address glued to a secret, an email glued to a secret by an underscore, and digits
-# after an SSN that a card match also covered. Each leaves two stand-ins with nothing
+# an email glued to a secret by an underscore, and digits after an SSN that a card match
+# also covered. Each leaves two stand-ins with nothing
 # between them.
 OVERLAP_SHAPES = {
-    "ipv6 then secret": f"addr 2001:db8::1={TOKEN} ok",
     "email, underscore, secret": f"from alice@example.com_{TOKEN} ok",
     "ssn then card digits": "ssn 536-22-8147-1234 ok",
 }
@@ -206,7 +205,7 @@ def test_other_overlap_shapes_are_restored_wherever_the_stream_is_cut(shape, mod
     sent, got = _round_trip(text, header, session, httpx_mock)
     assert got == text, (sent, got)
     assert sent.startswith(text.split()[0] + " ") and sent.endswith(" ok"), sent
-    assert "2001:db8" not in sent and "alice" not in sent and "8147" not in sent and TOKEN[:12] not in sent, sent
+    assert "alice" not in sent and "8147" not in sent and TOKEN[:12] not in sent, sent
 
     failures = []
     for cut in range(len(sent) + 1):

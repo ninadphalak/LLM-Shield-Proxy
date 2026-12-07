@@ -79,12 +79,8 @@ def _synthetic_seed_key() -> bytes:
     return _SYNTHETIC_SEED_KEY
 
 
-def _synthetic_for(fake: Any, entity_type: str, seed: int, original: str = "") -> str:
-    """The stand-in Faker produces for one entity type, at an already-applied seed.
-
-    `original` is read only to keep the address family: an IPv6 address (any value with a
-    colon) gets an IPv6 stand-in, so the model reasons about the right kind of address.
-    """
+def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
+    """The stand-in Faker produces for one entity type, at an already-applied seed."""
     if "PERSON" in entity_type or "NAME" in entity_type:
         return fake.first_name()
     if "EMAIL" in entity_type:
@@ -94,7 +90,7 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int, original: str = "") -
     if "PHONE" in entity_type:
         return fake.phone_number()
     if "IP" in entity_type:
-        return fake.ipv6() if ":" in original else fake.ipv4()
+        return fake.ipv4()
     if "CREDIT_CARD" in entity_type:
         return fake.credit_card_number()
     if "IBAN" in entity_type:
@@ -235,7 +231,7 @@ class Vault:
                 fake = Faker()
                 _faker_ctx.set(fake)
             fake.seed_instance(retry_seed)
-            candidate = _synthetic_for(fake, entity_type, retry_seed, original_val)
+            candidate = _synthetic_for(fake, entity_type, retry_seed)
             if not self._token_taken(candidate):
                 return candidate
         return f"[{entity_type}_{current_count}]"
@@ -249,11 +245,11 @@ class Vault:
             _faker_ctx.set(fake)
         seed = self._synthetic_seed(original_val, entity_type)
         fake.seed_instance(seed)
-        yield _synthetic_for(fake, entity_type, seed, original_val)
+        yield _synthetic_for(fake, entity_type, seed)
         for attempt in range(1, 8):
             retry_seed = self._synthetic_seed(f"{original_val}\x00{attempt}", entity_type)
             fake.seed_instance(retry_seed)
-            yield _synthetic_for(fake, entity_type, retry_seed, original_val)
+            yield _synthetic_for(fake, entity_type, retry_seed)
 
     def _token_taken(self, token: str) -> bool:
         return token in self.token_to_original or token in self._one_way_tokens or token in self._reserved_tokens
@@ -272,7 +268,7 @@ class Vault:
                 _faker_ctx.set(fake)
 
             fake.seed_instance(seed)
-            token = _synthetic_for(fake, entity_type, seed, original_val)
+            token = _synthetic_for(fake, entity_type, seed)
         else:
             token = f"[{entity_type}_{current_count}]"
 

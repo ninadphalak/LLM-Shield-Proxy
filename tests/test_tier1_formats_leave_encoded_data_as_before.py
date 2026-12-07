@@ -1,9 +1,8 @@
 """The Tier 1 formats added in 1.9.0 change what is found in text, not how encoded data is handled.
 
 Base64, percent-encoded and HTML-entity text is decoded and checked with the 1.8.0 formats.
-The edge check of a blob, and of a file sent as a data: URI, decides as 1.8.0 decided, plus
-an IPv6 address that counts in a file's text. A media field is recognised as 1.8.0
-recognised it. So a string 1.8.0 forwarded byte for byte there is forwarded byte for byte,
+The edge check of a blob, and of a file sent as a data: URI, decides as 1.8.0 decided. A
+media field is recognised as 1.8.0 recognised it. So a string 1.8.0 forwarded byte for byte there is forwarded byte for byte,
 and one 1.8.0 replaced is replaced.
 
 Each test sends a request through the proxy to a stub provider.
@@ -65,7 +64,6 @@ def _in_metadata(value: str) -> dict:
 COUNTED_IN_1_8 = {
     "phone with an extension": "Call 415-555-0134 x12 for help",
     "email after an underscore": "by_jane.doe@example.org today",
-    "ipv4 tail of an ipv6 address": "Uploaded from ::ffff:192.0.2.5",
 }
 
 
@@ -77,8 +75,8 @@ def test_a_file_whose_text_held_a_value_1_8_counted_is_still_replaced(name, http
     assert logged == ["pii_found"]
 
 
-# Formats added in 1.9.0 other than IPv6 do not count in a file's text: the file is
-# forwarded byte for byte, as 1.8.0 forwarded it.
+# Formats added in 1.9.0 do not count in a file's text: the file is forwarded byte for
+# byte, as 1.8.0 forwarded it.
 @pytest.mark.parametrize(
     "comment",
     [
@@ -103,14 +101,14 @@ def test_base64_text_in_a_message_is_checked_with_the_1_8_formats(httpx_mock, mo
     """Encoded text holding only a newer format goes out as 1.8.0 sent it; the same text in
     the clear is redacted. (The entropy tier is off: it flags the encoded text whole.)"""
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
-    encoded = base64.b64encode(b"host 2001:db8::1 and w2_536-22-8147.pdf").decode()
-    plain = "host 2001:db8::1 and w2_536-22-8147.pdf"
+    encoded = base64.b64encode(b"call +33 1 42 68 53 07, ssn 536 22 8147").decode()
+    plain = "call +33 1 42 68 53 07, ssn 536 22 8147"
 
     sent, _ = _send({"model": "gpt-4o", "messages": [{"role": "user", "content": f"{encoded} | {plain}"}]}, httpx_mock)
 
     forwarded = sent["messages"][0]["content"]
     assert forwarded.startswith(encoded + " | "), forwarded
-    assert "2001:db8::1" not in forwarded and "536-22-8147" not in forwarded, forwarded
+    assert "42 68 53 07" not in forwarded and "536 22 8147" not in forwarded, forwarded
 
 
 def test_a_media_field_is_recognised_as_in_1_8(httpx_mock):
