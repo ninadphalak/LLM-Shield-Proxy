@@ -54,6 +54,7 @@ from llm_shield_proxy.engines.pii_engine import (
     request_scan_budget,
     scan_budget_error_message,
 )
+from llm_shield_proxy.engines.query_scan import QueryPair, scan_query
 from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, vault_entry_limit_message
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.circuit_breaker import request_digests
@@ -151,9 +152,10 @@ class ScannedRequest:
 
     route: str
     method: str = ""
-    # The URL path and query are not scanned in this version: returned as the route passed them.
+    # The URL path is not scanned in this version: returned as the route passed it.
     path: Optional[str] = None
-    query: List[Tuple[str, str]] = field(default_factory=list)
+    # The query pairs that may reach the provider (`query_scan`), raw and in order.
+    query: List[QueryPair] = field(default_factory=list)
     headers: Dict[str, str] = field(default_factory=dict)
     # Scanned JSON (object or other root), scanned text, the guard's scanned texts, or None.
     body: Any = None
@@ -697,7 +699,7 @@ def scan_request_sync(
     route: str,
     method: str = "",
     path: Optional[str] = None,
-    query: Optional[List[Tuple[str, str]]] = None,
+    query: Optional[str] = None,
     headers: Optional[Dict[str, str]] = None,
     raw_body: Optional[bytes] = None,
     body: Any = _UNSET,
@@ -718,7 +720,8 @@ def scan_request_sync(
     """Scans one request (or one ext_proc phase, or one MCP call) before anything else runs.
 
     Charged to the request's scan budget (`separate_budget` opens one of its own, as the
-    ext_proc headers phase does). Raises RequestRefused on the catch-all and ext_proc
+    ext_proc headers phase does). `query` is the raw URL query of a catch-all request; only
+    the pairs `query_scan` allows come back on `ScannedRequest.query`. Raises RequestRefused on the catch-all and ext_proc
     routes; on the MCP and guard routes the scanners' own errors propagate.
     """
     with request_scan_budget(separate=separate_budget):
@@ -754,9 +757,10 @@ def scan_request_sync(
             scanned = ScannedRequest(route=route, method=method)
         scanned.route = route
         scanned.method = method
-        # Not scanned in this version: the path and query are returned as given.
+        # Not scanned in this version: the path is returned as given.
         scanned.path = path
-        scanned.query = list(query or [])
+        if route == ROUTE_CATCH_ALL:
+            scanned.query = scan_query(query, profile, virtual_key_id, request_id)
         scanned.headers = forwarded
         scanned.findings = findings
         scanned.session_ref = session_ref(session_id)

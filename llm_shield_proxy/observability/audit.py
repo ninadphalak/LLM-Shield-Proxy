@@ -547,6 +547,39 @@ class AuditLogger:
         AuditLogger._enqueue_log("WARNING", log_entry)
 
     @staticmethod
+    def log_query_parameter_dropped(
+        parameter: str,
+        reason: str,
+        entity_types: List[str],
+        virtual_key_id: str = "BYOK",
+        request_id: Optional[str] = None,
+        count: int = 1,
+    ) -> None:
+        """Records an allowlisted URL query parameter that was not forwarded to the provider.
+
+        Names the parameter (an allowlisted name) and the reason: personal_data (with the
+        entity types), credential (a key or token format), too_long, unsafe_characters,
+        unexpected_value (not the name's value shape), scan_failed, or too_many (the names past
+        the pair limit, comma-separated, and how many pairs). Never the value.
+        """
+        log_entry: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "QUERY_PARAMETER_DROPPED",
+            "service": "LLM-Shield",
+            "instance_id": AuditLogger._instance_id,
+            "process_id": os.getpid(),
+            "request_id": request_id or "n/a",
+            "virtual_key_id": virtual_key_id,
+            "parameter": parameter,
+            "reason": reason,
+            "entity_types": sorted(set(entity_types)),
+            "count": count,
+            "severity": "WARNING",
+            "action": "DROPPED",
+        }
+        AuditLogger._enqueue_log("WARNING", log_entry)
+
+    @staticmethod
     def log_tripwire_event(
         session_id: Optional[str],
         path: str,

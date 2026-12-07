@@ -9,6 +9,7 @@ import contextvars
 import hashlib
 import logging
 import os
+import re
 import secrets
 import threading
 import types
@@ -60,6 +61,124 @@ DEFAULT_PROTECTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
         "encoding_format",
     }
 )
+
+
+# Query parameters the provider routes forward under QUERY_FORWARD=allowlist (case-sensitive),
+# each with the shape its value must have (a regular expression the whole decoded value must
+# match; query_scan drops a value that does not, reason unexpected_value). The provider and
+# route of the public API reference that uses each name are in the comment beside it.
+# Opaque cursors and object ids (OPAQUE_QUERY_PARAMETERS) cannot be told from a random secret;
+# query_scan also drops known key formats, bare numbers and IPv4 addresses there.
+# Not built in, an operator adds them with QUERY_FORWARD_ALLOW: `filter` (Gemini, Vertex AI,
+# OpenAI list filters: an expression that can hold a name), `metadata[...]`, `readMask`,
+# `orderBy`, `search`, `created_after`, `upload_id`, `upload_protocol`, OpenRouter's `id`.
+# Ollama's API takes no query parameters on the routes its clients call.
+_QUERY_BOOL = "true|false"
+_QUERY_COUNT = r"\d{1,6}"
+_QUERY_WORD = r"[a-z][a-z0-9_\-]{0,31}"
+_QUERY_OPAQUE = r"[A-Za-z0-9._\-/+=]{1,256}"
+_QUERY_FIELD_PATH = r"(?=.{1,128}$)[a-z_]+(?:\[\*\])?(?:\.[a-z_]+(?:\[\*\])?)*"
+QUERY_VALUE_SHAPES: dict[str, str] = {
+    "alt": "json|media|proto|sse",  # Gemini, Vertex AI: :streamGenerateContent (alt=sse)
+    "api-version": r"\d{4}-\d{2}-\d{2}(?:-[a-z]+)?|preview|latest|v\d+(?:\.\d+)?",  # Azure OpenAI: every route
+    "beta": _QUERY_BOOL,  # Anthropic SDK beta calls: /v1/messages, /v1/models
+    "stream": _QUERY_BOOL,  # OpenAI: GET /v1/responses/{id}
+    "include_obfuscation": _QUERY_BOOL,  # OpenAI: GET /v1/responses/{id}
+    "created_by_me": _QUERY_BOOL,  # Mistral: GET /v1/fine_tuning/jobs, /v1/batch/jobs
+    "default_only": _QUERY_BOOL,  # Cohere: GET /v1/models
+    # OpenAI list routes (files, batches, fine_tuning/jobs, vector_stores, chat/completions,
+    # responses/{id}/input_items, conversations/{id}/items, assistants, messages, runs);
+    # Anthropic: /v1/models, /v1/messages/batches, /v1/files; Cohere: /v1/datasets.
+    "limit": _QUERY_COUNT,
+    "page": _QUERY_COUNT,  # Mistral: /v1/files, /v1/fine_tuning/jobs, /v1/batch/jobs
+    "page_size": _QUERY_COUNT,  # Mistral lists; Cohere: GET /v1/models
+    "pageSize": _QUERY_COUNT,  # Gemini, Vertex AI lists
+    "offset": _QUERY_COUNT,  # Cohere: GET /v1/datasets
+    "starting_after": _QUERY_COUNT,  # OpenAI: GET /v1/responses/{id}, a stream sequence number
+    "expiry": _QUERY_COUNT,  # Mistral: GET /v1/files/{id}/url, hours
+    "start_time": r"\d{1,10}",  # OpenAI: organization usage and costs, Unix seconds
+    "order": "asc|desc",  # OpenAI list routes
+    "order_by": _QUERY_WORD,  # OpenAI: GET /v1/evals (created_at, updated_at)
+    "bucket_width": "1m|1h|1d",  # OpenAI: organization usage
+    "group_by[]": _QUERY_WORD,  # OpenAI: organization usage (project_id, model, ...)
+    "variant": "video|thumbnail|spritesheet",  # OpenAI: GET /v1/videos/{id}/content
+    "purpose": _QUERY_WORD,  # OpenAI, Mistral: GET /v1/files
+    "status": r"[A-Za-z][A-Za-z_]{0,39}",  # Mistral: job lists (QUEUED, RUNNING, ...)
+    "endpoint": _QUERY_WORD,  # Cohere: GET /v1/models (chat, embed, rerank, ...)
+    "source": _QUERY_WORD,  # Anthropic: GET /v1/skills; Mistral: GET /v1/files
+    "sample_type": _QUERY_WORD,  # Mistral: GET /v1/files
+    "validationStatus": _QUERY_WORD,  # Cohere: GET /v1/datasets
+    "datasetType": r"[a-z][a-z0-9\-]{0,63}",  # Cohere: GET /v1/datasets
+    "category": _QUERY_WORD,  # OpenRouter: GET /api/v1/models
+    "supported_parameters": r"[a-z_]{1,64}(?:,[a-z_]{1,64}){0,15}",  # OpenRouter: GET /api/v1/models
+    "view": r"[A-Z][A-Z_]{0,63}",  # Vertex AI: publishers/*/models/* get
+    "include": _QUERY_FIELD_PATH,  # OpenAI: GET /v1/responses/{id}, input_items, run steps
+    "include[]": _QUERY_FIELD_PATH,
+    "updateMask": r"(?=.{1,128}$)[A-Za-z_]+(?:\.[A-Za-z_]+)*(?:,[A-Za-z_]+(?:\.[A-Za-z_]+)*)*",  # Gemini: PATCH cachedContents
+    # A model id. A fine-tuned model's suffix is chosen by the caller (ft:...:acme:<suffix>:...).
+    "model": r"[A-Za-z0-9._:/\-]{1,128}",  # OpenAI: GET /v1/chat/completions; Mistral: job lists
+    "after": _QUERY_OPAQUE,  # OpenAI list routes: an object id
+    "before": _QUERY_OPAQUE,  # OpenAI list routes: an object id
+    "after_id": _QUERY_OPAQUE,  # Anthropic list routes: an object id
+    "before_id": _QUERY_OPAQUE,  # Anthropic list routes: an object id
+    "run_id": _QUERY_OPAQUE,  # OpenAI: GET /v1/threads/{id}/messages
+    "pageToken": _QUERY_OPAQUE,  # Gemini, Vertex AI lists: an opaque cursor
+    "page_token": _QUERY_OPAQUE,  # Cohere: GET /v1/models: an opaque cursor
+}
+BUILTIN_QUERY_PARAMETERS: frozenset[str] = frozenset(QUERY_VALUE_SHAPES)
+OPAQUE_QUERY_PARAMETERS: frozenset[str] = frozenset(
+    {"after", "before", "after_id", "before_id", "run_id", "pageToken", "page_token", "model"}
+)
+
+# A query parameter name that carries a credential: never forwarded, and refused in
+# QUERY_FORWARD_ALLOW. A name is split into parts on - _ . [ ] and at camelCase boundaries.
+# Short words count only as a whole part: as text inside a longer part they are common
+# ("monkey", "design", "encoding", "author", "barcode"). Long words are unmistakable and count
+# anywhere in the name with the separators removed ("usersessionid", "x-mypassword").
+# So "country_code" is refused: "code" as a whole part is an OAuth code. So is "tokenizer".
+# `nonce` is not a credential. The built-in names pageToken and page_token are cursors: the
+# built-in table wins for exactly those names, and an operator can never add a refused name.
+_CREDENTIAL_QUERY_WORDS = frozenset(
+    {"key", "keyid", "keys", "apikey", "sig", "sas", "pwd", "pass", "passwd", "pin", "otp", "totp", "mfa",
+     "code", "auth", "oauth", "jwt", "sid", "secret", "token", "cookie", "bearer", "hmac", "session",
+     "password", "signature", "credential", "credentials", "assertion", "passphrase", "authorization"}
+)
+_CREDENTIAL_QUERY_SUBSTRINGS = (
+    "password", "passwd", "passphrase", "secret", "signature", "credential", "cookie", "bearer",
+    "assertion", "session", "hmac", "token", "apikey", "accesskey", "privatekey", "authorization",
+    "subscriptionkey",
+)
+_NAME_PART_SEPARATORS = re.compile(r"[-_.\[\]\s]+")
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def is_credential_query_name(name: str) -> bool:
+    parts = [part.lower() for piece in _NAME_PART_SEPARATORS.split(name) for part in _CAMEL_BOUNDARY.split(piece) if part]
+    folded = "".join(parts)
+    return any(part in _CREDENTIAL_QUERY_WORDS for part in parts) or any(
+        word in folded for word in _CREDENTIAL_QUERY_SUBSTRINGS
+    )
+
+
+def query_allow_names(configured: Any) -> list[str]:
+    """The names of a QUERY_FORWARD_ALLOW value: a comma-separated string or a list (a YAML
+    list in policies.yaml). Any other type gives no names (the caller warns)."""
+    if isinstance(configured, str):
+        parts: list[Any] = configured.split(",")
+    elif isinstance(configured, (list, tuple)):
+        parts = list(configured)
+    else:
+        return []
+    return [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+
+
+def credential_query_names(configured: Any) -> list[str]:
+    """The names in a QUERY_FORWARD_ALLOW value that carry a credential (built-in names excepted)."""
+    return [
+        name
+        for name in query_allow_names(configured)
+        if name not in BUILTIN_QUERY_PARAMETERS and is_credential_query_name(name)
+    ]
 
 
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
@@ -332,6 +451,31 @@ class Settings(BaseSettings):
             "Comma-separated request header names forwarded under REQUEST_HEADER_FORWARD=allowlist, "
             "added to the credential, protocol and exempt headers. Case-insensitive; a trailing * "
             "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
+        ),
+    )
+    QUERY_FORWARD: Literal["allowlist", "none"] = Field(
+        default="allowlist",
+        description=(
+            "Which URL query parameters the provider routes forward. 'allowlist' forwards a "
+            "parameter only when its name is on the built-in list (alt, api-version, beta, limit, "
+            "after and the other pagination and version parameters of the provider APIs) or in "
+            "QUERY_FORWARD_ALLOW, and only when its value is at most 256 characters, has the "
+            "name's value shape (QUERY_VALUE_SHAPES), matches no known key format and has no "
+            "finding under the identifier rules; at most 32 such pairs per request. A random-looking "
+            "secret in a cursor or id cannot be told from a cursor and is forwarded. A pair that "
+            "fails is dropped with a QUERY_PARAMETER_DROPPED audit record that names the "
+            "parameter and the reason, never the value. Every other parameter is dropped. "
+            "'none' drops the whole query, as 1.8.0 did. Overridable per virtual key."
+        ),
+    )
+    QUERY_FORWARD_ALLOW: str = Field(
+        default="",
+        description=(
+            "Comma-separated query parameter names forwarded under QUERY_FORWARD=allowlist, added "
+            "to the built-in list (a list in policies.yaml). Case-sensitive, compared after one "
+            "percent-decoding. Their values get every check but the shape. A name that carries a credential (key, api_key, token, sig, "
+            "signature and the like) is refused at start-up and ignored in policies.yaml: a "
+            "credential never travels in a forwarded query. Overridable per virtual key."
         ),
     )
     MCP_KEY_PII_POLICY: Literal["redact", "pass"] = Field(
