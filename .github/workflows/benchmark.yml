@@ -85,18 +85,34 @@ jobs:
           image=mcr.microsoft.com/presidio-analyzer@sha256:286e3fa7f3a7426e775e8564fe1870f1ba8f999d3ab8bbb8cc46a44355d9d6e9
           # Pulled explicitly, each try bounded: `docker run` pulls without a time limit,
           # and a stalled registry download then waits forever. Same pinned digest.
+          # Each health probe is bounded too (--connect-timeout 3, --max-time 5), and the wait
+          # ends after 100 seconds. Without a limit, one curl against a container that accepts
+          # the connection but never answers waited until the job limit, and no container
+          # logs were printed. When the wait ends, the container state and logs are printed,
+          # then the container is removed and started once more from the same image. The step
+          # fails only if the second start is not healthy either. Worst case about 3.5 minutes
+          # for both waits, plus the pull.
           for attempt in 1 2 3; do
             if timeout 300 docker pull "$image"; then break; fi
             if [ "$attempt" = 3 ]; then echo "Could not pull $image after 3 tries"; exit 1; fi
             sleep 15
           done
-          docker run -d --name benchmark-presidio -p 127.0.0.1:5002:3000 "$image"
-          for i in $(seq 1 90); do
-            if curl --fail --silent http://127.0.0.1:5002/health; then exit 0; fi
-            sleep 2
-          done
-          docker logs benchmark-presidio
-          exit 1
+          start_and_wait() {
+            docker run -d --name benchmark-presidio -p 127.0.0.1:5002:3000 "$image"
+            deadline=$((SECONDS + 100))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if curl --fail --silent --connect-timeout 3 --max-time 5 http://127.0.0.1:5002/health; then return 0; fi
+              sleep 2
+            done
+            echo "The detector did not become healthy within 100 seconds."
+            docker ps -a
+            docker logs benchmark-presidio
+            return 1
+          }
+          if start_and_wait; then exit 0; fi
+          echo "Restarting the detector once."
+          docker rm -f benchmark-presidio
+          start_and_wait
       - run: python benchmarks/reproduce_fragmentation.py --policies presidio-chunk-local,presidio-retention --out reproduction-presidio
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
