@@ -21,6 +21,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core import config
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.engines import query_scan
@@ -551,3 +552,58 @@ def test_raw_characters_and_the_raw_length_bound(monkeypatch, audit):
     assert pairs == [("limit", "1")]
     assert [(e["parameter"], e["reason"]) for e in audit] == [("region", "unsafe_characters"), ("region", "too_long")]
     assert max(decoded) < 3 * 257  # the 771-character value was refused before any decoding
+
+
+# Credential names in compound forms. Short words count as a whole part only, long words anywhere.
+
+_SHORT = sorted(config._CREDENTIAL_QUERY_WORDS)
+_LONG = sorted(config._CREDENTIAL_QUERY_SUBSTRINGS)
+
+
+def _forms(word: str) -> List[str]:
+    camel = word[0].upper() + word[1:]
+    forms = [word.upper(), f"user_{word}", f"my{camel}", f"{word}Value", f"x-{word}", f"{word}_value", f"a.{word}.b"]
+    if word in _LONG:
+        forms.append(f"my{word}value")  # no separator at all
+    return forms
+
+
+@pytest.mark.parametrize("word", sorted(set(_SHORT) | set(_LONG)))
+def test_a_credential_word_in_any_form_is_refused_at_start_up_and_never_forwarded(
+    httpx_mock, vk, monkeypatch, policies, word
+):
+    names = _forms(word)
+    assert config.credential_query_names(",".join(names + ["region"])) == names
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", ",".join(names))
+    with pytest.raises(StartupRefusal):
+        check_before_serving(settings)
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "")
+    policies({"roles": {"r": {"QUERY_FORWARD_ALLOW": names + ["region"]}}, "virtual_keys": {vk["Authorization"][7:]: "r"}})
+    httpx_mock.add_response(json={"data": []})
+
+    client.get("/v1/files?" + "&".join(f"{quote(n)}=abc123x{i}" for i, n in enumerate(names)) + "&region=eu&limit=3", headers=vk)
+
+    assert _queries(httpx_mock) == ["region=eu&limit=3"]
+
+
+HARMLESS_NAMES = [
+    "monkey", "design", "encoding", "author", "authority", "keyboard", "turkey", "hockey", "signal", "signup",
+    "codec", "barcode", "decode", "keyword", "passenger", "compass", "region", "deployment_tag", "filter", "id",
+    "readMask", "orderBy", "upload_id", "upload_protocol", "search", "created_after", "metadata[team]", "language",
+    "zone", "nonce",
+]
+
+
+def test_harmless_names_are_forwarded_and_country_code_and_tokenizer_are_refused(httpx_mock, vk, monkeypatch):
+    assert len(HARMLESS_NAMES) == 30
+    assert config.credential_query_names(",".join(HARMLESS_NAMES)) == []
+    # "code" as a whole part is an OAuth code; any name holding "token" is refused (documented).
+    assert config.credential_query_names("country_code,tokenizer") == ["country_code", "tokenizer"]
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", ",".join(HARMLESS_NAMES))
+    check_before_serving(settings)
+    httpx_mock.add_response(json={"data": []})
+    sent = "&".join(f"{quote(name)}=abc123x{i}" for i, name in enumerate(HARMLESS_NAMES))
+
+    client.get(f"/v1/files?{sent}", headers=vk)
+
+    assert _queries(httpx_mock) == [sent]

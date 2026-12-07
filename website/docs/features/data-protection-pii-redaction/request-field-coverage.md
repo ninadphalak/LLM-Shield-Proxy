@@ -485,10 +485,19 @@ expression that can hold a name), `metadata[...]` (OpenAI), `readMask`, `orderBy
 check above except the shape. A `metadata[...]` filter needs each name, such as
 `metadata[team]`.
 
-A parameter that carries a credential (`key`, `api_key`, `access_token`, `token`, `sig`,
-`signature`, `pwd`, `passphrase`, `accessKeyId`, `otp`, `hmac`, `cookie`, `code`,
-`client_secret` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` is
-refused at start-up; in `policies.yaml` it is ignored. `QUERY_FORWARD_ALLOW` takes a
+A parameter whose name carries a credential is never forwarded. The name is split into
+parts at `-`, `_`, `.`, `[`, `]` and camelCase boundaries. It is a credential name when a part
+is one of `key`, `keyid`, `keys`, `apikey`, `sig`, `sas`, `pwd`, `pass`, `passwd`, `pin`,
+`otp`, `totp`, `mfa`, `code`, `auth`, `oauth`, `jwt`, `sid`, `secret`, `token`, `cookie`,
+`bearer`, `hmac`, `session`, `password`, `signature`, `credential`, `credentials`,
+`assertion`, `passphrase` or `authorization`, or when the name holds `password`, `passwd`,
+`passphrase`, `secret`, `signature`, `credential`, `cookie`, `bearer`, `assertion`, `session`,
+`hmac`, `token`, `apikey`, `accesskey`, `privatekey`, `authorization` or `subscriptionkey`
+anywhere. So `session_cookie`, `user_pwd`, `accessKeyId` and `country_code` (an OAuth `code`)
+are credential names, and so is `tokenizer`; `monkey`, `design`, `encoding`, `author` and
+`nonce` are not. The built-in cursors `pageToken` and `page_token` are forwarded. Listing a
+credential name in `QUERY_FORWARD_ALLOW` is refused at start-up; in `policies.yaml` it is
+ignored. `QUERY_FORWARD_ALLOW` takes a
 comma-separated string or, in `policies.yaml`, a list; a value of another type adds no name
 and is reported once per key in the log. The proxy does not read a client key from the query
 either: a Gemini client that sends `?key=` must send its key in a header, as before.

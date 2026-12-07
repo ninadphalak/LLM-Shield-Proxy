@@ -9,6 +9,7 @@ import contextvars
 import hashlib
 import logging
 import os
+import re
 import secrets
 import threading
 import types
@@ -129,27 +130,33 @@ OPAQUE_QUERY_PARAMETERS: frozenset[str] = frozenset(
     {"after", "before", "after_id", "before_id", "run_id", "pageToken", "page_token", "model"}
 )
 
-# A query parameter name that carries a credential, compared in lower case without `-`, `_`,
-# `.`, `[` and `]`: never forwarded, and refused in QUERY_FORWARD_ALLOW. `nonce` is not one.
-_CREDENTIAL_QUERY_NAMES = frozenset(
-    {"key", "apikey", "xapikey", "xgoogapikey", "accesstoken", "token", "sig", "signature", "auth",
-     "authorization", "password", "passwd", "pwd", "passphrase", "secret", "clientsecret", "code",
-     "jwt", "bearer", "assertion", "otp", "hmac", "cookie", "credential", "credentials", "session",
-     "sessionid", "subscriptionkey"}
+# A query parameter name that carries a credential: never forwarded, and refused in
+# QUERY_FORWARD_ALLOW. A name is split into parts on - _ . [ ] and at camelCase boundaries.
+# Short words count only as a whole part: as text inside a longer part they are common
+# ("monkey", "design", "encoding", "author", "barcode"). Long words are unmistakable and count
+# anywhere in the name with the separators removed ("usersessionid", "x-mypassword").
+# So "country_code" is refused: "code" as a whole part is an OAuth code. So is "tokenizer".
+# `nonce` is not a credential. The built-in names pageToken and page_token are cursors: the
+# built-in table wins for exactly those names, and an operator can never add a refused name.
+_CREDENTIAL_QUERY_WORDS = frozenset(
+    {"key", "keyid", "keys", "apikey", "sig", "sas", "pwd", "pass", "passwd", "pin", "otp", "totp", "mfa",
+     "code", "auth", "oauth", "jwt", "sid", "secret", "token", "cookie", "bearer", "hmac", "session",
+     "password", "signature", "credential", "credentials", "assertion", "passphrase", "authorization"}
 )
-_CREDENTIAL_QUERY_PARTS = ("apikey", "secret", "password", "passphrase", "credential", "signature")
-_CREDENTIAL_QUERY_ENDS = ("key", "keyid", "token", "sig", "auth", "authorization", "jwt")
+_CREDENTIAL_QUERY_SUBSTRINGS = (
+    "password", "passwd", "passphrase", "secret", "signature", "credential", "cookie", "bearer",
+    "assertion", "session", "hmac", "token", "apikey", "accesskey", "privatekey", "authorization",
+    "subscriptionkey",
+)
+_NAME_PART_SEPARATORS = re.compile(r"[-_.\[\]\s]+")
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 def is_credential_query_name(name: str) -> bool:
-    folded = name.lower()
-    for character in "-_.[]":
-        folded = folded.replace(character, "")
-    return (
-        folded in _CREDENTIAL_QUERY_NAMES
-        or any(part in folded for part in _CREDENTIAL_QUERY_PARTS)
-        or folded.endswith(_CREDENTIAL_QUERY_ENDS)
-        or folded.startswith("auth")
+    parts = [part.lower() for piece in _NAME_PART_SEPARATORS.split(name) for part in _CAMEL_BOUNDARY.split(piece) if part]
+    folded = "".join(parts)
+    return any(part in _CREDENTIAL_QUERY_WORDS for part in parts) or any(
+        word in folded for word in _CREDENTIAL_QUERY_SUBSTRINGS
     )
 
 
