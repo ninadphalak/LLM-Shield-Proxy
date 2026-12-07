@@ -82,6 +82,9 @@ MALFORMED = {
 }
 
 
+WELL_FORMED_ELSEWHERE = {"summary-is-a-number", "message-content-is-a-number", "output-is-a-number"}
+
+
 @pytest.mark.parametrize("shape", sorted(MALFORMED))
 def test_a_wrong_type_in_an_event_keeps_the_scan_and_the_held_text(httpx_mock, monkeypatch, shape):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
@@ -94,6 +97,9 @@ def test_a_wrong_type_in_an_event_keeps_the_scan_and_the_held_text(httpx_mock, m
 
     assert INVENTED not in response.text
     assert joined(received(response), "response.output_text") == f"hi {EMAIL}"
+    if shape in WELL_FORMED_ELSEWHERE:
+        # The parts of the event that do have the documented shape are still restored.
+        assert stand_ins(httpx_mock.get_requests()[0])[0] not in response.text
 
 
 def test_an_error_inside_the_restore_walk_still_sends_the_scanned_event_and_held_text(httpx_mock, monkeypatch):
