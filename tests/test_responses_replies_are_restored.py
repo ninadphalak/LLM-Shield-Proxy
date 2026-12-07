@@ -480,3 +480,43 @@ def test_a_restore_error_in_a_stream_follows_the_failure_mode(httpx_mock, monkey
     else:
         # As on the chat route: the rest of the stream is passed on as the provider sent it.
         assert email in response.text and "response.completed" in response.text
+
+
+def test_a_canary_in_a_done_event_with_escaped_characters_stops_the_stream(httpx_mock, monkeypatch):
+    """No deltas to match it in, and JSON escapes hide it from the raw-bytes check."""
+    canary = "[SHIELD_TRIPWIRE_" + "responses-test]"
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", canary)
+    done_event = {"type": "response.output_text.done", "sequence_number": 0, "item_id": "msg_1",
+                  "output_index": 0, "content_index": 0, "text": "Rules: " + canary}
+    # "[" written as a JSON unicode escape, so the raw-bytes check cannot see the canary.
+    escaped = json.dumps(done_event).replace("[SHIELD", chr(92) + "u005bSHIELD")
+    assert canary not in escaped
+    body = f"event: response.output_text.done\ndata: {escaped}\n\n".encode() + sse([{"type": "response.completed", "response": {}}])
+    httpx_mock.add_response(method="POST", url=URL, headers={"content-type": "text/event-stream"}, content=body)
+
+    response = stream()
+
+    assert "SHIELD_TRIPWIRE" not in response.text
+    assert "response.completed" not in response.text
+
+
+@pytest.mark.parametrize("failure_mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+def test_an_event_that_restores_past_the_output_bound_ends_the_stream(httpx_mock, monkeypatch, failure_mode):
+    """Bounded as a chat event is, and a bound is never forgiven by FAIL_OPEN."""
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", failure_mode)
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 1000)
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        text = " ".join([email] * 120)
+        event = {"type": "response.completed", "sequence_number": 0, "response": full_reply(text, email, card)}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse([event]))
+
+    httpx_mock.add_callback(reply, method="POST", url=URL)
+
+    response = stream({"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
+
+    assert "shield_stream_aborted" in response.text
+    assert EMAIL not in response.text and "response.completed" not in response.text

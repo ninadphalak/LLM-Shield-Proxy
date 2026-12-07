@@ -16,8 +16,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import orjson as json
 
+from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
+    CanaryTripped,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
     _JsonStringVaultView,
@@ -45,10 +47,12 @@ _RESPONSE_EVENTS = frozenset({
 })
 _FINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed", "error"})
 
-# Events after which nothing more arrives for one output item.
-_ITEM_END_EVENTS = frozenset({
-    "response.output_item.done", "response.content_part.done", "response.reasoning_summary_part.done",
-})
+# Events after which nothing more arrives for one output item or one part of it, and the
+# channels (with the sub-index field) a part's end closes.
+_PART_END_EVENTS = {
+    "response.content_part.done": "content_index",
+    "response.reasoning_summary_part.done": "summary_index",
+}
 
 
 def _restore_part(part: Any, restore: Restore) -> None:
@@ -99,6 +103,12 @@ def is_responses_event(event: Any) -> bool:
     return isinstance(kind, str) and (kind.startswith("response.") or (kind == "error" and "error" not in event))
 
 
+def _index(event: Dict[str, Any], field: Optional[str]) -> Any:
+    """An index field as a window key: an int or a string as sent, anything else None."""
+    value = event.get(field) if field else None
+    return value if isinstance(value, (int, str)) and not isinstance(value, bool) else None
+
+
 class ResponsesStreamRestorer:
     """Restores values in one Responses API event stream.
 
@@ -118,16 +128,32 @@ class ResponsesStreamRestorer:
         self._tails = tails
         # (output_index, channel, sub-index) -> (window, identity fields of its delta events).
         self._windows: Dict[Tuple[Any, ...], Tuple[SSERehydrationBuffer, Dict[str, Any]]] = {}
-        # Whole strings (`.done` events, items, response objects) restore without a hold-back.
+        # The response scan of fields outside the delta channels borrows this window.
         self._plain = SSERehydrationBuffer(vault, max_output_bytes=max_output_bytes)
-        self._plain_json = SSERehydrationBuffer(self._json_vault, max_output_bytes=max_output_bytes)
         self._changed = False
+        # Output bytes the whole strings of one event may still add, across all its fields.
+        self._budget = max_output_bytes
 
-    def _restorer(self, window: SSERehydrationBuffer) -> Restore:
+    def _restorer(self, vault: Any) -> Restore:
+        """Restores one whole string (a `.done` text, an item field) within the event's budget."""
+
         def restore(text: str) -> str:
-            out = window._rehydrate(text, retention_length=0)
+            if self._canary and self._canary in text:
+                raise CanaryTripped("Canary token found in the streamed reply")
+            try:
+                if getattr(type(vault), "rehydrate", None) is Vault.rehydrate:
+                    out = vault.rehydrate(text, retention_length=0, max_output_bytes=max(self._budget, 0))
+                else:
+                    out = vault.rehydrate(text, retention_length=0)
+            except ValueError as exc:
+                if "maximum safe length" in str(exc):
+                    raise StreamCapacityExceeded("Rehydrated Responses event exceeded maximum safe length") from exc
+                raise
             if out != text:
                 self._changed = True
+                self._budget -= len(out.encode("utf-8"))
+                if self._budget < 0:
+                    raise StreamCapacityExceeded("Rehydrated Responses event exceeded maximum safe length")
             return out
 
         return restore
@@ -179,7 +205,7 @@ class ResponsesStreamRestorer:
 
         if channel is not None and suffix == "delta" and isinstance(event.get("delta"), str):
             sub_key, _, is_json = channel
-            key = (event.get("output_index"), prefix, event.get(sub_key) if sub_key else None)
+            key = (_index(event, "output_index"), prefix, _index(event, sub_key))
             window = self._window(key, event, sub_key, is_json)
             delta = event["delta"]
             if redact:
@@ -193,16 +219,21 @@ class ResponsesStreamRestorer:
             swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails)
             self._changed = swept != event
             event = swept
-        restore, restore_json = self._restorer(self._plain), self._restorer(self._plain_json)
+        self._budget = self._max_output_bytes
+        restore, restore_json = self._restorer(self._vault), self._restorer(self._json_vault)
+        output_index = _index(event, "output_index")
 
         if channel is not None and suffix == "done":
             sub_key, field, is_json = channel
-            key = (event.get("output_index"), prefix, event.get(sub_key) if sub_key else None)
+            key = (output_index, prefix, _index(event, sub_key))
             frames = self._flush(lambda k: k == key)
             if isinstance(event.get(field), str):
                 event[field] = (restore_json if is_json else restore)(event[field])
-        elif kind in _ITEM_END_EVENTS:
-            output_index = event.get("output_index")
+        elif kind in _PART_END_EVENTS:
+            sub_key = _PART_END_EVENTS[kind]
+            part = _index(event, sub_key)
+            frames = self._flush(lambda k: k[0] == output_index and _CHANNELS[k[1]][0] == sub_key and k[2] == part)
+        elif kind == "response.output_item.done":
             frames = self._flush(lambda k: k[0] == output_index)
         elif kind in _FINAL_EVENTS:
             frames = self.flush_all()
