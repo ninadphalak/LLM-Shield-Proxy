@@ -121,6 +121,15 @@ def test_an_allowed_value_inside_a_longer_or_overlapping_detection_is_replaced(t
     assert ALLOWED not in sent and PHONE not in sent and TOKEN not in sent and "10.0.0.1" not in sent, sent
 
 
+def test_a_key_inside_an_allowed_address_is_replaced(monkeypatch, httpx_mock):
+    """The domain wildcard keeps the address, but not a key that makes up its local part."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "*@example.com")
+
+    sent = _sent(f"mail {AWS_KEY}@example.com or {ALLOWED}", httpx_mock)
+
+    assert AWS_KEY not in sent and ALLOWED in sent, sent
+
+
 def test_a_non_ascii_case_variant_in_a_reply_is_replaced(monkeypatch, httpx_mock, tmp_path):
     """Only ASCII letters fold: the Kelvin sign lower-cases to "k" under Unicode rules. Reply text
     is scanned as received, so a custom pattern that reads any letter sees the sign itself."""
