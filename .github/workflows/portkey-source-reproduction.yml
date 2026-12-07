@@ -153,7 +153,7 @@ jobs:
           trap 'docker rm --force "$name" > /dev/null 2>&1 || true' EXIT
           ready=false
           for _ in {1..60}; do
-            if curl --fail --silent --connect-timeout 3 --max-time 5 --output /dev/null http://127.0.0.1:8787/public/; then
+            if curl --fail --silent --output /dev/null http://127.0.0.1:8787/public/; then
               ready=true
               break
             fi
