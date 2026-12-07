@@ -31,7 +31,7 @@ AZURE = "https://myres.openai.azure.com"
 FALLBACK = "https://fallback.example.com"
 CHAT = {"model": "gpt-4o", "messages": [{"role": "user", "content": "hello there"}]}
 # Values built at run time, so no key-shaped literal sits in the source.
-GOOGLE_KEY = "AI" + "za" + "SyD3x4mpl3K3yV4lu3F0rT3st1ng0nly12"
+GOOGLE_KEY = "AI" + "za" + "SyD3x4mpl3K3yV4lu3F0rT3st1ng0nly12X"
 EMAIL = "bob.smith" + "@example.com"
 PHONE = "+1 (415) 555-" + "0132"
 CARD = "4111 1111 " + "1111 1111"
@@ -318,3 +318,77 @@ def test_no_request_value_reaches_a_log_or_audit_line(httpx_mock, vk, monkeypatc
         assert seed not in own_logs
         assert seed not in json.dumps(audit)
     assert "Query parameters not forwarded: 2 (user)" in own_logs
+
+
+# Key and token formats: a credential never leaves in a forwarded query, ids and cursors do.
+
+_JWT_HEAD = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+KEY_VALUES = {
+    "openai": "sk-" + "A" * 20 + "b1C2d3E4f5G6h7I8j9K0",
+    "openai-project": "sk-" + "proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_-Q",
+    "anthropic": "sk-" + "ant-api03-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z",
+    "aws": "AK" + "IA" + "IOSFODNN7EXAMPLE",
+    "aws-sts": "AS" + "IA" + "IOSFODNN7EXAMPLE",
+    "github": "gh" + "p_" + "a" * 18 + "B" * 18,
+    "github-oauth": "gh" + "o_" + "c1" * 18,
+    "github-fine-grained": "github" + "_pat_" + "11ABCDEFG0123456789_abcdefghijk",
+    "slack": "xo" + "xb-" + "1234567890-1234567890-AbCdEfGhIjKlMnOp",
+    "jwt": _JWT_HEAD + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "private-key": "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "google": GOOGLE_KEY,
+}
+
+
+@pytest.mark.parametrize("family", sorted(KEY_VALUES))
+def test_a_key_shaped_value_is_dropped_with_one_record_and_no_value(httpx_mock, vk, audit, caplog, family):
+    value = KEY_VALUES[family]
+    httpx_mock.add_response(json={"data": []})
+
+    with caplog.at_level(logging.DEBUG):
+        client.get(f"/v1/files?after={quote(value, safe='')}&limit=7", headers=vk)
+
+    assert _queries(httpx_mock) == ["limit=7"]
+    assert [(name, reason) for name, reason, _types in _dropped(audit)] == [("after", "credential")]
+    assert value not in _logs(caplog) and value not in json.dumps(audit)
+    assert quote(value, safe="") not in _logs(caplog)
+
+
+def _ids() -> List[str]:
+    import random
+
+    rng = random.Random(20261207)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+    def body(size: int, extra: str = "") -> str:
+        return "".join(rng.choice(alphabet + extra) for _ in range(size))
+
+    fixed = [
+        "msg_01XFDUDYJgAACzvnptvVoYEL", "msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d", "file_011CNha8iCJcU1wXNR6q4V8w",
+        "gen-1743464097-8jzPde0IgxLd6GncfBAe", "ft:gpt-4o-mini-2024-07-18:acme:custom:9a8b7c6d",
+        "chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT", "cachedContents/abc123xyz", "models/gemini-2.5-flash",
+        "files/abc-123def", "2024-10-21", "2025-04-01-preview", "1000", "desc", "sse",
+        "step_details.tool_calls[*].file_search.results[*].content", "ttl,expireTime",
+        "CiAKGnByb2plY3RzL2Zvby9tb2RlbHMvYmFyEgIIAQ==", "Cg4KDGdlbWluaS0xLjUtcHJvEAE+/w==",
+        "3f8e2a1c-6b4d-4e5f-9a7b-1c2d3e4f5a6b", "eyJwYWdlIjoyfQ",
+    ]
+    generated = [f"{prefix}{body(24)}" for prefix in ("resp_", "file-", "batch_", "asst_", "thread_", "run_", "vs_")]
+    generated += [f"{prefix}{body(29)}" for prefix in ("msg_", "toolu_", "ftjob-", "conv_", "step_")]
+    generated += [body(80, "-_") for _ in range(6)] + [body(44, "+/") + "==" for _ in range(4)]
+    return fixed + generated
+
+
+def test_provider_ids_cursors_and_enums_are_still_forwarded(httpx_mock, vk, audit):
+    ids = _ids()
+    assert len(ids) >= 40
+    chunks = [ids[i : i + 30] for i in range(0, len(ids), 30)]
+    for _ in chunks:
+        httpx_mock.add_response(json={"data": []})
+
+    sent = []
+    for chunk in chunks:
+        query = "&".join(f"after={quote(value, safe='')}" for value in chunk)
+        sent.append(query)
+        client.get(f"/v1/files?{query}", headers=vk)
+
+    assert _dropped(audit) == []
+    assert _queries(httpx_mock) == sent
