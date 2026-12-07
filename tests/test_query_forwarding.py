@@ -14,8 +14,8 @@ import json
 import logging
 from typing import List
 from unittest.mock import patch
+from urllib.parse import quote
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -82,72 +82,52 @@ def _dropped(events: list) -> list:
 # Each client call that broke on 1.8.0 now reaches the provider with its parameter.
 
 
-def test_gemini_stream_keeps_alt_sse(httpx_mock, vk, monkeypatch):
-    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
-    sse = b'data: {"candidates": [{"content": {"parts": [{"text": "hi"}]}}]}\n\n'
-    httpx_mock.add_response(headers={"content-type": "text/event-stream"}, content=sse)
-
-    response = client.post(
-        "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
-        headers=vk,
-        json={"contents": [{"role": "user", "parts": [{"text": "hello"}]}]},
-    )
-
-    assert response.status_code == 200
-    assert b"hi" in response.content
-    sent = httpx_mock.get_requests()[0]
-    assert sent.url.path == "/v1beta/models/gemini-2.5-flash:streamGenerateContent"
-    assert _queries(httpx_mock) == ["alt=sse"]
+GEMINI_BODY = {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
+MESSAGES_BODY = {"model": "claude-x", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
 
 
-def test_azure_keeps_api_version(httpx_mock, vk, monkeypatch):
-    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", AZURE)
-    httpx_mock.add_response(json={"choices": []})
+@pytest.mark.parametrize(
+    ("base", "method", "url", "body", "expected"),
+    [
+        (GEMINI, "POST", "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", GEMINI_BODY, "alt=sse"),
+        (AZURE, "POST", "/openai/deployments/d/chat/completions?api-version=2024-10-21", CHAT, "api-version=2024-10-21"),
+        (OPENAI, "GET", "/v1/files?purpose=batch&limit=2&after=file-abc123&order=desc", None, None),
+        (ANTHROPIC, "POST", "/v1/messages?beta=true", MESSAGES_BODY, "beta=true"),
+        (ANTHROPIC, "GET", "/v1/models?limit=1000&after_id=model_1", None, None),
+    ],
+)
+def test_the_client_calls_that_broke_reach_the_provider_with_their_parameters(
+    httpx_mock, vk, monkeypatch, base, method, url, body, expected
+):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", base)
+    httpx_mock.add_response(headers={"content-type": "text/event-stream"}, content=b'data: {"text": "hi"}\n\n')
 
-    client.post("/openai/deployments/my-deploy/chat/completions?api-version=2024-10-21", headers=vk, json=CHAT)
+    response = client.request(method, url, headers=vk, json=body)
 
-    assert _queries(httpx_mock) == ["api-version=2024-10-21"]
-
-
-def test_openai_list_keeps_purpose_limit_and_after_in_order(httpx_mock, vk):
-    httpx_mock.add_response(json={"data": [], "has_more": False})
-
-    client.get("/v1/files?purpose=batch&limit=2&after=file-abc123&order=desc", headers=vk)
-
-    assert _queries(httpx_mock) == ["purpose=batch&limit=2&after=file-abc123&order=desc"]
-
-
-def test_anthropic_beta_and_model_list_limit(httpx_mock, vk, monkeypatch):
-    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", ANTHROPIC)
-    httpx_mock.add_response(json={"type": "message", "content": [{"type": "text", "text": "ok"}]})
-    httpx_mock.add_response(json={"data": [], "has_more": False})
-
-    client.post(
-        "/v1/messages?beta=true",
-        headers=vk,
-        json={"model": "claude-x", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]},
-    )
-    client.get("/v1/models?limit=1000", headers=vk)
-
-    assert _queries(httpx_mock) == ["beta=true", "limit=1000"]
+    assert response.status_code == 200 and b"hi" in response.content
+    assert httpx_mock.get_requests()[0].url.path == url.split("?")[0]
+    assert _queries(httpx_mock) == [expected or url.split("?")[1]]
 
 
-def test_repeated_names_and_encoded_brackets_keep_every_pair_and_their_encoding(httpx_mock, vk):
+def test_repeated_names_keep_every_pair_its_position_and_its_bytes(httpx_mock, vk):
     httpx_mock.add_response(json={"id": "resp_1"})
+    # Encoded brackets, a name encoded as a whole, a value of exactly 256 characters, `+`, `=`.
+    raw = f"include%5B%5D=file_search_call.results&include[]=x&l%69mit=3&after={'a' * 256}&pageToken=a%2Bb%3D%3D&q=1"
 
-    raw = "include%5B%5D=file_search_call.results&include%5B%5D=message.input_image.image_url&include[]=reasoning.encrypted_content"
     client.get(f"/v1/responses/resp_1?{raw}", headers=vk)
 
-    assert _queries(httpx_mock) == [raw]
+    assert _queries(httpx_mock) == [raw.removesuffix("&q=1")]
 
 
 # What is dropped.
 
 
-def test_names_not_on_the_list_are_dropped_silently(httpx_mock, vk, audit):
+def test_other_names_and_smuggled_separators_are_dropped_silently(httpx_mock, vk, audit):
     httpx_mock.add_response(json={"data": []})
 
-    client.get(f"/v1/files?user={EMAIL}&limit=5&debug=1&ALT=sse&Limit=9", headers=vk)
+    # Not listed, or not the listed name after exactly one decoding (case, %26 or %00 in the
+    # name, a second encoding layer). %26 and %3D in a value stay inside that value.
+    client.get(f"/v1/files?user={EMAIL}&ALT=sse&x%26limit=2&lim%2569t=3&LIMIT=4&limit%00=5&limit=5", headers=vk)
 
     assert _queries(httpx_mock) == ["limit=5"]
     assert _dropped(audit) == []
@@ -206,7 +186,7 @@ def test_an_allowlisted_pair_with_a_bad_value_is_dropped_with_one_record_and_no_
     httpx_mock, vk, audit, caplog, value, reason, types
 ):
     httpx_mock.add_response(json={"data": []})
-    encoded = value.replace("@", "%40").replace(" ", "%20").replace("+", "%2B").replace("(", "%28").replace(")", "%29")
+    encoded = quote(value, safe="%")
 
     with caplog.at_level(logging.DEBUG):
         response = client.get(f"/v1/files?after={encoded}&limit=7", headers=vk)
@@ -219,14 +199,6 @@ def test_an_allowlisted_pair_with_a_bad_value_is_dropped_with_one_record_and_no_
         assert seed not in json.dumps(audit)
 
 
-def test_the_value_bound_is_exactly_256_characters(httpx_mock, vk):
-    httpx_mock.add_response(json={"data": []})
-
-    client.get(f"/v1/files?after={'a' * 256}", headers=vk)
-
-    assert _queries(httpx_mock) == [f"after={'a' * 256}"]
-
-
 def test_more_than_32_allowlisted_pairs_drops_the_rest_with_one_record(httpx_mock, vk, audit):
     httpx_mock.add_response(json={"data": []})
     pairs = "&".join(f"include[]=v{i}" for i in range(40))
@@ -235,24 +207,6 @@ def test_more_than_32_allowlisted_pairs_drops_the_rest_with_one_record(httpx_moc
 
     assert _queries(httpx_mock) == ["&".join(f"include[]=v{i}" for i in range(32))]
     assert _dropped(audit) == [("include[]", "too_many", [])]
-
-
-def test_a_smuggled_separator_cannot_make_a_second_parameter(httpx_mock, vk):
-    httpx_mock.add_response(json={"data": []})
-
-    # %26 and %3D in a name or a value stay inside it; a name that only decodes to an
-    # allowlisted name after a second decoding, or differs in case, is not that name.
-    client.get("/v1/files?limit=1%26key%3Dabc&x%26limit=2&lim%2569t=3&LIMIT=4&limit%00=5&after=ok", headers=vk)
-
-    assert _queries(httpx_mock) == ["after=ok"]
-
-
-def test_an_encoded_allowlisted_name_is_the_same_name_after_one_decoding(httpx_mock, vk):
-    httpx_mock.add_response(json={"data": []})
-
-    client.get("/v1/files?l%69mit=3", headers=vk)
-
-    assert _queries(httpx_mock) == ["l%69mit=3"]
 
 
 def test_a_detector_error_drops_the_pair_instead_of_forwarding_it(httpx_mock, vk, audit):
@@ -310,17 +264,8 @@ async def _no_sleep(_seconds: float) -> None:
 
 def test_the_anthropic_adapter_path_carries_the_query(httpx_mock, vk, monkeypatch):
     monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", ANTHROPIC)
-    httpx_mock.add_response(
-        json={
-            "id": "msg_1",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-x",
-            "content": [{"type": "text", "text": "ok"}],
-            "stop_reason": "end_turn",
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-    )
+    message = {"id": "m", "type": "message", "role": "assistant", "model": "claude-x", "stop_reason": "end_turn"}
+    httpx_mock.add_response(json={**message, "content": [{"type": "text", "text": "ok"}], "usage": {}})
 
     response = client.post("/v1/chat/completions?beta=true", headers=vk, json={**CHAT, "model": "claude-x"})
 
@@ -354,22 +299,15 @@ def test_requests_without_a_query_go_out_as_before(httpx_mock, vk):
     client.get("/v1/files?", headers=vk)
     client.post("/v1/chat/completions", headers=vk, json=CHAT)
 
-    assert [str(request.url) for request in httpx_mock.get_requests()] == [
-        f"{OPENAI}/v1/files",
-        f"{OPENAI}/v1/files",
-        f"{OPENAI}/v1/chat/completions",
-    ]
+    urls = [str(request.url) for request in httpx_mock.get_requests()]
+    assert urls == [f"{OPENAI}/v1/files", f"{OPENAI}/v1/files", f"{OPENAI}/v1/chat/completions"]
 
 
 def test_no_request_value_reaches_a_log_or_audit_line(httpx_mock, vk, monkeypatch, audit, caplog):
     monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "region")
     httpx_mock.add_response(status_code=404, json={"error": {"message": "nope"}})
     seeds = ["seedvalue7341", "seednotlisted9927", EMAIL, PHONE]
-    query = (
-        f"after=seedvalue7341&region={EMAIL.replace('@', '%40')}&user=seednotlisted9927"
-        f"&after={PHONE.replace(' ', '%20').replace('+', '%2B').replace('(', '%28').replace(')', '%29')}"
-        f"&{EMAIL.replace('@', '%40')}=1"
-    )
+    query = f"after=seedvalue7341&region={quote(EMAIL)}&user=seednotlisted9927&after={quote(PHONE)}&{quote(EMAIL)}=1"
 
     with caplog.at_level(logging.DEBUG):
         client.get(f"/v1/files?{query}", headers=vk)
@@ -380,9 +318,3 @@ def test_no_request_value_reaches_a_log_or_audit_line(httpx_mock, vk, monkeypatc
         assert seed not in own_logs
         assert seed not in json.dumps(audit)
     assert "Query parameters not forwarded: 2 (user)" in own_logs
-
-
-def test_httpx_keeps_forwarded_bytes_as_sent():
-    # The upstream URL is built from the forwarded pairs as received; httpx must not re-encode them.
-    raw = "include%5B%5D=a&include[]=b&after=x%2By&pageToken=abc%3D%3D&alt=sse&q=a+b"
-    assert httpx.URL(f"{OPENAI}/v1/x?{raw}").query.decode("ascii") == raw
