@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
@@ -84,3 +83,30 @@ def test_a_hash_before_a_word_is_restored_in_every_restoring_mode(mode, stream, 
 
     assert SHA not in sent, sent
     assert got == text, (sent, got)
+
+
+# --- A phone number inside an id is not a phone number -----------------------------------------
+
+UUID = "123e4567-e89b-12d3-a456-426614174000"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"uuid={UUID}", f"id {UUID.upper()} ok", "run a8ee4e83-fa40-4910-9888-2446a091dc7d done"],
+    ids=["uuid", "upper-case uuid", "uuid with digit groups"],
+)
+def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize(
+    "text, phone",
+    [
+        (f"call 415-555-2671 about {UUID}", "415-555-2671"),
+        ("4155552671-4155552672-4155552673-4155552674", "4155552671"),
+    ],
+    ids=["phone next to a uuid", "phones joined by dashes, no letter"],
+)
+def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock):
+    sent = _forwarded(text, httpx_mock)
+    assert phone not in sent and "[PHONE_" in sent, sent

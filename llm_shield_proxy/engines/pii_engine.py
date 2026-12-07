@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
+from llm_shield_proxy.engines import syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -1089,6 +1090,18 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     return joined
 
 
+def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans` without what the entropy and digit-run detectors found inside a hash whose
+    syntax says it is one ("sha256:<hex>", "commit <hex>", see syntax_hashes) or inside a
+    dash-joined hex id such as a UUID. SYNTAX_HASHES=redact keeps the hashes as before."""
+    found = {span[2] for span in raw_spans}
+    if found & syntax_hashes.ID_EXEMPT_TYPES:
+        raw_spans = syntax_hashes.without_regions(
+            text, raw_spans, syntax_hashes.hex_id_regions(text), syntax_hashes.ID_EXEMPT_TYPES
+        )
+    return raw_spans
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -2094,6 +2107,8 @@ class PIIEngine:
                         exc,
                     )
 
+        if not formats_of_1_8:
+            raw_spans = _without_hashes_and_ids(text, raw_spans)
         return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 
     def redact_text(
