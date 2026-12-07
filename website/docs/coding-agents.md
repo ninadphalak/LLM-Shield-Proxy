@@ -82,9 +82,11 @@ cache does not match.
   chunks comes back whole: the proxy holds back the last characters while they could be the
   start of a value, and sends them in the chunk that ends the text, or in one extra chunk just
   before it. A Gemini stream without `alt=sse` (one JSON array) is read whole and restored the
-  same way. With `ENABLE_RESPONSE_PII_REDACTION` off (the default), a stream with nothing to put
-  back reaches the agent byte for byte. A stream that fails ends with one error the SDK raises:
-  a Gemini error object, or an Ollama `{"error": ...}` line.
+  same way. When the request carried no values and `ENABLE_RESPONSE_PII_REDACTION` is off (the
+  default), a stream reaches the agent byte for byte. When it carried values, the text is the
+  same, but a piece of it may arrive in a later chunk, because the proxy held it back. A stream
+  that fails ends with one error the SDK raises: a Gemini error object, or an Ollama
+  `{"error": ...}` line, and any held text is sent before it.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
@@ -96,7 +98,9 @@ cache does not match.
 
 - **Gemini native and Ollama native replies keep some fields as sent.** Grounding data,
   citations, `logprobsResult` and a Gemini function call streamed in parts (`partialArgs`) are
-  passed on without restoring. Watermarks and FinOps metering do not apply to these routes.
+  passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
+  replies. FinOps metering does not count them. An error the proxy answers itself on these routes
+  (401, 413, 502, a provider error) has the OpenAI error shape; the SDKs still raise on its status.
 - **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never

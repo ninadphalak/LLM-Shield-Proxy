@@ -101,8 +101,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `message.thinking`, `response`, `thinking` and the strings in `tool_calls[].function.arguments`.
   Other fields, such as grounding data, citations and `logprobsResult`, are passed on as the
   provider sent them, and so is a Gemini function call streamed in parts (`partialArgs`). The
-  format is chosen by the path the client called. `ENABLE_WATERMARKING` and FinOps metering do
-  not apply to these routes.
+  format is chosen by the path the client called; a reply on such a path without that format's
+  own fields is restored as 1.8.0 restored it. With `ENABLE_WATERMARKING` on, no watermark is
+  added to these replies (1.8.0 appended one to an Ollama stream in a shape the ollama client
+  cannot read). FinOps metering does not count them. An error the proxy answers itself on these
+  routes keeps the OpenAI error shape.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. Values in other output items, such as the queries of a web or file search
