@@ -55,7 +55,9 @@ SYNTAX_HASH_SHAPES: Tuple[Tuple[str, str, "re.Pattern[str]", bool], ...] = (
 )
 
 # A shape next to one of these words is a credential, whatever its syntax says.
-_KEY_WORD = re.compile(r"key|token|secret|password|passwd|pwd|auth|bearer|credential|api|private", re.IGNORECASE)
+_KEY_WORDS: Tuple[str, ...] = (
+    "key", "token", "secret", "password", "passwd", "pwd", "auth", "bearer", "credential", "api", "private"
+)
 _BEFORE = 64
 _AFTER = 32
 
@@ -72,16 +74,18 @@ _MIN_ID_HEX_DIGITS = 32
 
 
 def _next_to_key_word(text: str, start: int, end: int, whole_line: bool) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
-    before = text[max(line_start, start - _BEFORE) : start]
+    """A key-like word in the _BEFORE characters before the match on its line, or in the
+    _AFTER characters after it. Reads no further, so a long line costs no more."""
+    window_start = max(0, start - _BEFORE)
+    before = text[max(text.rfind("\n", window_start, start) + 1, window_start) : start]
     if not whole_line and not before.strip(" \t\"'-[,"):
         # The value starts its line, or a list item: its key may end the line above
         # ("api_key:\n  sha256:...").
-        above = text.rfind("\n", 0, max(line_start - 1, 0)) + 1
-        before = text[max(above, start - _BEFORE) : start]
-    line_end = text.find("\n", end)
-    after = text[end : min(end + _AFTER, len(text) if line_end < 0 else line_end)]
-    return bool(_KEY_WORD.search(before) or _KEY_WORD.search(after))
+        before = text[window_start:start]
+    line_end = text.find("\n", end, end + _AFTER)
+    after = text[end : line_end if line_end >= 0 else end + _AFTER]
+    near = f"{before}\n{after}".lower()
+    return any(word in near for word in _KEY_WORDS)
 
 
 def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
