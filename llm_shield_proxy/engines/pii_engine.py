@@ -23,6 +23,7 @@ import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
@@ -1180,10 +1181,7 @@ def _without_allowed_values(
             continue
         if not starts:
             starts = [raw[0] for raw in raw_spans]
-            furthest = -1
-            for raw in raw_spans:  # the furthest end of any detection up to this one
-                furthest = max(furthest, raw[1])
-                reach.append(furthest)
+            reach = list(accumulate((raw[1] for raw in raw_spans), max))  # furthest end so far
         first = bisect.bisect_left(starts, start)
         inside = range(first, bisect.bisect_left(starts, end))
         if (first > 0 and reach[first - 1] > start) or any(
