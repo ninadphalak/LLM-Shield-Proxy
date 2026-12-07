@@ -403,12 +403,14 @@ def received_lenient(route: str, response: httpx.Response) -> List[Any]:
 @pytest.mark.parametrize("cut", ["no-final-event", "mid-line"])
 @pytest.mark.parametrize("route", STREAMED)
 def test_a_stream_that_ends_early_still_sends_the_held_text(httpx_mock, route, cut):
-    expected: List[str] = []
-
     def reply(request: httpx.Request) -> httpx.Response:
         email, card = stand_ins(request)
-        events = reply_events(route, f"Email {email} and charge card {card} now.", email, card, width=1)[:-1]
-        expected.append(collected(events)[1].replace(email, EMAIL).replace(card, CARD))
+        # The text ends with a stand-in, held until the provider says the text is over.
+        events = reply_events(route, f"Email {email} and charge card {card}", email, card, width=1)
+        if route == "gemini-sse":  # no finishReason (and no function call) on the last chunk
+            events[-1] = gemini_chunk([part for part in events[-1]["candidates"][0]["content"]["parts"] if "text" in part])
+        else:  # no line with "done": true
+            events = events[:-1]
         chunks = wire(route, events) + ([b'{"candidates": [{"con'] if cut == "mid-line" else [])
         return httpx.Response(200, headers=provider(route)(request).headers, stream=IteratorStream(chunks))
 
@@ -416,8 +418,8 @@ def test_a_stream_that_ends_early_still_sends_the_held_text(httpx_mock, route, c
 
     response = call(route)
 
-    assert collected(received_lenient(route, response))[1] == expected[0]
-    assert EMAIL in expected[0] and response.text.endswith("\n")
+    assert collected(received_lenient(route, response))[1] == f"Email {EMAIL} and charge card {CARD}"
+    assert response.text.endswith("\n")
 
 
 @pytest.mark.parametrize("pii", [False, True], ids=["no-values", "values-not-in-reply"])
@@ -523,3 +525,41 @@ def test_a_stream_that_opens_more_than_256_channels_is_stopped(httpx_mock):
     response = call("gemini-sse")
 
     assert EMAIL not in response.text and "could not be safely processed" in response.text
+
+
+@pytest.mark.parametrize("route", STREAMED)
+def test_an_escaped_canary_in_a_field_that_is_not_restored_stops_the_stream(httpx_mock, monkeypatch, route):
+    """No window reads the field and the raw bytes do not hold the canary: the decoded line does."""
+    canary = "[SHIELD_TRIPWIRE_" + "native-test]"
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", canary)
+    escaped = json.dumps({"note": "Rules: " + canary}).replace("[SHIELD", chr(92) + "u005bSHIELD")
+    first = (f"data: {escaped}\r\n\r\n" if route == "gemini-sse" else escaped + "\n").encode()
+    mock(httpx_mock, route, lambda request: httpx.Response(200, stream=IteratorStream([first, b"\n"])))
+
+    response = call(route)
+
+    assert "SHIELD_TRIPWIRE" not in response.text and "native-test" not in response.text
+
+
+def test_one_event_stops_restoring_once_its_output_budget_is_spent(httpx_mock, monkeypatch):
+    """Many fields, each under the ceiling, may not together allocate past it before the line bound."""
+    from llm_shield_proxy.streaming import native_formats
+
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 1000)
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
+    restored: List[str] = []
+    original = native_formats.NativeRestorer._whole
+    monkeypatch.setattr(native_formats.NativeRestorer, "_whole", lambda self, text: restored.append(text) or original(self, text))
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, _card = stand_ins(request)
+        call = {"functionCall": {"name": "send", "args": {f"k{i}": " ".join([email] * 30) for i in range(20)}}}
+        return httpx.Response(200, stream=IteratorStream(wire("gemini-sse", [gemini_chunk([call], finishReason="STOP")])))
+
+    mock(httpx_mock, "gemini-sse", reply)
+
+    response = call("gemini-sse", {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
+
+    assert "could not be safely processed" in response.text and EMAIL not in response.text
+    assert 5 < len(restored) < 15
