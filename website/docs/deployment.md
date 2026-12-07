@@ -31,7 +31,7 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 | :--- | :--- | :--- |
 | `HOST` | `0.0.0.0` | IP address to bind the server. |
 | `PORT` | `8000` | Port to bind the server. |
-| `WORKERS` | `1` | Number of Uvicorn worker processes. |
+| `WORKERS` | `1` | Number of Uvicorn worker processes. Above 1, set `REDIS_URL` so the workers share stored values; without it a reply restored by another worker keeps the stand-ins, and the proxy prints a WARNING at start-up. |
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
 | `ANTHROPIC_ADAPTER_ALL_ROUTES` | `False` | With the upstream at an Anthropic host, only `chat/completions` requests are converted from the OpenAI format. A native `/v1/messages` or `/v1/messages/count_tokens` request goes up in its own format and its reply keeps the Anthropic shape. `True` converts every request and answers in the OpenAI shape, as 1.8.0 did. |
@@ -181,9 +181,11 @@ settings against each other rather than as an end-to-end latency figure.
 | :--- | :--- | :--- |
 | `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
-| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits a full default `/v1/guard/redact` batch (1,000,000 characters) with one value every 100 characters. Start a new session id for unrelated work rather than raising it. |
+| `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
+| `GUARD_STREAM_RATE_LIMIT_RPM` | unset | Calls per minute per virtual key to `/v1/guard/rehydrate/stream`, which a gateway makes once per streamed chunk. These calls have their own bucket and do not use up `RATE_LIMIT_RPM`. Unset means ten times `RATE_LIMIT_RPM`. In 1.8.0 each call took a request token, so a long stream was cut part-way; to hold stream calls to the request numbers again, set this and the burst below to the values of `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` (they still use their own bucket). |
+| `GUARD_STREAM_RATE_LIMIT_BURST` | unset | Burst size of that bucket. Unset means ten times `RATE_LIMIT_BURST`. |
 | `MAX_RETRIES` | `3` | Maximum automatic retries for transient upstream errors. |
 | `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. |
 
@@ -218,15 +220,19 @@ after the error event.
 ### Guard API
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GUARD_MAX_TEXTS_PER_REQUEST` | `256` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`. |
-| `GUARD_MAX_TOTAL_TEXT_CHARS` | `1000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`. |
+| `GUARD_MAX_TEXTS_PER_REQUEST` | `4096` | Most texts one `/v1/guard/redact` or `/v1/guard/rehydrate` call may carry. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `256`. |
+| `GUARD_MAX_TOTAL_TEXT_CHARS` | `8000000` | Most characters one guard call may carry, counted across all its texts. A larger batch gets `HTTP 413`; the message and one WARNING log line name this setting and its value. 1.8.0 used `1000000`. |
+| `GUARD_MAX_CONCURRENT_BATCHES` | `2` | Most large `/v1/guard/redact` and `/v1/guard/rehydrate` batches one process works on at the same time. The others wait their turn; none is refused for waiting. The work shares one Python interpreter lock with the server, so many large batches at once stall every other request and let uploads still in progress time out with `408`. A `/v1/guard/rehydrate/stream` step counts the same way, by its carry plus its text. Batches and stream steps of at most `GUARD_SMALL_BATCH_MAX_CHARS` characters are not counted. `0` means no bound, as in 1.8.0. |
+| `GUARD_SMALL_BATCH_MAX_CHARS` | `1000000` | A redact or rehydrate batch of at most this many characters in total, or a stream step whose carry and text together are at most this many, never waits for a `GUARD_MAX_CONCURRENT_BATCHES` slot, so ordinary calls and streamed chunks are not held behind queued large ones. The default is the 1.8.0 size limit, so every batch 1.8.0 accepted runs at once as it did then. `0` makes every batch and stream step wait its turn. |
 
 `PAYLOAD_MAX_SCAN_CHARS` applies to a guard call as well, so the lower of it and
 `GUARD_MAX_TOTAL_TEXT_CHARS` decides; the guard's own limit is checked first.
 
-Both are per-call limits against oversized batches. Raise them when a gateway sends a whole
-conversation in one call, and only as far as your largest real request needs: every key that
-can call the guard API gets the new bound, and scan time grows with the characters sent.
+Both are per-call limits against oversized batches. The defaults fit a long agent session
+that a gateway sends as one call. Raise them only as far as your largest real request needs:
+every key that can call the guard API gets the new bound, and scan time grows with the
+characters sent. To keep the 1.8.0 limits, set `GUARD_MAX_TEXTS_PER_REQUEST=256` and
+`GUARD_MAX_TOTAL_TEXT_CHARS=1000000`.
 Neither value has an upper limit. The request body is still capped by
 `MAX_PAYLOAD_SIZE_BYTES` (10 MiB by default), so a character bound above that cap has no
 effect unless the cap is raised too. Both are read at startup, so a change needs a restart.

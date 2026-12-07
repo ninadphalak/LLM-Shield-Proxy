@@ -954,8 +954,8 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
 
         # One batch for every restorable span in the reply, collected in document order:
         # the shield maps its answers back by position. A second round trip is not an
-        # option here -- /v1/guard/rehydrate caps a batch at 256 texts and 1,000,000
-        # characters, and `_same_length_or_raise` is what guarantees the positional
+        # option here -- /v1/guard/rehydrate caps a batch (GUARD_MAX_TEXTS_PER_REQUEST texts,
+        # GUARD_MAX_TOTAL_TEXT_CHARS characters), and `_same_length_or_raise` is what guarantees the positional
         # mapping -- so a reply carrying more spans than that fails closed, which is this
         # guardrail's posture everywhere else.
         pending: Final[list] = []  # mutable-ok: local accumulator, frozen before use.

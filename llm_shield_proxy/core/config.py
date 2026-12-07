@@ -348,6 +348,24 @@ class Settings(BaseSettings):
     ENABLE_RATE_LIMITING: bool = Field(default=False, description="Enable distributed Token Bucket rate limiter")
     RATE_LIMIT_RPM: int = Field(default=6000, description="Requests per minute per virtual key")
     RATE_LIMIT_BURST: int = Field(default=200, description="Maximum burst size for rate limiter")
+    GUARD_STREAM_RATE_LIMIT_RPM: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Rate of /v1/guard/rehydrate/stream calls per minute per virtual key, under "
+            "ENABLE_RATE_LIMITING. A gateway makes one such call per streamed chunk, so these "
+            "calls have their own bucket and do not use up RATE_LIMIT_RPM. Unset: ten times "
+            "RATE_LIMIT_RPM. In 1.8.0 they took tokens from the request bucket."
+        ),
+    )
+    GUARD_STREAM_RATE_LIMIT_BURST: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Burst size of the /v1/guard/rehydrate/stream bucket per virtual key, under "
+            "ENABLE_RATE_LIMITING. Unset: ten times RATE_LIMIT_BURST."
+        ),
+    )
     RATE_LIMIT_LOCAL_CACHE_MAXSIZE: int = Field(
         default=50_000,
         description="Maximum local in-memory fallback tenant buckets cached per process before LRU eviction (used when REDIS_URL is unset)",
@@ -602,29 +620,54 @@ class Settings(BaseSettings):
             "within 5 s. 0 removes the total limit, as in 1.8.0."
         ),
     )
-    # Guard-API batch bounds. These are per-call anti-DoS limits, not a statement
-    # about how large a conversation may be: a gateway that posts one text per
-    # message for the WHOLE conversation (LiteLLM's llm_shield_proxy adapter and
-    # similar) reaches them on ordinary agent traffic and then cannot use the
-    # guard at all, because its adapter turns the 413 into a refused request.
-    # Raise both when the caller batches conversations; keep them low otherwise.
+    # Guard-API batch bounds. These are per-call anti-DoS limits. A gateway that posts
+    # one text per message for the WHOLE conversation (LiteLLM's llm_shield_proxy
+    # adapter and similar) needs them to fit a long agent session, because its adapter
+    # turns the 413 into a refused request. The defaults stay below the body and scan
+    # limits that also apply (MAX_PAYLOAD_SIZE_BYTES, PAYLOAD_MAX_SCAN_CHARS: 10 MiB).
     GUARD_MAX_TEXTS_PER_REQUEST: int = Field(
-        default=256,
+        default=4096,
         gt=0,
         description=(
             "Maximum number of texts accepted by one /v1/guard/redact or /v1/guard/rehydrate "
-            "call. Default is a per-call bound; raise it when the gateway posts a whole "
-            "conversation as one batch. Read at startup."
+            "call. The default fits a long agent session that a gateway posts as one batch. "
+            "1.8.0 used 256. Read at startup."
         ),
     )
     GUARD_MAX_TOTAL_TEXT_CHARS: int = Field(
-        default=1_000_000,
+        default=8_000_000,
         gt=0,
         description=(
             "Maximum total characters accepted by one /v1/guard call. Bounds the memory and "
-            "scan time of a single call; raise it for whole-conversation gateways. Scan cost is "
+            "scan time of a single call. 1.8.0 used 1,000,000. Scan cost is "
             "superlinear in match count, so a large raise trades latency for coverage. The body "
             "is still capped by MAX_PAYLOAD_SIZE_BYTES, so a value above that cap has no effect. "
+            "Read at startup."
+        ),
+    )
+    GUARD_MAX_CONCURRENT_BATCHES: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "Most /v1/guard/redact and /v1/guard/rehydrate batches and /v1/guard/rehydrate/stream "
+            "steps one process works on at the same time; the others wait their turn. The work "
+            "runs in threads that share one Python interpreter lock with the event loop, so many "
+            "large batches at once stall every other request and let uploads time out. Batches, "
+            "and stream steps counted by carry plus text, of at most GUARD_SMALL_BATCH_MAX_CHARS "
+            "characters do not wait. 0 means no bound, as in 1.8.0. "
+            "Read at startup."
+        ),
+    )
+    GUARD_SMALL_BATCH_MAX_CHARS: int = Field(
+        default=1_000_000,
+        ge=0,
+        description=(
+            "A /v1/guard/redact or /v1/guard/rehydrate batch of at most this many characters in "
+            "total, or a /v1/guard/rehydrate/stream step whose carry and text together are at "
+            "most this many, never waits for a GUARD_MAX_CONCURRENT_BATCHES slot, so ordinary "
+            "calls and streamed chunks are not held behind queued large ones. The default is the "
+            "1.8.0 size limit, so every batch 1.8.0 accepted runs as it did then. 0 makes every "
+            "batch and step wait its turn. "
             "Read at startup."
         ),
     )

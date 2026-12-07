@@ -26,7 +26,7 @@ Security posture. This endpoint sits on the request path and speaks about PII, s
   own ``/v1/guard`` surface.
 - **The shim key is mandatory.** With it unset every request is refused rather than
   the app running open.
-- **Bounds mirror the Shield's own** guard-API ceilings (256 texts, 1,000,000
+- **Bounds mirror the Shield's 1.8.0** guard-API ceilings (256 texts, 1,000,000
   characters). Invariant 1 applies to this surface exactly as it does to the proxy.
 - **No request or response body is ever logged**, and no text is echoed into an
   error message. Invariant 4.
