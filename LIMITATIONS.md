@@ -14,6 +14,26 @@ reports may add narrower constraints; none should imply a broader assurance than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
   characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
+- Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
+  `4111111111111111abc`) or written back to back with another one is not found, because
+  matching inside longer words and numbers is what turns hashes and ids into false positives.
+  An underscore counts as a letter here, so a value joined to a word by an underscore
+  (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
+  SSN split by a line break. IPv6 addresses are not detected.
+  `tests/test_detector_coverage_table.py` lists every such case it checks.
+- The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
+  headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
+  Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
+  only, and the edge check of an attachment counts the 1.8.0 formats only.
+- With synthetic masking, when two detected values touch each other and a letter or digit
+  follows directly (a key glued to a private-key header glued to a word), the reply may keep
+  the stand-in: it reads as part of a longer word. With `ENABLE_RESPONSE_PII_REDACTION` on, a
+  streamed reply may keep a bracket tag there too. Both values are still replaced in the
+  request.
+- The international phone format also matches a signed amount written in digit groups
+  (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
+  this format alone; a policy profile without `PHONE` stops every phone format for the client
+  keys mapped to it, and `PAYLOAD_PROTECTED_KEYS` can exempt a field.
 - Custom rules inherit the quality and scope of the supplied patterns.
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced

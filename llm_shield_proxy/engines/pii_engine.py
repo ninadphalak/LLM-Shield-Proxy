@@ -9,6 +9,7 @@ Implements a high-throughput multi-tier detection cascade:
 from __future__ import annotations
 
 import base64
+import bisect
 import contextvars
 import difflib
 import html
@@ -110,8 +111,17 @@ INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
     r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
 )
 
+# Characters written as the dash in a number: hyphen-minus, the Unicode hyphens and dashes
+# U+2010 to U+2015, modifier-letter minus, hyphen bullet, minus sign, and the katakana
+# prolonged sound mark that Japanese input methods often produce for a dash. NFKC has
+# already folded the small and full-width hyphen forms to "-". The 1.8.0 patterns keep the
+# 1.8.0 set (_DASH_1_8); the four characters added since are read by forms of their own
+# (_wide_dash_forms).
+_DASH_1_8 = r"[-\u2010-\u2014\u2212]"
+_DASH = r"[-\u02d7\u2010-\u2015\u2043\u2212\u30fc]"
+_DASHES_ADDED = ("\u02d7", "\u2015", "\u2043", "\u30fc")
+
 # ASCII-only boundary assertions.
-_DASH = r"[-\u2010-\u2014\u2212]"
 
 _ASCII_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_])"
 _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
@@ -228,8 +238,14 @@ def classify_tier1_match(entity_type: str, matched: str) -> Tuple[bool, str]:
     return True, "medium"
 
 
-# Tier 1 Pre-Compiled Regex Patterns
-TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+_PHONE_1_8 = r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH_1_8 + r"?(?:\d{3}[.\s]?" + _DASH_1_8 + r"?)?\d{4}"
+# An extension is part of the number: "x204", "ext. 204", "extension 204".
+_PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
+
+# Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
+# own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
+# them (see TIER1_PATTERNS).
+_TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
         "EMAIL",
@@ -240,18 +256,14 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     ("SSN", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH + r"\d{2}" + _DASH + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY + r"\d{3}" + _DASH_1_8 + r"\d{2}" + _DASH_1_8 + r"\d{4}" + _ASCII_RIGHT_BOUNDARY
     )),
     (
         "PHONE",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH + r"?(?:\d{3}[.\s]?" + _DASH + r"?)?\d{4}"
-            + _ASCII_RIGHT_BOUNDARY
-        ),
+        re.compile(_ASCII_LEFT_BOUNDARY + _PHONE_1_8 + _ASCII_RIGHT_BOUNDARY),
     ),
     ("CREDIT_CARD", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH_1_8 + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
     )),
     (
         # A digit run longer than any card.
@@ -322,6 +334,218 @@ TIER1_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     # inside it, so the earliest-start rule gives the whole value to this span.
     ("IBAN", re.compile(_ASCII_LEFT_BOUNDARY + _iban_pattern() + _ASCII_RIGHT_BOUNDARY)),
 ]
+
+
+class _Gated:
+    """A Tier 1 pattern that is scanned only in text holding one of `needs`.
+
+    Each format added since 1.8.0 can match only where a certain character or prefix
+    occurs: "+" for an international phone number, "sk-" for the newer provider keys. A substring test, done in C, skips the scan of text
+    without one, so such text costs what it cost on 1.8.0. Acts as the compiled pattern
+    for the calls the engine makes.
+    """
+
+    __slots__ = ("regex", "needs", "pattern", "flags")
+
+    def __init__(self, regex: re.Pattern[str], needs: Tuple[str, ...], source: Optional[str] = None) -> None:
+        self.regex = regex
+        self.needs = needs
+        # `source` is the pattern written with the usual boundaries, when `regex` is the
+        # same pattern rewritten to start with a character or a character class, which a scan
+        # skips ahead to.
+        self.pattern = source or regex.pattern
+        self.flags = regex.flags
+
+    def _possible(self, text: str) -> bool:
+        for need in self.needs:
+            if need in text:
+                return True
+        return False
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return self.regex.finditer(text) if self._possible(text) else iter(())
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        return self.regex.search(text) if self._possible(text) else None
+
+    def fullmatch(self, text: str) -> Optional[re.Match[str]]:
+        return self.regex.fullmatch(text) if self._possible(text) else None
+
+
+class _Anchored(_Gated):
+    """A pattern looked for only next to `anchor`, the cheap shape every match ends with.
+
+    For each anchor match, `regex` is run over the `back` characters before it, and a match
+    that ends where the anchor ends is kept. Text with no anchor costs one scan for it.
+    """
+
+    __slots__ = ("full", "anchor", "back")
+
+    def __init__(self, regex: re.Pattern[str], needs: Tuple[str, ...], anchor: re.Pattern[str], back: int) -> None:
+        super().__init__(regex, needs)
+        self.full, self.anchor, self.back = regex, anchor, back
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _matches(self, text: str) -> List[re.Match[str]]:
+        found: List[re.Match[str]] = []
+        for anchor in self.anchor.finditer(text):
+            end = anchor.end()
+            for match in self.full.finditer(text, max(0, anchor.start() - self.back), end + 1):
+                if match.end() == end:
+                    found.append(match)
+        return found
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:  # type: ignore[override]
+        return iter(self._matches(text)) if self._possible(text) else iter(())
+
+    def search(self, text: str) -> Optional[re.Match[str]]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[re.Match[str]]:
+        return self.full.fullmatch(text)
+
+
+def _patterns_that_can_match(patterns: List[Tuple[str, Any]], text: str) -> List[Tuple[str, Any]]:
+    """`patterns`, without the _Gated ones that cannot match anywhere in `text`.
+
+    The gate is checked once for the whole text rather than once per scanned segment, and a
+    pattern that passes is scanned as the compiled pattern itself.
+    """
+    usable: List[Tuple[str, Any]] = []
+    for entity_type, pattern in patterns:
+        if isinstance(pattern, _Gated):
+            if not pattern._possible(text):
+                continue
+            pattern = pattern.regex
+        usable.append((entity_type, pattern))
+    return usable
+
+
+# Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
+_TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
+    (
+        # A phone number with its extension ("415-555-2671x204", "(415) 555-2671 ext. 204").
+        # The number was not redacted at all with "x204" glued to it, and with " ext. 204"
+        # after it the extension was left.
+        "PHONE",
+        _Anchored(
+            re.compile(_ASCII_LEFT_BOUNDARY + _PHONE_1_8 + _PHONE_EXTENSION + _ASCII_RIGHT_BOUNDARY),
+            ("x", "X"),
+            # The last digit of the number and the extension; the number starts at most 24
+            # characters before that digit.
+            re.compile(r"\d" + _PHONE_EXTENSION + _ASCII_RIGHT_BOUNDARY),
+            24,
+        ),
+    ),
+    # With single spaces. This shape also matches tables of ordinary numbers, so it must
+    # pass the SSA's structural rules: no area 000, 666 or 900-999, no group 00, no serial
+    # 0000.
+    ("SSN", _Gated(
+        re.compile(
+            r"[0-8]\d{2}(?<![A-Za-z0-9_][0-8]\d{2})(?<!000)(?<!666) (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
+        ),
+        (" ",),
+        _ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY,
+    )),
+    (
+        # International format: "+", a country code, then groups of digits with one space
+        # or dash between groups, as other countries write them: "+44 20 7946 0958",
+        # "+33 1 42 68 53 07", "+49 30 901820", "+91 98765 43210", "+44 (0)20 7946 0958".
+        # The lookahead requires 8 to 15 digits in all (E.164 allows at most 15). No country
+        # code starts with 0, and a dot is not a separator here, so a list of signed
+        # decimals ("+0.25 0.5 0.75") is not a phone number. The separator between groups is
+        # mandatory, so a digit run has one parse and a failed match costs time linear in
+        # its length.
+        "PHONE",
+        _Gated(
+            re.compile(
+                # The boundary is checked after the "+", so the scan skips ahead to each "+".
+                r"\+(?<![A-Za-z0-9_]\+)(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+                + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
+                + r"(?:" + _PHONE_EXTENSION + r")?"
+                + _ASCII_RIGHT_BOUNDARY
+            ),
+            ("+",),
+        ),
+    ),
+    (
+        # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
+        # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
+        # characters) so the rule cannot run on through a long run of text after a key, and
+        # it stops before "-sk-", so keys joined by dashes are matched one by one rather than
+        # the bound cutting one of them in two. It also stops before "-----BEGIN", so a
+        # private key written right after it is matched whole by its own pattern.
+        "AWS_API_KEY",
+        _Gated(
+            re.compile(
+                _ASCII_LEFT_BOUNDARY
+                + r"sk-(?:(?:proj|svcacct|admin)-|ant-(?:api|admin)\d{2}-)(?:(?!-sk-|-----BEGIN)[A-Za-z0-9_-]){20,256}"
+                + _ASCII_RIGHT_BOUNDARY
+            ),
+            ("sk-",),
+        ),
+    ),
+    (
+        # GitHub OAuth (gho_), user-to-server (ghu_), server-to-server (ghs_) and refresh
+        # (ghr_) tokens, in the same form as the classic personal token.
+        "GITHUB_PAT",
+        _Gated(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"gh[ousr]_[a-zA-Z0-9]{36}" + _ASCII_RIGHT_BOUNDARY),
+            ("gho_", "ghu_", "ghs_", "ghr_"),
+        ),
+    ),
+    (
+        # The whole key, not just its first line. A complete block runs from BEGIN to the
+        # matching END line; the body may hold base64, the encrypted-PEM header lines and
+        # literal "\n" escapes from JSON text, and is capped at 16 KiB. Without an END line
+        # the span takes the BEGIN line and the lines after it that are pure base64, with
+        # blanks before or after, so a truncated key is covered and the prose after it is not.
+        # A line followed by a line break may be of any length; the last line of the text,
+        # with none after it, must be under 256 characters. A base64 run past the 8,192
+        # ceiling is read only at its edges, and its first 256 characters reach this pattern
+        # as such a last line: they stay out of the key, as in 1.8.0. Linear: no part of the
+        # pattern can match "-----", and the line repeat is possessive. The 1.8.0 pattern
+        # still runs, so whatever it matched
+        # (the BEGIN line, or a block before the key) is still replaced.
+        "SSH_PRIVATE_KEY",
+        _Gated(
+            re.compile(
+                r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+                r"(?:"
+                r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
+                r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+"
+                r"(?:[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n)|[A-Za-z0-9+/=]{1,255}+[ \t]*+$))*"
+                r")"
+            ),
+            ("PRIVATE KEY",),
+        ),
+    ),
+]
+
+def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
+    """A form of each 1.8.0 SSN, PHONE and card pattern that also reads the dash characters
+    added since (U+2015, U+2043, U+02D7, U+30FC), scanned only in text holding one."""
+    forms: List[Tuple[str, Any]] = []
+    for name, pattern in patterns:
+        if isinstance(pattern, _Gated) or _DASH_1_8 not in pattern.pattern:
+            continue
+        forms.append((name, _Gated(re.compile(pattern.pattern.replace(_DASH_1_8, _DASH)), _DASHES_ADDED)))
+    return forms
+
+
+def tier1_patterns() -> List[Tuple[str, Any]]:
+    """Every Tier 1 pattern, as (entity type, compiled pattern).
+
+    An entity type may have more than one pattern. Each is scanned on its own and the
+    resolver keeps every character any of them finds, so whatever 1.8.0 matched is still
+    matched. The 1.8.0 patterns come last, so `dict(...)[type]` is the 1.8.0 one.
+    """
+    defined = _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
+    return _wide_dash_forms(defined) + defined
+
+
+TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
 
 # ---------------------------------------------------------------------------
 # Tier 3: Contextual Named Entity Recognition.
@@ -520,6 +744,7 @@ _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )
+
 
 # Numeric request settings whose value is never an identifier, wherever they appear. A
 # random `seed` is routinely 9+ digits and would otherwise read as a phone number.
@@ -785,6 +1010,118 @@ def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
     if restorable:
         return vault.get_or_create_token
     return getattr(vault, "get_or_create_one_way_token", None) or (lambda _value, _type: "[REDACTED]")
+
+
+_Span = Tuple[int, int, str, str]
+
+
+def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) -> List[_Span]:
+    """`kept` plus the parts of `dropped` spans that no kept span covers, in text order.
+
+    `kept` are disjoint and sorted; each dropped span overlaps one of them. Each part keeps
+    its own span's type. Where parts of two dropped spans overlap, the earlier one wins and
+    the later keeps what is past it. A part with no letter or digit (the dash between two
+    SSNs that a card match also covered) is left out: it carries no value.
+
+    So the kept spans, their types and their order are what the resolver always chose,
+    and every letter or digit any detector found is replaced as well. The work is linear in
+    the number of spans: a dropped span is checked against the kept spans it overlaps.
+    """
+    starts = [span[0] for span in kept]
+    parts: List[Tuple[int, int, str]] = []
+    for start, end, entity_type, _matched in dropped:
+        cursor = start
+        index = max(0, bisect.bisect_right(starts, start) - 1)
+        while cursor < end and index < len(kept):
+            kept_start, kept_end = kept[index][0], kept[index][1]
+            if kept_start >= end:
+                break
+            if kept_start > cursor:
+                parts.append((cursor, kept_start, entity_type))
+            cursor = max(cursor, kept_end)
+            index += 1
+        if cursor < end:
+            parts.append((cursor, end, entity_type))
+    if not parts:
+        return kept
+    parts.sort(key=lambda part: (part[0], -(part[1] - part[0])))
+    found: List[_Span] = []
+    last_end = -1
+    for start, end, entity_type in parts:
+        start = max(start, last_end)
+        if end <= start:
+            continue
+        last_end = end
+        piece = text[start:end]
+        if any(character.isalnum() for character in piece):
+            found.append((start, end, entity_type, piece))
+    return sorted(kept + found, key=lambda span: span[0])
+
+
+def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
+    """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
+
+    A synthetic stand-in has no brackets ("Maya", "AKIA..."), and a reply is restored only
+    where a stand-in is not part of a longer word. Two stand-ins with nothing between them
+    read as one word, so neither came back. One stand-in for both restores the text whole.
+    A touching pair is common: the part of an overlapping span that no kept span covers
+    starts where the kept span ends (see _with_uncovered_parts). The joined span keeps the
+    earlier span's type.
+    """
+    if getattr(vault, "synthetic", False) is not True:
+        return spans
+    joined: List[Tuple[int, int, str, str]] = []
+    for span in spans:
+        if joined and span[0] == joined[-1][1]:
+            start, _end, entity_type, _matched = joined[-1]
+            joined[-1] = (start, span[1], entity_type, text[start : span[1]])
+        else:
+            joined.append(span)
+    return joined
+
+
+def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
+    """The spans to replace, in text order, from every detection (see below)."""
+    # Resolve overlapping spans: the earliest start wins, then the longest span. A span
+    # that overlaps a kept one used to be dropped whole, and the part of it past the
+    # kept span reached the provider: an entropy token ending inside an email
+    # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
+    # (see _with_uncovered_parts).
+    #
+    # One exception to "the longest first": where an SSN and a card start at the same
+    # character, the SSN goes first. The card pattern allows a dash or a space between
+    # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
+    # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
+    # covered: they are the part past a kept span.
+    ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
+    raw_spans.sort(
+        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+    )
+    non_overlapping: List[Tuple[int, int, str, str]] = []
+    dropped: List[Tuple[int, int, str, str]] = []
+    last_end = -1
+
+    for span in raw_spans:
+        start, end, entity_type, matched_text = span
+        if start >= last_end:
+            non_overlapping.append(span)
+            last_end = end
+        elif end > last_end and not formats_of_1_8:
+            dropped.append(span)
+    if dropped:
+        non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
+
+    # A span that ends on a digit while the run continues is a partial match.
+    completed: List[Tuple[int, int, str, str]] = []
+    for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
+        if end > start and text[end - 1].isdigit():
+            limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
+            grown = _extend_span_over_digit_run(text, end, limit)
+            if grown != end:
+                end, matched_text = grown, text[start:grown]
+        completed.append((start, end, entity_type, matched_text))
+
+    return completed
 
 
 def safe_json_path(json_path: str) -> str:
@@ -1334,7 +1671,8 @@ class PIIEngine:
         self._compiled_profiles.clear()
         self._tenant_mappings.clear()
 
-        all_tier1 = list(TIER1_PATTERNS)
+        builtin_tier1 = tier1_patterns()
+        all_tier1 = list(builtin_tier1)
         all_tier3 = set(TIER3_NER_ENTITIES)
         # Read by the start-up check (core/startup_checks.py), which refuses to start or warns.
         # Neither names a pattern's text or quotes the file: a pattern can be sensitive.
@@ -1364,6 +1702,7 @@ class PIIEngine:
                     options = re2.Options()
                     options.log_errors = False
 
+                    custom_compiled = []
                     for index, custom_pattern in enumerate(config.custom_patterns, start=1):
                         # Compile with RE2 to avoid backtracking-based regular-expression behavior.
                         try:
@@ -1374,15 +1713,22 @@ class PIIEngine:
                             )
                             continue
                         all_tier1.append((custom_pattern.name, compiled))
+                        custom_compiled.append((custom_pattern, compiled))
                         self.custom_pattern_names.append(custom_pattern.name)
 
-                    tier1_lookup = {name: pattern for name, pattern in all_tier1}
+                    # Every pattern of a built-in type; a custom pattern with the same name
+                    # replaces them, and of two custom patterns with one name the last wins.
+                    tier1_lookup: Dict[str, List[Any]] = {}
+                    for name, pattern in builtin_tier1:
+                        tier1_lookup.setdefault(name, []).append(pattern)
+                    for custom_pattern, compiled in custom_compiled:
+                        tier1_lookup[custom_pattern.name] = [compiled]
 
                     for profile_config in config.profiles:
                         profile = CompiledProfile(name=profile_config.name)
                         for t1_name in profile_config.tier1_regex:
-                            if t1_name in tier1_lookup:
-                                profile.tier1_patterns.append((t1_name, tier1_lookup[t1_name]))
+                            for pattern in tier1_lookup.get(t1_name, []):
+                                profile.tier1_patterns.append((t1_name, pattern))
                         profile.tier3_ner_entities = set(profile_config.tier2_ner)
                         self._compiled_profiles[profile.name] = profile
 
@@ -1459,6 +1805,7 @@ class PIIEngine:
         *,
         metered: bool = True,
         tier1_only: bool = False,
+        formats_of_1_8: bool = False,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1475,6 +1822,12 @@ class PIIEngine:
                 only, not the entropy tier or NER. For text where those two fire on what
                 is not personal data: request headers (ids, hashes) and the edges of an
                 encoded attachment (random base64).
+            formats_of_1_8: True finds exactly what 1.8.0 found: the 1.8.0 Tier 1 patterns
+                only, and a span that overlaps an earlier one is dropped. For decisions
+                about encoded data that must not change (see _handle_unmapped_blob and the
+                media-field check in redact_payload), and for identifiers: JSON object keys
+                (detect_key_spans), request headers, session ids, MCP tool names and JSON
+                paths (header_scan._scan_piece).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -1492,6 +1845,11 @@ class PIIEngine:
 
         if active_profile is None:
             active_profile = self._global_strict_profile
+        # The formats of 1.8.0 are the patterns that are not _Gated (custom patterns
+        # included). The decoders below read encoded text with these only: a format added
+        # since is found in text, and encoded data is judged as 1.8.0 judged it.
+        patterns_of_1_8 = [entry for entry in active_profile.tier1_patterns if not isinstance(entry[1], _Gated)]
+        tier1_patterns = patterns_of_1_8 if formats_of_1_8 else active_profile.tier1_patterns
 
         # Locate encoded bodies once.
         base64_candidates: List[Tuple[int, int, str]] = []
@@ -1533,7 +1891,7 @@ class PIIEngine:
 
         # Tier 1: Structured DFA Regex Scanning (including Tier 1.5 Custom Patterns)
         with tracer.start_as_current_span("regex_tier"):
-            for entity_type, pattern in active_profile.tier1_patterns:
+            for entity_type, pattern in _patterns_that_can_match(tier1_patterns, text):
                 for offset, segment in scan_segments:
                     for match in pattern.finditer(segment):
                         matched_text = match.group(0)
@@ -1546,9 +1904,10 @@ class PIIEngine:
         if not text.isascii():
             folded = text.translate(_CONFUSABLE_TRANSLATION)
             if len(folded) == len(text) and folded != text:
+                folded_patterns = _patterns_that_can_match(tier1_patterns, folded)
                 for offset, segment in scan_segments:
                     folded_segment = folded[offset:offset + len(segment)]
-                    for entity_type, pattern in active_profile.tier1_patterns:
+                    for entity_type, pattern in folded_patterns:
                         for match in pattern.finditer(folded_segment):
                             start = offset + match.start()
                             end = offset + match.end()
@@ -1588,7 +1947,7 @@ class PIIEngine:
 
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     # The span stays the whole source run, as it was.
                     raw_spans.append((start, end, "BASE64_OBFUSCATED_PII", token))
@@ -1626,7 +1985,7 @@ class PIIEngine:
                     continue
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     raw_spans.append((start, end, "PERCENT_OBFUSCATED_PII", token))
                     break
@@ -1663,7 +2022,7 @@ class PIIEngine:
                     continue
                 if any(
                     pattern.search(decoded_text)
-                    for _entity_type, pattern in active_profile.tier1_patterns
+                    for _entity_type, pattern in patterns_of_1_8
                 ):
                     raw_spans.append((start, end, "ENTITY_OBFUSCATED_PII", token))
                     break
@@ -1721,28 +2080,7 @@ class PIIEngine:
                         exc,
                     )
 
-        # Deduplicate and resolve overlapping spans (prioritize earliest start, then longest span)
-        raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-        non_overlapping: List[Tuple[int, int, str, str]] = []
-        last_end = -1
-
-        for span in raw_spans:
-            start, end, entity_type, matched_text = span
-            if start >= last_end:
-                non_overlapping.append(span)
-                last_end = end
-
-        # A span that ends on a digit while the run continues is a partial match.
-        completed: List[Tuple[int, int, str, str]] = []
-        for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
-            if end > start and text[end - 1].isdigit():
-                limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
-                grown = _extend_span_over_digit_run(text, end, limit)
-                if grown != end:
-                    end, matched_text = grown, text[start:grown]
-            completed.append((start, end, entity_type, matched_text))
-
-        return completed
+        return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 
     def redact_text(
         self,
@@ -1798,6 +2136,7 @@ class PIIEngine:
         spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
             return working_text, 0
+        spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
 
@@ -2144,11 +2483,15 @@ class PIIEngine:
     def detect_key_spans(
         self, key: str, active_profile: Optional[CompiledProfile] = None
     ) -> Tuple[str, List[Tuple[int, int, str, str]]]:
-        """(normalized key, high-confidence spans in it); see _LOW_CONFIDENCE_KEY_ENTITIES."""
+        """(normalized key, high-confidence spans in it); see _LOW_CONFIDENCE_KEY_ENTITIES.
+
+        A key is an identifier, not text: it is read with the 1.8.0 formats and the 1.8.0 overlap
+        rule (formats_of_1_8), so a key is redacted exactly as 1.8.0 redacted it.
+        """
         working = normalize_and_desmuggle(key)
         spans = [
             span
-            for span in self.detect_spans(working, active_profile)
+            for span in self.detect_spans(working, active_profile, formats_of_1_8=True)
             if span[2] not in _LOW_CONFIDENCE_KEY_ENTITIES
             and (span[2] != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high")
         ]
@@ -2389,7 +2732,7 @@ class PIIEngine:
                         value, vault, active_profile, depth + 1, max_depth, f"{json_path}.{key}", restorable
                     )
                 continue
-            if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile))):
+            if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True))):
                 # A file's name is the one text field in a media payload.
                 if key == "file" and isinstance(value.get("filename"), str):
                     node[key] = {
@@ -2482,7 +2825,7 @@ class PIIEngine:
                     or (
                         not keys_are_names
                         and key in _INLINE_MEDIA_KEYS
-                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile)))
+                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True)))
                     )
                 ):
                     new_value = value
@@ -2649,7 +2992,8 @@ class PIIEngine:
         # so with it a real image or PDF was always replaced by the marker below; the name
         # model is trained on prose, not on base64.
         try:
-            spans = self.detect_spans(probe, active_profile, tier1_only=True)
+            # What 1.8.0 found: no format added since changes what happens to a blob.
+            spans = self.detect_spans(probe, active_profile, tier1_only=True, formats_of_1_8=True)
             if file_text is not None:
                 spans = [span for span in spans if _file_text_span_counts(span, probe)]
             edge_scan = "pii_found" if spans else "clean"

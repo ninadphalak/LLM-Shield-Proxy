@@ -410,7 +410,9 @@ def _scan_piece(
     if not text.strip():
         return text, [], False
     working = normalize_and_desmuggle(text)
-    spans = pii_engine.detect_spans(working, profile, tier1_only=True)
+    # The 1.8.0 formats and overlap rule: a header value or an identifier is read as 1.8.0
+    # read it; the formats added since apply to text values only.
+    spans = pii_engine.detect_spans(working, profile, tier1_only=True, formats_of_1_8=True)
     if not spans:
         return text, [], False
     uuids = [match.span() for match in _UUID.finditer(working)]

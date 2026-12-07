@@ -174,7 +174,8 @@ whatever followed the comma. Now:
   page text) with the structured detectors (email, SSN, MRN, IP address, API keys, card,
   phone and the like). A card counts only with a valid issuer and checksum, a phone only
   written like one (`415-555-0134`), an IPv4 address only as four octets standing alone,
-  so the numbers inside a PDF do not trip it. A hit replaces the whole file with the marker;
+  so the numbers inside a PDF do not trip it. These are the formats of 1.8.0; the formats
+  added in 1.9.0 are not counted here. A hit replaces the whole file with the marker;
   otherwise it goes out unchanged. Of 510 PDFs from a Linux system, 3 were replaced, each
   with an author email in its metadata. To forward such attachments unchanged, name the
   field in `PAYLOAD_PROTECTED_KEYS` or set `UNMAPPED_BLOB_POLICY=skip`. The proxy does not
@@ -341,6 +342,11 @@ How header values are scanned:
   digit runs other than card numbers are ignored, and an IP address is acted on only in a client IP header
   (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP` and
   similar). Elsewhere an IP-shaped value is usually a version number.
+- Header values and names are read with the Tier 1 formats and the overlap rule of 1.8.0, as
+  are JSON object keys, session ids, MCP tool names and the keys of a JSON path in a record.
+  The formats added in 1.9.0 (spaced SSNs, phone extensions, international phone numbers,
+  the newer key prefixes, whole private keys, more dash characters) apply to text values
+  only, so an id such as `20230403-010545` or `5037009x224` is handled as in 1.8.0.
 - A card number written with spaces or dashes is redacted in any scanned header. A card
   number written as bare digits is acted on only in a payment header: one whose name has a
   `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,
