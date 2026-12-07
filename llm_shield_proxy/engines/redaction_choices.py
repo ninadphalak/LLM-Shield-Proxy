@@ -19,6 +19,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, FrozenSet, List, Optional, Tuple
 
+from llm_shield_proxy.core.config import request_policy_ctx
+
 logger = logging.getLogger(__name__)
 
 MAX_ALLOW_ENTRIES = 1_000
@@ -92,7 +94,7 @@ def allow_list(configured: Any) -> Tuple[AllowList, List[str]]:
     """The allow list and its problems, one line each, naming an entry by its number only."""
     entries = setting_items(configured)
     if entries is None:
-        return AllowList(), [f"REDACTION_ALLOW_VALUES is a {type(configured).__name__}, not a comma-separated string or a list"]
+        return AllowList(), [f"REDACTION_ALLOW_VALUES is a {_type_name(configured)}, not a comma-separated string or a list"]
     if len(entries) > MAX_ALLOW_ENTRIES:
         return AllowList(), [f"REDACTION_ALLOW_VALUES lists {len(entries)} entries; at most {MAX_ALLOW_ENTRIES:,} are allowed"]
     exact, domains, suffixes, problems = set(), set(), set(), []
@@ -118,7 +120,7 @@ def disabled_types(configured: Any, known: FrozenSet[str]) -> Tuple[FrozenSet[st
     """The type names to leave unreplaced (exact names only) and the problems."""
     names = setting_items(configured)
     if names is None:
-        return frozenset(), [f"REDACTION_DISABLED_TYPES is a {type(configured).__name__}, not a comma-separated string or a list"]
+        return frozenset(), [f"REDACTION_DISABLED_TYPES is a {_type_name(configured)}, not a comma-separated string or a list"]
     unknown = [number for number, name in enumerate(names, start=1) if name not in known]
     problems = [
         f"REDACTION_DISABLED_TYPES entry {number} is not an entity type. Valid names: {', '.join(sorted(known))}"
@@ -127,8 +129,25 @@ def disabled_types(configured: Any, known: FrozenSet[str]) -> Tuple[FrozenSet[st
     return frozenset(name for name in names if name in known), problems
 
 
+@dataclass(frozen=True)
+class _Unusable:
+    """Stands for a value of another type (a mapping), so it is parsed and reported once."""
+
+    type_name: str
+
+
+def _type_name(configured: Any) -> str:
+    return configured.type_name if isinstance(configured, _Unusable) else type(configured).__name__
+
+
 def _hashable(configured: Any) -> Any:
-    return tuple(str(item) for item in configured) if isinstance(configured, list) else configured
+    if isinstance(configured, list):
+        return tuple(str(item) for item in configured)
+    try:
+        hash(configured)
+    except TypeError:
+        return _Unusable(type(configured).__name__)
+    return configured
 
 
 # The last values seen and their choices: a role's list from policies.yaml is the same object
@@ -137,35 +156,45 @@ _last: Tuple[Any, ...] = (None, None, None, None)
 
 
 def current(allow_value: Any, disabled_value: Any, known: FrozenSet[str]) -> Optional[Choices]:
-    """The choices in force for this request, or None when both settings are empty."""
+    """The choices in force for this request, or None when both settings are empty.
+
+    Each setting is parsed on its own: a wrong value in one leaves the other in force.
+    """
     global _last
     if not allow_value and not disabled_value:
         return None
     last = _last
     if last[0] is allow_value and last[1] is disabled_value and last[2] is known:
         return last[3]
-    try:
-        choices = _parsed(_hashable(allow_value), _hashable(disabled_value), known)
-    except TypeError:  # an unhashable value of another type: nothing kept, nothing off
-        logger.warning("REDACTION_ALLOW_VALUES or REDACTION_DISABLED_TYPES is not a string or a list; it is not used.")
-        return None
+    from_role = "REDACTION_DISABLED_TYPES" in (request_policy_ctx.get() or {})
+    choices = Choices(
+        _parsed_allow(_hashable(allow_value)) if allow_value else AllowList(),
+        _parsed_disabled(_hashable(disabled_value), known, from_role) if disabled_value else frozenset(),
+    )
     _last = (allow_value, disabled_value, known, choices)
     return choices
 
 
+# Parsed once per distinct value. A problem in a value that skipped the start-up check (a role in
+# policies.yaml, a settings reload) drops that entry, so its value is replaced and its type stays
+# on, and is logged once.
 @functools.lru_cache(maxsize=64)
-def _parsed(allow_value: Any, disabled_value: Any, known: FrozenSet[str]) -> Choices:
-    """Parsed once per distinct value. A problem in a value that skipped the start-up check (a
-    role in policies.yaml, a settings reload) drops that entry, so its value is replaced and its
-    type stays on, and is logged once."""
-    allow, allow_problems = allow_list(allow_value)
-    disabled, disabled_problems = disabled_types(disabled_value, known)
-    for problem in allow_problems + disabled_problems:
+def _parsed_allow(allow_value: Any) -> AllowList:
+    allow, problems = allow_list(allow_value)
+    for problem in problems:
         logger.warning("%s. That part of the setting is not used.", problem)
-    if disabled & NEVER_ALLOWED_TYPES:  # a role's value is not seen at start-up: say it here too
+    return allow
+
+
+@functools.lru_cache(maxsize=64)
+def _parsed_disabled(disabled_value: Any, known: FrozenSet[str], from_role: bool) -> FrozenSet[str]:
+    disabled, problems = disabled_types(disabled_value, known)
+    for problem in problems:
+        logger.warning("%s. That part of the setting is not used.", problem)
+    if from_role and disabled & NEVER_ALLOWED_TYPES:  # the global value is warned about at start-up
         logger.warning(
             "REDACTION_DISABLED_TYPES turns off %s: keys, tokens and encoded values of these types are "
             "sent to the provider unchanged.",
             ", ".join(sorted(disabled & NEVER_ALLOWED_TYPES)),
         )
-    return Choices(allow, disabled)
+    return disabled

@@ -7,6 +7,7 @@ replaced. Keys and tokens are never kept by an entry. Key-shaped values are buil
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from unittest.mock import patch
@@ -108,17 +109,36 @@ def test_the_domain_and_host_wildcards_keep_exactly_their_domain(monkeypatch, ht
         f"{ALLOWED}-{TOKEN}",  # a key detection starts inside the allowed value and runs past it
         f"{TOKEN}={ALLOWED}",  # a key detection ends inside the address
         f"call {PHONE} 99 now",  # the phone grows over the digits after it
+        f"ip 10.0.0.1-{PHONE} x",  # a phone detection starts inside the allowed address and runs past it
     ],
 )
 def test_an_allowed_value_inside_a_longer_or_overlapping_detection_is_replaced(text, monkeypatch, httpx_mock):
-    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"{ALLOWED},{PHONE}")
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"{ALLOWED},{PHONE},10.0.0.1")
 
     sent = _sent(text, httpx_mock)
 
-    assert ALLOWED not in sent and PHONE not in sent and TOKEN not in sent, sent
+    assert ALLOWED not in sent and PHONE not in sent and TOKEN not in sent and "10.0.0.1" not in sent, sent
 
 
-@pytest.mark.parametrize("entry", [AWS_KEY, "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", TOKEN + "Qe5Wr"])
+def test_a_non_ascii_case_variant_in_a_reply_is_replaced(monkeypatch, httpx_mock):
+    """Only ASCII letters fold: the Kelvin sign lower-cases to "k" under Unicode rules."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "kim" + "@example.com")
+    variant = "Kim" + "@example.com"
+
+    seen = _reply_seen_by_client(f"Write to {variant} now.", httpx_mock, monkeypatch)
+
+    assert variant not in seen, seen
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        AWS_KEY,
+        "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+        TOKEN + "Qe5Wr",
+        base64.b64encode(ALLOWED.encode()).decode(),  # an encoded address: encoded text is never kept
+    ],
+)
 def test_an_entry_shaped_like_a_key_is_refused_at_start_up_and_never_kept(entry, monkeypatch, httpx_mock, caplog):
     monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"{ALLOWED},{entry}")
     with pytest.raises(StartupRefusal) as refused:
@@ -231,6 +251,64 @@ def test_a_type_turned_off_reaches_the_provider_and_the_others_are_replaced(monk
 
     assert PHONE in sent and "10.1.2.3" in sent
     assert OTHER not in sent and "4111 1111 1111 1111" not in sent and AWS_KEY not in sent
+
+
+@pytest.mark.parametrize(
+    ("off", "text", "parts"),
+    [
+        ("CREDIT_CARD", "call me at 1-415-555-2671 99 88 77 today", ["415-555", "2671", "99 88 77"]),
+        ("SSN", "ids 219-09-1000-219-09-1001 here", ["219-09", "1000", "1001"]),
+    ],
+)
+def test_turning_a_type_off_does_not_uncover_another_types_value(off, text, parts, monkeypatch, httpx_mock):
+    """A type turned off leaves before the overlap rule: the phone a card match also covered,
+    and the card digits two SSNs also covered, are still replaced whole."""
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", off)
+
+    sent = _sent(text, httpx_mock)
+
+    assert not [part for part in parts if part in sent], sent
+
+
+def test_the_global_key_type_warning_is_logged_once(monkeypatch, httpx_mock, caplog):
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "PHONE,SECRET_KEY")
+    with caplog.at_level(logging.WARNING):
+        check_before_serving(settings)
+        for _ in range(3):
+            _sent(f"call {PHONE}", httpx_mock)
+    lines = [r.getMessage() for r in caplog.records if "turns off SECRET_KEY" in r.getMessage()]
+    assert len(lines) == 1
+
+
+def test_a_small_scan_budget_does_not_break_the_start_up_check(monkeypatch):
+    monkeypatch.setattr(settings, "PAYLOAD_MAX_SCAN_CHARS", 10)
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "probe.person" + "@example.com")
+    check_before_serving(settings)
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"probe.person@example.com,{AWS_KEY}")
+    with pytest.raises(StartupRefusal, match="entry 2 looks like a key"):
+        check_before_serving(settings)
+
+
+def test_identifiers_are_unchanged_when_settings_are_on(monkeypatch, httpx_mock, audit):
+    """URL path, session id and tool-name checks read identifiers as before, whatever is set."""
+    from llm_shield_proxy.engines import header_scan
+
+    def observe() -> tuple:
+        audit.clear()
+        httpx_mock.add_response(json={"ok": 1})
+        client.get(f"/v1/files/{ALLOWED}", headers={"Authorization": "Bearer sk-proj-abc123", "X-Session-ID": ALLOWED})
+        url = str(httpx_mock.get_requests()[-1].url)
+        sessions = [event.get("session_id") for event in audit]
+        tool = f"lookup_{PHONE}"
+        return url, sessions, header_scan.identifier_entities(ALLOWED), header_scan.identifier_entities(tool, token_bound=True)
+
+    before = observe()
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", ALLOWED)
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "EMAIL,PHONE")
+    after = observe()
+
+    assert after == before and before[2] == ["EMAIL"]
+    assert all(ALLOWED not in str(session) for session in after[1])
 
 
 @pytest.mark.parametrize("value", ["PHONES", "EMAIL,phone", "EMAIL,AWS"])

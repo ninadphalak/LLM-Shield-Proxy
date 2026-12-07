@@ -1563,13 +1563,14 @@ _scan_budget: contextvars.ContextVar[Optional[_ScanBudget]] = contextvars.Contex
 
 
 @contextmanager
-def request_scan_budget(separate: bool = False) -> Iterator[None]:
+def request_scan_budget(separate: bool = False, limit: Optional[int] = None) -> Iterator[None]:
     """Bounds the detector work of one request to PAYLOAD_MAX_SCAN_CHARS characters.
 
     Opened where a request enters (the HTTP middleware, the ext_proc body handler). Inside
     an open budget this does nothing, so nested walks of the same request share it.
     `separate` opens a new one regardless: the FAIL_OPEN fallback is a second pass over the
-    same request and is bounded on its own.
+    same request and is bounded on its own. `limit` sets that budget's size instead of
+    PAYLOAD_MAX_SCAN_CHARS (the start-up check of REDACTION_ALLOW_VALUES entries).
 
     Every scan of request text is charged whether or not a budget is open: a scan with no
     budget open is bounded by a budget of its own (see `PIIEngine.detect_spans`).
@@ -1577,7 +1578,9 @@ def request_scan_budget(separate: bool = False) -> Iterator[None]:
     if _scan_budget.get() is not None and not separate:
         yield
         return
-    token = _scan_budget.set(_ScanBudget())
+    budget = _ScanBudget()
+    budget._limit = limit  # None: PAYLOAD_MAX_SCAN_CHARS, read at the first charge
+    token = _scan_budget.set(budget)
     try:
         yield
     finally:

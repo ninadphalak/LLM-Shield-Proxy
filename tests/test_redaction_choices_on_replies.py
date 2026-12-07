@@ -174,3 +174,22 @@ def test_the_stream_hold_window_is_cut_as_without_an_allow_list(httpx_mock, monk
         for choice in json.loads(line[6:]).get("choices", [])
     )
     assert seen.startswith("Write to ") and "avery" not in seen and ".evil.org" not in seen, seen
+
+
+def test_a_wrong_value_in_one_setting_is_reported_once_and_leaves_the_other_in_force(roles, httpx_mock, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "")
+    heads = roles({"odd": {"REDACTION_ALLOW_VALUES": {"x": ALLOWED}, "REDACTION_DISABLED_TYPES": ["PHONE", "SECRET_KEY"]}})
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    messages = [{"role": "user", "content": f"Mail {ALLOWED} or call {PHONE}, part {n}."} for n in range(5)]
+    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.engines.redaction_choices"):
+        for _ in range(3):
+            httpx_mock.add_response(method="POST", url="https://api.openai.com/v1/chat/completions", json={"choices": []})
+            client.post("/v1/chat/completions", headers=heads["odd"], json={"model": "gpt-4o", "messages": messages})
+    sent = httpx_mock.get_requests()[-1].content.decode()
+    lines = [r.getMessage() for r in caplog.records]
+
+    assert PHONE in sent and ALLOWED not in sent  # the mapping keeps nothing; PHONE stays off
+    assert len([line for line in lines if "REDACTION_ALLOW_VALUES is a dict" in line]) == 1, lines
+    assert len([line for line in lines if "turns off SECRET_KEY" in line]) == 1, lines
