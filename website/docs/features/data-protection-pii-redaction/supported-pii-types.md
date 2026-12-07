@@ -91,5 +91,51 @@ If you deploy domain-specific NER models via the Proxy's ONNX runtime, you can r
 - **`ROUTING_NUMBER`**: ABA Routing numbers.
 - **`SWIFT_BIC`**: International bank identifiers.
 
+## Values and types you keep
+
+Two settings let a value or a whole type reach the provider unchanged. Both are empty by default, and then nothing changes. Both apply to text values (message text, tool arguments and results, the other body strings) and to provider replies when `ENABLE_RESPONSE_PII_REDACTION` is on, streamed or not. A provider error message the proxy relays to the client is always scanned, and it follows both settings too. They are read from the environment, the `.env` file or `config.yaml`, and per role in `policies.yaml` ([policies](../../policies.md)). The `llm-shield-proxy redact` command applies both and refuses the same values the proxy refuses at start-up.
+
+**Type names.** The names the audit record (`entity_breakdown`) and the `redact` command show, and the names these settings take:
+
+- Personal data: `EMAIL`, `PHONE`, `SSN`, `CREDIT_CARD`, `LONG_DIGIT_RUN`, `IP_ADDRESS`, `MRN`, `UK_NINO`, `IBAN`, and `PERSON` (only with the name model).
+- Keys and tokens: `AWS_API_KEY`, `GITHUB_PAT`, `SLACK_TOKEN`, `JWT_TOKEN`, `SSH_PRIVATE_KEY`, and `SECRET_KEY` (the Tier 2 entropy check).
+- Personal data found inside encoded text: `BASE64_OBFUSCATED_PII`, `PERCENT_OBFUSCATED_PII`, `ENTITY_OBFUSCATED_PII`.
+- The `name` of each custom pattern ([custom patterns](bring-your-own-regex-byor-custom-rules.md)).
+
+**`REDACTION_ALLOW_VALUES`** lists values that are never replaced, comma-separated (a list in `config.yaml` or `policies.yaml`). A detection is kept only when its whole text equals an entry. ASCII letters are compared case-insensitively; every other character must match exactly. Two wildcard forms exist: `*@example.com` keeps every address at exactly that domain (not `sub.example.com`), and `*.internal.example.com` keeps every host name that ends in that suffix with at least one label before it. No built-in detector finds host names, so the host form is for a custom pattern that does. A wildcard needs a domain of at least two labels. These are the only forms; there are no regular expressions.
+
+- A detection that only holds an allowed value is replaced whole: with `support@example.com` allowed, `xsupport@example.com` and `support@example.com.evil.org` are replaced. So is an allowed value that another detection overlaps, or a phone number that runs on into more digits.
+- Keys, tokens and encoded text are always replaced. An entry shaped like a key or a token stops start-up, and the line names the entry by its number, never its text.
+- At most 1,000 entries of at most 256 characters. More, or a `*` in any other place, stops start-up with one line and exit status 2.
+- The audit record of the request gets `allowed_breakdown`: how many detections each type kept, never the values.
+
+**`REDACTION_DISABLED_TYPES`** lists type names that are not replaced, comma-separated, by their exact names. An unknown name stops start-up, and the line lists the valid names, so a typo cannot leave a type on or off unnoticed. Turning off a key or token type, or an encoded-text type, sends those keys to the provider: start-up logs one warning that names them, and the start-up summary shows a `Types off:` line. For a role, the warning is logged when its value is first used. A type turned off does not stop other detectors: a 16-digit number is still a `CREDIT_CARD` with `PHONE` off.
+
+The three common cases:
+
+```bash
+# Keep the support address; every other address is replaced.
+REDACTION_ALLOW_VALUES=support@example.com
+
+# Keep the company's own addresses and internal host names.
+REDACTION_ALLOW_VALUES=*@example.com,*.internal.example.com
+```
+
+```yaml
+# policies.yaml: phone detection off for the key a coding agent uses.
+roles:
+  coding_agent:
+    REDACTION_DISABLED_TYPES: [PHONE]
+virtual_keys:
+  "vk-coding-agent-001": "coding_agent"
+```
+
+What these settings do not do:
+
+- They do not apply to JSON object keys, request headers, session ids, MCP tool names, JSON paths, or the URL query and path. Those are read as before, and a value there is replaced even when it is allowed.
+- A value that appears only inside base64, percent-encoded or HTML-entity text is replaced, allowed or not.
+- A role's values in `policies.yaml` are read when the file loads and are not checked at start-up. An entry there that is too long or has a wrong `*`, or an unknown type name, is left out with a warning naming its number: its value is replaced, and the unknown name turns nothing off. A list of more than 1,000 entries is not used at all. A key or token is never kept, whatever an entry says.
+- Neither setting changes a default.
+
 ---
 **Next Steps:** Learn how the Proxy substitutes this detected data with synthetic equivalents in the [Format-Preserving Synthetic Masking](format-preserving-synthetic-masking-entropy.md) guide.

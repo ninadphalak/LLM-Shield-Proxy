@@ -783,9 +783,9 @@ async def _scrub_provider_text(text: str, sent_headers: Optional[Dict[str, Any]]
     for secret in _sent_credentials(sent_headers):
         cleaned = cleaned.replace(secret, "[REDACTED]")
     try:
-        cleaned = await asyncio.get_running_loop().run_in_executor(
+        # In the request's context (asyncio.to_thread), so a role's settings apply here too.
+        cleaned = await asyncio.to_thread(
             # A provider's error text, not request text: capped above, not charged.
-            None,
             functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False, metered=False),  # type: ignore[arg-type]
         )
     except Exception:  # noqa: BLE001  # the relay must never fail the error response itself
@@ -2385,8 +2385,8 @@ async def _proxy_catch_all_internal(
                         if settings.ENABLE_RESPONSE_PII_REDACTION:
                             # Model-originated PII is scanned on this branch too, before the
                             # caller's own values are restored from their ciphertext siblings.
-                            v3_target = await loop.run_in_executor(
-                                None, _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
+                            v3_target = await asyncio.to_thread(
+                                _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
                             )
                         rehydrated_res = await loop.run_in_executor(None, rehydrator.rehydrate, v3_target)
                     else:
@@ -2398,13 +2398,15 @@ async def _proxy_catch_all_internal(
                         # A reply without the format's own shape on a native path is handled as 1.8.0 did.
                         native_shaped = native_format if native_format and native_reply_shaped(native_format, res_json) else None
                         if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
-                            scan_target = await loop.run_in_executor(
-                                None, _redact_model_originated_json_response, res_json, vault
+                            # In the request's context, so the role's settings apply (as when streamed).
+                            scan_target = await asyncio.to_thread(
+                                _redact_model_originated_json_response, res_json, vault
+
                             )
                         if native_shaped:
                             # Scanned (with response redaction on) and restored as its stream would be.
-                            rehydrated_res = await loop.run_in_executor(
-                                None, restore_native_reply, native_shaped, res_json, vault,
+                            rehydrated_res = await asyncio.to_thread(
+                                restore_native_reply, native_shaped, res_json, vault,
                                 settings.ENABLE_RESPONSE_PII_REDACTION,
                                 settings.CANARY_TOKEN if enable_canary_tripwire else None, MAX_REHYDRATED_REPLY_BYTES,
                             )
@@ -2490,8 +2492,8 @@ async def _proxy_catch_all_internal(
                         # one JSON document (NDJSON, plain text) goes back unscanned.
                         # A scanner error behaves as on the streaming path: logged, and the
                         # text forwarded (see redact_model_originated_text).
-                        raw_text = await loop.run_in_executor(
-                            None, redact_model_originated_text, raw_text, vault
+                        raw_text = await asyncio.to_thread(
+                            redact_model_originated_text, raw_text, vault
                         )
                     try:
                         rehydrated_text = await loop.run_in_executor(
@@ -2576,8 +2578,7 @@ async def _proxy_catch_all_internal(
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
         try:
-            content = await loop.run_in_executor(
-                None,
+            content = await asyncio.to_thread(
                 _redact_passthrough_reply,
                 content,
                 vault,

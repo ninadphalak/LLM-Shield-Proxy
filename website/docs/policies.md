@@ -31,6 +31,10 @@ The following core security features can be overridden on a per-role basis:
      large binary field that costs time to walk and can never contain matchable text.
    - Sibling fields are still redacted. Only the named keys are skipped.
 
+6. **`REDACTION_ALLOW_VALUES`** and **`REDACTION_DISABLED_TYPES`** (list of strings)
+   - Values this role's traffic keeps unchanged, and entity types it does not replace. See
+     [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep).
+
 *Note: You can also override network limits like `RATE_LIMIT_RPM` and `MAX_PAYLOAD_SIZE_BYTES` per role.*
 
 ## Example `policies.yaml` Template
