@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import random
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -427,3 +428,32 @@ def test_a_lock_file_with_more_hashes_than_the_vault_holds_is_forwarded(httpx_mo
     monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
     refused = client.post("/v1/chat/completions", headers={**headers, "X-Session-ID": "lock-file-2"}, json=body)
     assert refused.status_code == 413 and "VAULT_MAX_ENTRIES_PER_SESSION" in refused.text, refused.text
+
+
+# --- Worst cases for every pattern and scan in syntax_hashes ------------------------------------
+
+WORST_CASES = {
+    "200,000 dashes": "-" * 200_000,
+    "dash, colon and 200,000 tabs": "-:" + "\t" * 200_000,
+    "Merge line with 30,000 groups": "Merge: " + " ".join(["abcdef1"] * 30_000) + "x",
+    "index line with 200,000 hex digits": "index " + "a" * 200_000,
+}
+
+
+@pytest.mark.parametrize("case", sorted(WORST_CASES))
+def test_every_pattern_is_linear_on_its_worst_case(case):
+    """Each pattern and scan takes about 0.03 s here on these inputs. The label pattern this
+    module used before took 11 s on 20,000 dashes and grows with the square of the length
+    (about 1,100 s for 200,000), so a bound of 2 s leaves a margin of hundreds either way."""
+    text = WORST_CASES[case]
+    piece = text + f" alice:sha256:{H64} "
+    line = (piece * (1_000_000 // len(piece) + 1))[:1_000_000]
+    patterns = [shape[2] for shape in syntax_hashes.SYNTAX_HASH_SHAPES] + [syntax_hashes._UUID, syntax_hashes._NAMED_INSIDE]
+    for sample in (text, line):
+        started = time.perf_counter()
+        for pattern in patterns:
+            list(pattern.finditer(sample))
+        syntax_hashes._label_before(sample)
+        syntax_hashes.syntax_hash_regions(sample)
+        syntax_hashes.uuid_regions(sample)
+        assert time.perf_counter() - started < 2.0, case

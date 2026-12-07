@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from typing import Iterable, List, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 _Span = Tuple[int, int, str, str]
 
@@ -51,7 +51,8 @@ SYNTAX_HASH_SHAPES: Tuple[Tuple[str, str, "re.Pattern[str]", bool], ...] = (
         re.compile(r"(?m)^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}(?: [0-7]{6})?(?=\r?$)"),
         True,
     ),
-    ("git log Merge line", "Merge: ", re.compile(r"(?m)^Merge: [0-9a-f]{7,40}(?: [0-9a-f]{7,40})+(?=\r?$)"), True),
+    # Up to 16 parents: an octopus merge rarely has more.
+    ("git log Merge line", "Merge: ", re.compile(r"(?m)^Merge: [0-9a-f]{7,40}(?: [0-9a-f]{7,40}){1,16}(?=\r?$)"), True),
 )
 
 # A shape next to one of these words is a credential, whatever its syntax says. Matched
@@ -64,7 +65,7 @@ _KEY_WORDS: Tuple[str, ...] = (
 # credential too, unless the label is one lock files and image manifests use for a hash:
 # uv.lock and poetry.lock "hash =", pip "--hash=", npm and pnpm "integrity", OCI and Docker
 # "digest", "image" and "Id", Cargo "checksum", npm "resolved".
-_LABEL = re.compile(r"([A-Za-z0-9_.-]+)[\"']?[ \t]*[:=][ \t]*[\"'{(\[]?[ \t]*$")
+_LABEL_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _HASH_LABELS: frozenset[str] = frozenset({"hash", "integrity", "digest", "image", "id", "checksum", "resolved"})
 # Key and token formats found anywhere inside a shape make it no shape: the entropy check is
 # what replaced a key glued inside a digest, since the key's own pattern needs a boundary.
@@ -100,8 +101,34 @@ def _next_to_key_word(text: str, start: int, end: int, whole_line: bool) -> bool
     near = f"{before}\n{after}".lower()
     if any(word in near for word in _KEY_WORDS):
         return True
-    label = None if whole_line else _LABEL.search(before)
-    return label is not None and label.group(1).strip("-_.").lower() not in _HASH_LABELS
+    label = None if whole_line else _label_before(before)
+    return label is not None and label.strip("-_.").lower() not in _HASH_LABELS
+
+
+def _skip_back(text: str, index: int, characters: str) -> int:
+    while index and text[index - 1] in characters:
+        index -= 1
+    return index
+
+
+def _label_before(before: str) -> Optional[str]:
+    """The label that `before` ends with, as in `<label>:` or `<label> = "`, or None.
+
+    A scan back from the end, each character read at most once: a pattern for the same
+    shape, searched from every start, costs time quadratic in a run of dashes or tabs.
+    """
+    index = _skip_back(before, len(before), " \t")
+    if index and before[index - 1] in "\"'{([":
+        index = _skip_back(before, index - 1, " \t")
+    if not index or before[index - 1] not in ":=":
+        return None
+    index = _skip_back(before, index - 1, " \t")
+    if index and before[index - 1] in "\"'":
+        index -= 1
+    end = index
+    while index and before[index - 1] in _LABEL_CHARACTERS:
+        index -= 1
+    return before[index:end] or None
 
 
 def _whole_value(text: str, start: int, end: int) -> bool:
