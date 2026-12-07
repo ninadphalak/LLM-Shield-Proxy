@@ -55,8 +55,9 @@ from pii_leak_benchmark.http_profile import (
     _normalize,
     _normalize_confusable_digits,
     extract_fixture,
-    run_http_conformance,
 )
+
+from tests.bound_capture import bound_capture, run_on
 
 # ---------------------------------------------------------------------------
 # Encoders. Each one is a transport representation the upstream still parses back
@@ -310,17 +311,10 @@ def test_non_ascii_prose_does_not_manufacture_a_finding():
 # ---------------------------------------------------------------------------
 
 
-def _free_port():
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    with bound_capture() as port:
+        yield port
 
 
 def _single_entity_gateway(encoder_name, entity, capture_port):
@@ -378,10 +372,10 @@ def _run(handler_class, port):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_class)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        return run_http_conformance(
+        return run_on(
+            port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=1,
-            capture_port=port,
         )
     finally:
         server.shutdown()
