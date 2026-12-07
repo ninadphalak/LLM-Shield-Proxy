@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import header_scan
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
 from tests.test_tier1_misses import _guard_redacted, _reply_seen_by_client
 
@@ -72,6 +73,39 @@ def test_a_secret_replacement_stops_at_the_space(text, expected, httpx_mock):
 
 def test_a_phone_number_still_takes_the_rest_of_its_digit_groups(httpx_mock):
     assert _forwarded("call 3333 3333 3333 now", httpx_mock).count("3333") == 0
+
+
+# The phone and card patterns stop before a group that "_" or a letter follows; the growth after
+# the match still takes that group, as in 1.8.0.
+GLUED_NUMBERS = {
+    "phone then underscore": ("Call +1 415 555 7532_ now", "7532"),
+    "card then underscore": ("cc=4111 1111 1111 1111_", "1111_"),
+    "phone then a letter": ("tel +1 415 555 7532x", "7532"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(GLUED_NUMBERS))
+def test_a_number_glued_to_a_word_is_replaced_whole(shape, httpx_mock):
+    text, last_group = GLUED_NUMBERS[shape]
+    assert last_group not in _forwarded(text, httpx_mock)
+
+
+@pytest.mark.parametrize("shape", sorted(GLUED_NUMBERS))
+@pytest.mark.parametrize("mode", ["tags", "stateless crypto"])
+def test_a_number_glued_to_a_word_is_restored(shape, mode, httpx_mock, monkeypatch):
+    """Bracketed stand-ins come back. A synthetic stand-in glued to a word is the documented limit."""
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text, last_group = GLUED_NUMBERS[shape]
+
+    sent, got = _round_trip(text, header, f"glued-number-{mode}-{shape}", httpx_mock)
+
+    assert last_group not in sent and got == text, (sent, got)
+
+
+def test_identifiers_still_grow_a_key_over_a_space_as_in_1_8():
+    """Session ids, tool names and other identifiers keep the 1.8.0 growth."""
+    assert header_scan.replace_identifier_spans(f"{AWS_KEY} 12 x", "<R>") == "<R> x"
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])

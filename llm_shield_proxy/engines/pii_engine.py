@@ -577,8 +577,9 @@ CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
 # Separators that may appear inside a single printed identifier.
 _DIGIT_RUN_SEPARATORS = "-. "
 
-# Keys and tokens hold no space, so their spans never grow over one: "<hash> 4bae2c7d83"
-# used to become one span over the hash, the space and the "4".
+# Keys and tokens hold no space, so their spans never grow over one, nor into a word: "<hash>
+# 4bae2c7d83" used to become one span over the hash, the space and the "4". Phone, card and
+# other number spans grow as in 1.8.0: the digits they take are the value's own.
 _NO_SPACE_TYPES: frozenset[str] = frozenset(
     {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY"}
 )
@@ -591,9 +592,9 @@ def _extend_span_over_digit_run(
 
     ``limit`` is the start of the next accepted span (or the end of the text), so growth
     can never create an overlap or steal a neighbouring identifier. With ``whole_words``,
-    a group after a separator is taken only when a letter or digit does not follow it:
-    a span that ends inside a word ("4bae2c7d83") leaves a stand-in glued to the rest of
-    the word, which the reply cannot restore.
+    a group after a separator is taken only when no letter or digit follows it ("_" does
+    not count): a span that ends inside a word ("4bae2c7d83") leaves a stand-in glued to
+    the rest of the word, which the reply cannot restore.
     """
     separators = _DIGIT_RUN_SEPARATORS if spaces else _DIGIT_RUN_SEPARATORS.replace(" ", "")
     while end < limit and text[end].isdigit():
@@ -602,7 +603,7 @@ def _extend_span_over_digit_run(
         group_end = end + 1
         while group_end < limit and text[group_end].isdigit():
             group_end += 1
-        if whole_words and group_end < limit and (text[group_end].isalnum() or text[group_end] == "_"):
+        if whole_words and group_end < limit and text[group_end].isalnum():
             break
         end = group_end
     return end
@@ -1145,9 +1146,8 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
             if formats_of_1_8:
                 grown = _extend_span_over_digit_run(text, end, limit)
             else:
-                grown = _extend_span_over_digit_run(
-                    text, end, limit, spaces=entity_type not in _NO_SPACE_TYPES, whole_words=True
-                )
+                key = entity_type in _NO_SPACE_TYPES
+                grown = _extend_span_over_digit_run(text, end, limit, spaces=not key, whole_words=key)
             if grown != end:
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
