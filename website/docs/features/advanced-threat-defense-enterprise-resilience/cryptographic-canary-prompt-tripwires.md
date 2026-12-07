@@ -17,6 +17,8 @@ A literal output scan cannot prevent prompt injection outright. Instead, this fe
    - replies that are not one JSON document, such as JSON lines: each line is read as JSON when it parses, and as text when it does not;
    - replies to `GET` and `DELETE` requests, such as a stored response retrieved later.
 
+   A reply is read this way only when its content type can hold text a model wrote: JSON, JSON lines, `text/*`, or no content type. A file download with another content type (an octet stream, audio, an image, a PDF, an archive) is not read.
+
    In a stream, text that could begin the marker, written plainly or as an escape, is held back until the next chunk shows whether it is the marker.
 3. **Stream Termination:** If the canary token is detected, the proxy immediately stops forwarding any further chunks and closes the affected stream. Bytes that have already been sent to the client cannot be recalled. A non-streamed reply that holds the marker is answered with HTTP 403 instead. Both write a tripwire audit record, whatever `SHIELD_FAILURE_MODE` says.
 
@@ -35,6 +37,7 @@ flowchart TD
 ## Implementation Details & Edge Cases
 * **Termination Boundary:** A match stops later chunks on the supported generator path. Earlier chunks and buffered intermediaries are outside that control.
 * **Evasion:** The scanner detects the exact marker, written plainly or with JSON escapes. Any other encoding or transformation by the model, such as base64, added spaces or translation, evades detection.
+* **Large text replies:** In a reply that is not one JSON document, the proxy parses at most 4,096 lines, and at most 16 MiB of them, as JSON; only lines that contain a backslash and open a JSON value count. Past that, only the whole-text check applies, so a marker escaped inside JSON text (such as tool-call arguments) in a later line is not seen.
 * **Audit Path:** A match can emit configured audit or telemetry metadata. Alert latency and retention depend on your enabled audit transport and downstream SIEM system.
 
 ## FAQ

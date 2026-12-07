@@ -9,19 +9,23 @@ escapes decoded once. All work is linear in the text it is given.
 
 from __future__ import annotations
 
-import json
 import re
-from typing import Any, List
+from typing import Any, List, Optional
+
+import orjson
 
 # One JSON string escape: \uXXXX or one of the short forms. Matched left to right, so an
 # escaped backslash followed by "u0041" stays a backslash and the letters, as JSON reads it.
 _ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+_SURROGATE = re.compile(r"\\u[dD][89abAB]")
 _SHORT = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
 def decode_json_escapes(text: str) -> str:
     """`text` with its JSON string escapes decoded once; anything else is left as it is."""
     out = _ESCAPE.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else _SHORT[m.group(2)], text)
+    if not _SURROGATE.search(text):
+        return out
     try:
         # A character outside the basic plane is written as two escapes (a surrogate pair).
         return out.encode("utf-16", "surrogatepass").decode("utf-16")
@@ -57,24 +61,67 @@ def json_holds_canary(node: Any, canary: str) -> bool:
     return False
 
 
-def body_holds_canary(text: str, canary: str) -> bool:
-    """For a reply body of any kind: one JSON document, JSON lines (NDJSON), or plain text.
+# A reply body is read line by line as JSON (for JSON text inside JSON, such as tool-call
+# arguments in a JSON-lines reply) for at most this many candidate lines and this many
+# characters of them. A model's JSON-lines reply is a few hundred lines; past either bound
+# only the whole-text check applies, so the work a large download can cause stays bounded.
+MAX_LINES_PARSED = 4096
+MAX_LINE_CHARS_PARSED = 16 * 1024 * 1024
 
-    A JSON document is walked as decoded JSON. Otherwise each line is walked as JSON when it
-    parses, and checked as text when it does not.
+# Content types whose body can be text a model wrote. Any other type (a file download: octet
+# streams, audio, images, PDF, archives) is not read, as before.
+_TEXT_TYPES = ("application/json", "application/x-ndjson", "application/jsonl", "application/x-jsonlines",
+               "application/json-seq", "text/")
+
+# A line worth parsing as JSON: it opens a JSON value after leading spaces.
+_JSON_LINE_START = re.compile(r'[ \t]*[\[{"]')
+
+
+def reply_may_be_text(content_type: Optional[str]) -> bool:
+    """True when a reply with this content type (or none) can carry text a model wrote."""
+    if not content_type:
+        return True
+    kind = content_type.split(";", 1)[0].strip().lower()
+    return kind.startswith(_TEXT_TYPES) or kind.endswith("+json")
+
+
+def _line_json(text: str, start: int, end: int) -> Any:
+    """One line of `text`, parsed as JSON. Raises ValueError when it is not JSON."""
+    return orjson.loads(text[start:end])
+
+
+def body_holds_canary(text: str, canary: str) -> bool:
+    """For a reply body that may be text: one JSON document, JSON lines, or plain text.
+
+    The whole text is checked as it is and decoded once (one pass each). A body that is one
+    JSON document is walked as decoded JSON. Otherwise a line is parsed as JSON only when it
+    holds a backslash and opens a JSON value: a line without a backslash decodes to itself,
+    which the whole-text check has already seen. At most MAX_LINES_PARSED lines and
+    MAX_LINE_CHARS_PARSED characters are parsed.
     """
     if text_holds_canary(text, canary):
         return True
-    try:
-        return json_holds_canary(json.loads(text), canary)
-    except ValueError:
-        pass
-    for line in text.splitlines():
+    if '\\' not in text:
+        return False  # nothing is escaped: the text the client reads is the text checked above
+    if _JSON_LINE_START.match(text):
         try:
-            if json_holds_canary(json.loads(line), canary):
-                return True
+            return json_holds_canary(orjson.loads(text), canary)
         except ValueError:
-            continue  # a plain-text line was checked with the whole text above
+            pass
+    lines = chars = 0
+    start, size = 0, len(text)
+    while start < size and lines < MAX_LINES_PARSED and chars < MAX_LINE_CHARS_PARSED:
+        end = text.find('\n', start)
+        end = size if end == -1 else end
+        if text.find('\\', start, end) != -1 and _JSON_LINE_START.match(text, start, end):
+            lines += 1
+            chars += end - start
+            try:
+                if json_holds_canary(_line_json(text, start, end), canary):
+                    return True
+            except ValueError:
+                pass  # not a JSON line: checked as text above
+        start = end + 1
     return False
 
 

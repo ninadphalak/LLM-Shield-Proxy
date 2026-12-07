@@ -61,7 +61,7 @@ from llm_shield_proxy.observability.metrics import (
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
-from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary
+from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
     breaker_applies,
@@ -2426,7 +2426,12 @@ async def _proxy_catch_all_internal(
                     loop = asyncio.get_running_loop()
                     raw_text = upstream_text
                     # Not one JSON document (NDJSON, plain text): checked line by line as decoded JSON.
-                    if enable_canary_tripwire and await _reply_holds_canary(body_holds_canary, raw_text):
+                    # A reply that cannot be model text (a binary content type) is not read.
+                    if (
+                        enable_canary_tripwire
+                        and reply_may_be_text(upstream_res.headers.get("content-type"))
+                        and await _reply_holds_canary(body_holds_canary, raw_text)
+                    ):
                         return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
                     if settings.ENABLE_RESPONSE_PII_REDACTION:
                         # The structured path scans model-originated text before restoring
@@ -2507,8 +2512,12 @@ async def _proxy_catch_all_internal(
         return await _upstream_error_response(content or None, upstream_res.status_code, headers, client_api_format(path))
 
     # A retrieval (GET /v1/responses/{id}, a stored chat completion) returns model output too.
-    if enable_canary_tripwire and content and await _reply_holds_canary(
-        body_holds_canary, content.decode("utf-8", errors="replace")
+    # A file download (a binary content type) is not read.
+    if (
+        enable_canary_tripwire
+        and content
+        and reply_may_be_text(upstream_res.headers.get("content-type"))
+        and await _reply_holds_canary(body_holds_canary, content.decode("utf-8", errors="replace"))
     ):
         return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
 

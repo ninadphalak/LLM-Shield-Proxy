@@ -213,3 +213,53 @@ def test_a_retrieved_reply_without_the_canary_is_unchanged(httpx_mock, trips, me
 
     assert response.status_code == 200 and response.content == body
     assert trips == []
+
+
+# Bounded work: a file download is not read, and a large text reply is parsed a bounded number of lines.
+
+
+def test_a_binary_download_is_not_read_and_passes_byte_for_byte(httpx_mock, trips, monkeypatch):
+    from llm_shield_proxy.api import main as proxy_main
+    from llm_shield_proxy.security import canary as canary_module
+
+    def must_not_run(*_args: Any) -> Any:
+        raise AssertionError("a binary download was read for the canary")
+
+    monkeypatch.setattr(proxy_main, "body_holds_canary", must_not_run)
+    monkeypatch.setattr(canary_module, "_line_json", must_not_run)
+    body = bytes(range(256)) * (5 * 1024 * 1024 // 256)  # 5 MiB with backslashes, newlines and braces
+    httpx_mock.add_response(method="GET", url=f"{UPSTREAM}/v1/files/file_1/content", content=body,
+                            headers={"content-type": "application/octet-stream"})
+
+    response = client.get("/v1/files/file_1/content", headers=BYOK)
+
+    assert response.status_code == 200
+    assert response.content == body
+    assert trips == []
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "application/x-ndjson"])
+def test_a_large_text_reply_without_the_canary_parses_a_bounded_number_of_lines(httpx_mock, trips, monkeypatch, content_type):
+    from llm_shield_proxy.security import canary as canary_module
+
+    parsed: List[int] = []
+    original = canary_module._line_json
+
+    def counting(text: str, start: int, end: int) -> Any:
+        parsed.append(end - start)
+        return original(text, start, end)
+
+    monkeypatch.setattr(canary_module, "_line_json", counting)
+    line = json.dumps({"message": {"content": "caf" + BACKSLASH + "u00e9 and more text"}, "done": False})
+    if content_type == "text/plain":
+        line = "log: " + line  # does not open a JSON value: never parsed
+    body = ("\n".join([line] * (5 * 1024 * 1024 // len(line))) + "\n").encode()
+    httpx_mock.add_response(method="GET", url=f"{UPSTREAM}/v1/files/file_1/content", content=body,
+                            headers={"content-type": content_type})
+
+    response = client.get("/v1/files/file_1/content", headers=BYOK)
+
+    assert response.status_code == 200 and response.content == body
+    assert trips == []
+    assert len(parsed) <= canary_module.MAX_LINES_PARSED
+    assert len(parsed) == (0 if content_type == "text/plain" else canary_module.MAX_LINES_PARSED)
