@@ -799,7 +799,11 @@ async def rehydrate_sse_stream(
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
 
     # Imported here: that module builds on the classes above.
-    from llm_shield_proxy.streaming.responses_api import ResponsesStreamRestorer, is_responses_event
+    from llm_shield_proxy.streaming.responses_api import (
+        RESPONSES_INLINE_EVENT_CHARS,
+        ResponsesStreamRestorer,
+        is_responses_event,
+    )
 
     session_id = getattr(vault, "session_id", "stateless-session")
     attestation = StreamDigestReceipt(session_id=session_id)
@@ -1219,9 +1223,17 @@ async def rehydrate_sse_stream(
                                 if is_responses_event(data_obj):
                                     # 0. OpenAI Responses API events, restored in their own shape.
                                     scanned_line = True
-                                    frames, restored_event = responses_events.process(
-                                        data_obj, settings.ENABLE_RESPONSE_PII_REDACTION
-                                    )
+                                    if len(sse_payload) > RESPONSES_INLINE_EVENT_CHARS:
+                                        # A large event (the whole answer again, in a .done event or
+                                        # response.completed) is restored in a worker thread, off the
+                                        # event loop. Awaited here, so no later event overtakes it.
+                                        frames, restored_event = await asyncio.to_thread(
+                                            responses_events.process, data_obj, settings.ENABLE_RESPONSE_PII_REDACTION
+                                        )
+                                    else:
+                                        frames, restored_event = responses_events.process(
+                                            data_obj, settings.ENABLE_RESPONSE_PII_REDACTION
+                                        )
                                     pre_lines.extend(frames)
                                     if restored_event is not None:
                                         line = f"data: {json.dumps(restored_event).decode('utf-8')}"

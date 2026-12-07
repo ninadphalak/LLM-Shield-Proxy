@@ -43,6 +43,11 @@ _CHANNELS: Dict[str, Tuple[Optional[str], str, bool]] = {
     "response.reasoning_text": ("content_index", "text", False),
 }
 
+# Events longer than this (in characters of their JSON) are restored in a worker thread, not on
+# the event loop. The same size as a delta window's ceiling, so the work one event may do on the
+# loop is bounded as on the chat stream.
+RESPONSES_INLINE_EVENT_CHARS = 64 * 1024
+
 # Events that carry a whole response object, and the events that end a stream.
 _RESPONSE_EVENTS = frozenset({
     "response.created", "response.in_progress", "response.queued",

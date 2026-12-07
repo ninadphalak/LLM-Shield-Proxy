@@ -114,3 +114,48 @@ def test_an_error_inside_the_restore_walk_still_sends_the_scanned_event_and_held
 
     assert INVENTED not in response.text
     assert joined(received(response), "response.output_text") == f"hi {EMAIL}"
+
+
+# F2. A large whole-string event is restored off the event loop; small events stay inline.
+
+
+def test_a_large_event_is_restored_off_the_event_loop_and_in_order(httpx_mock, monkeypatch):
+    import asyncio
+
+    from llm_shield_proxy.streaming import responses_api
+
+    original = responses_api.ResponsesStreamRestorer.process
+    seen: List[tuple] = []
+
+    def recording(self, event, redact):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        seen.append((event["type"], len(json.dumps(event)), on_loop))
+        return original(self, event, redact)
+
+    monkeypatch.setattr(responses_api.ResponsesStreamRestorer, "process", recording)
+
+    def build(e: str) -> List[dict]:
+        long_text = " ".join([f"write to {e}"] * 4000)  # about 130 KB
+        return text_deltas(f"hi {e}") + [
+            {"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0, "content_index": 0, "text": long_text},
+            {"type": "response.completed", "response": {"id": "r", "output_text": "done"}},
+        ]
+
+    httpx_mock.add_callback(answer(build), method="POST", url=URL)
+
+    events = received(stream())
+
+    large = [entry for entry in seen if entry[1] > responses_api.RESPONSES_INLINE_EVENT_CHARS]
+    assert [entry[0] for entry in large] == ["response.output_text.done"]
+    assert large[0][2] is False, "the large event was restored on the event loop"
+    assert all(on_loop for _kind, size, on_loop in seen if size <= responses_api.RESPONSES_INLINE_EVENT_CHARS)
+    # Restored, and nothing overtook it.
+    kinds = [event["type"] for event in events]
+    assert kinds.index("response.output_text.done") < kinds.index("response.completed")
+    done_text = next(event["text"] for event in events if event["type"] == "response.output_text.done")
+    assert done_text == " ".join([f"write to {EMAIL}"] * 4000)
+    assert joined(events, "response.output_text") == f"hi {EMAIL}"
