@@ -1064,6 +1064,31 @@ class _Spans(list):
     parts: frozenset = frozenset()
 
 
+def _without_glued_parts(spans: List[Tuple[int, int, str, str]], text: str) -> List[Tuple[int, int, str, str]]:
+    """`spans` without the parts kept from overlapping detections that a letter or digit
+    touches, which 1.8.0 did not replace either.
+
+    A private-key header has no right boundary, so it can be written against a word after
+    a secret or a card: "<secret>-----BEGIN RSA PRIVATE KEY-----b". The part of the header
+    past the secret would get a stand-in that is part of a longer word: a synthetic stand-in
+    there is not restored, nor is the one before it, and a streamed reply with response
+    redaction lost a bracket tag next to it. Such a part is left as it is, as in 1.8.0.
+    """
+    parts = getattr(spans, "parts", frozenset())
+    if not parts:
+        return spans
+    starts = {span[0] for span in spans}
+    ends = {span[1] for span in spans}
+
+    def glued(span: Tuple[int, int, str, str]) -> bool:
+        start, end = span[0], span[1]
+        left = start > 0 and start not in ends and text[start - 1].isalnum()
+        right = end < len(text) and end not in starts and text[end].isalnum()
+        return left or right
+
+    return [span for span in spans if span[0] not in parts or not glued(span)]
+
+
 def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
     """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
 
@@ -1073,26 +1098,9 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     A touching pair is common: the part of an overlapping span that no kept span covers
     starts where the kept span ends (see _with_uncovered_parts). The joined span keeps the
     earlier span's type.
-
-    A part kept from an overlapping detection that a letter or digit touches (a private-key
-    header written against a word: "<secret>-----BEGIN RSA PRIVATE KEY-----b") is left as
-    it is here, as 1.8.0 left it: its stand-in, alone or joined, would be part of a longer
-    word and would not be restored, and the value before it would not be either.
     """
     if getattr(vault, "synthetic", False) is not True:
         return spans
-    parts = getattr(spans, "parts", frozenset())
-    if parts:
-        starts = {span[0] for span in spans}
-        ends = {span[1] for span in spans}
-
-        def glued(span: Tuple[int, int, str, str]) -> bool:
-            start, end = span[0], span[1]
-            left = start > 0 and start not in ends and text[start - 1].isalnum()
-            right = end < len(text) and end not in starts and text[end].isalnum()
-            return left or right
-
-        spans = [span for span in spans if span[0] not in parts or not glued(span)]
     joined: List[Tuple[int, int, str, str]] = []
     for span in spans:
         if joined and span[0] == joined[-1][1]:
@@ -2164,7 +2172,7 @@ class PIIEngine:
         spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
             return working_text, 0
-        spans = _spans_for_vault(spans, working_text, vault)
+        spans = _spans_for_vault(_without_glued_parts(spans, working_text), working_text, vault)
 
         mint = _token_minter(vault, restorable)
 
