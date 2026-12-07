@@ -93,7 +93,7 @@ If you deploy domain-specific NER models via the Proxy's ONNX runtime, you can r
 
 ## Values and types you keep
 
-Two settings let a value or a whole type reach the provider unchanged. Both are empty by default, and then nothing changes. Both apply to text values (message text, tool arguments and results, the other body strings) and to provider replies when `ENABLE_RESPONSE_PII_REDACTION` is on. They are read from the environment, the `.env` file or `config.yaml`, and per role in `policies.yaml` ([policies](../../policies.md)). The `llm-shield-proxy redact` command applies both and refuses the same values the proxy refuses at start-up.
+Two settings let a value or a whole type reach the provider unchanged. Both are empty by default, and then nothing changes. Both apply to text values (message text, tool arguments and results, the other body strings) and to provider replies when `ENABLE_RESPONSE_PII_REDACTION` is on, streamed or not. A provider error message the proxy relays to the client is always scanned, and it follows both settings too. They are read from the environment, the `.env` file or `config.yaml`, and per role in `policies.yaml` ([policies](../../policies.md)). The `llm-shield-proxy redact` command applies both and refuses the same values the proxy refuses at start-up.
 
 **Type names.** The names the audit record (`entity_breakdown`) and the `redact` command show, and the names these settings take:
 
