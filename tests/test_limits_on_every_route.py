@@ -1,8 +1,8 @@
 """The provider time and size limits hold on every route that reads from a provider.
 
 `/v1/mcp` forwards tool calls to an MCP server and reads its reply; a streamed request
-reads the provider's error body before the stream starts; Gemini and Bedrock streams
-carry no `"stream"` field, so the proxy reads them as one reply. Each of these reads is
+reads the provider's error body before the stream starts; a Gemini stream without
+`alt=sse` (one JSON array) carries no `"stream"` field, so the proxy reads it as one reply. Each of these reads is
 bounded like a non-streamed provider reply, and each is stopped when the proxy drains.
 Over real sockets: the app under uvicorn, a localhost stub for the provider and the
 MCP server.
@@ -329,9 +329,9 @@ def test_non_streamed_request_and_open_stream_at_drain_are_stopped(proxy, stub, 
     assert events[-1] == "[DONE]"
 
 
-# --- Gemini and Bedrock streams, which the proxy reads as one reply ------------------
+# --- Gemini streams without alt=sse (one JSON array), which the proxy reads as one reply ---
 
-GEMINI_STREAM = "/v1beta/models/gemini-test:streamGenerateContent?alt=sse"
+GEMINI_STREAM = "/v1beta/models/gemini-test:streamGenerateContent"
 
 
 def _gemini_stream(proxy: ProxyServer) -> httpx.Response:
@@ -340,14 +340,15 @@ def _gemini_stream(proxy: ProxyServer) -> httpx.Response:
 
 
 async def _slow_gemini_stream(conn: StubConnection) -> None:
-    """Four events, TIMEOUT / 2 apart: each gap is inside the read timeout, the whole
-    stream is not inside one HTTP_TIMEOUT_SECONDS."""
+    """Four array elements, TIMEOUT / 2 apart: each gap is inside the read timeout, the
+    whole stream is not inside one HTTP_TIMEOUT_SECONDS."""
     echoed = conn.json["contents"][0]["parts"][0]["text"]
-    await conn.sse_head()
-    for text in ("Sure. ", echoed, " Done", "."):
+    await conn.head(200, {"content-type": "application/json", "transfer-encoding": "chunked"})
+    for position, text in enumerate(("Sure. ", echoed, " Done", ".")):
         event = {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
-        await conn.chunk(f"data: {json.dumps(event)}\r\n\r\n".encode())
+        await conn.chunk(("[" if position == 0 else ",").encode() + json.dumps(event).encode())
         await asyncio.sleep(TIMEOUT / 2)
+    await conn.chunk(b"]")
     await conn.end_chunks()
 
 
@@ -388,8 +389,8 @@ def test_upstream_attempt_timeout_zero_still_has_the_read_timeout(proxy, stub, m
     monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", 0.0, raising=False)
 
     async def stall(conn: StubConnection) -> None:
-        await conn.sse_head()
-        await conn.chunk(b'data: {"candidates": []}\r\n\r\n')
+        await conn.head(200, {"content-type": "application/json", "transfer-encoding": "chunked"})
+        await conn.chunk(b'[{"candidates": []}')
         await asyncio.sleep(60)
 
     stub.reset(stall)

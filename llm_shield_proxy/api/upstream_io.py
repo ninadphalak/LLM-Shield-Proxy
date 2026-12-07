@@ -7,6 +7,8 @@ the client as an error in the API shape the client spoke:
   ``data: {"error": ...}`` event and then ``data: [DONE]``.
 * Anthropic shape (the client called ``/v1/messages``): the same body with
   ``"type": "error"`` at the top; on a stream, one ``event: error`` frame.
+* Gemini and Ollama native streams end with one error event of their own
+  (``native_formats.native_error_frame``).
 
 Messages are fixed strings. They never quote the provider's address, an exception
 message or any part of the request.
@@ -26,6 +28,7 @@ import httpx
 from starlette.types import Receive
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.streaming.native_formats import GEMINI, OLLAMA, native_error_frame
 
 _Piece = TypeVar("_Piece", bytes, str)
 _Result = TypeVar("_Result")
@@ -339,6 +342,8 @@ async def guarded_stream(source: AsyncIterator[_Piece]) -> AsyncIterator[_Piece]
 
 def stream_error_frames(client_format: str, stopped: UpstreamStreamStopped) -> bytes:
     """The frames that end a stream that failed, in the client's API shape."""
+    if client_format in (GEMINI, OLLAMA):
+        return native_error_frame(client_format, stopped.message, stopped.code)
     body = error_body(client_format, stopped.message, "upstream_error", stopped.code)
     data = json.dumps(body, separators=(",", ":"))
     if client_format == "anthropic":
