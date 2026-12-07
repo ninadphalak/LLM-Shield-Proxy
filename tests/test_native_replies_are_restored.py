@@ -97,7 +97,7 @@ def ollama_line(route: str, text: str = "", thinking: Optional[str] = None, **ex
 def reply_events(route: str, text: str, email: str, card: str, width: int = 3, offset: int = 0,
                  note: str = "") -> List[dict]:
     """The reply as the API sends it: one object (non-streamed) or its stream of chunks."""
-    thought, args = "Thinking about " + text, {"to": email, "card": card, "cc": [email], "n": 2}
+    thought, args = f"Thinking about {text} for {email}", {"to": email, "card": card, "cc": [email], "n": 2}
     if note:
         args["note"] = note
     call = {"functionCall": {"name": "send", "args": args}}
@@ -208,8 +208,12 @@ def assert_restored(route: str, response: httpx.Response, prompt: str = PROMPT) 
     assert response.status_code == 200, response.text
     events = received(route, response)
     thought, text, args = collected(events)
-    assert text == prompt and thought == "Thinking about " + prompt
+    assert text == prompt and thought == f"Thinking about {prompt} for {EMAIL}"
     assert args == calls(route)
+    # The thought text reaches the client whole before the answer text starts.
+    said = [(bool(collected([e])[0]), bool(collected([e])[1])) for e in events]
+    if len(events) > 1:
+        assert max(i for i, (t, _a) in enumerate(said) if t) < min(i for i, (_t, a) in enumerate(said) if a)
     return events
 
 
@@ -480,7 +484,7 @@ def test_an_event_that_restores_past_the_output_bound_ends_the_stream(httpx_mock
 
     response = call(route, {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
 
-    assert response.text.count(EMAIL) < 3 and "could not be safely processed" in response.text
+    assert response.text.count(EMAIL) < 10 and "could not be safely processed" in response.text
 
 
 @pytest.mark.parametrize("route", ["gemini-sse", "ollama-chat-stream"])

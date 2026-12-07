@@ -283,9 +283,14 @@ class NativeRestorer:
             slots, closing = self._slots(event)  # the same places in the scanned copy
         for (key, holder, field), text in zip(slots, texts):
             holder[field] = self._feed(key, text)
-            self._last[key] = (holder, field)
+            if self._growth_limit is not None:
+                self._last[key] = (holder, field)  # a whole reply only: a stream never looks back
         frames: List[Dict[str, Any]] = []
         here = {key: (holder, field) for key, holder, field in slots}
+        # Thought text ends where the answer text of the same candidate starts: its held text
+        # goes out first, so a client shows the thought whole before the answer.
+        closing += [(key[0], "thought") for (key, _h, _f), text in zip(slots, texts)
+                    if key[1] == "text" and text and (key[0], "thought") not in here]
         for key in [k for k in closing if k in self._windows]:
             tail = self._feed(key, "", final=True)
             if tail and key in here:
