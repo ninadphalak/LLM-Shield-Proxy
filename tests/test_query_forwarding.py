@@ -607,3 +607,40 @@ def test_harmless_names_are_forwarded_and_country_code_and_tokenizer_are_refused
     client.get(f"/v1/files?{sent}", headers=vk)
 
     assert _queries(httpx_mock) == [sent]
+
+
+def test_a_query_of_20000_pairs_costs_bounded_work_and_one_small_record(monkeypatch, audit):
+    monkeypatch.setattr(settings, "QUERY_FORWARD", "allowlist")
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "")
+    calls = {"decode": 0, "value": 0}
+    real_decode, real_value = query_scan.unquote_plus, query_scan._value_problem
+
+    def decode(*args, **kwargs):
+        calls["decode"] += 1
+        return real_decode(*args, **kwargs)
+
+    def value(*args, **kwargs):
+        calls["value"] += 1
+        return real_value(*args, **kwargs)
+
+    monkeypatch.setattr(query_scan, "unquote_plus", decode)
+    monkeypatch.setattr(query_scan, "_value_problem", value)
+    raw = "&".join(["after=bob%40example.com"] + ["limit=1"] * 19999)
+
+    pairs = query_scan.scan_query(raw, None, "vk", None)
+
+    # The first 32 named pairs are judged as usual: the e-mail is dropped, 31 limits go through.
+    assert pairs == [("limit", "1")] * 31
+    assert calls["value"] == 32
+    assert calls["decode"] <= query_scan.QUERY_MAX_SEGMENTS + 32
+    records = [(e["parameter"], e["reason"], e["count"]) for e in audit]
+    assert records == [("after", "personal_data", 1), ("limit", "too_many", 20000 - 32)]
+    assert all(len(json.dumps(e)) < 600 for e in audit)
+
+
+def test_a_query_past_the_length_bound_forwards_nothing(monkeypatch, audit):
+    monkeypatch.setattr(settings, "QUERY_FORWARD", "allowlist")
+    raw = "limit=1&" * (query_scan.QUERY_MAX_QUERY_CHARS // 8 + 1)
+
+    assert query_scan.scan_query(raw, None, "vk", None) == []
+    assert [(e["parameter"], e["reason"]) for e in audit] == [("*", "too_long")]

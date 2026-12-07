@@ -464,7 +464,12 @@ never the value, when its value:
 - does not have its name's shape, or, for a cursor, id or model, is only digits or an IPv4
   address (`unexpected_value`),
 - cannot be checked (`scan_failed`),
-- or the pair comes after the first 32 named pairs (`too_many`, one record).
+- or the pair comes after the first 32 named pairs or after the first 256 pairs of the query
+  (`too_many`: one record with a count and at most four names; the rest is not read).
+
+A query longer than 256 KiB is not read: nothing in it is forwarded, and one record with
+the parameter `*` says `too_long`. Servers such as uvicorn refuse a request line that long
+before it reaches the proxy.
 
 The request is still forwarded. A forwarded pair keeps its position and its bytes.
 

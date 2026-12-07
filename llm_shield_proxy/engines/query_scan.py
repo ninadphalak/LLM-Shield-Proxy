@@ -6,7 +6,10 @@ the raw query. Under QUERY_FORWARD=allowlist a pair is forwarded when:
 - its name, after one percent-decoding, is exactly a built-in name
   (`config.QUERY_VALUE_SHAPES`) or a QUERY_FORWARD_ALLOW name, and is not a credential name
   (`config.is_credential_query_name`);
-- it is one of the first QUERY_MAX_PAIRS such pairs;
+- it is one of the first QUERY_MAX_PAIRS such pairs among the first QUERY_MAX_SEGMENTS
+  segments of a query of at most QUERY_MAX_QUERY_CHARS characters (past either bound the rest
+  is counted in one `too_many` record, never read; a longer query forwards nothing, one
+  `too_long` record);
 - its value, after one decoding, is at most QUERY_MAX_VALUE_CHARS characters and holds no
   `&`, `%` or control character (a second decoding could make a new parameter or hide a
   value) (`too_long`, `unsafe_characters`);
@@ -49,6 +52,13 @@ from llm_shield_proxy.observability.audit import AuditLogger
 logger = logging.getLogger(__name__)
 
 QUERY_MAX_PAIRS = 32
+# Segments (name=value pieces) looked at per request; the rest are counted, not read.
+QUERY_MAX_SEGMENTS = 256
+# A query longer than this is not read at all: nothing is forwarded. Above the request-line
+# limit of common servers (uvicorn answers 400 well below it), so it bounds direct ASGI callers.
+QUERY_MAX_QUERY_CHARS = 256 * 1024
+# Names kept for the too_many record.
+_MAX_RECORDED_NAMES = 4
 QUERY_MAX_VALUE_CHARS = 256
 # Characters a query may hold as sent (RFC 3986): httpx forwards these unchanged.
 _RAW_SEGMENT = re.compile(r"[A-Za-z0-9\-._~!$'()*+,;=:@/?%\[\]]*")
@@ -144,13 +154,22 @@ def scan_query(
     """The pairs of `raw_query` (the query as sent, without `?`) that may reach the provider."""
     if not raw_query or settings.QUERY_FORWARD != "allowlist":
         return []
+    if len(raw_query) > QUERY_MAX_QUERY_CHARS:
+        AuditLogger.log_query_parameter_dropped(
+            "*", "too_long", [], virtual_key_id, request_id, count=raw_query.count("&") + 1
+        )
+        return []
     allowed = forwarded_names(settings.QUERY_FORWARD_ALLOW, virtual_key_id)
     forwarded: List[QueryPair] = []
     checked = 0
-    over: List[str] = []
+    over = 0
+    over_names: set = set()
     not_listed = 0
     sample: List[str] = []
-    for segment in raw_query.split("&"):
+    segments = raw_query.split("&", QUERY_MAX_SEGMENTS)
+    # The segments past the bound are counted in one pass, never split or decoded.
+    unread = segments.pop().count("&") + 1 if len(segments) > QUERY_MAX_SEGMENTS else 0
+    for segment in segments:
         if not segment:
             continue
         raw_name, separator, raw_value = segment.partition("=")
@@ -161,7 +180,9 @@ def scan_query(
                 sample.append(name)
             continue
         if checked >= QUERY_MAX_PAIRS:
-            over.append(name)
+            over += 1
+            if len(over_names) < _MAX_RECORDED_NAMES:
+                over_names.add(name)
             continue
         checked += 1
         try:
@@ -172,9 +193,9 @@ def scan_query(
             AuditLogger.log_query_parameter_dropped(name, reason, types, virtual_key_id, request_id)
             continue
         forwarded.append((raw_name, raw_value if separator else None))
-    if over:
+    if over or unread:
         AuditLogger.log_query_parameter_dropped(
-            ",".join(sorted(set(over))), "too_many", [], virtual_key_id, request_id, count=len(over)
+            ",".join(sorted(over_names)) or "*", "too_many", [], virtual_key_id, request_id, count=over + unread
         )
     if not_listed and logger.isEnabledFor(logging.DEBUG):
         names = [name for name in dict.fromkeys(sample) if _LOGGABLE_NAME.fullmatch(name)]
