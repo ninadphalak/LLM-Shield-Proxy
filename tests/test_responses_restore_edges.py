@@ -275,3 +275,20 @@ def test_the_output_budget_is_per_event_not_per_stream(httpx_mock, monkeypatch):
     assert "shield_stream_aborted" not in response.text
     texts = [e["text"] for e in received(response)]
     assert texts == [" ".join([EMAIL] * 20)] * 30
+
+
+@pytest.mark.parametrize("size, stopped", [(60_000, False), (70_000, True)])
+def test_one_delta_over_the_window_ceiling_ends_the_stream_as_on_chat(httpx_mock, size, stopped):
+    """Documented: a single delta of more than 65,536 characters ends the stream with an error event."""
+    httpx_mock.add_callback(
+        answer(lambda e: text_deltas("a", item_id="m") + [
+            {"type": "response.output_text.delta", "item_id": "m", "output_index": 0, "content_index": 0, "delta": "b" * size},
+            {"type": "response.completed", "response": {}},
+        ]),
+        method="POST", url=URL,
+    )
+
+    response = stream()
+
+    assert ("shield_stream_aborted" in response.text) is stopped
+    assert ("response.completed" in response.text) is not stopped

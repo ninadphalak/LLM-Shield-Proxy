@@ -47,8 +47,8 @@ cache does not match.
 - **OpenAI Chat Completions**, streamed and not streamed, with tool calls. Values split across
   stream chunks are put back, and tool-call arguments still parse as JSON. This covers Aider
   and Cline, and Continue on chat completions.
-- **The OpenAI Responses API (`/v1/responses`)**, streamed and not streamed. This covers Codex
-  CLI, and Continue for o-series and gpt-5 models. Values are put back in message text,
+- **The OpenAI Responses API (`/v1/responses`)**, streamed and not streamed. This is the API
+  that Codex CLI uses, and that Continue uses for o-series and gpt-5 models. Values are put back in message text,
   refusals, reasoning summaries and reasoning text, function-call arguments, which still parse
   as JSON, custom tool input, and the `output_text` field. In a stream they are put back in the
   delta events, in the `.done` events and in the response in `response.completed`, even when a
@@ -57,7 +57,9 @@ cache does not match.
   event that ends that text. That extra event has no `sequence_number`. Every event the provider
   sent reaches the agent in the same order, with its own `sequence_number`. With
   `ENABLE_RESPONSE_PII_REDACTION` off (the default), a stream with nothing to put back reaches
-  the agent byte for byte.
+  the agent byte for byte. One delta event with more than 65,536 characters of text ends the
+  stream with an error event, as on chat completions. 1.8.0 passed such an event on without
+  restoring it.
 - **The Anthropic Messages API, for Claude Code and the Anthropic SDKs.** A request to
   `/v1/messages` or `/v1/messages/count_tokens` reaches the provider as the agent sent it, with
   only the detected values replaced. That holds for system blocks with `cache_control`, tools,

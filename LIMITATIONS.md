@@ -79,7 +79,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. Values in other output items, such as the queries of a web or file search
-  call, are passed on as the provider sent them.
+  call, are passed on as the provider sent them. A streamed delta event with more than 65,536
+  characters of text ends the stream with an error event, as on chat completions.
+- With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
+  requests only, not to a Responses API request.
 - Query strings are not forwarded to the provider, on any route.
 - Thinking text sent back by a client is scanned like any other text. A value the model wrote in
   its own thinking reaches the client unchanged, and is replaced when the client sends that
