@@ -19,6 +19,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.security.canary import canary_hold_length, json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 
 logger = logging.getLogger(__name__)
@@ -676,10 +677,8 @@ class SSERehydrationBuffer:
                     max_k = max(max_k, len(token))
 
         if self.canary:
-            for k in range(min(len(text), len(self.canary) - 1), max_k, -1):
-                if text.endswith(self.canary[:k]):
-                    max_k = k
-                    break
+            # Written plainly or with JSON escapes, the start of the canary is never emitted.
+            max_k = max(max_k, canary_hold_length(text, self.canary))
 
         # Check for partial stateless tokens for StatelessCryptoVault
         if type(self.vault).__name__ == "StatelessCryptoVault":
@@ -702,7 +701,7 @@ class SSERehydrationBuffer:
         if delta_text:
             self.content_buffer += delta_text
 
-            if self.canary and self.canary in self.content_buffer:
+            if self.canary and text_holds_canary(self.content_buffer, self.canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
 
             # Enforce maximum safety length on the buffer
@@ -1173,6 +1172,10 @@ async def rehydrate_sse_stream(
                                 scanned_line = False
                                 json_str = sse_payload
                                 data_obj = json.loads(json_str)
+                                if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
+                                    # Written with escapes in a field no window reads (a tool name, an id):
+                                    # the raw-bytes check above cannot see it, the client will.
+                                    raise CanaryTripped("Canary token found in a decoded stream event")
 
                                 if isinstance(data_obj, dict) and data_obj.get("type") in (
                                     "message_start",

@@ -26,7 +26,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Coroutine, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -61,6 +61,7 @@ from llm_shield_proxy.observability.metrics import (
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
+from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
     breaker_applies,
@@ -2332,6 +2333,9 @@ async def _proxy_catch_all_internal(
 
                     res_json = json.loads(upstream_body)
                     loop = asyncio.get_running_loop()
+                    # The decoded reply too: JSON can write the canary with escapes the raw check cannot see.
+                    if enable_canary_tripwire and await _reply_holds_canary(json_holds_canary, res_json):
+                        return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
 
                     if enable_canary_tripwire and settings.CANARY_TOKEN:
                         # JSON may write any character as a backslash-u escape, which the raw
@@ -2437,6 +2441,14 @@ async def _proxy_catch_all_internal(
                     )
                     loop = asyncio.get_running_loop()
                     raw_text = upstream_text
+                    # Not one JSON document (NDJSON, plain text): checked line by line as decoded JSON.
+                    # A reply that cannot be model text (a binary content type) is not read.
+                    if (
+                        enable_canary_tripwire
+                        and reply_may_be_text(upstream_res.headers.get("content-type"))
+                        and await _reply_holds_canary(body_holds_canary, raw_text)
+                    ):
+                        return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
                     if settings.ENABLE_RESPONSE_PII_REDACTION:
                         # The structured path scans model-originated text before restoring
                         # the caller's values. The fallback must too, or a reply that is not
@@ -2515,6 +2527,16 @@ async def _proxy_catch_all_internal(
         # The provider's reason, with the credential the proxy attached removed first.
         return await _upstream_error_response(content or None, upstream_res.status_code, headers, client_api_format(path))
 
+    # A retrieval (GET /v1/responses/{id}, a stored chat completion) returns model output too.
+    # A file download (a binary content type) is not read.
+    if (
+        enable_canary_tripwire
+        and content
+        and reply_may_be_text(upstream_res.headers.get("content-type"))
+        and await _reply_holds_canary(body_holds_canary, content.decode("utf-8", errors="replace"))
+    ):
+        return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+
     if content and (settings.ENABLE_RESPONSE_PII_REDACTION or entities_detected > 0):
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
@@ -2536,6 +2558,26 @@ async def _proxy_catch_all_internal(
         status_code=upstream_res.status_code,
         headers=_without_framing_headers(upstream_res.headers),
     )
+
+
+async def _reply_holds_canary(check: Callable[[Any, str], bool], reply: Any) -> bool:
+    """Runs a canary check on a reply off the event loop. A check that cannot run counts as a match."""
+    canary = settings.CANARY_TOKEN
+    if not canary:
+        return False
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, check, reply, canary)
+    except Exception as exc:  # noqa: BLE001  # the tripwire fails closed
+        logger.error("Canary check on the reply failed (%s); refusing it", type(exc).__name__)
+        return True
+
+
+def _tripwire_response(
+    session_ref: Any, path: str, virtual_key_id: str, request_id: Optional[str], applied_role_name: str
+) -> Response:
+    AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
+    logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
+    return Response(content="Forbidden", status_code=403)
 
 
 def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrate: bool) -> bytes:
