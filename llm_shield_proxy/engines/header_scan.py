@@ -410,23 +410,18 @@ def _scan_piece(
     if not text.strip():
         return text, [], False
     working = normalize_and_desmuggle(text)
-    uuids = [match.span() for match in _UUID.finditer(working)]
-    whole = working.strip()
-    # The header's rule, and a caller's own rule (`also_keep`), are applied to each detection
-    # before overlaps are resolved, so a detection they ignore (a bare-digit phone number, a
-    # card below high confidence, a number inside a longer id) never hides another value (see
-    # detect_spans `keep`).
-    spans: List[Tuple[int, int, str, str]] = []
-    kept = pii_engine.detect_spans(
-        working,
-        profile,
-        tier1_only=True,
-        keep=lambda span: _keep(span, uuids, client_ip, whole, payment_name)
-        and (also_keep is None or also_keep(span, working)),
-        unfiltered=spans,
-    )
+    # The 1.8.0 formats and overlap rule: a header value or an identifier is read as 1.8.0
+    # read it; the formats added since apply to text values only.
+    spans = pii_engine.detect_spans(working, profile, tier1_only=True, formats_of_1_8=True)
     if not spans:
         return text, [], False
+    uuids = [match.span() for match in _UUID.finditer(working)]
+    whole = working.strip()
+    kept = [
+        span
+        for span in spans
+        if _keep(span, uuids, client_ip, whole, payment_name) and (also_keep is None or also_keep(span, working))
+    ]
     possible = not payment_name and any(
         span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
         for span in spans

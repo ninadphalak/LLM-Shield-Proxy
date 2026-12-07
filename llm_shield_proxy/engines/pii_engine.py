@@ -745,15 +745,6 @@ _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
 )
 
 
-
-def _trusted_in_a_key(span: _Span) -> bool:
-    """Whether a detection is acted on in a JSON object key (see detect_key_spans)."""
-    entity_type = span[2]
-    if entity_type in _LOW_CONFIDENCE_KEY_ENTITIES:
-        return False
-    return entity_type != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high"
-
-
 # Numeric request settings whose value is never an identifier, wherever they appear. A
 # random `seed` is routinely 9+ digits and would otherwise read as a phone number.
 _NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
@@ -1086,49 +1077,6 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
         else:
             joined.append(span)
     return joined
-
-
-# How many later detections _kept_before_resolving tries as the end of a span's growth.
-_GROWTH_LIMITS_TRIED = 4
-
-
-def _kept_before_resolving(text: str, raw_spans: List[_Span], keep: Callable[[_Span], bool]) -> List[_Span]:
-    """The detections a field acts on, judged each one whole, before overlaps are resolved.
-
-    A JSON object key or a request header ignores some detections (see detect_key_spans and
-    header_scan). Filtering after the resolver let an ignored detection win an overlap and
-    take the value it overlapped with it: an international phone number over an SSN in a
-    key. Each detection is judged whole, so a card's
-    confidence is read from the whole number, never from the part left past an overlap.
-
-    1.8.0 judged a kept span after growing it over the rest of its digit run, up to the next
-    detection (see _resolve_overlaps), and a detection added since (a spaced SSN after a
-    dot, "4155559018.536 22 8147") can start inside that run and stop the growth earlier,
-    which can change how a field's rule reads the span. So a detection is acted on when its rule accepts it as found, or grown up to any of the next
-    few detections that start inside its digit run, or grown over the whole run.
-    """
-    starts = sorted(span[0] for span in raw_spans)
-    kept: List[_Span] = []
-    for span in raw_spans:
-        start, end, entity_type, _matched = span
-        candidates = [span]
-        if end > start and text[end - 1].isdigit():
-            # The next few detections, and the end of the text when fewer follow. Each
-            # growth stops at its limit, so the work is bounded by the distance to the last
-            # limit tried; a run that ends before a limit ends there for every later one.
-            index = bisect.bisect_left(starts, end)
-            limits = starts[index : index + _GROWTH_LIMITS_TRIED]
-            if len(limits) < _GROWTH_LIMITS_TRIED:
-                limits.append(len(text))
-            for limit in limits:
-                grown = _extend_span_over_digit_run(text, end, limit)
-                if grown != end:
-                    candidates.append((start, grown, entity_type, text[start:grown]))
-                if grown + 1 < limit:
-                    break
-        if any(keep(candidate) for candidate in candidates):
-            kept.append(span)
-    return kept
 
 
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
@@ -1857,8 +1805,6 @@ class PIIEngine:
         metered: bool = True,
         tier1_only: bool = False,
         formats_of_1_8: bool = False,
-        keep: Optional[Callable[[_Span], bool]] = None,
-        unfiltered: Optional[List[_Span]] = None,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1878,12 +1824,9 @@ class PIIEngine:
             formats_of_1_8: True finds exactly what 1.8.0 found: the 1.8.0 Tier 1 patterns
                 only, and a span that overlaps an earlier one is dropped. For decisions
                 about encoded data that must not change (see _handle_unmapped_blob and the
-                media-field check in redact_payload).
-            keep: the rule of a field that acts on fewer detections than message text
-                (JSON object keys, request headers). Applied to each detection whole,
-                before overlaps are resolved, so a detection the field ignores never hides
-                another one there (see _kept_before_resolving).
-            unfiltered: with `keep`, a list that receives the spans found without it.
+                media-field check in redact_payload), and for identifiers: JSON object keys
+                (detect_key_spans), request headers, session ids, MCP tool names and JSON
+                paths (header_scan._scan_piece).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -2136,10 +2079,6 @@ class PIIEngine:
                         exc,
                     )
 
-        if keep is not None:
-            if unfiltered is not None:
-                unfiltered.extend(_resolve_overlaps(text, list(raw_spans), formats_of_1_8))
-            raw_spans = _kept_before_resolving(text, raw_spans, keep)
         return _resolve_overlaps(text, raw_spans, formats_of_1_8)
 
     def redact_text(
@@ -2543,9 +2482,19 @@ class PIIEngine:
     def detect_key_spans(
         self, key: str, active_profile: Optional[CompiledProfile] = None
     ) -> Tuple[str, List[Tuple[int, int, str, str]]]:
-        """(normalized key, high-confidence spans in it); see _LOW_CONFIDENCE_KEY_ENTITIES."""
+        """(normalized key, high-confidence spans in it); see _LOW_CONFIDENCE_KEY_ENTITIES.
+
+        A key is an identifier, not text: it is read with the 1.8.0 formats and the 1.8.0 overlap
+        rule (formats_of_1_8), so a key is redacted exactly as 1.8.0 redacted it.
+        """
         working = normalize_and_desmuggle(key)
-        return working, self.detect_spans(working, active_profile, keep=_trusted_in_a_key)
+        spans = [
+            span
+            for span in self.detect_spans(working, active_profile, formats_of_1_8=True)
+            if span[2] not in _LOW_CONFIDENCE_KEY_ENTITIES
+            and (span[2] != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high")
+        ]
+        return working, spans
 
     def redact_key_text(
         self,
@@ -2558,7 +2507,6 @@ class PIIEngine:
         working, spans = self.detect_key_spans(key, active_profile)
         if not spans:
             return key, 0
-        spans = _spans_for_vault(spans, working, vault)
         mint = _token_minter(vault, restorable)
         result = working
         for start, end, entity_type, matched_text in reversed(spans):
