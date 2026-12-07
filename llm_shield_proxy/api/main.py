@@ -581,9 +581,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Zeroized cryptographic keys and AES-GCM material.")
 
 
-# The ASGI server's access line names the request target as sent; it is written scanned.
-logging.getLogger("uvicorn.access").addFilter(request_scan.AccessLogPathFilter())
-
 app = FastAPI(
     title="LLM-Shield Proxy",
     description="Streaming privacy transformation proxy for OpenAI-compatible traffic",
@@ -675,29 +672,21 @@ def _format_sanitized_traceback(exc: BaseException) -> str:
     return "\n".join(f"  {frame.filename}:{frame.lineno} in {frame.name}" for frame in summary)
 
 
-def _logged_path(request: Request) -> str:
-    """The request path as a log line or audit record outside the scan may name it: the
-    scanned path when the request got that far, otherwise scanned here."""
-    scanned_path = getattr(request.state, "scanned_path", None)
-    return scanned_path if isinstance(scanned_path, str) else request_scan.target_for_log(request.url.path)
-
-
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Sanitized global exception handler preventing raw PII or stack trace leaks."""
     request_id = getattr(request.state, "request_id", None) or "n/a"
-    logged_path = _logged_path(request)
     logger.error(
         "Unhandled exception on %s %s (request_id=%s, exception_type=%s)\n%s",
         request.method,
-        logged_path,
+        request.url.path,
         request_id,
         type(exc).__name__,
         _format_sanitized_traceback(exc),
     )
     AuditLogger.log_unhandled_exception(
         request_id=request_id,
-        path=logged_path,
+        path=request.url.path,
         method=request.method,
         exc=exc,
     )
@@ -721,7 +710,7 @@ if _RedisError is not None:
         """A session-store failure outside the vault load (for example the agent breaker's
         state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
         store denies when the store fails."""
-        logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
+        logger.error("Session store failure on %s (%s)", request.url.path, type(exc).__name__)
         response = JSONResponse(
             status_code=503,
             content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
@@ -1406,20 +1395,16 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
     1.8.0 wrote it for every non-POST request that got past authentication and key policy,
     before the body was read, always with status 200. Now it is written for the same
     requests, refused or forwarded, with the status the client got, and for a forwarded
-    POST whose JSON root is not an object (1.8.0 answered that one 500). It names the scanned
-    path; `[path not recorded]` when the path scan itself refused the request or failed;
-    the path scanned for a log line when the request was refused before its path was
-    scanned. The session is named by its reference.
+    POST whose JSON root is not an object (1.8.0 answered that one 500). It names the path
+    as 1.8.0 did (the URL path is not scanned in this version). The session is named by its
+    reference.
     """
     if not getattr(request.state, "traffic_due", False):
         return
     request.state.traffic_due = False
-    recorded = getattr(request.state, "traffic_path", None)
-    if not isinstance(recorded, str):
-        recorded = request_scan.target_for_log(path)
     AuditLogger.log_proxy_event(
         request_scan.session_ref(x_session_id),
-        recorded,
+        path,
         request.method,
         getattr(request.state, "virtual_key_id", "BYOK"),
         status_code,
@@ -1762,15 +1747,9 @@ async def _proxy_catch_all_internal(
             breaker_key=breaker_key,
         )
     except request_scan.RequestRefused as refusal:
-        request.state.traffic_path = refusal.path
         return _refusal_response(refusal)
     headers = scanned.headers
     session_ref = scanned.session_ref
-    # From here on the path is the scanned one: forwarded, retried, logged and audited.
-    path = scanned.path if scanned.path is not None else path
-    request.state.traffic_path = path
-    # Error handlers name the path as the client wrote it, with its leading "/".
-    request.state.scanned_path = path if path.startswith("/") else "/" + path
     target_url = build_target_url(upstream_base, path)
 
     # Handle POST Payload Redaction

@@ -547,45 +547,6 @@ class AuditLogger:
         AuditLogger._enqueue_log("WARNING", log_entry)
 
     @staticmethod
-    def log_request_path_pii(
-        route: str,
-        part: str,
-        segment_indexes: List[int],
-        findings: int,
-        entity_types: List[str],
-        action: str,
-        virtual_key_id: str = "BYOK",
-        request_id: Optional[str] = None,
-    ) -> None:
-        """Records personal data found in the URL path (or query) of a request: one record
-        per part, whatever the number of findings in it.
-
-        Names the route, which part ("path" or "query"), how many segments or query pairs
-        carried personal data (`findings`), the index of the first one (`segment_index`,
-        counted from 0 after the leading slash), the first indexes (`segment_indexes`, at
-        most 20) and the entity types, never the value. `action` is REDACTED (the segments
-        were replaced) or BLOCKED (the request was refused).
-        """
-        log_entry: Dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event": "REQUEST_PATH_PII",
-            "service": "LLM-Shield",
-            "instance_id": AuditLogger._instance_id,
-            "process_id": os.getpid(),
-            "request_id": request_id or "n/a",
-            "virtual_key_id": virtual_key_id,
-            "route": route,
-            "part": part,
-            "segment_index": segment_indexes[0] if segment_indexes else None,
-            "segment_indexes": list(segment_indexes),
-            "findings": findings,
-            "entity_types": sorted(set(entity_types)),
-            "severity": "WARNING",
-            "action": action,
-        }
-        AuditLogger._enqueue_log("WARNING", log_entry)
-
-    @staticmethod
     def log_tripwire_event(
         session_id: Optional[str],
         path: str,

@@ -401,15 +401,11 @@ def _scan_piece(
     payment_name: bool = False,
     replacement: Callable[[str], str] = marker,
     also_keep: Optional[Callable[[Tuple[int, int, str, str], str], bool]] = None,
-    written: Optional[str] = None,
 ) -> Tuple[str, List[str], bool]:
     """(text with detections replaced, entity types, possible card); `text` itself when nothing is found.
 
     "Possible card": the whole value is a bare digit run shaped like a card number, in a header
     that is not a payment header. It is forwarded unchanged and reported, never rewritten.
-
-    `written` (see `scan_log_target`): the text to write between detections, the same as
-    `text` but for URL separators that `text` has as spaces.
     """
     if not text.strip():
         return text, [], False
@@ -430,34 +426,14 @@ def _scan_piece(
     )
     if not kept:
         return text, [], possible
-    gap = _gap_writer(working, written)
     pieces: List[str] = []
     cursor = 0
     for start, end, entity_type, _matched in kept:
-        pieces.append(gap(cursor, start))
+        pieces.append(working[cursor:start])
         pieces.append(replacement(entity_type))
         cursor = end
-    pieces.append(gap(cursor, len(working)))
+    pieces.append(working[cursor:])
     return "".join(pieces), [span[2] for span in kept], possible
-
-
-_URL_SEPARATORS = "/?&="
-
-
-def _gap_writer(working: str, written: Optional[str]) -> Callable[[int, int], str]:
-    """working[start:end], with the URL separators of `written` put back where `working`
-    has a space. Positions line up only when normalising changed no length; otherwise, and
-    for any piece that differs in more than separators, the scanned text is written."""
-    source = normalize_and_desmuggle(written) if written is not None else None
-    if source is None or len(source) != len(working):
-        return lambda start, end: working[start:end]
-
-    def gap(start: int, end: int) -> str:
-        scanned, original = working[start:end], source[start:end]
-        same = all(a == b or (b == " " and a in _URL_SEPARATORS) for a, b in zip(original, scanned))
-        return original if same else scanned
-
-    return gap
 
 
 def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str], bool]:
@@ -480,13 +456,6 @@ def _name_has_pii(name: str, profile: Optional[CompiledProfile]) -> List[str]:
     """Entity types in a header name. A name is a token (no `@`), so this is mostly digits."""
     return _scan_piece(name, profile, client_ip=False)[1]
 
-
-# Credentials a client puts in a URL on purpose (a presigned link's key id, `?access_token=`,
-# `?key=`): the upstream needs them as sent, so URL scans do not act on them, the same way
-# credential headers are not scanned.
-URL_CREDENTIAL_ENTITIES: frozenset[str] = frozenset(
-    {"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "SECRET_KEY"}
-)
 
 # Detections that are part of an id when they sit inside a longer token: a timestamp and the
 # next digit of `gen-1743464097-8jzPde0IgxLd6GncfBAe` match the phone pattern.
@@ -529,10 +498,8 @@ def _decodes_to_text(span: Tuple[int, int, str, str]) -> bool:
     return bool(text) and readable >= 0.9 * len(text)
 
 
-def _identifier_keep(ignore_credentials: bool, token_bound: bool) -> Callable[[Tuple[int, int, str, str], str], bool]:
+def _identifier_keep(token_bound: bool) -> Callable[[Tuple[int, int, str, str], str], bool]:
     def keep(span: Tuple[int, int, str, str], working: str) -> bool:
-        if ignore_credentials and span[2] in URL_CREDENTIAL_ENTITIES:
-            return False
         if token_bound and span[2] in _TOKEN_BOUND_ENTITIES and _inside_token(span[0], span[1], working):
             return False
         return _decodes_to_text(span)
@@ -542,54 +509,27 @@ def _identifier_keep(ignore_credentials: bool, token_bound: bool) -> Callable[[T
 
 # Values that are only written (session ids, tool names and JSON paths in records): every
 # detection counts, a number joined to a longer name included.
-_IDENTIFIER_KEEP = _identifier_keep(ignore_credentials=False, token_bound=False)
-# Values that must still work after the scan (a tool name the server matches) and URLs
-# written to a log line: a phone or card match inside a longer token is part of an id.
-_TOKEN_KEEP = _identifier_keep(ignore_credentials=False, token_bound=True)
-# URLs forwarded upstream: credentials are meant for the upstream, too.
-_URL_KEEP = _identifier_keep(ignore_credentials=True, token_bound=True)
+_IDENTIFIER_KEEP = _identifier_keep(token_bound=False)
+# Values that must still work after the scan (a tool name the server matches): a phone or
+# card match inside a longer token is part of an id.
+_TOKEN_KEEP = _identifier_keep(token_bound=True)
 
 
-def identifier_entities(
-    text: str, profile: Optional[CompiledProfile] = None, ignore_credentials: bool = False, token_bound: bool = False
-) -> List[str]:
-    """Entity types in a short machine value (a URL path segment, a query value, a session id,
-    a tool name) under the header rules: Tier 1 and its decoders, without the detections
+def identifier_entities(text: str, profile: Optional[CompiledProfile] = None, token_bound: bool = False) -> List[str]:
+    """Entity types in a short machine value (a session id, a tool name, a header name, a
+    JSON path) under the header rules: Tier 1 and its decoders, without the detections
     `_keep` leaves alone (digit runs, UUIDs, bare-digit phone and card numbers, IP addresses),
     and without a base64 detection whose run does not decode to text (see `_decodes_to_text`).
 
-    `token_bound` (a value that must still work after the scan: a URL, a tool name) also
-    leaves alone a phone or card match inside a longer token (`_inside_token`), such as the
+    `token_bound` (a value that must still work after the scan: a tool name) also leaves
+    alone a phone or card match inside a longer token (`_inside_token`), such as the
     timestamp in `gen-1743464097-8jzPde0IgxLd6GncfBAe`. A value that is only written (a
-    session id in a record) keeps it: there it is personal data. `ignore_credentials` (URL
-    scans; implies `token_bound`) also leaves URL_CREDENTIAL_ENTITIES alone.
+    session id in a record) keeps it: there it is personal data.
 
     Charged to the request's scan budget like a header value. Raises what the detectors raise.
     """
-    if ignore_credentials:
-        keep = _URL_KEEP
-    else:
-        keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
+    keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
     return _scan_piece(text, profile, client_ip=False, also_keep=keep)[1]
-
-
-def scan_log_target(
-    text: str, scanned: str, profile: Optional[CompiledProfile] = None, replacement: Callable[[str], str] = marker
-) -> Tuple[str, List[str]]:
-    """A decoded request target with each detection replaced by `replacement(entity_type)`,
-    from one detector call, and the entity types. `text` itself when nothing is found.
-
-    `scanned` is `text` with its URL separators (`/`, `?`, `&`, the `=` of a query pair)
-    written as spaces, same length: the detectors see each segment and query value as its
-    own token, as the forwarding scan does. `/` and `=` are base64 characters, so in the
-    target itself a base64 value would run into its neighbours and never decode. The
-    separators are written back around the replacements. A phone or card match inside a
-    longer token is left alone, as in the forwarded URL; credentials are replaced.
-    """
-    replaced, types, _possible = _scan_piece(
-        scanned, profile, client_ip=False, replacement=replacement, also_keep=_TOKEN_KEEP, written=text
-    )
-    return (replaced, types) if types else (text, [])
 
 
 def replace_identifier_spans(text: str, replacement: str, profile: Optional[CompiledProfile] = None) -> str:

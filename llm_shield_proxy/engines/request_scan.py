@@ -33,10 +33,8 @@ import hmac
 import json
 import logging
 import re
-import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, unquote, unquote_plus
 
 import orjson
 
@@ -46,7 +44,6 @@ from llm_shield_proxy.engines.header_scan import (
     HeaderFinding,
     identifier_entities,
     refusal_message,
-    scan_log_target,
     scan_request_headers,
 )
 from llm_shield_proxy.engines.pii_engine import (
@@ -74,10 +71,6 @@ CLIENT_SHAPE_ERRORS = (TypeError, AttributeError, KeyError, IndexError, UnicodeE
 
 _UNSET: Any = object()
 
-# What a traffic record names when the path scan itself refused the request or failed.
-PATH_NOT_RECORDED = "[path not recorded]"
-
-
 class RequestRefused(Exception):
     """The request is answered with this status and body; nothing is forwarded.
 
@@ -90,9 +83,6 @@ class RequestRefused(Exception):
         self.status_code = status_code
         self.content = content
         self.headers = headers or {}
-        # The scanned path when the refusal came after the path scan, PATH_NOT_RECORDED when
-        # the path scan refused or failed, None when the path was not reached (headers).
-        self.path: Optional[str] = None
 
     @property
     def error_type(self) -> str:
@@ -161,6 +151,7 @@ class ScannedRequest:
 
     route: str
     method: str = ""
+    # The URL path and query are not scanned in this version: returned as the route passed them.
     path: Optional[str] = None
     query: List[Tuple[str, str]] = field(default_factory=list)
     headers: Dict[str, str] = field(default_factory=dict)
@@ -173,7 +164,7 @@ class ScannedRequest:
     content: bytes = b""
     # The session id as logs and audit records may name it (see `session_ref`).
     session_ref: Optional[str] = None
-    # Header and path findings (already audited): names, indexes and entity types, never values.
+    # Header findings (already audited): names and entity types, never values.
     findings: List[Any] = field(default_factory=list)
     # Values replaced in the body (0 for the FAIL_OPEN fallback, which cannot count).
     entities: int = 0
@@ -276,430 +267,6 @@ def session_ref(session_id: Optional[str], mode: Optional[str] = None) -> Option
 
     digest = hmac.new(session_ref_key(), session_id.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
     return SessionRef(f"sid-{digest[:16]}")
-
-
-# URL path and query.
-
-
-@dataclass
-class PathFinding:
-    """One path segment or query pair that carried personal data. Never holds the value."""
-
-    part: str  # "path" or "query"
-    index: int  # segment index after the leading slash, or query pair index; from 0
-    entity_types: List[str]
-    # False for a finding of the one pass over the pieces past MAX_URL_PIECES_ONE_BY_ONE:
-    # it cannot be put in its place, so the URL is refused (`index` is the first of them).
-    placed: bool = True
-
-
-_MARKER_UNSAFE = re.compile(r"[^A-Z0-9_]")
-
-
-def _path_marker(entity_types: List[str]) -> str:
-    """What a segment or query value with a detection becomes: capital letters, digits and
-    underscores only, so it needs no percent-encoding and cannot add a delimiter. A custom
-    pattern's name is written that way too (`INT#ID` becomes `INT_ID`)."""
-    return "REDACTED_" + _MARKER_UNSAFE.sub("_", entity_types[0].upper())
-
-
-# URL pieces (path segments, query names and values) already scanned and found clean, per
-# set of detector patterns. Provider paths repeat (`v1`, `chat`, `completions`), so most
-# pieces are scanned once per process. Only clean pieces are kept; bounded, and emptied when
-# full. The key holds the patterns themselves (`_profile_fingerprint`), so a replaced or
-# changed pattern list never reuses an old "clean".
-_CLEAN_SEGMENTS: set = set()
-_CLEAN_SEGMENTS_LOCK = threading.Lock()
-MAX_CLEAN_SEGMENTS = 4096
-_MAX_CACHED_SEGMENT_CHARS = 128
-
-# Detector calls one URL may make on single pieces. Pieces past them (not already known to
-# be clean) are scanned together in one more call, so a long URL costs at most this many
-# calls plus one, however many pieces it has.
-MAX_URL_PIECES_ONE_BY_ONE = 256
-
-
-class _UrlPieces:
-    """The detector work for one URL: each piece scanned on its own while calls are left,
-    a piece seen before in the same URL not scanned again, and the rest in one call."""
-
-    def __init__(self, profile: Optional[CompiledProfile]):
-        self.profile = profile
-        self.fingerprint = _profile_fingerprint(profile)
-        self.calls_left = MAX_URL_PIECES_ONE_BY_ONE
-        self.seen: Dict[str, List[str]] = {}  # this URL only; never kept after it
-        self.rest: List[Tuple[str, int, str]] = []  # (part, index, decoded piece)
-
-    def entities(self, decoded: str, part: str, index: int) -> List[str]:
-        """Entity types in one decoded piece; [] for a piece left for `rest_finding`."""
-        if not decoded.strip():
-            return []
-        if decoded in self.seen:
-            return self.seen[decoded]
-        key = (self.fingerprint, decoded)
-        cacheable = len(decoded) <= _MAX_CACHED_SEGMENT_CHARS
-        if cacheable and key in _CLEAN_SEGMENTS:
-            return []
-        if self.calls_left <= 0:
-            self.rest.append((part, index, decoded))
-            return []
-        self.calls_left -= 1
-        types = identifier_entities(decoded, self.profile, ignore_credentials=True)
-        self.seen[decoded] = types
-        if cacheable and not types:
-            with _CLEAN_SEGMENTS_LOCK:
-                if len(_CLEAN_SEGMENTS) >= MAX_CLEAN_SEGMENTS:
-                    _CLEAN_SEGMENTS.clear()
-                _CLEAN_SEGMENTS.add(key)
-        return types
-
-    def rest_finding(self) -> Optional[PathFinding]:
-        """One detector call over every piece left, each a token of its own (joined by
-        spaces). A detection there cannot be put in its place: an unplaced finding."""
-        if not self.rest:
-            return None
-        pieces, self.rest = self.rest, []
-        types = identifier_entities(" ".join(text for _part, _index, text in pieces), self.profile, ignore_credentials=True)
-        if not types:
-            return None
-        part, index, _text = pieces[0]
-        return PathFinding(part, index, types, placed=False)
-
-
-def scan_path(
-    path: str, profile: Optional[CompiledProfile] = None, pieces: Optional[_UrlPieces] = None
-) -> Tuple[str, List[PathFinding]]:
-    """`path` with each segment that carries personal data replaced, and what was found.
-
-    Takes the path without its query, percent-encoded (ext_proc `:path`) or already decoded
-    once (the catch-all). Each segment is percent-decoded (again) and scanned with the header
-    rules, credentials left alone (see `scan_query_string`). A segment without a detection is
-    returned exactly as it came. `pieces` carries the call bound across the parts of one
-    URL; without it the path is one URL (see `_UrlPieces`).
-    """
-    own = pieces is None
-    work = pieces if pieces is not None else _UrlPieces(profile)
-    leading = "/" if path.startswith("/") else ""
-    segments = path[len(leading):].split("/")
-    findings: List[PathFinding] = []
-    for index, segment in enumerate(segments):
-        if not segment:
-            continue
-        types = work.entities(unquote(segment), "path", index)
-        if types:
-            findings.append(PathFinding("path", index, types))
-            segments[index] = _path_marker(types)
-    if own:
-        rest = work.rest_finding()
-        if rest is not None:
-            findings.append(rest)
-    if not any(finding.placed for finding in findings):
-        return path, findings
-    return leading + "/".join(segments), findings
-
-
-def scan_query_string(
-    query: str, profile: Optional[CompiledProfile] = None, pieces: Optional[_UrlPieces] = None
-) -> Tuple[str, List[PathFinding]]:
-    """A raw query string with each name or value that carries personal data replaced.
-
-    Pairs without a detection are returned exactly as they came, so `alt=sse` reaches the
-    provider byte for byte. Credentials (`key=`, `access_token=`, a presigned link's key id)
-    are not acted on: they are meant for the upstream (see URL_CREDENTIAL_ENTITIES).
-    """
-    own = pieces is None
-    work = pieces if pieces is not None else _UrlPieces(profile)
-    items = query.split("&")
-    findings: List[PathFinding] = []
-    for index, piece in enumerate(items):
-        if not piece:
-            continue
-        name, sep, value = piece.partition("=")
-        name_types = work.entities(unquote_plus(name), "query", index)
-        value_types = work.entities(unquote_plus(value), "query", index) if value else []
-        if name_types or value_types:
-            findings.append(PathFinding("query", index, name_types + value_types))
-            items[index] = (
-                (_path_marker(name_types) if name_types else name)
-                + sep
-                + (_path_marker(value_types) if value_types else value)
-            )
-    if own:
-        rest = work.rest_finding()
-        if rest is not None:
-            findings.append(rest)
-    if not any(finding.placed for finding in findings):
-        return query, findings
-    return "&".join(items), findings
-
-
-def scan_query_pairs(
-    pairs: List[Tuple[str, str]], profile: Optional[CompiledProfile] = None, pieces: Optional[_UrlPieces] = None
-) -> Tuple[List[Tuple[str, str]], List[PathFinding]]:
-    """Decoded query pairs, each name or value with a detection replaced."""
-    own = pieces is None
-    work = pieces if pieces is not None else _UrlPieces(profile)
-    scanned: List[Tuple[str, str]] = []
-    findings: List[PathFinding] = []
-    for index, (name, value) in enumerate(pairs):
-        name_types = work.entities(name, "query", index)
-        value_types = work.entities(value, "query", index) if value else []
-        if name_types or value_types:
-            findings.append(PathFinding("query", index, name_types + value_types))
-        scanned.append(
-            (_path_marker(name_types) if name_types else name, _path_marker(value_types) if value_types else value)
-        )
-    if own:
-        rest = work.rest_finding()
-        if rest is not None:
-            findings.append(rest)
-    return scanned, findings
-
-
-# Routes for which a changed path was already reported in the log by this process.
-_WARNED_ROUTES: set = set()
-_WARNED_LOCK = threading.Lock()
-
-
-def _warn_path_once(route: str, action: str, findings: List[PathFinding]) -> None:
-    """One WARNING per route and outcome per process. Never the path or the value."""
-    key = f"{route}:{action}"
-    with _WARNED_LOCK:
-        if key in _WARNED_ROUTES:
-            return
-        _WARNED_ROUTES.add(key)
-    types = sorted({entity for finding in findings for entity in finding.entity_types})
-    logger.warning(
-        "A request URL on route %s %s (%s); see REQUEST_PATH_PII_POLICY and the REQUEST_PATH_PII "
-        "audit records. Logged once per route.",
-        route,
-        "was refused for personal data in its path" if action == "BLOCKED" else "had a path segment or query value redacted",
-        ", ".join(types),
-    )
-
-
-# How many segment or pair indexes one REQUEST_PATH_PII record lists (the first ones).
-MAX_RECORDED_INDEXES = 20
-
-# Longest URL target (path and query) a redaction may produce. A marker is longer than a
-# short value, and the HTTP client refuses a URL over 64 KiB (65,536 characters); 4 KiB is
-# left for the upstream base URL. A target that redaction makes longer than this is refused
-# with 414 instead of failing on the way out.
-MAX_REDACTED_TARGET_CHARS = 61440
-
-
-def _target_chars(path: Optional[str], pairs: List[Tuple[str, str]]) -> int:
-    return len(path or "") + sum(len(name) + len(value) + 2 for name, value in pairs)
-
-
-def _scan_url(
-    route: str,
-    path: Optional[str],
-    query: Optional[List[Tuple[str, str]]],
-    profile: Optional[CompiledProfile],
-    virtual_key_id: str,
-    request_id: Optional[str],
-) -> Tuple[Optional[str], List[Tuple[str, str]], List[PathFinding]]:
-    """The path (and query) as REQUEST_PATH_PII_POLICY says, the findings audited.
-
-    An ext_proc `:path` carries its raw query after `?`; the catch-all passes decoded pairs.
-    A detector error refuses the request in both failure modes: unlike a header, a path
-    cannot be dropped, and an unscanned one is not forwarded.
-    """
-    pairs = list(query or [])
-    policy = settings.REQUEST_PATH_PII_POLICY
-    if policy == "pass" or (path is None and not pairs):
-        return path, pairs, []
-    sent_chars = _target_chars(path, pairs)
-    try:
-        findings: List[PathFinding] = []
-        new_path = path
-        # One call bound for the whole URL: path, its query, and the pairs.
-        pieces = _UrlPieces(profile)
-        if path is not None:
-            raw_path, sep, raw_query = path.partition("?")
-            new_raw_path, findings = scan_path(raw_path, profile, pieces)
-            new_query, query_findings = scan_query_string(raw_query, profile, pieces) if sep else ("", [])
-            findings.extend(query_findings)
-            new_path = new_raw_path + sep + new_query if findings else path
-        pairs, pair_findings = scan_query_pairs(pairs, profile, pieces)
-        findings.extend(pair_findings)
-        rest = pieces.rest_finding()
-        if rest is not None:
-            findings.append(rest)
-    except ScanBudgetExceeded as budget_error:
-        raise budget_refusal(budget_error, virtual_key_id, request_id) from None
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Request path scan failed (%s): %s", settings.SHIELD_FAILURE_MODE, type(exc).__name__)
-        raise _dlp_failure() from None
-    if not findings:
-        return path, pairs, []
-    # Under redact, two URLs cannot be redacted and are refused (414): personal data past the
-    # pieces scanned one by one (its place is not known), and a target that the markers make
-    # longer than the HTTP client can send.
-    unplaced = any(not finding.placed for finding in findings)
-    new_chars = _target_chars(new_path, pairs)
-    too_long = new_chars > sent_chars and new_chars > MAX_REDACTED_TARGET_CHARS
-    action = "BLOCKED" if policy == "block" or unplaced or too_long else "REDACTED"
-    # One record per URL part, however many segments or pairs carry personal data: a long
-    # URL of them must not fill the audit queue (it drops other requests' records when full).
-    for part in ("path", "query"):
-        in_part = [finding for finding in findings if finding.part == part]
-        if in_part:
-            AuditLogger.log_request_path_pii(
-                route=route,
-                part=part,
-                segment_indexes=[finding.index for finding in in_part[:MAX_RECORDED_INDEXES]],
-                findings=len(in_part),
-                entity_types=[entity for finding in in_part for entity in finding.entity_types],
-                action=action,
-                virtual_key_id=virtual_key_id,
-                request_id=request_id,
-            )
-    _warn_path_once(route, action, findings)
-    if policy != "block" and (unplaced or too_long):
-        types = ", ".join(sorted({entity for finding in findings for entity in finding.entity_types}))
-        reason = (
-            f"has more than {MAX_URL_PIECES_ONE_BY_ONE} path segments and query names or values to scan one by one"
-            if unplaced
-            else f"would be longer than {MAX_REDACTED_TARGET_CHARS} characters after redaction"
-        )
-        raise _refused(
-            414,
-            f"Request URL {reason}, and carries personal data ({types}). Shorten the URL or remove the personal "
-            "data from it, or set REQUEST_PATH_PII_POLICY=pass.",
-            "request_path_pii",
-        )
-    if action == "BLOCKED":
-        first = findings[0]
-        raise _refused(
-            400,
-            f"Request {'path segment' if first.part == 'path' else 'query parameter'} {first.index} carries "
-            f"personal data ({', '.join(sorted(set(first.entity_types)))}). Remove it from the URL, or set "
-            "REQUEST_PATH_PII_POLICY=redact.",
-            "request_path_pii",
-        )
-    return new_path, pairs, findings
-
-
-# Longest request target `target_for_log` scans. It runs on the event loop (the access line
-# is written there), so a longer one is not scanned and not written.
-MAX_LOGGED_TARGET_CHARS = 2048
-
-# Targets already scanned for a log line and found clean (`/v1/chat/completions`, `/health`).
-# Bounded, and emptied when full. Only short targets are kept.
-_CLEAN_TARGETS: set = set()
-_CLEAN_TARGETS_LOCK = threading.Lock()
-MAX_CLEAN_TARGETS = 1024
-_MAX_CACHED_TARGET_CHARS = 256
-
-# Characters a logged target keeps as they are; everything else (spaces, line breaks,
-# non-ASCII, `%`) is percent-encoded again, so a decoded target cannot split a log line.
-_LOG_TARGET_SAFE = "/?&=;:,+!$'()*[]@"
-
-# (the policies map it was computed for, whether any key asks for a path scan)
-_ANY_KEY_SCANS: Tuple[Any, bool] = (None, False)
-
-
-def _profile_fingerprint(profile: Optional[CompiledProfile]) -> Tuple[Any, ...]:
-    """The detector patterns a scan with `profile` uses (None: the engine's default), as a
-    tuple of (name, compiled pattern): a cached "clean" result is valid only for equal
-    patterns (a compiled pattern compares by its source and flags). A copy, so a list
-    changed in place later does not change a key already stored."""
-    return tuple((profile or pii_engine._global_strict_profile).tier1_patterns)
-
-
-def _log_targets_scanned() -> bool:
-    """Whether a log line outside the request scan writes a scanned target.
-
-    Yes unless REQUEST_PATH_PII_POLICY is `pass` globally and no role in policies.yaml sets
-    another value: uvicorn's access logger runs outside the request's context and cannot
-    know which key sent the request. The global value is read even inside a request, so a
-    role with `pass` under a global `redact` does not turn the scan off; a role that sets
-    nothing has the global value.
-    """
-    global _ANY_KEY_SCANS
-    if settings._base.REQUEST_PATH_PII_POLICY != "pass":
-        return True
-    policies = getattr(settings, "_flattened_policies", None) or {}
-    seen, answer = _ANY_KEY_SCANS
-    if seen is not policies:
-        answer = any(
-            isinstance(role, dict) and role.get("REQUEST_PATH_PII_POLICY", "pass") != "pass"
-            for role in policies.values()
-        )
-        _ANY_KEY_SCANS = (policies, answer)
-    return answer
-
-
-def _decoded_target(target: str) -> Tuple[str, str]:
-    """(the target decoded the way the forwarding scan decodes it, the same with each
-    separator the forwarding scan splits on written as a space). Each path segment is
-    percent-decoded, each query name and value `+`-decoded, on its own, so both strings
-    have the same length and differ only at those separators."""
-    raw_path, sep, raw_query = target.partition("?")
-    segments = [unquote(segment) for segment in raw_path.split("/")]
-    decoded, scanned = ["/".join(segments)], [" ".join(segments)]
-    if sep:
-        pairs = []
-        for piece in raw_query.split("&"):
-            name, equals, value = piece.partition("=")
-            pairs.append((unquote_plus(name), equals, unquote_plus(value)))
-        decoded.append("?" + "&".join(name + equals + value for name, equals, value in pairs))
-        scanned.append(" " + " ".join(name + (" " if equals else "") + value for name, equals, value in pairs))
-    return "".join(decoded), "".join(scanned)
-
-
-def target_for_log(target: str) -> str:
-    """A request target (path and query) safe to write to a log: personal data replaced by
-    `REDACTED_<TYPE>`, whatever REQUEST_PATH_PII_POLICY says, unless no key scans paths
-    (see `_log_targets_scanned`).
-
-    For log lines written outside the request scan (the ASGI server's access line, the
-    error handlers before the scan). It runs on the event loop, so its work is bounded:
-    one detector call over the whole percent-decoded target, never one per segment or
-    query piece, and clean short targets are remembered. The detectors see the target
-    with its separators as spaces (`_decoded_target`), so a segment or query value is a
-    token of its own, as in the forwarding scan (a base64 value included). A target with a detection is
-    written decoded, redacted and percent-encoded again. Never raises: a target that
-    cannot be scanned, or is longer than MAX_LOGGED_TARGET_CHARS, is not logged.
-    """
-    try:
-        if not _log_targets_scanned():
-            return target
-        if len(target) > MAX_LOGGED_TARGET_CHARS:
-            return "[path not logged: too long]"
-        key = (_profile_fingerprint(None), target)
-        if key in _CLEAN_TARGETS:
-            return target
-        decoded, scanned = _decoded_target(target)
-        with request_scan_budget(separate=True):
-            redacted, types = scan_log_target(decoded, scanned, None, replacement=lambda entity: _path_marker([entity]))
-        if not types:
-            if len(target) <= _MAX_CACHED_TARGET_CHARS:
-                with _CLEAN_TARGETS_LOCK:
-                    if len(_CLEAN_TARGETS) >= MAX_CLEAN_TARGETS:
-                        _CLEAN_TARGETS.clear()
-                    _CLEAN_TARGETS.add(key)
-            return target
-        return quote(redacted, safe=_LOG_TARGET_SAFE)
-    except Exception:  # noqa: BLE001
-        return "[path not logged]"
-
-
-class AccessLogPathFilter(logging.Filter):
-    """Rewrites the path in the ASGI server's access log line (`uvicorn.access`).
-
-    uvicorn writes the request target as the client sent it, query included, at INFO for
-    every request. The record's arguments are (client, method, target, http version,
-    status); the target is replaced by `target_for_log(target)`.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
-            record.args = (*args[:2], target_for_log(args[2]), *args[3:])
-        return True
 
 
 # Bodies.
@@ -1170,37 +737,26 @@ def scan_request_sync(
                 route, headers, profile, virtual_key_id, request_id, drop_hop_by_hop
             )
             findings.extend(header_findings)
-        try:
-            scanned_path, scanned_query, path_findings = _scan_url(
-                route, path, query, profile, virtual_key_id, request_id
-            )
-        except RequestRefused as refusal:
-            refusal.path = PATH_NOT_RECORDED
-            raise
-        findings.extend(path_findings)
         if route == ROUTE_CATCH_ALL and raw_body is not None:
-            try:
-                scanned = _scan_catch_all_body(
-                    method,
-                    raw_body,
-                    vault,
-                    profile,
-                    virtual_key_id,
-                    request_id,
-                    session_id,
-                    masking_mode,
-                    client_format,
-                    breaker_key,
-                )
-            except RequestRefused as refusal:
-                refusal.path = scanned_path
-                raise
+            scanned = _scan_catch_all_body(
+                method,
+                raw_body,
+                vault,
+                profile,
+                virtual_key_id,
+                request_id,
+                session_id,
+                masking_mode,
+                client_format,
+                breaker_key,
+            )
         else:
             scanned = ScannedRequest(route=route, method=method)
         scanned.route = route
         scanned.method = method
-        scanned.path = scanned_path
-        scanned.query = scanned_query
+        # Not scanned in this version: the path and query are returned as given.
+        scanned.path = path
+        scanned.query = list(query or [])
         scanned.headers = forwarded
         scanned.findings = findings
         scanned.session_ref = session_ref(session_id)

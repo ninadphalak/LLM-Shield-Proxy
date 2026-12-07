@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional
+from typing import Any
 
 import betterproto
 import grpclib
@@ -198,25 +198,15 @@ def _immediate_json(status: int, error_type: str, message: str) -> ProcessingRes
 def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
     """The headers-phase reply: the request scan's header rules (engines/request_scan.py).
 
-    Runs in the thread pool. `:path` (with its query) is scanned like the proxy's URL path
-    (REQUEST_PATH_PII_POLICY); a changed one is sent back as a header mutation and Envoy is
-    told to pick the route again. Other pseudo-headers (`:authority`, `:method`) are Envoy's
-    and are left alone. A header sent more than once is combined with ", " for the scan and,
-    if a value in it changes, written back combined. The headers phase is its own message,
-    so it is charged to a scan budget of its own; Envoy bounds the header block (60 KiB by
-    default).
+    Runs in the thread pool. Pseudo-headers (`:path`, `:authority`) are Envoy's and are left
+    alone: the URL path and query are not scanned in this version. A header sent more than
+    once is combined with ", " for the scan and, if a value in it changes, written back
+    combined. The headers phase is its own message, so it is charged to a scan budget of its
+    own; Envoy bounds the header block (60 KiB by default).
     """
     raw_values = {}
     names: dict = {}
-    path: Optional[str] = None
-    path_raw = False
     for entry in http_headers.headers.headers:
-        if entry.key == ":path" and path is None:
-            # surrogateescape: bytes that are not UTF-8 come back unchanged when encoded the
-            # same way, so a segment the scan does not change keeps its bytes.
-            path = entry.raw_value.decode("utf-8", "surrogateescape") if entry.raw_value else entry.value
-            path_raw = bool(entry.raw_value)
-            continue
         if not entry.key or entry.key.startswith(":"):
             continue
         value = entry.raw_value.decode("utf-8", "replace") if entry.raw_value else entry.value
@@ -226,7 +216,7 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
 
     try:
         scanned = request_scan.scan_request_sync(
-            route=request_scan.ROUTE_EXT_PROC, path=path, headers=headers, drop_hop_by_hop=False, separate_budget=True
+            route=request_scan.ROUTE_EXT_PROC, headers=headers, drop_hop_by_hop=False, separate_budget=True
         )
     except request_scan.RequestRefused as refusal:
         return _refusal_immediate_response(refusal)
@@ -248,20 +238,6 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
         remove_headers=[name for name in headers if name not in forwarded],
     )
     common = CommonResponse(status=CommonResponseStatus.CONTINUE)
-    if path is not None and scanned.path != path:
-        new_path = scanned.path or ""
-        mutation.set_headers.append(
-            HeaderValueOption(
-                header=(
-                    HeaderValue(key=":path", raw_value=new_path.encode("utf-8", "surrogateescape"))
-                    if path_raw
-                    else HeaderValue(key=":path", value=new_path)
-                ),
-                append_action=HeaderValueOptionHeaderAppendAction.OVERWRITE_IF_EXISTS_OR_ADD,
-            )
-        )
-        # The route was matched on the path as sent.
-        common.clear_route_cache = True
     if mutation.set_headers or mutation.remove_headers:
         common.header_mutation = mutation
     return ProcessingResponse(request_headers=HeadersResponse(response=common))

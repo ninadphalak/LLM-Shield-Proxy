@@ -2,14 +2,15 @@
 
 Before 1.9.0 each route called its own scanners, in its own order. The catch-all ran the
 agent circuit breaker and the FinOps `stream_options` injection on the raw body, wrote a
-PROXY_TRAFFIC_EVENT with the raw path and session id before any scan, and answered a POST
+PROXY_TRAFFIC_EVENT with the raw session id before any scan, and answered a POST
 whose JSON root was not an object with HTTP 500. The Envoy ext_proc body phase returned a
 JSON list unchanged, and MCP `tools/call` forwarded `params.name`, `_meta` and every other
 sibling of `arguments` unscanned.
 
 Now `engines/request_scan.py` is the one request-side entry: catch-all (every method),
 ext_proc (headers phase and body phase), MCP and the guard route all call it before they
-read, edit, log or audit the request. Everything below is exercised at the HTTP boundary
+read, edit, log or audit the request body and headers. The URL path and query are not
+scanned in this version: they are forwarded, logged and recorded as in 1.8.0. Everything below is exercised at the HTTP boundary
 against a stub provider (or through the ext_proc stream), with no network.
 """
 
@@ -36,9 +37,11 @@ OPENAI = "https://api.openai.com"
 EMAIL = "bob.smith@example.com"
 SESSION_EMAIL = "jane.doe@example.com"
 PATH_EMAIL = "carol.white@example.com"
+# A path segment without personal data, for tests about something other than the path.
+PATH_ID = "user-1001"
 HEADER_EMAIL = "dan.brown@example.com"
 MCP_UPSTREAM = "http://93.184.216.34/mcp"
-SEEDED = (EMAIL, SESSION_EMAIL, PATH_EMAIL, HEADER_EMAIL)
+SEEDED = (EMAIL, SESSION_EMAIL, HEADER_EMAIL)
 
 client = TestClient(app)
 
@@ -154,18 +157,15 @@ ROUTE_MAY_USE = {
     "ROUTE_GUARD",
     "RequestRefused",
     "profile_for",
-    "target_for_log",
     "session_ref",
     "tool_name_for_audit",
-    "AccessLogPathFilter",
-    "PATH_NOT_RECORDED",
     "CLIENT_SHAPE_ERRORS",
 }
 
 
 def test_the_routes_use_only_the_public_entry_and_no_scanner_by_name():
     """Read as code, not text: a route may not reach a scanner through a helper of the
-    entry (`request_scan.scan_path`, `request_scan._scan_text_body`) or through `getattr`
+    entry (`request_scan._scan_headers`, `request_scan._scan_text_body`) or through `getattr`
     on a scanning module."""
     import ast
     import pathlib
@@ -483,7 +483,7 @@ def test_no_seeded_value_reaches_a_log_or_audit_record_on_any_method(httpx_mock,
     with caplog.at_level(logging.DEBUG):
         response = client.request(
             method,
-            f"/v1/users/{PATH_EMAIL}/notes",
+            f"/v1/users/{PATH_ID}/notes",
             headers={
                 **vk,
                 "X-Session-ID": SESSION_EMAIL,
@@ -503,13 +503,13 @@ def test_no_seeded_value_reaches_a_log_or_audit_record_on_any_method(httpx_mock,
     assert audit, "expected audit records for the request"
 
 
-def test_the_traffic_record_carries_the_scanned_path_and_session_ref(httpx_mock, vk, audit):
+def test_the_traffic_record_carries_the_path_and_session_ref(httpx_mock, vk, audit):
     httpx_mock.add_response(method="GET", json={"ok": True})
 
-    client.get(f"/v1/users/{PATH_EMAIL}", headers={**vk, "X-Session-ID": SESSION_EMAIL})
+    client.get(f"/v1/users/{PATH_ID}", headers={**vk, "X-Session-ID": SESSION_EMAIL})
 
     [event] = [event for event in audit if event.get("event") == "PROXY_TRAFFIC_EVENT"]
-    assert event["path"] == "v1/users/REDACTED_EMAIL"
+    assert event["path"] == "v1/users/user-1001"
     assert event["session_id"].startswith("sid-")
 
 
@@ -519,16 +519,15 @@ def _traffic(audit: list) -> list:
 
 def test_a_non_post_request_that_ends_in_an_unhandled_error_still_gets_a_traffic_record(vk, httpx_mock, audit):
     """1.8.0 wrote the record before the body was read, so it existed whatever happened
-    later. An unhandled error after the scan keeps it, with status 500 and the scanned path."""
+    later. An unhandled error after the scan keeps it, with status 500."""
     httpx_mock.add_exception(RuntimeError("unexpected"))
     local = TestClient(app, raise_server_exceptions=False)
 
-    response = local.get(f"/v1/files/{PATH_EMAIL}/content", headers=vk)
+    response = local.get(f"/v1/files/{PATH_ID}/content", headers=vk)
 
     assert response.status_code == 500
     [event] = _traffic(audit)
-    assert event["status_code"] == 500 and event["path"] == "v1/files/REDACTED_EMAIL/content"
-    assert PATH_EMAIL not in json.dumps(audit)
+    assert event["status_code"] == 500 and event["path"] == "v1/files/user-1001/content"
 
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE"])
@@ -536,63 +535,35 @@ def test_a_refused_non_post_request_still_gets_a_traffic_record_with_its_status(
     """1.8.0 wrote PROXY_TRAFFIC_EVENT for every non-POST request (with status 200, before
     the body was read). Refused requests keep their record, now with the real status."""
     response = client.request(
-        method, f"/v1/users/{PATH_EMAIL}/files", headers={**vk, "Content-Type": "text/plain"}, content=b"not json"
+        method, f"/v1/users/{PATH_ID}/files", headers={**vk, "Content-Type": "text/plain"}, content=b"not json"
     )
 
     assert response.status_code == 415
     [event] = _traffic(audit)
     assert event["status_code"] == 415 and event["method"] == method
-    assert event["path"] == "v1/users/REDACTED_EMAIL/files"
-    assert PATH_EMAIL not in json.dumps(audit)
+    assert event["path"] == "v1/users/user-1001/files"
     assert httpx_mock.get_requests() == []
 
 
 def test_a_non_post_request_over_the_size_limit_gets_a_traffic_record(httpx_mock, vk, audit, monkeypatch):
     monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 64)
 
-    response = client.put(f"/v1/users/{PATH_EMAIL}", headers=vk, content=b'{"x": "' + b"a" * 200 + b'"}')
+    response = client.put(f"/v1/users/{PATH_ID}", headers=vk, content=b'{"x": "' + b"a" * 200 + b'"}')
 
     assert response.status_code == 413
     [event] = _traffic(audit)
     assert event["status_code"] == 413
-    assert event["path"] == "v1/users/REDACTED_EMAIL"
-    assert PATH_EMAIL not in json.dumps(audit)
+    assert event["path"] == "v1/users/user-1001"
 
 
-def test_a_path_the_scan_refuses_is_not_recorded(httpx_mock, vk, audit, monkeypatch):
-    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "block")
-
-    response = client.get(f"/v1/users/{PATH_EMAIL}", headers=vk)
-
-    assert response.status_code == 400
-    [event] = _traffic(audit)
-    assert event["status_code"] == 400 and event["path"] == "[path not recorded]"
-
-
-def test_a_path_whose_scan_fails_is_not_recorded(httpx_mock, vk, audit, monkeypatch):
-    from llm_shield_proxy.engines import request_scan
-
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("detector down")
-
-    monkeypatch.setattr(request_scan, "identifier_entities", broken)
-    request_scan._CLEAN_SEGMENTS.clear()
-
-    response = client.get(f"/v1/users/{PATH_EMAIL}", headers=vk)
-
-    assert response.status_code == 503
-    [event] = _traffic(audit)
-    assert event["status_code"] == 503 and event["path"] == "[path not recorded]"
-
-
-def test_a_header_refusal_on_a_non_post_request_is_recorded_with_a_scanned_path(httpx_mock, vk, audit, monkeypatch):
+def test_a_header_refusal_on_a_non_post_request_is_recorded(httpx_mock, vk, audit, monkeypatch):
     monkeypatch.setattr(settings, "REQUEST_HEADER_PII_POLICY", "block")
 
-    response = client.get(f"/v1/users/{PATH_EMAIL}", headers={**vk, "X-End-User": HEADER_EMAIL})
+    response = client.get(f"/v1/users/{PATH_ID}", headers={**vk, "X-End-User": HEADER_EMAIL})
 
     assert response.status_code == 400
     [event] = _traffic(audit)
-    assert event["status_code"] == 400
+    assert event["status_code"] == 400 and event["path"] == f"v1/users/{PATH_ID}"
     _assert_nothing_seeded(json.dumps(audit))
 
 
@@ -600,12 +571,12 @@ def test_a_header_refusal_on_a_non_post_request_is_recorded_with_a_scanned_path(
 def test_a_forwarded_non_post_request_is_recorded_with_the_status_the_client_got(httpx_mock, vk, audit, upstream_status):
     httpx_mock.add_response(method="GET", status_code=upstream_status, json={"ok": upstream_status == 200})
 
-    response = client.get(f"/v1/users/{PATH_EMAIL}/files", headers={**vk, "X-Session-ID": SESSION_EMAIL})
+    response = client.get(f"/v1/users/{PATH_ID}/files", headers={**vk, "X-Session-ID": SESSION_EMAIL})
 
     assert response.status_code == upstream_status
     [event] = _traffic(audit)
     assert event["status_code"] == upstream_status
-    assert event["path"] == "v1/users/REDACTED_EMAIL/files"
+    assert event["path"] == "v1/users/user-1001/files"
     assert event["session_id"].startswith("sid-")
 
 
@@ -626,7 +597,7 @@ def test_no_seeded_value_reaches_a_record_on_a_failed_upstream_with_retries(http
 
     with caplog.at_level(logging.DEBUG):
         response = client.post(
-            f"/v1/users/{PATH_EMAIL}/chat/completions",
+            f"/v1/users/{PATH_ID}/chat/completions",
             headers={**vk, "X-Session-ID": SESSION_EMAIL},
             json=_chat(),
         )
@@ -637,7 +608,7 @@ def test_no_seeded_value_reaches_a_record_on_a_failed_upstream_with_retries(http
     assert any(event.get("event") == "UPSTREAM_RETRY_ATTEMPT" for event in audit)
 
 
-def test_an_unhandled_error_logs_the_scanned_path(vk, audit, caplog, monkeypatch):
+def test_an_unhandled_error_logs_no_seeded_value(vk, audit, caplog, monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("unexpected")
 
@@ -645,7 +616,7 @@ def test_an_unhandled_error_logs_the_scanned_path(vk, audit, caplog, monkeypatch
     local = TestClient(app, raise_server_exceptions=False)
 
     with caplog.at_level(logging.DEBUG):
-        response = local.get(f"/v1/users/{PATH_EMAIL}", headers=vk)
+        response = local.get(f"/v1/users/{PATH_ID}", headers=vk)
 
     assert response.status_code == 500
     _assert_nothing_seeded(json.dumps(audit))
@@ -696,47 +667,6 @@ def test_fail_closed_after_the_scan_forwards_nothing(httpx_mock, vk, monkeypatch
     assert httpx_mock.get_requests() == []
 
 
-@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
-@pytest.mark.parametrize("method", ["GET", "POST"])
-def test_a_path_scan_error_answers_503_and_forwards_nothing(httpx_mock, vk, monkeypatch, mode, method):
-    """A path cannot be dropped like a header: in both failure modes an unscanned path is
-    never forwarded."""
-    from llm_shield_proxy.engines import request_scan
-
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("detector down")
-
-    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
-    monkeypatch.setattr(request_scan, "identifier_entities", broken)
-    request_scan._CLEAN_SEGMENTS.clear()
-
-    response = client.request(method, f"/v1/users/{PATH_EMAIL}/chat/completions", headers=vk, json=_chat())
-
-    assert response.status_code == 503
-    assert response.json()["error"]["type"] == "dlp_failure"
-    assert httpx_mock.get_requests() == []
-
-
-@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
-def test_ext_proc_a_path_scan_error_answers_503(monkeypatch, mode):
-    from llm_shield_proxy.api.ext_proc_pb import HeaderMap, HeaderValue, HttpHeaders
-    from llm_shield_proxy.engines import request_scan
-
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("detector down")
-
-    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
-    monkeypatch.setattr(request_scan, "identifier_entities", broken)
-    request_scan._CLEAN_SEGMENTS.clear()
-    headers = HeaderMap(headers=[HeaderValue(key=":path", raw_value=f"/v1/users/{PATH_EMAIL}".encode())])
-    stream = _Stream([ProcessingRequest(request_headers=HttpHeaders(headers=headers))])
-
-    asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
-
-    [response] = stream.responses
-    assert response.immediate_response.status.code == 503
-
-
 @pytest.mark.parametrize(
     "session",
     [
@@ -760,19 +690,6 @@ def test_a_session_id_shaped_like_an_id_but_holding_personal_data_is_digested(ht
     assert session not in json.dumps(audit)
 
 
-def test_the_access_log_filter_is_attached_to_the_uvicorn_access_logger():
-    from llm_shield_proxy.engines.request_scan import AccessLogPathFilter
-
-    access = logging.getLogger("uvicorn.access")
-    assert any(isinstance(item, AccessLogPathFilter) for item in access.filters)
-    record = access.makeRecord(
-        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
-        ("127.0.0.1:5000", "GET", f"/v1/users/{PATH_EMAIL}", "1.1", 200), None,
-    )
-    assert access.filter(record)
-    assert PATH_EMAIL not in record.getMessage()
-
-
 # Normal traffic is unchanged.
 
 
@@ -786,7 +703,45 @@ def test_normal_traffic_is_forwarded_byte_for_byte(httpx_mock, vk, audit):
     sent = httpx_mock.get_requests()[0]
     assert sent.url == f"{OPENAI}/v1/chat/completions"
     assert json.loads(sent.content) == body
-    assert not [event for event in audit if event.get("event") in ("REQUEST_PATH_PII", "REQUEST_HEADER_PII")]
+    assert not [event for event in audit if event.get("event") == "REQUEST_HEADER_PII"]
+
+
+# The URL path and query are not scanned in this version: forwarded, logged and recorded
+# as in 1.8.0. These pin that, so a change to it is a deliberate one.
+
+
+def test_the_catch_all_forwards_and_records_the_path_as_sent(httpx_mock, vk, audit):
+    httpx_mock.add_response(method="GET", json={"ok": True})
+
+    response = client.get(f"/v1/users/{PATH_EMAIL}/files", headers=vk)
+
+    assert response.status_code == 200
+    assert httpx_mock.get_requests()[0].url.path == f"/v1/users/{PATH_EMAIL}/files"
+    [event] = _traffic(audit)
+    assert event["path"] == f"v1/users/{PATH_EMAIL}/files"
+    assert not [event for event in audit if event.get("event") == "REQUEST_PATH_PII"]
+
+
+def test_ext_proc_leaves_the_path_alone():
+    from llm_shield_proxy.api.ext_proc_pb import HeaderMap, HeaderValue, HttpHeaders
+
+    target = f"/v1/users/{PATH_EMAIL}/files?to=415-555-0132"
+    headers = HeaderMap(headers=[HeaderValue(key=":path", raw_value=target.encode())])
+    stream = _Stream([ProcessingRequest(request_headers=HttpHeaders(headers=headers))])
+
+    asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
+
+    [response] = stream.responses
+    common = response.request_headers.response
+    assert common.header_mutation is None or not [
+        option for option in common.header_mutation.set_headers if option.header.key == ":path"
+    ]
+    assert not common.clear_route_cache
+
+
+def test_the_access_log_has_no_filter_from_the_proxy():
+    access = logging.getLogger("uvicorn.access")
+    assert not [item for item in access.filters if type(item).__module__.startswith("llm_shield_proxy")]
 
 
 # Envoy ext_proc body phase (gap 2).

@@ -334,18 +334,6 @@ class Settings(BaseSettings):
             "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
         ),
     )
-    REQUEST_PATH_PII_POLICY: Literal["redact", "block", "pass"] = Field(
-        default="redact",
-        description=(
-            "What happens to personal data in the URL path of a request the proxy forwards, on the "
-            "provider routes and in the Envoy ext_proc listener (`:path`, and its query). Each path "
-            "segment and query value is percent-decoded and scanned with the header rules. 'redact' "
-            "replaces a segment or value with a detection by REDACTED_<TYPE> and writes one "
-            "REQUEST_PATH_PII audit record per URL part (path, query) naming how many segments or "
-            "pairs had a detection, the first 20 indexes and the entity types, never the value. 'block' rejects the request with 400 (type request_path_pii). 'pass' forwards "
-            "the path as sent, as 1.8.0 did. Overridable per virtual key."
-        ),
-    )
     MCP_KEY_PII_POLICY: Literal["redact", "pass"] = Field(
         default="redact",
         description=(
