@@ -65,7 +65,7 @@ jobs:
             -e GUNICORN_CMD_ARGS='--no-control-socket' "$PRESIDIO_IMAGE"
           # Ready means /analyze answers, which is what the wrappers call; listening is not enough.
           for _ in $(seq 1 90); do
-            if curl --silent --fail -X POST http://127.0.0.1:5002/analyze \
+            if curl --silent --fail --connect-timeout 3 --max-time 5 -X POST http://127.0.0.1:5002/analyze \
                  -H 'Content-Type: application/json' \
                  -d '{"text":"call me at 939-38-8264","language":"en"}' > /dev/null; then
               exit 0

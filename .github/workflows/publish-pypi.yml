@@ -163,10 +163,10 @@ jobs:
             /tmp/clean/bin/llm-shield-proxy --host 127.0.0.1 --port 4000 > /tmp/proxy.log 2>&1 &
           proxy=$!
           for _ in $(seq 1 150); do
-            if curl -sf http://127.0.0.1:4000/healthz > /dev/null; then break; fi
+            if curl -sf --connect-timeout 3 --max-time 5 http://127.0.0.1:4000/healthz > /dev/null; then break; fi
             sleep 0.2
           done
-          if ! curl -sf http://127.0.0.1:4000/healthz > /dev/null; then
+          if ! curl -sf --connect-timeout 3 --max-time 5 http://127.0.0.1:4000/healthz > /dev/null; then
             echo "::error::The installed proxy did not answer /healthz within 30 seconds."
             # Safe to print: selfcheck has not started, so no synthetic value exists yet and
             # the proxy has received only the /healthz probes above. Startup lines only.
