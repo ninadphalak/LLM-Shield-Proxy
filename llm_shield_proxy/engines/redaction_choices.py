@@ -162,4 +162,10 @@ def _parsed(allow_value: Any, disabled_value: Any, known: FrozenSet[str]) -> Cho
     disabled, disabled_problems = disabled_types(disabled_value, known)
     for problem in allow_problems + disabled_problems:
         logger.warning("%s. That part of the setting is not used.", problem)
+    if disabled & NEVER_ALLOWED_TYPES:  # a role's value is not seen at start-up: say it here too
+        logger.warning(
+            "REDACTION_DISABLED_TYPES turns off %s: keys, tokens and encoded values of these types are "
+            "sent to the provider unchanged.",
+            ", ".join(sorted(disabled & NEVER_ALLOWED_TYPES)),
+        )
     return Choices(allow, disabled)
