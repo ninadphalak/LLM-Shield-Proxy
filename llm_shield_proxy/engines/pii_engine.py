@@ -1094,15 +1094,16 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
 def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without what the entropy and digit-run detectors found inside a hash whose
     syntax says it is one ("sha256:<hex>", "commit <hex>", see syntax_hashes) or inside a
-    dash-joined hex id such as a UUID. SYNTAX_HASHES=redact keeps the hashes as before."""
+    UUID. Only a span wholly inside one is left out. SYNTAX_HASHES=redact keeps the hashes
+    as before."""
     found = {span[2] for span in raw_spans}
     if found & syntax_hashes.ID_EXEMPT_TYPES:
         raw_spans = syntax_hashes.without_regions(
-            text, raw_spans, syntax_hashes.hex_id_regions(text), syntax_hashes.ID_EXEMPT_TYPES
+            raw_spans, syntax_hashes.uuid_regions(text), syntax_hashes.ID_EXEMPT_TYPES
         )
     if found & syntax_hashes.HASH_EXEMPT_TYPES and settings.SYNTAX_HASHES == "keep":
         raw_spans = syntax_hashes.without_regions(
-            text, raw_spans, syntax_hashes.syntax_hash_regions(text), syntax_hashes.HASH_EXEMPT_TYPES
+            raw_spans, syntax_hashes.syntax_hash_regions(text), syntax_hashes.HASH_EXEMPT_TYPES
         )
     return raw_spans
 

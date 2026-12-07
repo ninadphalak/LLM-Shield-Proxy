@@ -149,6 +149,34 @@ def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock)
     assert phone not in sent and "[PHONE_" in sent, sent
 
 
+# A number joined to a UUID by a dash is not part of it, and a run of hex groups that is not
+# exactly 8-4-4-4-12 is not a UUID: both are replaced as in 1.8.0, and restored.
+JOINED_TO_AN_ID = {
+    "phone before a uuid, in a file name": (f"recordings/+14155552671-{UUID}.wav", "4155552671"),
+    "card before a uuid, in a path": (f"/pay/4111111111111111-{UUID}", "4111111111111111"),
+    "phone after a uuid": (f"{UUID}-415-555-2671", "555-2671"),
+    "spaced card after a uuid": (f"{UUID}-4111 1111 1111 1111 y", "1111 1111"),
+    "digit run after a hex trace id": (f"trace {_hex(11, 16)}-{_hex(12, 16)}-1234567890123456789012", "1234567890"),
+    "phone after 8 hex digits": ("415-555-2671-ab12cd34ef56ab78", "555-2671"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(JOINED_TO_AN_ID))
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_a_number_joined_to_an_id_is_replaced_and_restored(shape, mode, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text, value = JOINED_TO_AN_ID[shape]
+
+    sent, got = _round_trip(text, header, f"joined-{mode}-{shape}", httpx_mock)
+
+    assert value not in sent, sent
+    # Before a UUID the number's growth takes "-123" of "123e4567", as in 1.8.0, so a synthetic
+    # stand-in is glued to "e4567" and stays in the reply (the documented limit, as in 1.8.0).
+    if not (synthetic and shape in {"card before a uuid, in a path", "phone before a uuid, in a file name"}):
+        assert got == text, (sent, got)
+
+
 # --- Hashes whose syntax says they are hashes ---------------------------------------------------
 
 H64, H40, H40B, H32, H128 = _hex(1, 64), _hex(2, 40), _hex(3, 40), _hex(4, 32), _hex(5, 128)

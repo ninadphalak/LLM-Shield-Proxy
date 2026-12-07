@@ -1,4 +1,4 @@
-"""Hashes whose own syntax says they are hashes, and long hex ids that hold digit runs.
+"""Hashes whose own syntax says they are hashes, and UUIDs that hold digit runs.
 
 Coding agents send git output, lock files and image digests as tool results. The entropy
 check reads a hex or base64 digest as a secret, and the digit-run checks read a run of
@@ -64,13 +64,14 @@ _AFTER = 32
 # Detectors that read a digest as something it is not. Named formats (keys with a known
 # prefix, emails, private keys, custom patterns) are still found inside these spans.
 HASH_EXEMPT_TYPES: frozenset[str] = frozenset({"SECRET_KEY", "PHONE", "CREDIT_CARD", "LONG_DIGIT_RUN"})
-# Digit-run detectors, which read the digits of a hex id as a number.
+# Digit-run detectors, which read the digits of a UUID as a number.
 ID_EXEMPT_TYPES: frozenset[str] = frozenset({"PHONE", "CREDIT_CARD", "LONG_DIGIT_RUN"})
 
-# Hex groups joined by dashes: a UUID, a trace id. A run with at least 32 hex digits and a
-# letter is an id; a list of numbers joined by dashes has no letter.
-_HEX_ID_RUN = re.compile(r"(?<![A-Za-z0-9_-])[0-9a-fA-F]++(?:-[0-9a-fA-F]++)++(?![A-Za-z0-9_-])")
-_MIN_ID_HEX_DIGITS = 32
+# A canonical UUID, 8-4-4-4-12 hex digits. Nothing joined to it by a dash is part of it: a
+# UUID with a dash on either side is not one here, and is read as 1.8.0 read it.
+_UUID = re.compile(
+    r"(?<![A-Za-z0-9_-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![A-Za-z0-9_-])"
+)
 
 
 def _next_to_key_word(text: str, start: int, end: int, whole_line: bool) -> bool:
@@ -106,29 +107,26 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
     return merged
 
 
-def hex_id_regions(text: str) -> List[Tuple[int, int]]:
-    """Dash-joined hex runs with at least 32 hex digits and a letter: UUIDs and trace ids.
-
-    A run next to a key-like word is not one: some services issue UUIDs as API keys."""
+def uuid_regions(text: str) -> List[Tuple[int, int]]:
+    """Canonical UUIDs with a hex letter and no key-like word next to them (some services
+    issue UUIDs as API keys)."""
     regions: List[Tuple[int, int]] = []
     if "-" not in text:
         return regions
-    for match in _HEX_ID_RUN.finditer(text):
-        run = match.group(0)
-        if (
-            len(run) - run.count("-") >= _MIN_ID_HEX_DIGITS
-            and not run.replace("-", "").isdigit()
-            and not _next_to_key_word(text, match.start(), match.end(), False)
+    for match in _UUID.finditer(text):
+        if not match.group(0).replace("-", "").isdigit() and not _next_to_key_word(
+            text, match.start(), match.end(), False
         ):
             regions.append(match.span())
     return regions
 
 
-def without_regions(text: str, spans: Iterable[_Span], regions: List[Tuple[int, int]], types: frozenset[str]) -> List[_Span]:
-    """`spans` with the characters inside `regions` taken out of the spans of `types`.
+def without_regions(spans: Iterable[_Span], regions: List[Tuple[int, int]], types: frozenset[str]) -> List[_Span]:
+    """`spans` without the spans of `types` that lie wholly inside one of `regions`.
 
-    Decided per character: the part of a span outside every region stays, with its type,
-    when it holds a letter or digit. `regions` are sorted and do not overlap.
+    A span that reaches past a region's edge is kept whole: it holds characters the region
+    does not vouch for, and cutting it would leave a stand-in glued to the region's text.
+    `regions` are sorted and do not overlap.
     """
     if not regions:
         return list(spans)
@@ -136,26 +134,8 @@ def without_regions(text: str, spans: Iterable[_Span], regions: List[Tuple[int, 
     kept: List[_Span] = []
     for span in spans:
         start, end, entity_type, _matched = span
-        if entity_type not in types:
-            kept.append(span)
+        index = bisect.bisect_right(starts, start) - 1
+        if entity_type in types and index >= 0 and regions[index][0] <= start and end <= regions[index][1]:
             continue
-        pieces: List[Tuple[int, int]] = []
-        cursor = start
-        index = max(0, bisect.bisect_right(starts, start) - 1)
-        while index < len(regions) and regions[index][0] < end:
-            region_start, region_end = regions[index]
-            if region_end > cursor:
-                if region_start > cursor:
-                    pieces.append((cursor, region_start))
-                cursor = region_end
-            index += 1
-        if cursor < end:
-            pieces.append((cursor, end))
-        if pieces == [(start, end)]:
-            kept.append(span)
-            continue
-        for piece_start, piece_end in pieces:
-            piece = text[piece_start:piece_end]
-            if any(character.isalnum() for character in piece):
-                kept.append((piece_start, piece_end, entity_type, piece))
+        kept.append(span)
     return kept
