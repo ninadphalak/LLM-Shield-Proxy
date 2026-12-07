@@ -11,8 +11,16 @@ A literal output scan cannot prevent prompt injection outright. Instead, this fe
 1. **Marker Insertion:** The proxy adds a keyed synthetic marker (e.g., `CNRY_a9f3b...`) into the supported system prompt or tool context.
    On an OpenAI chat request it goes at the end of the first message when that is a system message with text content, and otherwise in a new system message at the start. When the request is converted for Anthropic, the adapter moves it into the `system` field.
    On an Anthropic Messages request (`/v1/messages` or `/v1/messages/count_tokens`) it goes at the end of the top-level `system` prompt: a string grows, a list of blocks gets one more text block, and a request with no system prompt gets one. It is never added to `messages`, because that API accepts only `user` and `assistant` there.
-2. **Response Scan:** As the response streams back, the sliding-window buffer scans the supported text path for that exact marker.
-3. **Stream Termination:** If the canary token is detected, the proxy immediately stops forwarding any further chunks and closes the affected stream. Bytes that have already been sent to the client cannot be recalled. 
+2. **Response Scan:** The proxy looks for the marker in the text the client will read: the reply as it arrives, and the same text with its JSON escapes decoded once. JSON can write any character as an escape such as `\u005b`, and a field such as tool-call arguments holds JSON text that the client parses again, so a marker written either way is found. The check covers:
+   - streamed replies: every text channel (content, tool-call arguments, Anthropic `text_delta`, `thinking_delta` and `input_json_delta`), with the marker cut across chunks at any point, and any other field of an event that contains an escape;
+   - non-streamed replies of any shape, keys and values;
+   - replies that are not one JSON document, such as JSON lines: each line is read as JSON when it parses, and as text when it does not;
+   - replies to `GET` and `DELETE` requests, such as a stored response retrieved later.
+
+   A reply is read this way only when its content type can hold text a model wrote: JSON, JSON lines, `text/*`, or no content type. A file download with another content type (an octet stream, audio, an image, a PDF, an archive) is not read.
+
+   In a stream, text that could begin the marker, written plainly or as an escape, is held back until the next chunk shows whether it is the marker.
+3. **Stream Termination:** If the canary token is detected, the proxy immediately stops forwarding any further chunks and closes the affected stream. Bytes that have already been sent to the client cannot be recalled. A non-streamed reply that holds the marker is answered with HTTP 403 instead. Both write a tripwire audit record, whatever `SHIELD_FAILURE_MODE` says.
 
 ```mermaid
 flowchart TD
@@ -28,7 +36,8 @@ flowchart TD
 
 ## Implementation Details & Edge Cases
 * **Termination Boundary:** A match stops later chunks on the supported generator path. Earlier chunks and buffered intermediaries are outside that control.
-* **Evasion:** The scanner only detects the exact literal marker. Encoding or transformation by the model can easily evade detection.
+* **Evasion:** The scanner detects the exact marker, written plainly or with JSON escapes. Any other encoding or transformation by the model, such as base64, added spaces or translation, evades detection.
+* **Large text replies:** In a reply that is not one JSON document, the proxy parses at most 4,096 lines, and at most 16 MiB of them, as JSON; only lines that contain a backslash and open a JSON value count. Past that, only the whole-text check applies, so a marker escaped inside JSON text (such as tool-call arguments) in a later line is not seen.
 * **Audit Path:** A match can emit configured audit or telemetry metadata. Alert latency and retention depend on your enabled audit transport and downstream SIEM system.
 
 ## FAQ
@@ -43,4 +52,4 @@ A: No. It only detects the configured marker when that marker survives intact in
 This feature acts as a tripwire. It places a synthetic marker in the context and scans for it in the response. A match triggers an alert and halts the stream, but it can be triggered accidentally, evaded by transformation, or detected only after earlier bytes have already leaked.
 
 ## Related Tests
-Tests: [`tests/test_security_hardening.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_security_hardening.py).
+Tests: [`tests/test_security_hardening.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_security_hardening.py), [`tests/test_canary_sees_decoded_text.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_canary_sees_decoded_text.py), [`tests/test_canary_sees_decoded_stream_text.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_canary_sees_decoded_stream_text.py).
