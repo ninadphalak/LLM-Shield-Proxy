@@ -86,6 +86,7 @@ from llm_shield_proxy.security.tool_rbac import (
 from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.native_formats import (
     native_reply_format,
+    native_reply_shaped,
     native_reply_streams,
     rehydrate_native_stream,
     restore_native_reply,
@@ -1833,7 +1834,8 @@ async def _proxy_catch_all_internal(
 
             # Inject stream_options for FinOps usage extraction, into the scanned body and
             # only where the API defines it.
-            if is_streaming and adds_stream_options(path, enable_finops_metering):
+            # Never on a native Gemini or Ollama request: neither API defines the field.
+            if is_streaming and not native_format and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -2393,11 +2395,13 @@ async def _proxy_catch_all_internal(
                         # own token, then rehydrate the caller's own values -- the same order
                         # as the SSE path.
                         scan_target = res_json
-                        if settings.ENABLE_RESPONSE_PII_REDACTION and not native_format:
+                        # A reply without the format's own shape on a native path is handled as 1.8.0 did.
+                        native_shaped = bool(native_format) and native_reply_shaped(native_format, res_json)
+                        if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
                             )
-                        if native_format:
+                        if native_shaped:
                             # Scanned (with response redaction on) and restored as its stream would be.
                             rehydrated_res = await loop.run_in_executor(
                                 None, restore_native_reply, native_format, res_json, vault,

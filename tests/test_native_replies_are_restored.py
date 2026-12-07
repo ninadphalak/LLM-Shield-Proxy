@@ -419,7 +419,8 @@ def test_a_stream_that_ends_early_still_sends_the_held_text(httpx_mock, route, c
     response = call(route)
 
     assert collected(received_lenient(route, response))[1] == f"Email {EMAIL} and charge card {CARD}"
-    assert response.text.endswith("\n")
+    # A last line without a newline is not dropped: it reaches the client as a line of its own.
+    assert ('{"candidates": [{"con' in response.text.splitlines()) is (cut == "mid-line")
 
 
 @pytest.mark.parametrize("pii", [False, True], ids=["no-values", "values-not-in-reply"])
@@ -550,7 +551,7 @@ def test_one_event_stops_restoring_once_its_output_budget_is_spent(httpx_mock, m
     monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
     restored: List[str] = []
     original = native_formats.NativeRestorer._whole
-    monkeypatch.setattr(native_formats.NativeRestorer, "_whole", lambda self, text: restored.append(text) or original(self, text))
+    monkeypatch.setattr(native_formats.NativeRestorer, "_whole", lambda self, text: ("EMAIL" in text and restored.append(text)) or original(self, text))
 
     def reply(request: httpx.Request) -> httpx.Response:
         email, _card = stand_ins(request)
