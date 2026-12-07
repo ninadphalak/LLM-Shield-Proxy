@@ -2396,7 +2396,7 @@ async def _proxy_catch_all_internal(
                         # as the SSE path.
                         scan_target = res_json
                         # A reply without the format's own shape on a native path is handled as 1.8.0 did.
-                        native_shaped = bool(native_format) and native_reply_shaped(native_format, res_json)
+                        native_shaped = native_format if native_format and native_reply_shaped(native_format, res_json) else None
                         if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
                             scan_target = await loop.run_in_executor(
                                 None, _redact_model_originated_json_response, res_json, vault
@@ -2404,7 +2404,7 @@ async def _proxy_catch_all_internal(
                         if native_shaped:
                             # Scanned (with response redaction on) and restored as its stream would be.
                             rehydrated_res = await loop.run_in_executor(
-                                None, restore_native_reply, native_format, res_json, vault,
+                                None, restore_native_reply, native_shaped, res_json, vault,
                                 settings.ENABLE_RESPONSE_PII_REDACTION,
                                 settings.CANARY_TOKEN if enable_canary_tripwire else None, MAX_REHYDRATED_REPLY_BYTES,
                             )
