@@ -2548,7 +2548,7 @@ async def _reply_holds_canary(check: Callable[[Any, str], bool], reply: Any) -> 
 
 
 def _tripwire_response(
-    session_ref: Any, path: str, virtual_key_id: str, request_id: Optional[str], applied_role_name: Optional[str]
+    session_ref: Any, path: str, virtual_key_id: str, request_id: Optional[str], applied_role_name: str
 ) -> Response:
     AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
     logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
