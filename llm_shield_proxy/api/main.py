@@ -84,6 +84,7 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.responses_api import restore_response_object
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
@@ -2824,6 +2825,12 @@ def _rehydrate_json_response(
                 # entirely and handed the caller a placeholder as a tool argument. Its
                 # `input` is a decoded object, so its leaves are restored in place.
                 block["input"] = _rehydrate_decoded_leaves(block.get("input"), vault, 0, budget)
+
+    # 3. OpenAI Responses API output items, and its output_text field
+    if isinstance(res_copy.get("output"), list):
+        restore_response_object(
+            res_copy, functools.partial(budget.rehydrate, vault), functools.partial(budget.rehydrate, json_vault)
+        )
 
     return res_copy
 

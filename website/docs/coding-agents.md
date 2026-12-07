@@ -39,14 +39,27 @@ cache does not match.
 | Claude Code | `ANTHROPIC_BASE_URL=http://127.0.0.1:8000` and `ANTHROPIC_AUTH_TOKEN=sk-my-agent-key` (sent as `Authorization: Bearer`) or `ANTHROPIC_API_KEY=sk-my-agent-key` (sent as `x-api-key`) | `POST /v1/messages?beta=true` (streamed), `POST /v1/messages/count_tokens`, `HEAD /api/hello`, and `GET /v1/models` when `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
 | Codex CLI | In `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8000/v1"`, or a `[model_providers.<id>]` entry with `base_url`, `env_key` and `wire_api = "responses"` | `POST /v1/responses` (streamed) |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY=sk-my-agent-key`, and the model name with the `openai/` prefix | `POST /v1/chat/completions` |
-| Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key`. For o-series and gpt-5 models also `useResponsesApi: false` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
+| Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
 | Cline | API Provider "OpenAI Compatible", Base URL `http://127.0.0.1:8000/v1`, API Key `sk-my-agent-key`, and a Model ID | `POST /v1/chat/completions` |
 
 ## What works
 
 - **OpenAI Chat Completions**, streamed and not streamed, with tool calls. Values split across
-  stream chunks are put back, and tool-call arguments still parse as JSON. This covers Aider,
-  Cline, and Continue with `useResponsesApi: false`.
+  stream chunks are put back, and tool-call arguments still parse as JSON. This covers Aider
+  and Cline, and Continue on chat completions.
+- **The OpenAI Responses API (`/v1/responses`)**, streamed and not streamed. This is the API
+  that Codex CLI uses, and that Continue uses for o-series and gpt-5 models. Values are put back in message text,
+  refusals, reasoning summaries and reasoning text, function-call arguments, which still parse
+  as JSON, custom tool input, and the `output_text` field. In a stream they are put back in the
+  delta events, in the `.done` events and in the response in `response.completed`, even when a
+  value is split across deltas. The proxy holds back the last characters of a delta while they
+  could be the start of a value. It sends what it held as one more delta event, just before the
+  event that ends that text. That extra event has no `sequence_number`. Every event the provider
+  sent reaches the agent in the same order, with its own `sequence_number`. With
+  `ENABLE_RESPONSE_PII_REDACTION` off (the default), a stream with nothing to put back reaches
+  the agent byte for byte. One delta event with more than 65,536 characters of text ends the
+  stream with an error event, as on chat completions. 1.8.0 passed such an event on without
+  restoring it.
 - **The Anthropic Messages API, for Claude Code and the Anthropic SDKs.** A request to
   `/v1/messages` or `/v1/messages/count_tokens` reaches the provider as the agent sent it, with
   only the detected values replaced. That holds for system blocks with `cache_control`, tools,
@@ -65,11 +78,10 @@ cache does not match.
 
 ## What does not work yet
 
-- **Replies on the Responses API, Gemini native and Ollama native routes are not restored.**
-  On `/v1/responses`, `/v1beta/models/...:generateContent` and `/api/chat` the provider gets the
-  stand-ins, and the agent gets the stand-ins back, not your values. There is no error. This
-  affects Codex CLI, and Continue when it uses the Responses API. Use a chat-completions route
-  where the agent offers one.
+- **Replies on the Gemini native and Ollama native routes are not restored.** On
+  `/v1beta/models/...:generateContent` and `/api/chat` the provider gets the stand-ins, and the
+  agent gets the stand-ins back, not your values. There is no error. Use the provider's
+  OpenAI-compatible chat-completions route where the agent offers one.
 - **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never
