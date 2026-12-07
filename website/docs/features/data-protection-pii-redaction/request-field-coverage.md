@@ -40,7 +40,7 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
 
 The URL path is not scanned, as in 1.8.0. See [URL path](#url-path). Only named query
-parameters are forwarded, with their values checked. See [URL query](#url-query).
+parameters are forwarded, each with a value shape. See [URL query](#url-query).
 
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
@@ -426,36 +426,72 @@ request URLs.
 ## URL query
 
 1.8.0 forwarded no query parameter on the provider routes. Since 1.9.0
-(`QUERY_FORWARD=allowlist`, the default) only these named parameters are forwarded, their
-values are checked with the identifier rules, and the rest of the query is dropped:
+(`QUERY_FORWARD=allowlist`, the default) only named parameters are forwarded, each built-in
+name has a value shape, and the rest of the query is dropped. The built-in names and the
+shape of their values:
 
-- `alt` (Gemini `alt=sse`), `api-version` (Azure OpenAI), `beta` (Anthropic SDK beta calls),
-- `limit`, `after`, `before`, `order`, `after_id`, `before_id`, `page`, `page_size`,
-  `pageSize`, `pageToken`, `page_token`, `offset` (list pagination),
-- `stream`, `starting_after`, `include_obfuscation`, `include`, `include[]`, `purpose`,
-  `model`, `run_id`, `status`, `updateMask`, `view`, `endpoint`,
-- names in `QUERY_FORWARD_ALLOW`.
-
-None of the built-in names takes free text: their values are enums, numbers, ids, cursors
-and field paths. `filter` (Gemini, Vertex AI and OpenAI list filters) is free text that can
-hold a person's name, which the identifier rules do not detect, so it is not built in. An
-operator who needs it adds it with `QUERY_FORWARD_ALLOW=filter`.
+| Parameters | Value |
+| :--- | :--- |
+| `alt` | `json`, `media`, `proto` or `sse` |
+| `order` | `asc` or `desc` |
+| `beta`, `stream`, `include_obfuscation`, `created_by_me`, `default_only` | `true` or `false` |
+| `variant` | `video`, `thumbnail` or `spritesheet` |
+| `bucket_width` | `1m`, `1h` or `1d` |
+| `limit`, `page`, `page_size`, `pageSize`, `offset`, `starting_after`, `expiry` | up to 6 digits |
+| `start_time` | up to 10 digits |
+| `api-version` | a date with an optional suffix (`2024-10-21`, `2025-04-01-preview`), `preview`, `latest`, `v1` |
+| `purpose`, `endpoint`, `source`, `sample_type`, `validationStatus`, `order_by`, `group_by[]`, `category` | a lower-case word of up to 32 characters |
+| `status` | letters and `_` (`QUEUED`) |
+| `view` | upper-case letters and `_` |
+| `datasetType` | lower-case letters, digits and `-` |
+| `supported_parameters` | lower-case words separated by commas |
+| `include`, `include[]` | a field path such as `file_search_call.results` or `step_details.tool_calls[*].file_search.results[*].content` |
+| `updateMask` | field paths separated by commas |
+| `model` | a model id: letters, digits and `. _ : / -`, up to 128 characters |
+| `after`, `before`, `after_id`, `before_id`, `run_id`, `pageToken`, `page_token` | a cursor or object id: letters, digits and `. _ - / + =`, up to 256 characters |
 
 Names are case-sensitive and compared after one percent-decoding. A named pair is dropped,
-with one `QUERY_PARAMETER_DROPPED` audit record that names the parameter and the reason
-and never the value, when its value has a finding under the identifier rules or is a card
-number (`personal_data`), matches a key or token format such as an OpenAI, Anthropic, AWS or
-Google key, a GitHub or Slack token, a JWT or a private-key header (`credential`), is longer
-than 256 characters (`too_long`), holds `&`, `%` or a control character after one decoding,
-or for a built-in name any character but letters, digits and `. _ - : , [ ] / * = +`
-(`unsafe_characters`), cannot be checked
-(`scan_failed`), or comes after the first 32 named pairs (`too_many`, one record). The
-request is still forwarded. A forwarded pair keeps its position and its bytes.
+with one `QUERY_PARAMETER_DROPPED` audit record that names the parameter and the reason and
+never the value, when its value:
+
+- is longer than 256 characters after one decoding (`too_long`),
+- holds `&`, `%` or a control character after one decoding (`unsafe_characters`),
+- matches a key or token format the proxy knows: OpenAI, Anthropic (API, admin and OAuth),
+  OpenRouter, AWS, Google, Stripe, Hugging Face, Groq, xAI and GitLab keys, GitHub and Slack
+  tokens, JWTs and private-key headers (`credential`),
+- has a finding under the identifier rules (an email address, a formatted phone or SSN, an
+  IBAN), or holds a card number, also joined to other text (`personal_data`),
+- does not have its name's shape, or, for a cursor, id or model, is only digits or an IPv4
+  address (`unexpected_value`),
+- cannot be checked (`scan_failed`),
+- or the pair comes after the first 32 named pairs (`too_many`, one record).
+
+The request is still forwarded. A forwarded pair keeps its position and its bytes.
+
+A cursor or an id is a random string, and a random-looking secret (a hex or base64 token, an
+AWS secret access key, a key without a known prefix) cannot be told from one: it is forwarded.
+So can a person's name written as one word (`JohnSmith`) or a date. Do not put secrets or
+personal data in cursor and id parameters. The proxy drops the key formats above, e-mail
+addresses, formatted phone numbers, cards and bare numbers there, not arbitrary text. `model`
+may also carry a caller-chosen fine-tune suffix (`ft:gpt-4o-mini:acme:<suffix>:...`).
+`QUERY_FORWARD=none` forwards no query at all.
+
+Parameters that real calls use and that are not built in, because their values are free text,
+opaque or not checked here: `filter` (Gemini, Vertex AI and OpenAI list filters, an
+expression that can hold a name), `metadata[...]` (OpenAI), `readMask`, `orderBy`,
+`upload_id` and `upload_protocol` (Gemini), `search` and `created_after` (Mistral), and `id`
+(OpenRouter `GET /api/v1/generation`). An operator who needs one adds it with
+`QUERY_FORWARD_ALLOW`, for example `QUERY_FORWARD_ALLOW=filter,id`. Added names get every
+check above except the shape. A `metadata[...]` filter needs each name, such as
+`metadata[team]`.
 
 A parameter that carries a credential (`key`, `api_key`, `access_token`, `token`, `sig`,
-`signature` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` is
-refused at start-up; in `policies.yaml` it is ignored. The proxy does not read a client key from the
-query either: a Gemini client that sends `?key=` must send its key in a header, as before.
+`signature`, `pwd`, `passphrase`, `accessKeyId`, `otp`, `hmac`, `cookie`, `code`,
+`client_secret` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` is
+refused at start-up; in `policies.yaml` it is ignored. `QUERY_FORWARD_ALLOW` takes a
+comma-separated string or, in `policies.yaml`, a list; a value of another type adds no name
+and is reported once per key in the log. The proxy does not read a client key from the query
+either: a Gemini client that sends `?key=` must send its key in a header, as before.
 
 `QUERY_FORWARD=none` drops the whole query, as 1.8.0 did. The Envoy `ext_proc` listener,
 `/v1/mcp` and `/v1/guard/redact` are unchanged.

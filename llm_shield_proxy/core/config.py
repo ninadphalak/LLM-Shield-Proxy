@@ -452,8 +452,10 @@ class Settings(BaseSettings):
             "Which URL query parameters the provider routes forward. 'allowlist' forwards a "
             "parameter only when its name is on the built-in list (alt, api-version, beta, limit, "
             "after and the other pagination and version parameters of the provider APIs) or in "
-            "QUERY_FORWARD_ALLOW, and only when its value is at most 256 characters with no "
-            "finding under the identifier rules; at most 32 such pairs per request. A pair that "
+            "QUERY_FORWARD_ALLOW, and only when its value is at most 256 characters, has the "
+            "name's value shape (QUERY_VALUE_SHAPES), matches no known key format and has no "
+            "finding under the identifier rules; at most 32 such pairs per request. A random-looking "
+            "secret in a cursor or id cannot be told from a cursor and is forwarded. A pair that "
             "fails is dropped with a QUERY_PARAMETER_DROPPED audit record that names the "
             "parameter and the reason, never the value. Every other parameter is dropped. "
             "'none' drops the whole query, as 1.8.0 did. Overridable per virtual key."
@@ -463,8 +465,8 @@ class Settings(BaseSettings):
         default="",
         description=(
             "Comma-separated query parameter names forwarded under QUERY_FORWARD=allowlist, added "
-            "to the built-in list. Case-sensitive, compared after one percent-decoding. Their "
-            "values are still checked. A name that carries a credential (key, api_key, token, sig, "
+            "to the built-in list (a list in policies.yaml). Case-sensitive, compared after one "
+            "percent-decoding. Their values get every check but the shape. A name that carries a credential (key, api_key, token, sig, "
             "signature and the like) is refused at start-up and ignored in policies.yaml: a "
             "credential never travels in a forwarded query. Overridable per virtual key."
         ),
