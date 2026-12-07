@@ -2333,6 +2333,21 @@ async def _proxy_catch_all_internal(
                     res_json = json.loads(upstream_body)
                     loop = asyncio.get_running_loop()
 
+                    if enable_canary_tripwire and settings.CANARY_TOKEN:
+                        # JSON may write any character as a backslash-u escape, which the raw
+                        # check above cannot see: the decoded reply is checked as well, off the loop.
+                        try:
+                            decoded_trip = await loop.run_in_executor(
+                                None, _holds_text, res_json, settings.CANARY_TOKEN
+                            )
+                        except Exception as exc:  # noqa: BLE001  # a check that cannot run refuses
+                            logger.error("Canary check on the decoded reply failed (%s); refusing", type(exc).__name__)
+                            decoded_trip = True
+                        if decoded_trip:
+                            AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
+                            logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
+                            return Response(content="Forbidden", status_code=403)
+
                     if is_v3 and v3_cipher:
                         from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
                             NonStreamingRehydrator,
@@ -2623,6 +2638,42 @@ class _RehydrateBudget:
             raise RehydratedOutputTooLarge("Rehydrated output exceeded maximum safe length")
         self.remaining -= size
         return out
+
+
+# A JSON backslash-u escape, for text that is itself JSON (tool-call arguments).
+_JSON_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _string_holds(text: str, needle: str) -> bool:
+    """`needle` in `text`, or in `text` with its own JSON backslash-u escapes decoded."""
+    if needle in text:
+        return True
+    if "\\u" not in text:
+        return False
+    return needle in _JSON_UNICODE_ESCAPE.sub(lambda match: chr(int(match.group(1), 16)), text)
+
+
+def _holds_text(node: Any, needle: str) -> bool:
+    """True when a string of a decoded JSON value, a key or a value, contains `needle`.
+
+    A string that is JSON text itself (tool-call arguments) is checked with its own escapes
+    decoded as well, as the client will read it. Iterative, so no nesting depth can exhaust
+    the stack. The work is linear in the reply, which MAX_UPSTREAM_RESPONSE_BYTES bounds.
+    """
+    pending: List[Any] = [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if _string_holds(item, needle):
+                return True
+        elif isinstance(item, dict):
+            for key, value in item.items():
+                if isinstance(key, str) and _string_holds(key, needle):
+                    return True
+                pending.append(value)
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
 
 
 def _rehydrated_too_large_response() -> JSONResponse:
