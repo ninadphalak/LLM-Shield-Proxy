@@ -38,10 +38,13 @@ GEMINI_STREAM = "/v1beta/models/gemini-2.5-flash:streamGenerateContent"
 ROUTES: Dict[str, Tuple[str, str, Optional[bool], str]] = {
     "gemini": (GEMINI, "", None, "json"),
     "gemini-array": (GEMINI_STREAM, "", None, "array"),
+    "gemini-sse": (GEMINI_STREAM, "?alt=sse", None, "sse"),
     "ollama-chat": ("/api/chat", "", False, "json"),
     "ollama-generate": ("/api/generate", "", False, "json"),
+    "ollama-chat-stream": ("/api/chat", "", True, "ndjson"),
+    "ollama-generate-stream": ("/api/generate", "", None, "ndjson"),
 }
-STREAMED: List[str] = []
+STREAMED = ["gemini-sse", "ollama-chat-stream", "ollama-generate-stream"]
 WHOLE = ["gemini", "gemini-array", "ollama-chat", "ollama-generate"]
 
 
@@ -233,7 +236,7 @@ def test_a_reply_gets_every_value_back(httpx_mock, route, mode):
 
 
 @pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])
-@pytest.mark.parametrize("route", ["gemini", "ollama-chat"])
+@pytest.mark.parametrize("route", ["gemini", "gemini-sse", "ollama-chat", "ollama-generate-stream"])
 def test_one_way_modes_never_hand_values_back(httpx_mock, monkeypatch, route, mode):
     monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" + "atermark-secret-for-tests")
     mock(httpx_mock, route, provider(route, width=2))
@@ -267,7 +270,7 @@ def test_a_value_split_at_any_offset_comes_back_whole(httpx_mock, route):
         assert_restored(route, call(route))
 
 
-@pytest.mark.parametrize("route", ["gemini", "ollama-chat"])
+@pytest.mark.parametrize("route", ["gemini", "gemini-sse", "ollama-chat", "ollama-chat-stream"])
 def test_two_values_and_the_same_value_twice(httpx_mock, route):
     said = "{e}, {c}, {e} {e} ({c}) Email {e} and charge card {c} today"
     mock(httpx_mock, route, provider(route, said=said, width=1))
@@ -345,7 +348,7 @@ def test_a_reply_that_echoes_the_canary_is_stopped(httpx_mock, monkeypatch, rout
 # 3. Shapes the walk does not expect, and replies with nothing to restore.
 
 
-@pytest.mark.parametrize("route", ["gemini"])
+@pytest.mark.parametrize("route", ["gemini", "gemini-sse", "ollama-chat-stream", "ollama-generate-stream"])
 def test_a_field_of_the_wrong_type_is_scanned_and_keeps_the_held_text(httpx_mock, monkeypatch, route):
     """A number where a list belongs, a line that is not JSON, an empty line: nothing unscanned, nothing lost."""
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
@@ -390,6 +393,26 @@ def received_lenient(route: str, response: httpx.Response) -> List[Any]:
     return out
 
 
+@pytest.mark.parametrize("cut", ["no-final-event", "mid-line"])
+@pytest.mark.parametrize("route", STREAMED)
+def test_a_stream_that_ends_early_still_sends_the_held_text(httpx_mock, route, cut):
+    expected: List[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        events = reply_events(route, f"Email {email} and charge card {card} now.", email, card, width=1)[:-1]
+        expected.append(collected(events)[1].replace(email, EMAIL).replace(card, CARD))
+        chunks = wire(route, events) + ([b'{"candidates": [{"con'] if cut == "mid-line" else [])
+        return httpx.Response(200, headers=provider(route)(request).headers, stream=IteratorStream(chunks))
+
+    mock(httpx_mock, route, reply)
+
+    response = call(route)
+
+    assert collected(received_lenient(route, response))[1] == expected[0]
+    assert EMAIL in expected[0] and response.text.endswith("\n")
+
+
 @pytest.mark.parametrize("pii", [False, True], ids=["no-values", "values-not-in-reply"])
 @pytest.mark.parametrize("route", list(ROUTES))
 def test_a_reply_with_nothing_to_restore_reaches_the_client_byte_for_byte(httpx_mock, route, pii):
@@ -403,6 +426,18 @@ def test_a_reply_with_nothing_to_restore_reaches_the_client_byte_for_byte(httpx_
             assert response.content == b"".join(chunks)
         else:
             assert response.json() == json.loads(b"".join(chunks))
+
+
+@pytest.mark.parametrize("route", STREAMED)
+def test_a_line_longer_than_the_line_bound_ends_the_stream(httpx_mock, monkeypatch, route):
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 4000)
+    mock(httpx_mock, route, provider(route, said="{e} " + "x" * 5000 + " {c}", width=10000))
+
+    response = call(route)
+
+    assert EMAIL not in response.text and "x" * 4000 not in response.text
+    error = received_lenient(route, response)[-1]["error"]
+    assert "could not be safely processed" in json.dumps(error)
 
 
 def test_a_reply_past_the_upstream_size_limit_is_refused_as_on_chat(httpx_mock, monkeypatch):

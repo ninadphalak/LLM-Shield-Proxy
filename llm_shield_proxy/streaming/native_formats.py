@@ -22,18 +22,28 @@ passes through as sent: ids, usage, finish reasons, safety ratings, citations, g
 
 from __future__ import annotations
 
+import asyncio
+import codecs
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Tuple
+from urllib.parse import unquote_plus
 
+import orjson as json
+
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.security.canary import text_holds_canary
+from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
+from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
     CanaryTripped,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
+    _BoundedOutputCoalescer,
     _redact_sibling_strings,
     _SiblingPathTails,
+    redact_model_originated_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +60,7 @@ _GEMINI_WHOLE = (("functionCall", "args", dict), ("functionResponse", "response"
 _WHOLE_PIECE_CHARS = 16 * 1024
 # Decoded tool arguments are walked this deep, as the chat route walks Anthropic tool input.
 _MAX_DEPTH = 40
+_ABORTED = "The response stream was stopped by LLM-Shield-Proxy because it could not be safely processed."
 
 Key = Tuple[Any, str]  # (candidate index, "text" or "thought")
 Slot = Tuple[Key, Dict[str, Any], str]  # (its window, the object holding the text, the field)
@@ -64,6 +75,29 @@ def native_reply_format(path: str) -> Optional[str]:
     if any(p == route or p.endswith("/" + route) for route in _OLLAMA_PATHS):
         return OLLAMA
     return None
+
+
+def native_reply_streams(fmt: str, path: str, payload: Any, query: List[Tuple[str, Optional[str]]]) -> bool:
+    """True when the provider will stream its reply.
+
+    Gemini streams SSE only for `:streamGenerateContent` with `alt=sse` among the query pairs
+    the proxy forwards; without it Google answers one JSON array. Ollama streams unless the
+    body says `"stream": false`.
+    """
+    if fmt == GEMINI:
+        return path.rstrip("/").endswith(":streamGenerateContent") and any(
+            unquote_plus(name) == "alt" and unquote_plus(value or "") == "sse" for name, value in query
+        )
+    return not (isinstance(payload, dict) and payload.get("stream") is False)
+
+
+def native_error_frame(fmt: str, message: str, code: str, status: int = 503) -> bytes:
+    """The event that ends a failed stream, in the shape the format's clients raise on."""
+    if fmt == OLLAMA:
+        return json.dumps({"error": message}) + b"\n"
+    error = {"code": status, "message": message, "status": "UNAVAILABLE" if status == 503 else "INTERNAL",
+             "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code}]}
+    return b"data: " + json.dumps({"error": error}) + b"\n\n"
 
 
 def _list(value: Any) -> List[Any]:
@@ -295,3 +329,137 @@ def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: 
         out.append(restored)
     out += restorer.finish(into_last=True)
     return out if isinstance(root, list) else out[-1]
+
+
+async def rehydrate_native_stream(
+    raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None
+) -> AsyncGenerator[bytes, None]:
+    """A Gemini SSE stream or an Ollama NDJSON stream, restored line by line as it arrives.
+
+    Bounds and failures as on the chat stream: a line longer than MAX_SSE_LINE_LENGTH, more
+    than MAX_STREAM_WINDOWS channels or an output piece past its ceiling ends the stream with
+    one error event whatever SHIELD_FAILURE_MODE says; another error ends it the same way under
+    FAIL_CLOSED and passes the rest through under FAIL_OPEN; the canary ends it with nothing
+    more sent. Lines that are not events (blank lines, SSE comments and other fields) pass
+    through as sent; a line that is not JSON is scanned, not restored.
+    """
+    from llm_shield_proxy.api.main import app_state
+    from llm_shield_proxy.observability.audit import AuditLogger
+    from llm_shield_proxy.security.attestation import StreamDigestReceipt
+
+    ndjson = fmt == OLLAMA
+    prefix = "" if ndjson else "data: "
+    max_line = settings.MAX_SSE_LINE_LENGTH
+    max_piece = settings.MAX_PAYLOAD_SIZE_BYTES + max_line
+    canary = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
+    redact = settings.ENABLE_RESPONSE_PII_REDACTION
+    restorer = NativeRestorer(fmt, vault, max_piece, canary)
+
+    def encoded(event: Any, eol: str, frame: bool) -> bytes:
+        """One event as a line (`frame`: with the blank line that ends an SSE event)."""
+        piece = (prefix + json.dumps(event).decode("utf-8") + eol + (eol if frame and not ndjson else "")).encode()
+        if len(piece) > max_piece:
+            raise StreamCapacityExceeded("Rehydrated native stream output exceeded maximum safe length")
+        return piece
+
+    async def handle(line: str) -> List[bytes]:
+        eol = "\r\n" if line.endswith("\r") else "\n"
+        stripped = line.strip()
+        payload = (stripped or None) if ndjson else (stripped[5:].lstrip() if stripped.startswith("data:") else None)
+        if payload is None:
+            # A blank line, an SSE comment or another field: as sent, scanned when redaction is on.
+            scanned = redact_model_originated_text(line, vault) if redact and stripped else line
+            return [(scanned + "\n").encode("utf-8")]
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            scanned = redact_model_originated_text(payload, vault) if redact else payload
+            return [((prefix + scanned + eol) if scanned != payload else line + "\n").encode("utf-8")]
+        if canary and "\\" in payload and json_holds_canary(event, canary):
+            raise CanaryTripped("Canary token found in a decoded stream event")
+        if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
+            # A large event is restored in a worker thread, awaited so no later event overtakes it.
+            frames, restored, changed = await asyncio.to_thread(restorer.process, event, redact)
+        else:
+            frames, restored, changed = restorer.process(event, redact)
+        out = [encoded(frame, eol, True) for frame in frames]
+        out.append(encoded(restored, eol, False) if changed else (line + "\n").encode("utf-8"))
+        return out
+
+    async def inner() -> AsyncGenerator[bytes, None]:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = canary_tail = ""
+        ended = passing_through = False  # ended: aborted or the client left, nothing is flushed
+        try:
+            async for chunk in raw_stream:
+                if app_state.is_draining:
+                    logger.warning("Pod is draining. Ending the stream.")
+                    break
+                if passing_through:
+                    yield chunk
+                    continue
+                outgoing = _BoundedOutputCoalescer(max_line)
+                lines: List[str] = []
+                at = 0
+                try:
+                    text = decoder.decode(chunk, final=False)
+                    if canary and (canary in text or canary in canary_tail + text[: len(canary) - 1]):
+                        raise CanaryTripped("Canary token found in the stream")
+                    if canary:
+                        canary_tail = (canary_tail + text)[-(len(canary) - 1):] if len(canary) > 1 else ""
+                    pending += text
+                    if len(pending) > max_line:
+                        raise StreamCapacityExceeded("Line accumulator exceeded maximum safe length")
+                    if "\n" in text:
+                        *lines, pending = pending.split("\n")
+                    for at, line in enumerate(lines):
+                        for piece in await handle(line):
+                            for ready in outgoing.push(piece):
+                                yield ready
+                    for ready in outgoing.drain():
+                        yield ready
+                except Exception as exc:  # noqa: BLE001  # every failure ends in a defined way
+                    for ready in outgoing.drain():  # already restored and safe
+                        yield ready
+                    if isinstance(exc, CanaryTripped):
+                        logger.critical("Canary Tripwire triggered in a native reply stream. Aborting connection.")
+                        AuditLogger.log_tripwire_event(
+                            session_id=getattr(vault, "session_id", "ephemeral"), path=path,
+                            virtual_key_id=getattr(vault, "virtual_key_id", "unknown"), request_id=request_id,
+                        )
+                        ended = True
+                        return
+                    bound = isinstance(exc, StreamCapacityExceeded)
+                    logger.error("Native stream restore failed (%s): %s",
+                                 "capacity" if bound else settings.SHIELD_FAILURE_MODE, type(exc).__name__)
+                    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" or bound:
+                        ended = True
+                        yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
+                        return
+                    # FAIL_OPEN, as on the chat stream: the lines after the failing one go out as sent.
+                    passing_through = True
+                    rest = "".join(line + "\n" for line in lines[at + 1:]) + pending
+                    if rest:
+                        yield rest.encode("utf-8")
+                    pending = ""
+        except (GeneratorExit, asyncio.CancelledError):
+            ended = True
+            raise
+        finally:
+            if not ended and not passing_through:
+                pending += decoder.decode(b"", final=True)
+                for frame in restorer.finish():
+                    yield encoded(frame, "\n", True)
+                if pending:
+                    # An upstream that stops mid-line: the fragment is dropped, not sent unscanned.
+                    logger.warning("Native stream ended mid-line; dropped %d unterminated bytes", len(pending.encode()))
+
+    attestation = StreamDigestReceipt(session_id=getattr(vault, "session_id", "stateless-session"))
+    span = tracer.start_span("buffer_flush")
+    try:
+        async for piece in inner():
+            attestation.update(piece)
+            yield piece
+    finally:
+        span.end()
+        attestation.emit_audit_receipt()

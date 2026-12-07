@@ -86,6 +86,8 @@ from llm_shield_proxy.security.tool_rbac import (
 from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.native_formats import (
     native_reply_format,
+    native_reply_streams,
+    rehydrate_native_stream,
     restore_native_reply,
 )
 from llm_shield_proxy.streaming.responses_api import restore_response_object
@@ -1824,7 +1826,10 @@ async def _proxy_catch_all_internal(
             # Gemini and Ollama native replies are read and restored in their own shape, chosen
             # by the path the client called (see native_formats).
             native_format = native_reply_format(path)
-            is_streaming = bool(payload.get("stream", False))
+            if native_format:
+                is_streaming = native_reply_streams(native_format, path, payload, scanned.query)
+            else:
+                is_streaming = bool(payload.get("stream", False))
 
             # Inject stream_options for FinOps usage extraction, into the scanned body and
             # only where the API defines it.
@@ -2178,7 +2183,7 @@ async def _proxy_catch_all_internal(
                     if upstream_res is None:
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
-                    client_format = client_api_format(path)
+                    client_format = native_format or client_api_format(path)
                     try:
                         if is_v3 and v3_cipher:
                             from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
@@ -2200,6 +2205,11 @@ async def _proxy_catch_all_internal(
                             final_chunk = lexer.flush()
                             if final_chunk:
                                 yield final_chunk.encode("utf-8")
+                        elif native_format:
+                            async for b_chunk in rehydrate_native_stream(
+                                upstream_io.guarded_stream(upstream_res.aiter_bytes()), vault, native_format, path, request_id
+                            ):
+                                yield b_chunk
                         else:
                             async for b_chunk in rehydrate_sse_stream(
                                 upstream_io.guarded_stream(upstream_res.aiter_bytes()),
@@ -2234,7 +2244,7 @@ async def _proxy_catch_all_internal(
                     wrapped_stream(),
                     status_code=upstream_res.status_code,
                     headers=res_headers,
-                    media_type="text/event-stream",
+                    media_type="application/x-ndjson" if native_format == "ollama" else "text/event-stream",
                 )
             else:
                 attempt = 0
