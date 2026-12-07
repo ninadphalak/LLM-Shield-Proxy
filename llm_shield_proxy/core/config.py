@@ -702,6 +702,27 @@ class Settings(BaseSettings):
             "Bare hex is replaced either way."
         ),
     )
+    REDACTION_ALLOW_VALUES: str | list[str] = Field(
+        default="",
+        description=(
+            "Comma-separated values never replaced in text values and replies (a list in "
+            "config.yaml or policies.yaml): a detection whose whole text equals an entry, ASCII "
+            "letters compared case-insensitively. '*@example.com' keeps every address at exactly "
+            "that domain, '*.internal.example.com' every host name ending in that suffix. A "
+            "detection that holds or overlaps an allowed value is still replaced. Keys, tokens "
+            "and encoded values are always replaced; an entry shaped like a key is refused at "
+            "start-up. At most 1,000 entries of at most 256 characters. Settable per role."
+        ),
+    )
+    REDACTION_DISABLED_TYPES: str | list[str] = Field(
+        default="",
+        description=(
+            "Comma-separated entity type names (EMAIL, PHONE, IP_ADDRESS, ... and custom pattern "
+            "names) not replaced in text values and replies. An unknown name is refused at "
+            "start-up. Turning off a key or token type sends those keys to the provider, and "
+            "logs a warning at start-up. Settable per role."
+        ),
+    )
     ENABLE_TIER3_ONNX_NER: bool = Field(
         default=False, description="Enable Tier 3 ONNX Runtime contextual Named Entity Recognition"
     )

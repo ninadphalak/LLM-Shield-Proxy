@@ -154,11 +154,50 @@ def check_before_serving(settings: Any) -> None:
             f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
             "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
         )
+    refusal, warning = redaction_choices_check(settings, pii_engine)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if warning:
+        server_log.warning("%s", warning)
     if settings.CUSTOM_REGEX_PATH:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def redaction_choices_check(settings: Any, engine: Any) -> Tuple[str, str]:
+    """(refusal, warning) for REDACTION_ALLOW_VALUES and REDACTION_DISABLED_TYPES, "" for none.
+
+    A line names an entry by its number, never its text. Used by the server and `redact`.
+    """
+    import unicodedata
+
+    from llm_shield_proxy.engines import redaction_choices as choices
+
+    _allow, problems = choices.allow_list(settings.REDACTION_ALLOW_VALUES)
+    disabled, more = choices.disabled_types(settings.REDACTION_DISABLED_TYPES, engine.entity_types)
+    problems += more
+    for number, entry in enumerate(choices.setting_items(settings.REDACTION_ALLOW_VALUES) or [], start=1):
+        if problems:
+            break
+        if entry.startswith("*"):
+            continue
+        found = engine.detect_spans(unicodedata.normalize("NFKC", entry), metered=False, operator_choices=False)
+        if {span[2] for span in found} & choices.NEVER_ALLOWED_TYPES:
+            problems.append(
+                f"REDACTION_ALLOW_VALUES entry {number} looks like a key, a token or an encoded value, "
+                "and those are always replaced"
+            )
+    if problems:
+        return f"{problems[0]}. Fix the setting or unset it.", ""
+    off = sorted(disabled & choices.NEVER_ALLOWED_TYPES)
+    if not off:
+        return "", ""
+    return "", (
+        f"REDACTION_DISABLED_TYPES turns off {', '.join(off)}: keys, tokens and encoded values of "
+        "these types are sent to the provider unchanged."
+    )
 
 
 # The address the `llm-shield-proxy` command binds, for the start-up summary. Empty when
@@ -246,8 +285,13 @@ def startup_summary(settings: Any, engine: Any) -> str:
         f"  Detector tiers on: {', '.join(tiers)}",
         f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
-        f"  Settings files read: {', '.join(files) if files else 'none'}",
     ]
+    from llm_shield_proxy.engines.redaction_choices import setting_items
+
+    types_off = setting_items(settings.REDACTION_DISABLED_TYPES)
+    if types_off:
+        lines.append(f"  Types off: {', '.join(types_off)}")
+    lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
     return "\n".join(lines)
 
 
