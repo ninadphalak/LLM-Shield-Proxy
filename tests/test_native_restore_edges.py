@@ -77,6 +77,8 @@ def test_one_json_object_without_a_final_newline_on_an_ollama_stream_arrives_who
     response = call("ollama-generate-stream")
 
     assert response.json()["choices"][0]["message"]["content"] == f"Sent to {EMAIL} ok"
+    if indent:  # line by line as sent, only the stand-in replaced
+        assert response.text == json.dumps(openai_reply(EMAIL), indent=indent)
 
 
 @pytest.mark.parametrize("route", STREAMS)
@@ -230,3 +232,18 @@ def test_a_long_line_that_is_not_json_is_scanned_off_the_event_loop(httpx_mock, 
     assert text.count(EMAIL) == 4000 * 2 + 1
     assert text.index("not json") < text.index(f"short {EMAIL}")
 
+
+
+def test_a_last_json_line_without_a_newline_is_restored_and_the_stream_stays_valid_ndjson(httpx_mock):
+    route = "ollama-chat-stream"
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        chunks = wire(route, [ollama_line(route, f"to {stand_ins(request)[0]}")])
+        return httpx.Response(200, stream=IteratorStream([chunks[0].rstrip(b"\n")]))
+
+    mock(httpx_mock, route, reply)
+
+    lines = call(route).text.splitlines()
+
+    assert all(json.loads(line) for line in lines)  # no blank line between the last line and held text
+    assert collected([json.loads(line) for line in lines])[1] == f"to {EMAIL}"

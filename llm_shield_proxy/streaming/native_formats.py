@@ -429,9 +429,7 @@ async def rehydrate_native_stream(
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
-            restored_text = await plain(payload)
-            out = (prefix + restored_text + eol) if restored_text != payload else line + end
-            return [out.encode("utf-8")]
+            return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
         if canary and "\\" in payload and json_holds_canary(event, canary):
             raise CanaryTripped("Canary token found in a decoded stream event")
         if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
@@ -470,8 +468,9 @@ async def rehydrate_native_stream(
             state["pending"] = pending
             for at, line in enumerate(lines):
                 end = "" if last and at == len(lines) - 1 and not text.endswith("\n") else "\n"
-                state["open"] = not end  # a later frame must start on a line of its own
                 for piece in await handle(line, end):
+                    # A later frame must start on a line of its own.
+                    state["open"] = not piece.endswith(b"\n")
                     for ready in outgoing.push(piece):
                         yield ready
             for ready in outgoing.drain():
