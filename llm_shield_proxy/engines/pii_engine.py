@@ -1057,6 +1057,13 @@ def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) ->
     return sorted(kept + found, key=lambda span: span[0])
 
 
+class _Spans(list):
+    """The spans detect_spans returns, and the starts of the parts kept from overlapping
+    detections (see _with_uncovered_parts), which 1.8.0 did not replace."""
+
+    parts: frozenset = frozenset()
+
+
 def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
     """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
 
@@ -1066,9 +1073,26 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     A touching pair is common: the part of an overlapping span that no kept span covers
     starts where the kept span ends (see _with_uncovered_parts). The joined span keeps the
     earlier span's type.
+
+    A part kept from an overlapping detection that a letter or digit touches (a private-key
+    header written against a word: "<secret>-----BEGIN RSA PRIVATE KEY-----b") is left as
+    it is here, as 1.8.0 left it: its stand-in, alone or joined, would be part of a longer
+    word and would not be restored, and the value before it would not be either.
     """
     if getattr(vault, "synthetic", False) is not True:
         return spans
+    parts = getattr(spans, "parts", frozenset())
+    if parts:
+        starts = {span[0] for span in spans}
+        ends = {span[1] for span in spans}
+
+        def glued(span: Tuple[int, int, str, str]) -> bool:
+            start, end = span[0], span[1]
+            left = start > 0 and start not in ends and text[start - 1].isalnum()
+            right = end < len(text) and end not in starts and text[end].isalnum()
+            return left or right
+
+        spans = [span for span in spans if span[0] not in parts or not glued(span)]
     joined: List[Tuple[int, int, str, str]] = []
     for span in spans:
         if joined and span[0] == joined[-1][1]:
@@ -1107,6 +1131,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
             last_end = end
         elif end > last_end:
             dropped.append(span)
+    kept_starts = {span[0] for span in non_overlapping}
     if dropped and not formats_of_1_8:
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
@@ -1120,7 +1145,9 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    return completed
+    resolved = _Spans(completed)
+    resolved.parts = frozenset(span[0] for span in completed if span[0] not in kept_starts)
+    return resolved
 
 
 def safe_json_path(json_path: str) -> str:

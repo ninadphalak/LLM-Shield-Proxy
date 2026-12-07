@@ -229,3 +229,50 @@ def test_a_one_way_mode_replaces_both_overlapping_values_and_gives_neither_back(
     for text in (sent, got):
         assert "smith" not in text and "example.com" not in text and TOKEN[:16] not in text, text
     assert sent.startswith("token [") and sent.endswith("] end"), sent
+
+
+# A part kept from an overlapping detection that a letter or digit touches. A private-key header
+# has no right boundary, so it can be written against a word: the part of it past a secret or
+# a card would get a stand-in that is part of a longer word, and in synthetic mode the value
+# before it would not be restored either. That part is left as 1.8.0 left it, and both values
+# restore. The values are built from parts at run time.
+_KEY_HEADER = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+GLUED_PART_SHAPES = {
+    "secret, key header, letter": "agh" + "r_Bt2zhVfubsTMAjjRkQPho30pqHxopd30I172-" + _KEY_HEADER + "b",
+    "card, key header, digits": (
+        "a411-16-4592-0223625 " + _KEY_HEADER + "5076:bd8f:4a72:fbd5:8269:35e6:86e8:c7ec " + "AK" + "IAOQ4IV4ZSFS22U95Wb"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(GLUED_PART_SHAPES))
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_a_part_glued_to_a_word_does_not_stop_the_restore(shape, mode, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text = GLUED_PART_SHAPES[shape]
+    session = f"glued-part-{mode}-{shape}"
+    sent, got = _round_trip(text, header, session, httpx_mock)
+    assert got == text, (sent, got)
+
+    failures = []
+    for cut in range(len(sent) + 1):
+        httpx_mock.reset()
+        circuit_breaker_cache.clear()
+        _, got = _round_trip(text, header, session, httpx_mock, lambda reply, cut=cut: [reply[:cut], reply[cut:]])
+        if got != text:
+            failures.append((cut, got))
+
+    assert not failures, (sent, failures[:3])
+
+
+def test_a_secret_after_an_email_is_redacted_past_the_email(httpx_mock, monkeypatch):
+    """The part of an entropy detection past an earlier email is replaced too, not only the
+    part of a Tier 1 detection: in 1.8.0 the secret after the email reached the provider."""
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    secret = _random_token(11, 44)
+
+    sent = _forwarded(f"x alice.{EMAIL_LOCAL_TAIL}-{secret} y", httpx_mock)
+
+    assert secret[:12] not in sent and secret[-12:] not in sent, sent
+    assert "smith" not in sent and "[EMAIL_" in sent, sent
