@@ -878,16 +878,6 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def refuse_credential_query_names(self) -> "Settings":
-        refused = credential_query_names(self.QUERY_FORWARD_ALLOW)
-        if refused:
-            raise ValueError(
-                f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential. A credential "
-                "never travels in a forwarded query; remove the name."
-            )
-        return self
-
-    @model_validator(mode="after")
     def validate_watermark_secret(self) -> "Settings":
         if self.ENABLE_WATERMARKING and not self.SHIELD_WATERMARK_SECRET:
             raise ValueError("SHIELD_WATERMARK_SECRET must be set if ENABLE_WATERMARKING is True.")

@@ -18,10 +18,10 @@ from unittest.mock import patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import Settings, settings
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.observability.audit import AuditLogger
 
 OPENAI = "https://api.openai.com"
@@ -178,13 +178,15 @@ def test_a_credential_name_is_never_forwarded_and_its_value_never_logged(httpx_m
 
 
 @pytest.mark.parametrize("name", ["key", "API_KEY", "access-token", "client_secret", "sig", "my_token", "x-auth"])
-def test_a_credential_name_in_the_setting_is_refused_at_start_up(name):
-    with pytest.raises(ValidationError, match="QUERY_FORWARD_ALLOW"):
-        Settings(QUERY_FORWARD_ALLOW=f"region,{name}")
+def test_a_credential_name_in_the_setting_is_refused_at_start_up(monkeypatch, name):
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", f"region,{name}")
+    with pytest.raises(StartupRefusal, match=f"QUERY_FORWARD_ALLOW lists {name}, which names a credential"):
+        check_before_serving(settings)
 
 
-def test_built_in_names_pass_the_start_up_check():
-    Settings(QUERY_FORWARD_ALLOW="pageToken,page_token,after,region")
+def test_built_in_names_pass_the_start_up_check(monkeypatch):
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "pageToken,page_token,after,region")
+    check_before_serving(settings)
 
 
 @pytest.mark.parametrize(

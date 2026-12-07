@@ -145,6 +145,15 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    # A credential never travels in a forwarded query (a per-key value ignores such a name).
+    from llm_shield_proxy.core.config import credential_query_names
+
+    refused = credential_query_names(settings.QUERY_FORWARD_ALLOW)
+    if refused:
+        raise StartupRefusal(
+            f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
+            "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
+        )
     if settings.CUSTOM_REGEX_PATH:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names

@@ -445,8 +445,8 @@ control character after one decoding (`unsafe_characters`), cannot be checked
 request is still forwarded. A forwarded pair keeps its position and its bytes.
 
 A parameter that carries a credential (`key`, `api_key`, `access_token`, `token`, `sig`,
-`signature` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` stops
-start-up; in `policies.yaml` it is ignored. The proxy does not read a client key from the
+`signature` and the like) is never forwarded. Listing one in `QUERY_FORWARD_ALLOW` is
+refused at start-up; in `policies.yaml` it is ignored. The proxy does not read a client key from the
 query either: a Gemini client that sends `?key=` must send its key in a header, as before.
 
 `QUERY_FORWARD=none` drops the whole query, as 1.8.0 did. The Envoy `ext_proc` listener,
