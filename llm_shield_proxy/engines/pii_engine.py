@@ -576,25 +576,34 @@ CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
 # Separators that may appear inside a single printed identifier.
 _DIGIT_RUN_SEPARATORS = "-. "
 
+# Keys and tokens hold no space, so their spans never grow over one: "<hash> 4bae2c7d83"
+# used to become one span over the hash, the space and the "4".
+_NO_SPACE_TYPES: frozenset[str] = frozenset(
+    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY"}
+)
 
-def _extend_span_over_digit_run(text: str, end: int, limit: int) -> int:
+
+def _extend_span_over_digit_run(
+    text: str, end: int, limit: int, *, spaces: bool = True, whole_words: bool = False
+) -> int:
     """Grow a span rightwards while the digit run it ended in continues.
 
     ``limit`` is the start of the next accepted span (or the end of the text), so growth
-    can never create an overlap or steal a neighbouring identifier.
+    can never create an overlap or steal a neighbouring identifier. With ``whole_words``,
+    a group after a separator is taken only when a letter or digit does not follow it:
+    a span that ends inside a word ("4bae2c7d83") leaves a stand-in glued to the rest of
+    the word, which the reply cannot restore.
     """
-    while end < limit:
-        character = text[end]
-        if character.isdigit():
-            end += 1
-        elif (
-            character in _DIGIT_RUN_SEPARATORS
-            and end + 1 < limit
-            and text[end + 1].isdigit()
-        ):
-            end += 2
-        else:
+    separators = _DIGIT_RUN_SEPARATORS if spaces else _DIGIT_RUN_SEPARATORS.replace(" ", "")
+    while end < limit and text[end].isdigit():
+        end += 1
+    while end + 1 < limit and text[end] in separators and text[end + 1].isdigit():
+        group_end = end + 1
+        while group_end < limit and text[group_end].isdigit():
+            group_end += 1
+        if whole_words and group_end < limit and (text[group_end].isalnum() or text[group_end] == "_"):
             break
+        end = group_end
     return end
 
 
@@ -1116,7 +1125,12 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
         if end > start and text[end - 1].isdigit():
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
-            grown = _extend_span_over_digit_run(text, end, limit)
+            if formats_of_1_8:
+                grown = _extend_span_over_digit_run(text, end, limit)
+            else:
+                grown = _extend_span_over_digit_run(
+                    text, end, limit, spaces=entity_type not in _NO_SPACE_TYPES, whole_words=True
+                )
             if grown != end:
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
