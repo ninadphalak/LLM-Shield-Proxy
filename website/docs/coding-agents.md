@@ -21,10 +21,13 @@ export VALID_VIRTUAL_KEYS=sk-my-agent-key
 export ANTHROPIC_API_KEY=your-anthropic-key          # or OPENAI_API_KEY
 export UPSTREAM_BASE_URL=https://api.anthropic.com   # or https://api.openai.com
 export SHIELD_ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+export SYNTAX_HASHES=keep   # send git hashes, lock-file and image digests unchanged
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
 The agent sends `sk-my-agent-key`. The proxy replaces it with the provider key.
+
+`SYNTAX_HASHES=keep` sends a hash written in its own syntax (`sha256:<hex>`, `sha512-` integrity strings, image digests, git's `commit`, `index` and `Merge:` lines) unchanged when no key-like word or credential label is near it. What it gives up: a password hash written that way, such as a line of `sha256:<hex>` in a file the agent reads, also reaches the provider. The default, `redact`, replaces these hashes as 1.8.0 did.
 
 Set `SHIELD_ENCRYPTION_KEY` yourself and keep it. Without it, each proxy process picks a
 random key, so the made-up values that stand in for your data change after a restart and
@@ -89,10 +92,7 @@ cache does not match.
 - **Values in the system prompt are replaced one way.** The provider gets the stand-in, and if
   the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
   system prompt is treated as the application's own text, not the user's.
-- **Hashes in tool results can be replaced as secrets.** Long hex strings such as git commit
-  hashes can be detected as secret keys. A 40-character hash followed by a space and a digit,
-  as in `git log --format='%H %h'`, is replaced together with that digit, and the reply does
-  not get the original back.
+- **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With the default `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it.
 - **Thinking text the model wrote is checked again when the agent sends it back.** A value the
   model wrote in its own thinking, such as an e-mail address it made up, reaches the agent
   unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces

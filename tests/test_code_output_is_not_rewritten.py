@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
 from llm_shield_proxy.engines import header_scan, syntax_hashes
 from tests import test_tier1_misses as tier1_misses
 from tests.test_overlapping_detections import RESTORING_MODES, _one_by_one, _round_trip
@@ -42,6 +42,8 @@ def defaults(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
     monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
+    # The hash tests below are about SYNTAX_HASHES=keep, the opt-in; the default is tested at the end.
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "keep")
 
 
 def _forwarded(text: str, httpx_mock) -> str:
@@ -457,3 +459,36 @@ def test_every_pattern_is_linear_on_its_worst_case(case):
         syntax_hashes.syntax_hash_regions(sample)
         syntax_hashes.uuid_regions(sample)
         assert time.perf_counter() - started < 2.0, case
+
+
+# --- The default: every hash shape is replaced as in 1.8.0 -------------------------------------
+
+
+@pytest.fixture
+def default_setting(monkeypatch):
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", Settings.model_fields["SYNTAX_HASHES"].default)
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_by_default_a_hash_in_its_own_syntax_is_replaced_as_in_1_8(shape, httpx_mock, default_setting):
+    text, digest, _keyed = SHAPES[shape]
+    sent = _forwarded(text, httpx_mock)
+    assert digest not in sent and digest[:16] not in sent, sent
+
+
+def test_by_default_the_uuid_and_space_rules_still_apply(httpx_mock, default_setting):
+    text = f"{SHA} 4bae2c7d83 feat(duckdb): x id {UUID} ok"
+    assert _forwarded(text, httpx_mock) == f"[SECRET_KEY_1] 4bae2c7d83 feat(duckdb): x id {UUID} ok"
+
+
+def test_a_role_can_opt_in_to_keep(default_setting):
+    """SYNTAX_HASHES in a role of policies.yaml applies to that role's keys only."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    text = f'{{ url = "x.whl", hash = "sha256:{H64}" }}'
+    assert pii_engine.detect_spans(text)
+    token = request_policy_ctx.set({"SYNTAX_HASHES": "keep"})
+    try:
+        assert pii_engine.detect_spans(text) == []
+    finally:
+        request_policy_ctx.reset(token)
