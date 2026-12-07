@@ -1099,6 +1099,10 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
         raw_spans = syntax_hashes.without_regions(
             text, raw_spans, syntax_hashes.hex_id_regions(text), syntax_hashes.ID_EXEMPT_TYPES
         )
+    if found & syntax_hashes.HASH_EXEMPT_TYPES and settings.SYNTAX_HASHES == "keep":
+        raw_spans = syntax_hashes.without_regions(
+            text, raw_spans, syntax_hashes.syntax_hash_regions(text), syntax_hashes.HASH_EXEMPT_TYPES
+        )
     return raw_spans
 
 

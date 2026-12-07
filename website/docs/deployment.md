@@ -123,6 +123,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | :--- | :--- | :--- |
 | `ENABLE_TIER2_ENTROPY` | `True` | Enable Shannon entropy scanning for unstructured secrets. |
 | `SHANNON_ENTROPY_THRESHOLD` | `4.5` | Minimum entropy bits/char to trigger detection. |
+| `SYNTAX_HASHES` | `keep` | `keep` sends a hash unchanged when its syntax says it is one (`sha256:<hex>` and other algorithm prefixes, image digests, `sha512-` integrity strings, git `commit`, `index` and `Merge:` lines) and no key-like word is next to it. `redact` replaces them, as before 1.9.0. Bare hex is replaced either way. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |

@@ -7,6 +7,7 @@ restores, streamed and not. Key-shaped values are built from parts at run time.
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 
@@ -110,3 +111,84 @@ def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
 def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock):
     sent = _forwarded(text, httpx_mock)
     assert phone not in sent and "[PHONE_" in sent, sent
+
+
+# --- Hashes whose syntax says they are hashes ---------------------------------------------------
+
+H64, H40, H40B, H32, H128 = _hex(1, 64), _hex(2, 40), _hex(3, 40), _hex(4, 32), _hex(5, 128)
+
+
+def _b64(size: int) -> str:
+    """Base64 of `size` random bytes with no "/", so the digest is one token."""
+    rng = random.Random(size)
+    while "/" in (value := base64.b64encode(rng.randbytes(size)).decode()):
+        pass
+    return value
+
+
+B256, B384, B512 = _b64(32), _b64(48), _b64(64)
+
+# name: (text, the digest, the same digest next to a key-like word). Every exempted shape has a row.
+SHAPES = {
+    "uv.lock sha256": (f'{{ url = "x.whl", hash = "sha256:{H64}", size = 1 }}', H64, f'api_key = "sha256:{H64}"'),
+    "pip --hash": (f"    --hash=sha256:{H64} \\", H64, f"  token: sha256:{H64}"),
+    "sha1 prefix": (f"blob sha1:{H40} ok", H40, f"?secret=sha1:{H40}"),
+    "sha512 prefix": (f"digest sha512:{H128}", H128, f"Authorization: Bearer sha512:{H128}"),
+    "md5 prefix": (f"etag md5:{H32}", H32, f'"password": "md5:{H32}"'),
+    "image digest": (f"FROM python@sha256:{H64} AS base", H64, f"FROM python@sha256:{H64} # private"),
+    "sha256 integrity": (f'<script integrity="sha256-{B256}"></script>', B256, f'credential="sha256-{B256}"'),
+    "sha384 integrity": (f'<link integrity="sha384-{B384}">', B384, f"auth: sha384-{B384}"),
+    "sha512 integrity": (f'  "integrity": "sha512-{B512}",', B512, f'  "apiKey": "sha512-{B512}",'),
+    "git log commit line": (f"commit {H40} (HEAD -> main)\nAuthor: Dev", H40, f"commit {H40} (HEAD -> fix/token)"),
+    "git diff index line": (f"diff --git a/auth.py b/auth.py\nindex {H40}..{H40B} 100644", H40, f"index {H40}..{H40B} # key"),
+    "git index short digits": ("index 2044483..4912611 100644\n--- a/x", "2044483", "index 2044483..4912611 pwd"),
+    "git Merge line": (f"commit {H40B}\nMerge: {H40} 5d2c9f1\nAuthor: Dev", H40, f"Merge: {H40} 5d2c9f1 secret"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_hash_in_its_own_syntax_is_left_alone(shape, httpx_mock):
+    text, _digest, _keyed = SHAPES[shape]
+    assert _forwarded(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_the_same_hash_next_to_a_key_word_is_replaced(shape, httpx_mock):
+    _text, digest, keyed = SHAPES[shape]
+    sent = _forwarded(keyed, httpx_mock)
+    assert digest not in sent and digest[:16] not in sent, sent
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_bare_value_of_the_same_length_is_replaced(shape, httpx_mock):
+    _text, digest, _keyed = SHAPES[shape]
+    sent = _forwarded(f"value {digest} end", httpx_mock)
+    assert digest not in sent and digest[:16] not in sent, sent
+
+
+def test_a_secret_after_a_hash_on_the_same_line_is_replaced(httpx_mock):
+    secret = "sk" + "-proj-" + _hex(9, 48)
+    sent = _forwarded(f"FROM python@sha256:{H64} {secret}", httpx_mock)
+    assert sent == f"FROM python@sha256:{H64} [AWS_API_KEY_1]", sent
+
+
+def test_syntax_hashes_redact_replaces_them_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
+    sent = _forwarded(SHAPES["uv.lock sha256"][0], httpx_mock)
+    assert H64 not in sent and "[SECRET_KEY_1]" in sent, sent
+
+
+def test_a_lock_file_with_more_hashes_than_the_vault_holds_is_forwarded(httpx_mock, monkeypatch):
+    """The vault limit refuses a request that would add more values than it holds. Hashes it
+    leaves alone add none, so a lock file passes; with SYNTAX_HASHES=redact the refusal names
+    the limit's setting."""
+    monkeypatch.setattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 20)
+    lock = "\n".join(f'{{ url = "p{i}.whl", hash = "sha256:{_hex(100 + i, 64)}" }}' for i in range(30))
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": lock}]}
+    headers = {**BYOK, "X-Session-ID": "lock-file"}
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
+    refused = client.post("/v1/chat/completions", headers={**headers, "X-Session-ID": "lock-file-2"}, json=body)
+    assert refused.status_code == 413 and "VAULT_MAX_ENTRIES_PER_SESSION" in refused.text, refused.text
