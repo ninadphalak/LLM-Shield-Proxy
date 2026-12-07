@@ -159,3 +159,119 @@ def test_a_large_event_is_restored_off_the_event_loop_and_in_order(httpx_mock, m
     done_text = next(event["text"] for event in events if event["type"] == "response.output_text.done")
     assert done_text == " ".join([f"write to {EMAIL}"] * 4000)
     assert joined(events, "response.output_text") == f"hi {EMAIL}"
+
+
+# F6. Guarantees each covered by one test.
+
+
+def test_function_call_arguments_are_restored_as_json_text(httpx_mock, monkeypatch):
+    """A restored value with a quote and a backslash must still leave valid JSON."""
+    from llm_shield_proxy.api import session_vaults
+
+    secret = 'pa"ss' + chr(92) + 'word 9'  # a double quote and a backslash
+    vaults: List[Any] = []
+    load = session_vaults.load_session_vault
+
+    async def capture(*args: Any) -> Any:
+        vaults.append(await load(*args))
+        return vaults[-1]
+
+    monkeypatch.setattr(session_vaults, "load_session_vault", capture)
+
+    def build(_e: str) -> List[dict]:
+        token = vaults[-1].get_or_create_token(secret, "PASSWORD")
+        arguments = json.dumps({"password": token, "note": "ok"})
+        cut = arguments.index(token) + 2
+        ids = {"item_id": "fc_1", "output_index": 0}
+        return [
+            {"type": "response.function_call_arguments.delta", **ids, "delta": arguments[:cut]},
+            {"type": "response.function_call_arguments.delta", **ids, "delta": arguments[cut:]},
+            {"type": "response.function_call_arguments.done", **ids, "arguments": arguments},
+        ]
+
+    httpx_mock.add_callback(answer(build), method="POST", url=URL)
+
+    events = received(stream())
+
+    streamed_args = joined(events, "response.function_call_arguments")
+    done_args = next(e["arguments"] for e in events if e["type"] == "response.function_call_arguments.done")
+    assert json.loads(streamed_args) == json.loads(done_args) == {"password": secret, "note": "ok"}
+
+
+def test_other_fields_of_a_delta_event_are_scanned_with_redaction_on(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    httpx_mock.add_callback(
+        answer(lambda e: text_deltas(f"hi {e}", x_note=f"from {INVENTED}")), method="POST", url=URL
+    )
+
+    response = stream()
+
+    assert INVENTED not in response.text
+    assert joined(received(response), "response.output_text") == f"hi {EMAIL}"
+
+
+def test_a_stream_that_opens_more_than_256_channels_is_stopped(httpx_mock):
+    def build(_e: str) -> List[dict]:
+        return [{"type": "response.output_text.delta", "item_id": f"m{i}", "output_index": i, "content_index": 0,
+                 "delta": "x"} for i in range(257)]
+
+    httpx_mock.add_callback(answer(build), method="POST", url=URL)
+
+    response = stream()
+
+    assert "shield_stream_aborted" in response.text
+
+
+def _held_tail_position(events: List[dict]) -> int:
+    added = extra_events(events)
+    assert len(added) == 1, events
+    return added[0]
+
+
+@pytest.mark.parametrize("closing", ["response.output_item.done", "response.completed", "response.incomplete"])
+def test_held_text_is_sent_before_the_event_that_closes_its_item_or_the_response(httpx_mock, closing):
+    """No .done for the channel: the item's or the response's end must still release the text first."""
+    final = {"type": closing, "output_index": 0, "item": {"type": "message", "id": "msg_1"}} if "item" in closing else {
+        "type": closing, "response": {"id": "r"}}
+    httpx_mock.add_callback(answer(lambda e: text_deltas(f"hi {e}") + [final]), method="POST", url=URL)
+
+    events = received(stream())
+
+    position = _held_tail_position(events)
+    assert events[position + 1]["type"] == closing
+    assert joined(events, "response.output_text") == f"hi {EMAIL}"
+
+
+def test_the_end_of_one_content_part_does_not_release_another_parts_held_text(httpx_mock):
+    def build(e: str) -> List[dict]:
+        return text_deltas(f"hi {e}", content_index=0) + [
+            {"type": "response.content_part.done", "item_id": "msg_1", "output_index": 0, "content_index": 1,
+             "part": {"type": "output_text", "text": ""}},
+            {"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0, "content_index": 0,
+             "text": f"hi {e}"},
+        ]
+
+    httpx_mock.add_callback(answer(build), method="POST", url=URL)
+
+    events = received(stream())
+
+    assert events[_held_tail_position(events) + 1]["type"] == "response.output_text.done"
+
+
+def test_the_output_budget_is_per_event_not_per_stream(httpx_mock, monkeypatch):
+    """Many small events that each restore a little: none is refused, however many there are."""
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 1000)
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
+
+    def build(e: str) -> List[dict]:
+        text = " ".join([e] * 20)
+        return [{"type": "response.output_text.done", "item_id": f"m{i}", "output_index": i, "content_index": 0,
+                 "text": text} for i in range(30)]
+
+    httpx_mock.add_callback(answer(build), method="POST", url=URL)
+
+    response = stream({"X-Shield-Masking-Mode": "STRUCTURAL_TAG"})
+
+    assert "shield_stream_aborted" not in response.text
+    texts = [e["text"] for e in received(response)]
+    assert texts == [" ".join([EMAIL] * 20)] * 30

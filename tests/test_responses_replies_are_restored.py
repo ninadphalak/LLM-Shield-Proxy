@@ -268,6 +268,7 @@ def stream_events(text: str, email: str, card: str, width: int = 3, offset: int 
     ev("response.reasoning_summary_part.added", item_id="rs_1", output_index=0, summary_index=0, part={"type": "summary_text", "text": ""})
     deltas("response.reasoning_summary_text", {"item_id": "rs_1", "output_index": 0, "summary_index": 0}, summary, "text")
     ev("response.reasoning_summary_part.done", item_id="rs_1", output_index=0, summary_index=0, part=reasoning["summary"][0])
+    deltas("response.reasoning_text", {"item_id": "rs_1", "output_index": 0, "content_index": 0}, text, "text")
     ev("response.output_item.done", output_index=0, item=reasoning)
     ev("response.output_item.added", output_index=1, item=dict(message, content=[], status="in_progress"))
     ev("response.content_part.added", item_id="msg_1", output_index=1, content_index=0, part={"type": "output_text", "text": ""})
@@ -317,6 +318,7 @@ def assert_stream_restored(events: List[dict], arguments: bool = True) -> None:
         ("response.output_text", "text", PROMPT),
         ("response.refusal", "refusal", f"I will not repeat {CARD}."),
         ("response.reasoning_summary_text", "text", "Thinking about " + PROMPT),
+        ("response.reasoning_text", "text", PROMPT),
         ("response.custom_tool_call_input", "input", f"mail {EMAIL}"),
     ] + ([("response.function_call_arguments", "arguments", json.dumps({"to": EMAIL, "card": CARD}))] if arguments else []):
         assert joined(events, kind) == expected, kind
