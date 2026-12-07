@@ -19,7 +19,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
-from llm_shield_proxy.security.canary import canary_hold_length, text_holds_canary
+from llm_shield_proxy.security.canary import canary_hold_length, json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 
 logger = logging.getLogger(__name__)
@@ -1158,6 +1158,10 @@ async def rehydrate_sse_stream(
                                 scanned_line = False
                                 json_str = sse_payload
                                 data_obj = json.loads(json_str)
+                                if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
+                                    # Written with escapes in a field no window reads (a tool name, an id):
+                                    # the raw-bytes check above cannot see it, the client will.
+                                    raise CanaryTripped("Canary token found in a decoded stream event")
 
                                 if isinstance(data_obj, dict) and data_obj.get("type") in (
                                     "message_start",

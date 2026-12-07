@@ -182,3 +182,32 @@ def test_a_stream_without_the_canary_is_not_stopped(httpx_mock, trips, channel):
         assert read(events_of(response.text)) == text
         assert end in response.text
     assert trips == []
+
+
+@pytest.mark.parametrize("written", ["every-character", "one-character"])
+@pytest.mark.parametrize("where", ["chat-tool-name", "anthropic-tool-start-input"])
+def test_an_escaped_canary_in_a_field_no_window_reads_stops_the_stream(httpx_mock, trips, where, written):
+    """Escaped in the event's own JSON: decoded by every client, invisible to the raw-bytes check."""
+    mark = "CANARY_GOES_HERE"
+    if where == "chat-tool-name":
+        channel = "chat-tool-arguments"
+        chunks = chat_stream(["{}"], True)
+        event = {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 1, "id": "call_2", "type": "function", "function": {"name": mark, "arguments": ""}}]}}]}
+    else:
+        channel = "anthropic-input-json"
+        chunks = anthropic_stream(["{}"], True)
+        event = {"type": "content_block_start", "index": 1,
+                 "content_block": {"type": "tool_use", "id": "toolu_2", "name": "f", "input": {"note": mark}}}
+    line = frame(event).decode().replace(mark, WRITTEN[written](CANARY)).encode()
+    assert CANARY.encode() not in line
+    path, extra, _build, _read, end = CHANNELS[channel]
+    httpx_mock.add_response(method="POST", url=f"{UPSTREAM}{path}", stream=IteratorStream(chunks[:2] + [line] + chunks[2:]),
+                            headers={"content-type": "text/event-stream"})
+    model = "claude-sonnet-4-5" if "messages" in path else "gpt-4.1"
+
+    response = client.post(path, headers=BYOK, json={"model": model, "stream": True, **extra})
+
+    assert CANARY not in client_reads(response.text)
+    assert end not in response.text
+    assert trips
