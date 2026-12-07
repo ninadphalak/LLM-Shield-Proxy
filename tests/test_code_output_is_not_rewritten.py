@@ -159,6 +159,7 @@ JOINED_TO_AN_ID = {
     "spaced card after a uuid": (f"{UUID}-4111 1111 1111 1111 y", "1111 1111"),
     "digit run after a hex trace id": (f"trace {_hex(11, 16)}-{_hex(12, 16)}-1234567890123456789012", "1234567890"),
     "phone after 8 hex digits": ("415-555-2671-ab12cd34ef56ab78", "555-2671"),
+    "8-4-4-4-8 is not a uuid": (f"id {UUID[:24]}42661417 ok", "42661417"),
 }
 
 
