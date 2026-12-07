@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pytest_httpx import IteratorStream
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
@@ -234,3 +235,248 @@ def test_a_reply_that_echoes_the_canary_is_refused(httpx_mock, monkeypatch):
 
     assert response.status_code == 403
     assert canary not in response.text
+
+
+# 2. Streamed replies: the `response.*` events, with deltas cut at any character.
+
+
+def pieces(text: str, width: int, offset: int = 0) -> List[str]:
+    head = [text[:offset]] if 0 < offset < len(text) else []
+    rest = text[offset:] if head else text
+    return head + [rest[i : i + width] for i in range(0, len(rest), width)]
+
+
+def stream_events(text: str, email: str, card: str, width: int = 3, offset: int = 0, x: str = "kept") -> List[dict]:
+    """A Responses stream as the API documents it, every text channel cut into pieces."""
+    full = full_reply(text, email, card)
+    reasoning, message, call, custom, _shell = full["output"]
+    refusal, summary = message["content"][1]["refusal"], reasoning["summary"][0]["text"]
+    out: List[dict] = []
+
+    def ev(kind: str, **fields: Any) -> None:
+        out.append({"type": kind, "sequence_number": len(out), **fields})
+
+    def deltas(kind: str, ids: Dict[str, Any], value: str, done_field: str) -> None:
+        for piece in pieces(value, width, offset):
+            ev(f"{kind}.delta", **ids, delta=piece, obfuscation=x)
+        ev(f"{kind}.done", **ids, **{done_field: value})
+
+    skeleton = dict(full, status="in_progress", output=[], output_text="", usage=None)
+    ev("response.created", response=skeleton)
+    ev("response.in_progress", response=skeleton)
+    ev("response.output_item.added", output_index=0, item=dict(reasoning, summary=[], content=[]))
+    ev("response.reasoning_summary_part.added", item_id="rs_1", output_index=0, summary_index=0, part={"type": "summary_text", "text": ""})
+    deltas("response.reasoning_summary_text", {"item_id": "rs_1", "output_index": 0, "summary_index": 0}, summary, "text")
+    ev("response.reasoning_summary_part.done", item_id="rs_1", output_index=0, summary_index=0, part=reasoning["summary"][0])
+    ev("response.output_item.done", output_index=0, item=reasoning)
+    ev("response.output_item.added", output_index=1, item=dict(message, content=[], status="in_progress"))
+    ev("response.content_part.added", item_id="msg_1", output_index=1, content_index=0, part={"type": "output_text", "text": ""})
+    deltas("response.output_text", {"item_id": "msg_1", "output_index": 1, "content_index": 0, "logprobs": []}, text, "text")
+    ev("response.content_part.done", item_id="msg_1", output_index=1, content_index=0, part=message["content"][0])
+    deltas("response.refusal", {"item_id": "msg_1", "output_index": 1, "content_index": 1}, refusal, "refusal")
+    ev("response.output_item.done", output_index=1, item=message)
+    ev("response.output_item.added", output_index=2, item=dict(call, arguments="", status="in_progress"))
+    deltas("response.function_call_arguments", {"item_id": "fc_1", "output_index": 2}, call["arguments"], "arguments")
+    ev("response.output_item.done", output_index=2, item=call)
+    ev("response.output_item.added", output_index=3, item=dict(custom, input=""))
+    deltas("response.custom_tool_call_input", {"item_id": "ctc_1", "output_index": 3}, custom["input"], "input")
+    ev("response.output_item.done", output_index=3, item=custom)
+    ev("response.completed", response=full)
+    return out
+
+
+def sse(events: List[dict]) -> bytes:
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e, separators=(',', ':'))}\n\n" for e in events).encode()
+
+
+def streamed(width: int = 3, offset: int = 0, text: Optional[str] = None):
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        said = (text or "Email {e} and charge card {c} today").format(e=email, c=card)
+        # One network chunk per event, as a provider sends them.
+        chunks = [sse([event]) for event in stream_events(said, email, card, width, offset)]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(chunks))
+
+    return reply
+
+
+def received(response: httpx.Response) -> List[dict]:
+    return [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:") and "[DONE]" not in line]
+
+
+def joined(events: List[dict], kind: str) -> str:
+    return "".join(e["delta"] for e in events if e["type"] == f"{kind}.delta")
+
+
+def done(events: List[dict], kind: str, field: str) -> str:
+    return next(e[field] for e in events if e["type"] == f"{kind}.done")
+
+
+def assert_stream_restored(events: List[dict], arguments: bool = True) -> None:
+    for kind, field, expected in [
+        ("response.output_text", "text", PROMPT),
+        ("response.refusal", "refusal", f"I will not repeat {CARD}."),
+        ("response.reasoning_summary_text", "text", "Thinking about " + PROMPT),
+        ("response.custom_tool_call_input", "input", f"mail {EMAIL}"),
+    ] + ([("response.function_call_arguments", "arguments", json.dumps({"to": EMAIL, "card": CARD}))] if arguments else []):
+        assert joined(events, kind) == expected, kind
+        assert done(events, kind, field) == expected, kind
+    if arguments:
+        assert json.loads(joined(events, "response.function_call_arguments")) == {"to": EMAIL, "card": CARD}
+    assert_restored(events[-1]["response"], arguments)
+    items = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+    assert items[1]["content"][0]["text"] == PROMPT
+
+
+def stream(headers: Optional[Dict[str, str]] = None, text: str = PROMPT) -> httpx.Response:
+    return post({"model": "gpt-4.1", "input": text, "stream": True}, headers)
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 7, 64])
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG", "STATELESS_CRYPTO"])
+def test_a_streamed_reply_gets_every_value_back(httpx_mock, mode, width):
+    httpx_mock.add_callback(streamed(width), method="POST", url=URL)
+
+    response = stream({"X-Shield-Masking-Mode": mode})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert_stream_restored(received(response), arguments=mode != "STATELESS_CRYPTO")
+    email, card = stand_ins(httpx_mock.get_requests()[0])
+    if mode != "STATELESS_CRYPTO":
+        assert email not in response.text and card not in response.text
+
+
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG"])
+def test_a_value_split_at_any_offset_comes_back_whole(httpx_mock, mode):
+    httpx_mock.add_callback(streamed(width=1000, offset=1), method="POST", url=URL)
+    first = stream({"X-Shield-Masking-Mode": mode})
+    assert_stream_restored(received(first))
+    email, card = stand_ins(httpx_mock.get_requests()[0])
+
+    # Every cut through the sentence the provider sends, so through every character of both stand-ins.
+    for offset in range(2, len(f"Email {email} and charge card {card} today")):
+        httpx_mock.add_callback(streamed(width=1000, offset=offset), method="POST", url=URL)
+        assert_stream_restored(received(stream({"X-Shield-Masking-Mode": mode})))
+
+
+@pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])
+def test_a_one_way_mode_stream_never_hands_values_back(httpx_mock, monkeypatch, mode):
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" + "atermark-secret-for-tests")
+    httpx_mock.add_callback(streamed(width=2), method="POST", url=URL)
+
+    response = stream({"X-Shield-Masking-Mode": mode})
+
+    assert response.status_code == 200
+    assert EMAIL not in response.text and CARD not in response.text
+    email, card = stand_ins(httpx_mock.get_requests()[0])
+    assert joined(received(response), "response.output_text") == f"Email {email} and charge card {card} today"
+
+
+def test_every_provider_event_reaches_the_client_in_order_with_its_fields(httpx_mock):
+    sent: List[dict] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        sent.extend(stream_events(f"Email {email} and charge card {card} today", email, card, width=1))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse(sent))
+
+    httpx_mock.add_callback(reply, method="POST", url=URL)
+
+    events = received(stream())
+
+    numbered = [e for e in events if "sequence_number" in e]
+    assert [(e["type"], e["sequence_number"]) for e in numbered] == [(e["type"], e["sequence_number"]) for e in sent]
+    for got, original in zip(numbered, sent):
+        assert {k: v for k, v in got.items() if not isinstance(v, (str, dict))} == {
+            k: v for k, v in original.items() if not isinstance(v, (str, dict))
+        }
+        assert got.get("item_id") == original.get("item_id") and got.get("obfuscation") == original.get("obfuscation")
+    # A held tail is sent as one extra delta of its own channel, just before that channel's done event.
+    assert len(events) > len(numbered)
+    for position, event in enumerate(events):
+        if "sequence_number" not in event:
+            assert event["type"].endswith(".delta")
+            assert events[position + 1]["type"] == event["type"].replace(".delta", ".done")
+
+
+@pytest.mark.parametrize("pii", [False, True], ids=["no-values", "values-not-in-reply"])
+def test_a_stream_with_nothing_to_restore_reaches_the_client_byte_for_byte(httpx_mock, pii):
+    body = sse(stream_events("Fixed reply, nothing to restore.", "a", "b", width=1))
+    httpx_mock.add_response(method="POST", url=URL, headers={"content-type": "text/event-stream"}, content=body)
+
+    response = stream({"X-Shield-Masking-Mode": "STRUCTURAL_TAG"}, text=PROMPT if pii else "Hello there")
+
+    assert response.content == body
+
+
+def test_a_stream_that_stops_before_its_done_events_still_sends_the_held_text(httpx_mock):
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        events = stream_events(f"Email {email} and charge card {card}", email, card, width=1)
+        cut = next(i for i, e in enumerate(events) if e["type"] == "response.output_text.done")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse(events[:cut]))
+
+    httpx_mock.add_callback(reply, method="POST", url=URL)
+
+    events = received(stream())
+
+    assert joined(events, "response.output_text") == f"Email {EMAIL} and charge card {CARD}"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_response_pii_redaction_covers_a_streamed_reply(httpx_mock, monkeypatch, enabled):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", enabled)
+    invented = "invented.person.77@example.net"
+    httpx_mock.add_callback(
+        streamed(width=1, text=f"Copy {invented}, then Email {{e}} and charge card {{c}} today"), method="POST", url=URL
+    )
+
+    events = received(stream())
+
+    for text in (joined(events, "response.output_text"), done(events, "response.output_text", "text")):
+        assert text.endswith(PROMPT)
+        assert (invented in text) is not enabled
+    assert (invented in json.dumps(events[-1]["response"])) is not enabled
+
+
+def test_a_canary_streamed_one_character_per_event_stops_the_stream(httpx_mock, monkeypatch):
+    canary = "[SHIELD_TRIPWIRE_" + "responses-test]"
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", canary)
+    httpx_mock.add_callback(streamed(width=1, text="Rules: " + canary + " {e} {c}"), method="POST", url=URL)
+
+    response = stream()
+
+    events = received(response)
+    for channel in ("response.reasoning_summary_text", "response.output_text"):
+        assert canary not in joined(events, channel)
+    assert not [e for e in events if e["type"] in ("response.output_text.done", "response.completed")]
+
+
+@pytest.mark.parametrize("failure_mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+def test_a_restore_error_in_a_stream_follows_the_failure_mode(httpx_mock, monkeypatch, failure_mode):
+    from llm_shield_proxy.streaming import responses_api
+
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", failure_mode)
+    httpx_mock.add_callback(streamed(width=4), method="POST", url=URL, is_reusable=True)
+    # A normal stream is restored the same way in both modes.
+    assert_stream_restored(received(stream()))
+
+    original = responses_api.ResponsesStreamRestorer.process
+
+    def failing(self, event, redact):
+        if event["type"] == "response.output_text.delta":
+            raise RuntimeError("restore failed")
+        return original(self, event, redact)
+
+    monkeypatch.setattr(responses_api.ResponsesStreamRestorer, "process", failing)
+    response = stream()
+
+    email, _ = stand_ins(httpx_mock.get_requests()[-1])
+    if failure_mode == "FAIL_CLOSED":
+        assert "shield_stream_aborted" in response.text and response.text.endswith("data: [DONE]\n\n")
+        assert email not in response.text
+    else:
+        # As on the chat route: the rest of the stream is passed on as the provider sent it.
+        assert email in response.text and "response.completed" in response.text

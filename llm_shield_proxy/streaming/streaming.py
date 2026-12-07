@@ -797,6 +797,8 @@ async def rehydrate_sse_stream(
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
+    # Imported here: that module builds on the classes above.
+    from llm_shield_proxy.streaming.responses_api import ResponsesStreamRestorer, is_responses_event
 
     session_id = getattr(vault, "session_id", "stateless-session")
     attestation = StreamDigestReceipt(session_id=session_id)
@@ -1063,6 +1065,13 @@ async def rehydrate_sse_stream(
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
         canary_tail = ""
         canary_len = len(canary_token) if canary_token else 0
+        responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails)
+
+        def _responses_tails() -> Iterator[bytes]:
+            """Held Responses API text, as delta events, for a stream that ends early."""
+            for event_name, frame in responses_events.flush_all():
+                header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                yield (header + frame + "\n\n").encode("utf-8")
 
         try:
             async for chunk in raw_stream:
@@ -1206,7 +1215,16 @@ async def rehydrate_sse_stream(
 
                                 # 1. OpenAI Chat Completion Delta
                                 choices = data_obj.get("choices", [])
-                                if choices and isinstance(choices, list):
+                                if is_responses_event(data_obj):
+                                    # 0. OpenAI Responses API events, restored in their own shape.
+                                    scanned_line = True
+                                    frames, restored_event = responses_events.process(
+                                        data_obj, settings.ENABLE_RESPONSE_PII_REDACTION
+                                    )
+                                    pre_lines.extend(frames)
+                                    if restored_event is not None:
+                                        line = f"data: {json.dumps(restored_event).decode('utf-8')}"
+                                elif choices and isinstance(choices, list):
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
                                     # Reasoning text this event already sent through its window:
@@ -1477,6 +1495,9 @@ async def rehydrate_sse_stream(
                                     header = f"event: {event_name}\n" if stream_has_event_headers else ""
                                     for ready in _queue_output((header + frame + "\n\n").encode("utf-8")):
                                         yield ready
+                            for flush_piece in _responses_tails():
+                                for ready in _queue_output(flush_piece):
+                                    yield ready
                             # Flush every choice's window BEFORE yielding the [DONE] signal
                             for flush_piece in _flush_all_windows():
                                 for ready in _queue_output(flush_piece):
@@ -1619,6 +1640,8 @@ async def rehydrate_sse_stream(
                         header = f"event: {event_name}\n" if stream_has_event_headers else ""
                         yield (header + frame + "\n\n").encode("utf-8")
 
+                for flush_piece in _responses_tails():
+                    yield flush_piece
                 for flush_piece in _flush_all_windows():
                     yield flush_piece
 
