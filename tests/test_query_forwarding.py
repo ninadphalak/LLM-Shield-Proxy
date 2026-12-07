@@ -150,7 +150,7 @@ def test_a_credential_name_is_never_forwarded_and_its_value_never_logged(httpx_m
     httpx_mock.add_response(json={"data": []})
 
     with caplog.at_level(logging.DEBUG):
-        client.get(f"/v1/files?{name}={GOOGLE_KEY}&limit=3", headers=vk)
+        client.get(f"/v1/files?{name}={GOOGLE_KEY}&{GOOGLE_KEY}&limit=3", headers=vk)
 
     assert _queries(httpx_mock) == ["limit=3"]
     assert GOOGLE_KEY not in _logs(caplog)

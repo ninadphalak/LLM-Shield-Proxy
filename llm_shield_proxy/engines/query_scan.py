@@ -14,7 +14,7 @@ the raw query. Under QUERY_FORWARD=allowlist a pair is forwarded when:
 A forwarded pair keeps its bytes and its position. An allowlisted pair that fails is dropped
 with one QUERY_PARAMETER_DROPPED audit record naming the parameter and the reason, never the
 value; a detector error drops it too. Every other pair is dropped silently, as in 1.8.0; a
-debug line counts them and names those whose name is clean.
+debug line counts them and names those whose name is a plain lower-case word.
 """
 
 from __future__ import annotations
@@ -36,9 +36,10 @@ QUERY_MAX_VALUE_CHARS = 256
 # Characters a query may hold as sent (RFC 3986): httpx forwards these unchanged.
 _RAW_SEGMENT = re.compile(r"[A-Za-z0-9\-._~!$'()*+,;=:@/?%\[\]]*")
 _UNSAFE_DECODED = re.compile(r"[&%\x00-\x1f\x7f]")
-# Names written to the debug line: short, plain, no long digit run (a bare phone number).
-_LOGGABLE_NAME = re.compile(r"[A-Za-z0-9_.\-\[\]]{1,64}")
-_DIGIT_RUN = re.compile(r"\d{7,}")
+# Names written to the debug line: lower-case words only. A name can carry data too, and the
+# identifier rules do not see a key (a client's key sent as a bare segment is mixed case or
+# has digits) or a bare phone number, so anything else is counted, not named.
+_LOGGABLE_NAME = re.compile(r"[a-z][a-z_.\-\[\]]{0,31}")
 
 # (raw name, raw value or None when the pair had no `=`), as the client sent them.
 QueryPair = Tuple[str, Optional[str]]
@@ -69,16 +70,6 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile]) -> Tuple[
     if not types and value.isdigit() and _card_shaped(value):
         types = ["CREDIT_CARD"]
     return ("personal_data", sorted(set(types))) if types else ("", [])
-
-
-def _loggable(name: str, profile: Optional[CompiledProfile]) -> bool:
-    if not _LOGGABLE_NAME.fullmatch(name) or _DIGIT_RUN.search(name):
-        return False
-    try:
-        with request_scan_budget(separate=True):
-            return not identifier_entities(name, profile)
-    except Exception:  # noqa: BLE001 - a name that cannot be scanned is not written
-        return False
 
 
 def scan_query(
@@ -120,6 +111,6 @@ def scan_query(
             ",".join(sorted(set(over))), "too_many", [], virtual_key_id, request_id, count=len(over)
         )
     if not_listed and logger.isEnabledFor(logging.DEBUG):
-        names = [name for name in dict.fromkeys(sample) if _loggable(name, profile)]
+        names = [name for name in dict.fromkeys(sample) if _LOGGABLE_NAME.fullmatch(name)]
         logger.debug("Query parameters not forwarded: %d (%s)", not_listed, ", ".join(names))
     return forwarded
