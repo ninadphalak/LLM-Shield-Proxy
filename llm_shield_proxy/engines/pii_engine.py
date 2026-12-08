@@ -126,7 +126,7 @@ _DASHES_ADDED = ("\u02d7", "\u2015", "\u2043", "\u30fc")
 
 # ASCII-only boundary assertions.
 
-_ASCII_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_])"
+_ASCII_LEFT_BOUNDARY = r"(?:(?<![A-Za-z0-9_\\])|(?<=\\[A-Za-z0-9]))"
 _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
 
 # ---------------------------------------------------------------------------
