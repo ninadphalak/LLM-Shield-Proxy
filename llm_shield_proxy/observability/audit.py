@@ -31,6 +31,7 @@ from llm_shield_proxy.compliance.evidence import load_ed25519_private_key_materi
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.observability.audit_sink import AuditPersistenceError, JSONLFileAuditSink
+from llm_shield_proxy.observability.log_safety import url_origin
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +324,8 @@ class AuditLogger:
                 cls._log_queue.task_done()
 
             except Exception as exc:  # nosec B110 noqa: S110
-                logger.exception("Audit worker failed to persist an event")
+                # The type only: a sink's message (and its traceback) can quote the record.
+                logger.error("Audit worker failed to persist an event (%s)", type(exc).__name__)
                 try:
                     if item is None:
                         # The queue read itself failed, so there is no work item to
@@ -441,7 +443,7 @@ class AuditLogger:
             for entity_type, count in entity_counts.items():
                 llm_shield_pii_redacted_total.labels(entity_type=entity_type).inc(count)
         except Exception as exc:
-            audit_logger.debug("Metrics recording exception: %s", exc)
+            audit_logger.debug("Metrics recording exception: %s", type(exc).__name__)
 
     @staticmethod
     def log_proxy_event(
@@ -676,7 +678,10 @@ class AuditLogger:
         url: str,
         applied_role_name: str = "global_env",
     ) -> None:
-        """Emits a structured JSON audit event for an upstream retry attempt."""
+        """Emits a structured JSON audit event for an upstream retry attempt.
+
+        `url` is the origin (scheme, host, port) only: the path and query can hold a value.
+        """
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event": "UPSTREAM_RETRY_ATTEMPT",
@@ -688,7 +693,7 @@ class AuditLogger:
             "session_id": _session_field(session_id),
             "severity": "WARNING",
             "attempt": attempt,
-            "url": url,
+            "url": url_origin(url),
             "applied_role_name": applied_role_name,
         }
         AuditLogger._enqueue_log("WARNING", log_entry)
@@ -701,7 +706,10 @@ class AuditLogger:
         fallback_url: str,
         applied_role_name: str = "global_env",
     ) -> None:
-        """Emits a structured JSON audit event when an upstream request falls back."""
+        """Emits a structured JSON audit event when an upstream request falls back.
+
+        `fallback_url` is the origin (scheme, host, port) only, as for a retry.
+        """
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event": "PROVIDER_FAILOVER_TRIGGERED",
@@ -712,7 +720,7 @@ class AuditLogger:
             "virtual_key_id": virtual_key_id,
             "session_id": _session_field(session_id),
             "severity": "CRITICAL",
-            "fallback_url": fallback_url,
+            "fallback_url": url_origin(fallback_url),
             "applied_role_name": applied_role_name,
         }
         AuditLogger._enqueue_log("CRITICAL", log_entry)
