@@ -680,6 +680,8 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios) and groups of two hex
     digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) are left alone.
     """
+    if not settings.DETECT_IPV6_ADDRESSES:
+        return None
     end = len(run)
     if run.endswith("."):
         end -= 1

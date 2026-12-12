@@ -813,6 +813,13 @@ class Settings(BaseSettings):
             "Bare hex is replaced either way."
         ),
     )
+    DETECT_IPV6_ADDRESSES: bool = Field(
+        default=True,
+        description=(
+            "Replace IPv6 addresses in text values and replies as IP_ADDRESS (new in 1.10.0). "
+            "False sends them as 1.9 did and keeps IPv4 addresses replaced."
+        ),
+    )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(

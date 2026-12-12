@@ -133,6 +133,14 @@ def test_disabling_ip_address_turns_off_both_families(httpx_mock, monkeypatch):
     assert sent["messages"][0]["content"] == text
 
 
+
+def test_detect_ipv6_addresses_false_forwards_ipv6_and_still_replaces_ipv4(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_IPV6_ADDRESSES", False)
+
+    sent = _sent({"messages": [{"role": "user", "content": "hosts 2001:db8::1 and 192.0.2.10"}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "hosts 2001:db8::1 and [IP_ADDRESS_1]"
+
 # --- Restore ------------------------------------------------------------------------------
 
 RESTORING_MODES = {
