@@ -162,3 +162,17 @@ def test_an_auth_scheme_with_no_key_is_logged_as_no_key(listed_key, caplog, valu
         assert _raw_post(path, [(b"authorization", value)]) == 401
     lines = [r.getMessage() for r in _refusal_lines(caplog)]
     assert len(lines) == 1 and lines[0].startswith(f"{label} refused a request with 401: {NO_KEY}"), lines
+
+
+def test_proxy_401_is_the_same_answer_and_the_log_names_the_reason(listed_key, caplog):
+    client = TestClient(app)
+    body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}
+    with caplog.at_level(logging.DEBUG):
+        none = client.post("/v1/chat/completions", json=body)
+        unknown = client.post("/v1/chat/completions", headers={"x-api-key": PLANTED}, json=body)
+    assert none.status_code == 401
+    assert _answer(none) == _answer(unknown)
+    lines = [r.getMessage() for r in _refusal_lines(caplog)]
+    assert len(lines) == 2, lines
+    assert lines[0].startswith(f"The proxy route refused a request with 401: {NO_KEY}")
+    assert lines[1].startswith("The proxy route refused a request with 401: the key sent in header x-api-key")
