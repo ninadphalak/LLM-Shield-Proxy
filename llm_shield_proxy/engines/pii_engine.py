@@ -2282,12 +2282,10 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        if (
-            scope is None
-            or active_profile is not scope.profile
-            or len(text) < scan_cache.MIN_CHARS
-            or not scope.unchanged()
-        ):
+        if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
+            return self.detect_spans(text, active_profile)
+        if not scope.unchanged():
+            scan_cache.skipped("reload")
             return self.detect_spans(text, active_profile)
         key = scope.key(text)
         budget = _scan_budget.get() or _ScanBudget()
@@ -2300,11 +2298,14 @@ class PIIEngine:
         before = budget.allowed.copy()
         scope.incomplete = False
         spans = self.detect_spans(text, active_profile)
-        if (
-            scope.incomplete
-            or not scope.unchanged()
-            or any(matched != text[start:end] for start, end, _type, matched in spans)
-        ):
+        if scope.incomplete:
+            scan_cache.skipped("incomplete")
+            return spans
+        if not scope.unchanged():
+            scan_cache.skipped("reload")
+            return spans
+        if any(matched != text[start:end] for start, end, _type, matched in spans):
+            scan_cache.skipped("mismatch")
             return spans
         allowed = budget.allowed - before
         scope.cache.put(key, tuple(span[:3] for span in spans), tuple(sorted(allowed.items())))

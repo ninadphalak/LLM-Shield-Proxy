@@ -85,3 +85,53 @@ shield_proxy_tokens_saved_total = Counter(
     "Total prompt and completion tokens saved via local masking/caching",
     ["model", "tenant_id"]
 )
+
+# Per-session scan cache (SCAN_CACHE_ENABLED). Fixed label sets only: never a session id, key or text.
+SCAN_CACHE_SKIP_REASONS = ("reload", "incomplete", "too_large", "mismatch", "offset")
+SCAN_CACHE_EVICT_REASONS = ("size", "expired")
+
+llm_shield_scan_cache_hits_total = Counter(
+    "llm_shield_scan_cache_hits_total",
+    "Strings of request text whose scan was answered from the session scan cache",
+)
+
+llm_shield_scan_cache_misses_total = Counter(
+    "llm_shield_scan_cache_misses_total",
+    "Strings of request text looked up in the session scan cache and scanned in full",
+)
+
+llm_shield_scan_cache_stores_skipped_total = Counter(
+    "llm_shield_scan_cache_stores_skipped_total",
+    (
+        "Scans of request text that were not stored in the session scan cache. reload: the "
+        "detector settings changed during the request. incomplete: a detector did not run in "
+        "full. too_large: one entry is larger than SCAN_CACHE_MAX_BYTES. mismatch: a found span "
+        "did not match the text at its offsets. offset: an offset did not fit the entry format."
+    ),
+    ["reason"],
+)
+
+llm_shield_scan_cache_evictions_total = Counter(
+    "llm_shield_scan_cache_evictions_total",
+    (
+        "Entries dropped from the session scan cache. size: least recently used, to stay under "
+        "SCAN_CACHE_MAX_BYTES. expired: unused for SESSION_TTL_SECONDS. A high size rate means "
+        "SCAN_CACHE_MAX_BYTES is too small for the sessions in use."
+    ),
+    ["reason"],
+)
+
+llm_shield_scan_cache_bytes = Gauge(
+    "llm_shield_scan_cache_bytes",
+    "Accounted size in bytes of the session scan cache of this process",
+)
+
+llm_shield_scan_cache_entries = Gauge(
+    "llm_shield_scan_cache_entries",
+    "Number of entries in the session scan cache of this process",
+)
+
+for _reason in SCAN_CACHE_SKIP_REASONS:
+    llm_shield_scan_cache_stores_skipped_total.labels(reason=_reason)
+for _reason in SCAN_CACHE_EVICT_REASONS:
+    llm_shield_scan_cache_evictions_total.labels(reason=_reason)

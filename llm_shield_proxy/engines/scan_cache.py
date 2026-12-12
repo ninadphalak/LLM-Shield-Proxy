@@ -33,6 +33,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Iterator, Optional, Tuple
 
 from llm_shield_proxy.core.config import _global_settings, request_policy_ctx, settings
+from llm_shield_proxy.observability import metrics
 
 FORMAT = 1
 # A shorter string costs less to scan than an entry costs to keep.
@@ -71,6 +72,11 @@ def _now() -> float:
     return time.monotonic()
 
 
+def skipped(reason: str) -> None:
+    """A scan that was not stored. `reason` is one of metrics.SCAN_CACHE_SKIP_REASONS."""
+    metrics.llm_shield_scan_cache_stores_skipped_total.labels(reason=reason).inc()
+
+
 class ScanCache:
     """One LRU per process: key -> (packed offsets, type names, allowed counts, accounted
     bytes, last use). Offsets are packed so an entry costs about what it is accounted at.
@@ -86,6 +92,10 @@ class ScanCache:
         self.hits = 0
         self.misses = 0
 
+    def _publish(self) -> None:
+        metrics.llm_shield_scan_cache_bytes.set(self.size)
+        metrics.llm_shield_scan_cache_entries.set(len(self._entries))
+
     def get(self, key: bytes) -> Optional[Tuple[Spans, Counts]]:
         now = _now()
         with self._lock:
@@ -94,12 +104,16 @@ class ScanCache:
                 del self._entries[key]
                 self.size -= entry[3]
                 entry = None
+                metrics.llm_shield_scan_cache_evictions_total.labels(reason="expired").inc()
+                self._publish()
             if entry is None:
                 self.misses += 1
+                metrics.llm_shield_scan_cache_misses_total.inc()
                 return None
             self._entries[key] = (*entry[:4], now)
             self._entries.move_to_end(key)
             self.hits += 1
+            metrics.llm_shield_scan_cache_hits_total.inc()
         offsets, types, allowed = entry[0], entry[1], entry[2]
         return tuple((start, end, t) for (start, end), t in zip(struct.iter_unpack("<II", offsets), types)), allowed
 
@@ -108,10 +122,12 @@ class ScanCache:
         ttl = int(_global_settings.SESSION_TTL_SECONDS)
         size = ENTRY_BYTES + SPAN_BYTES * len(spans) + COUNT_BYTES * len(allowed)
         if size > limit:
+            skipped("too_large")
             return
         try:
             offsets = struct.pack(f"<{2 * len(spans)}I", *(n for start, end, _t in spans for n in (start, end)))
         except struct.error:  # an offset past 4 GiB characters: not stored
+            skipped("offset")
             return
         types = tuple(sys.intern(t) for _start, _end, t in spans)
         now = _now()
@@ -125,10 +141,13 @@ class ScanCache:
             # entries are at the front.
             while self._entries:
                 oldest, entry = next(iter(self._entries.items()))
-                if self.size <= limit and now - entry[4] <= ttl:
+                expired = now - entry[4] > ttl
+                if self.size <= limit and not expired:
                     break
                 del self._entries[oldest]
                 self.size -= entry[3]
+                metrics.llm_shield_scan_cache_evictions_total.labels(reason="expired" if expired else "size").inc()
+            self._publish()
 
 
 cache = ScanCache()

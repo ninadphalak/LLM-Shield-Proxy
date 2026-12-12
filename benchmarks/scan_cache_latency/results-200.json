@@ -1,0 +1,75 @@
+{
+ "messages": 200,
+ "body_bytes": 213534,
+ "turns": [
+  180,
+  182,
+  184,
+  186,
+  188,
+  190,
+  192,
+  194,
+  196,
+  198,
+  200
+ ],
+ "cache_off": {
+  "ms_per_turn": [
+   433.3,
+   109.5,
+   113.3,
+   109.9,
+   109.8,
+   112.2,
+   112.2,
+   114.1,
+   117.4,
+   115.8,
+   119.4
+  ],
+  "first_ms": 433.3,
+  "later_median_ms": 112.8,
+  "hits": 0,
+  "misses": 0,
+  "entries": 0,
+  "accounted_bytes": 0
+ },
+ "cache_on": {
+  "ms_per_turn": [
+   164.4,
+   22.3,
+   23.0,
+   21.5,
+   23.6,
+   23.4,
+   22.8,
+   23.7,
+   25.7,
+   23.5,
+   24.3
+  ],
+  "first_ms": 164.4,
+  "later_median_ms": 23.4,
+  "hits": 1455,
+  "misses": 151,
+  "entries": 151,
+  "accounted_bytes": 101760
+ },
+ "identical": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+ ],
+ "speedup_later_median": 4.8,
+ "python": "3.14.7",
+ "ner_active": false
+}
