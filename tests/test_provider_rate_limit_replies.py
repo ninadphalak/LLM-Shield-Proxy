@@ -182,14 +182,16 @@ def test_the_pass_through_routes_forward_them_too(httpx_mock):
     assert response.json()["error"]["code"] == "rate_limit_exceeded"
 
 
-def test_a_successful_reply_keeps_the_providers_request_id(httpx_mock):
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+def test_a_successful_reply_keeps_the_providers_request_id(httpx_mock, stream):
+    sse = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
     httpx_mock.add_response(
         method="POST",
         url=UPSTREAM,
-        headers={"x-request-id": "req_provider_0002"},
-        json={"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        headers={"x-request-id": "req_provider_0002", **({"content-type": "text/event-stream"} if stream else {})},
+        content=sse if stream else b'{"id": "c", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}',
     )
-    response = _chat()
+    response = _chat(stream=stream)
 
     assert response.status_code == 200
     assert response.headers["x-request-id"] == "client-corr-1"
@@ -227,6 +229,25 @@ def test_a_configured_retry_waits_for_retry_after(httpx_mock, monkeypatch, sleep
     assert response.status_code == 200
     assert len(httpx_mock.get_requests()) == 2
     assert 7 <= max(sleeps) < 8
+
+
+@pytest.mark.parametrize(
+    "retry_headers, low, high",
+    [
+        ({"retry-after-ms": "7000"}, 7, 7.01),
+        ({"retry-after-ms": "soon", "retry-after": "7"}, 7, 7.01),
+        ({"retry-after": "not a time"}, 0, 0.51),
+        ({}, 0, 0.51),
+    ],
+    ids=["ms", "bad-ms-then-seconds", "unreadable", "absent"],
+)
+def test_the_wait_reads_each_retry_after_form(httpx_mock, monkeypatch, sleeps, retry_headers, low, high):
+    monkeypatch.setattr(settings, "RETRY_ON_RATE_LIMIT", True, raising=False)
+    monkeypatch.setattr(settings, "MAX_RETRIES", 1, raising=False)
+    httpx_mock.add_response(method="POST", url=UPSTREAM, status_code=429, headers=retry_headers, json=OPENAI_429)
+    _ok(httpx_mock, UPSTREAM, False)
+    assert _chat().status_code == 200
+    assert low <= max(sleeps) < high
 
 
 def test_a_retry_after_longer_than_the_proxy_waits_goes_back_to_the_client(httpx_mock, monkeypatch, sleeps):

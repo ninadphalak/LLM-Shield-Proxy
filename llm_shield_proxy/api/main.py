@@ -890,20 +890,26 @@ _MAX_RETRY_AFTER_SECONDS = 60.0
 
 
 def _retry_after_seconds(headers: Any) -> Optional[float]:
-    """The provider's retry-after-ms or retry-after (seconds or an HTTP date), in seconds."""
-    raw_ms = (headers.get("retry-after-ms") or "").strip()
-    raw = (headers.get("retry-after") or "").strip()
-    try:
-        value = float(raw_ms) / 1000.0 if raw_ms else float(raw)
-    except ValueError:
+    """The provider's retry-after-ms, else its retry-after (seconds or an HTTP date), in seconds."""
+    for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+        raw = (headers.get(name) or "").strip()
+        if not raw:
+            continue
         try:
-            when = email.utils.parsedate_to_datetime(raw)
-        except (TypeError, ValueError):
-            return None
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=datetime.timezone.utc)
-        value = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
-    return max(0.0, value) if math.isfinite(value) else None
+            value = float(raw) * scale
+        except ValueError:
+            if name != "retry-after":
+                continue
+            try:
+                when = email.utils.parsedate_to_datetime(raw)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            value = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        if math.isfinite(value):
+            return max(0.0, value)
+    return None
 
 
 def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[float]:
