@@ -470,7 +470,7 @@ def test_published_image_is_multi_arch_and_signed_by_index_digest():
     verify = next(s for n, s in by_name.items() if n.startswith("Verify Signature"))
     for arch in ("amd64", "arm64"):
         assert f"steps.platforms.outputs.{arch}" in attest["run"]
-        assert f"sbom-linux-${{arch}}.spdx.json" in attest["run"]
+        assert "sbom-linux-${arch}.spdx.json" in attest["run"]
         assert f"steps.platforms.outputs.{arch}" in verify["run"]
     assert "cosign verify-attestation" in verify["run"]
     assert "steps.build.outputs.digest" in verify["run"]
