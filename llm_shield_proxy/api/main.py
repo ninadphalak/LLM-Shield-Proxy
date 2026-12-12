@@ -1705,6 +1705,8 @@ async def _proxy_catch_all_internal(
         client_auth = headers.get("x-api-key", "").strip()
     if not client_auth:
         client_auth = headers.get("x-goog-api-key", "").strip()
+    if not client_auth:
+        client_auth = headers.get("api-key", "").strip()  # Azure OpenAI clients
 
     valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False

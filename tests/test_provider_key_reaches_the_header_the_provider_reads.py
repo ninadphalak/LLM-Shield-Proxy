@@ -9,6 +9,8 @@ was dropped with the query. Every other upstream keeps `Authorization: Bearer`.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -128,7 +130,7 @@ def test_the_setting_brings_back_bearer_for_gemini(httpx_mock, monkeypatch, virt
 # Azure OpenAI.
 
 
-@pytest.mark.parametrize("sent_as", ["authorization"])
+@pytest.mark.parametrize("sent_as", ["api-key", "authorization"])
 def test_azure_virtual_key_sends_the_provider_key_in_api_key(httpx_mock, monkeypatch, virtual_keys, sent_as):
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
     value = VIRTUAL_KEY if sent_as == "api-key" else f"Bearer {VIRTUAL_KEY}"
@@ -150,6 +152,15 @@ def test_azure_configured_provider_key_goes_in_api_key(httpx_mock, monkeypatch):
 
     assert response.status_code == 200, response.text
     assert _credentials(httpx_mock.get_requests()[0]) == {"api-key": AZURE_PROVIDER_KEY}
+
+
+def test_azure_client_own_key_passes_through_in_api_key(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "BYOK_KEY_PREFIXES", "azk-")
+
+    response = _azure(monkeypatch, httpx_mock, {"api-key": AZURE_CLIENT_KEY})
+
+    assert response.status_code == 200, response.text
+    assert _credentials(httpx_mock.get_requests()[0]) == {"api-key": AZURE_CLIENT_KEY}
 
 
 def test_azure_host_rule_covers_cognitiveservices_and_the_deployments_path(httpx_mock, monkeypatch, virtual_keys):
@@ -177,3 +188,40 @@ def test_failover_to_azure_puts_the_fallback_key_in_api_key(httpx_mock, monkeypa
 
     assert response.status_code == 200, response.text
     assert _credentials(httpx_mock.get_requests()[-1]) == {"api-key": AZURE_PROVIDER_KEY}
+
+
+# A wrong key is refused the same way in every header, and no key is written anywhere.
+
+
+def test_a_wrong_key_is_refused_alike_in_every_header(monkeypatch, virtual_keys):
+    answers = [
+        client.post(GEMINI_PATH, headers=headers, json=GEMINI_BODY)
+        for headers in ({"Authorization": f"Bearer {WRONG_KEY}"}, {"x-goog-api-key": WRONG_KEY}, {"api-key": WRONG_KEY})
+    ]
+
+    assert {a.status_code for a in answers} == {401}
+    assert all(a.json() == answers[0].json() for a in answers)
+    assert not any(WRONG_KEY in a.text for a in answers)
+
+
+@pytest.mark.parametrize("upstream", ["azure"])
+def test_no_credential_in_logs_audit_or_error_body(httpx_mock, monkeypatch, caplog, virtual_keys, upstream):
+    """The provider answers 400 quoting the key it got; neither key reaches a log line or the client."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
+    provider_key = GOOGLE_PROVIDER_KEY if upstream == "gemini" else AZURE_PROVIDER_KEY
+    httpx_mock.add_response(method="POST", status_code=400, json={"error": {"message": f"API key not valid: {provider_key}"}})
+
+    if upstream == "gemini":
+        response = _gemini(monkeypatch, httpx_mock, {}, url_path=f"{GEMINI_PATH}?key={VIRTUAL_KEY}", reply=False)
+    else:
+        response = _azure(monkeypatch, httpx_mock, {"api-key": VIRTUAL_KEY}, reply=False)
+
+    assert response.status_code == 400
+    # The test client's own request line (http://testserver/...?key=) is the caller's log, not the proxy's.
+    records = [r for r in caplog.records if "http://testserver" not in r.getMessage()]
+    logged = " ".join(r.getMessage() + str(r.__dict__) for r in records)
+    for key in (provider_key, VIRTUAL_KEY):
+        assert key not in response.text
+        assert key not in logged
