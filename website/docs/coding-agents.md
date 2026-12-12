@@ -141,14 +141,16 @@ receives the same bytes as without the cache. See `SCAN_CACHE_ENABLED` in
 [Deployment](deployment.md).
 
 Measured on one laptop (Windows, Python 3.14, other programs running, so the numbers move
-from run to run). Each turn adds two messages and sends the whole history. The figures are the
-median of the last ten turns of an eleven-turn run, one session. Both runs sent identical bytes
-to the provider with the cache off and on.
+from run to run). To reproduce, run `python benchmarks/scan_cache_latency.py --messages 200`
+(or `800`). It builds a synthetic history, sends it as a growing session with the cache off and
+then on, and checks that both runs give the same bytes. Each turn adds two messages and sends
+the whole history. The figures are the median of the last ten turns of an eleven-turn run. The
+raw results are in `benchmarks/results/scan-cache-latency-200.json` and `-800.json`.
 
 | History | Request body | Cache off, per turn | Cache on, per turn |
 | --- | --- | --- | --- |
-| 200 messages | 255 KiB | 229 ms | 23 ms |
-| 800 messages | 948 KiB | 654 ms | 51 ms |
+| 200 messages | 208 KiB | 113 ms | 23 ms |
+| 800 messages | 806 KiB | 520 ms | 82 ms |
 
 The first turn of a session costs the same as without the cache. The gain is larger when the
 NER model is on, which these runs did not load.
