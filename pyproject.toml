@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-shield-proxy"
-version = "1.9.0"
+version = "1.9.1"
 description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
 readme = "README.md"
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
@@ -56,7 +56,7 @@ classifiers = [
 # `llm-shield-proxy benchmark` self-tests against). The benchmark never imports this
 # package, and `tests/conformance/test_harness_install_weight.py` fails if it does.
 dependencies = [
-    "pii-leak-benchmark>=0.5.0",
+    "pii-leak-benchmark>=0.8.0",
     "fastapi>=0.100.0",
     "uvicorn>=0.22.0",
     "jsonschema>=4.0.0",
@@ -183,7 +183,7 @@ ignore = [
 # independently of the gateway. It is not listed here on purpose -- the measurer and
 # the measured must not be forced to move together.
 [tool.bumpversion]
-current_version = "1.9.0"
+current_version = "1.9.1"
 commit = true
 tag = true
 
