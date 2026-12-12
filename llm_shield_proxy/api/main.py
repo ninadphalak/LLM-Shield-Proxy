@@ -84,10 +84,19 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.native_formats import (
+    native_reply_format,
+    native_reply_shaped,
+    native_reply_streams,
+    rehydrate_native_stream,
+    restore_native_reply,
+)
 from llm_shield_proxy.streaming.responses_api import restore_response_object
 from llm_shield_proxy.streaming.streaming import (
     _REASONING_DELTA_KEYS,
     _REASONING_DETAIL_TEXT_KEYS,
+    CanaryTripped,
+    StreamCapacityExceeded,
     _is_sealed_reasoning,
     json_escaped_vault,
     redact_model_originated_text,
@@ -774,9 +783,9 @@ async def _scrub_provider_text(text: str, sent_headers: Optional[Dict[str, Any]]
     for secret in _sent_credentials(sent_headers):
         cleaned = cleaned.replace(secret, "[REDACTED]")
     try:
-        cleaned = await asyncio.get_running_loop().run_in_executor(
+        # In the request's context (asyncio.to_thread), so a role's settings apply here too.
+        cleaned = await asyncio.to_thread(
             # A provider's error text, not request text: capped above, not charged.
-            None,
             functools.partial(pii_engine.redact_text, cleaned, ScrubVault(), restorable=False, metered=False),  # type: ignore[arg-type]
         )
     except Exception:  # noqa: BLE001  # the relay must never fail the error response itself
@@ -1815,11 +1824,18 @@ async def _proxy_catch_all_internal(
                         session_id=x_session_id or "unknown_session",
                     )
 
-            is_streaming = bool(payload.get("stream", False))
+            # Gemini and Ollama native replies are read and restored in their own shape, chosen
+            # by the path the client called (see native_formats).
+            native_format = native_reply_format(path)
+            if native_format:
+                is_streaming = native_reply_streams(native_format, path, payload, scanned.query)
+            else:
+                is_streaming = bool(payload.get("stream", False))
 
             # Inject stream_options for FinOps usage extraction, into the scanned body and
             # only where the API defines it.
-            if is_streaming and adds_stream_options(path, enable_finops_metering):
+            # Never on a native Gemini or Ollama request: neither API defines the field.
+            if is_streaming and not native_format and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
                 elif isinstance(payload["stream_options"], dict):
@@ -2169,7 +2185,7 @@ async def _proxy_catch_all_internal(
                     if upstream_res is None:
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
-                    client_format = client_api_format(path)
+                    client_format = native_format or client_api_format(path)
                     try:
                         if is_v3 and v3_cipher:
                             from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
@@ -2191,6 +2207,11 @@ async def _proxy_catch_all_internal(
                             final_chunk = lexer.flush()
                             if final_chunk:
                                 yield final_chunk.encode("utf-8")
+                        elif native_format:
+                            async for b_chunk in rehydrate_native_stream(
+                                upstream_io.guarded_stream(upstream_res.aiter_bytes()), vault, native_format, path, request_id
+                            ):
+                                yield b_chunk
                         else:
                             async for b_chunk in rehydrate_sse_stream(
                                 upstream_io.guarded_stream(upstream_res.aiter_bytes()),
@@ -2225,7 +2246,7 @@ async def _proxy_catch_all_internal(
                     wrapped_stream(),
                     status_code=upstream_res.status_code,
                     headers=res_headers,
-                    media_type="text/event-stream",
+                    media_type="application/x-ndjson" if native_format == "ollama" else "text/event-stream",
                 )
             else:
                 attempt = 0
@@ -2364,8 +2385,8 @@ async def _proxy_catch_all_internal(
                         if settings.ENABLE_RESPONSE_PII_REDACTION:
                             # Model-originated PII is scanned on this branch too, before the
                             # caller's own values are restored from their ciphertext siblings.
-                            v3_target = await loop.run_in_executor(
-                                None, _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
+                            v3_target = await asyncio.to_thread(
+                                _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
                             )
                         rehydrated_res = await loop.run_in_executor(None, rehydrator.rehydrate, v3_target)
                     else:
@@ -2374,11 +2395,22 @@ async def _proxy_catch_all_internal(
                         # own token, then rehydrate the caller's own values -- the same order
                         # as the SSE path.
                         scan_target = res_json
-                        if settings.ENABLE_RESPONSE_PII_REDACTION:
-                            scan_target = await loop.run_in_executor(
-                                None, _redact_model_originated_json_response, res_json, vault
+                        # A reply without the format's own shape on a native path is handled as 1.8.0 did.
+                        native_shaped = native_format if native_format and native_reply_shaped(native_format, res_json) else None
+                        if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
+                            # In the request's context, so the role's settings apply (as when streamed).
+                            scan_target = await asyncio.to_thread(
+                                _redact_model_originated_json_response, res_json, vault
+
                             )
-                        if converted_to_anthropic:
+                        if native_shaped:
+                            # Scanned (with response redaction on) and restored as its stream would be.
+                            rehydrated_res = await asyncio.to_thread(
+                                restore_native_reply, native_shaped, res_json, vault,
+                                settings.ENABLE_RESPONSE_PII_REDACTION,
+                                settings.CANARY_TOKEN if enable_canary_tripwire else None, MAX_REHYDRATED_REPLY_BYTES,
+                            )
+                        elif converted_to_anthropic:
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
                             rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
                         else:
@@ -2432,7 +2464,9 @@ async def _proxy_catch_all_internal(
                         status_code=upstream_res.status_code,
                         headers=res_headers,
                     )
-                except RehydratedOutputTooLarge:
+                except CanaryTripped:
+                    return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+                except (RehydratedOutputTooLarge, StreamCapacityExceeded):
                     logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
                     return _rehydrated_too_large_response()
                 except Exception as exc:
@@ -2458,8 +2492,8 @@ async def _proxy_catch_all_internal(
                         # one JSON document (NDJSON, plain text) goes back unscanned.
                         # A scanner error behaves as on the streaming path: logged, and the
                         # text forwarded (see redact_model_originated_text).
-                        raw_text = await loop.run_in_executor(
-                            None, redact_model_originated_text, raw_text, vault
+                        raw_text = await asyncio.to_thread(
+                            redact_model_originated_text, raw_text, vault
                         )
                     try:
                         rehydrated_text = await loop.run_in_executor(
@@ -2544,8 +2578,7 @@ async def _proxy_catch_all_internal(
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
         try:
-            content = await loop.run_in_executor(
-                None,
+            content = await asyncio.to_thread(
                 _redact_passthrough_reply,
                 content,
                 vault,

@@ -210,26 +210,31 @@ def test_the_deep_walk_on_forwards_what_it_did_before(httpx_mock, vk, name):
 # One-way: the application's system text is never restored into the reply.
 
 
-def _echo_tokens(request: httpx.Request) -> httpx.Response:
-    """A model that repeats every placeholder it was sent, in an OpenAI-shaped reply."""
-    tokens = sorted(set(re.findall(r"\[[A-Z_]+_\d+\]|<[A-Z_]+_\d+>", request.content.decode())))
-    return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": " ".join(tokens)}}]})
+def _echo_tokens(request: httpx.Request, native: bool = False) -> httpx.Response:
+    """A model that repeats every placeholder it was sent, in an OpenAI-shaped reply, or in the
+    Gemini shape with `native` on a :generateContent call."""
+    tokens = " ".join(sorted(set(re.findall(r"\[[A-Z_]+_\d+\]|<[A-Z_]+_\d+>", request.content.decode()))))
+    if native and request.url.path.endswith(":generateContent"):
+        return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": tokens}]}}]})
+    return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": tokens}}]})
 
 
+@pytest.mark.parametrize("native", [False, True], ids=["openai-shaped-reply", "native-reply"])
 @pytest.mark.parametrize(
     ("name", "field_path"),
     [("gemini_generate", "systemInstruction"), ("gemini_snake_case", "system_instruction"), ("cohere_chat_v1", "preamble")],
 )
-def test_system_text_is_not_restored_into_the_reply(httpx_mock, vk, name, field_path):
+def test_system_text_is_not_restored_into_the_reply(httpx_mock, vk, name, field_path, native):
     base, path, body = SHAPES[name]
     settings.UPSTREAM_BASE_URL = base
-    httpx_mock.add_callback(_echo_tokens, url=f"{base}{path}")
+    httpx_mock.add_callback(lambda request: _echo_tokens(request, native), url=f"{base}{path}")
     try:
         response = client.post(path, headers=vk, json=body)
     finally:
         settings.UPSTREAM_BASE_URL = OPENAI
 
-    reply = response.json()["choices"][0]["message"]["content"]
+    answer = response.json()
+    reply = answer["candidates"][0]["content"]["parts"][0]["text"] if "candidates" in answer else answer["choices"][0]["message"]["content"]
     assert APP_EMAIL not in reply  # one-way: the placeholder stays a placeholder
     assert USER_EMAIL in reply  # the caller's own value is still restored
     sent = json.loads(httpx_mock.get_requests()[0].content)

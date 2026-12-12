@@ -62,7 +62,7 @@ The other start-up refusals also print one line that says what is wrong and what
 a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but that cannot
 run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
 `AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
-be used, and a credential name such as `key` in `QUERY_FORWARD_ALLOW`. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
+be used, a credential name such as `key` in `QUERY_FORWARD_ALLOW`, and a `REDACTION_ALLOW_VALUES` or `REDACTION_DISABLED_TYPES` value that is over its bounds, shaped like a key, or names an unknown type. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
 traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
 Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the two
 `AUDIT_SIGNING_KEY_FILE` refusals and the audit-log one still print a traceback, because they
@@ -124,6 +124,8 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ENABLE_TIER2_ENTROPY` | `True` | Enable Shannon entropy scanning for unstructured secrets. |
 | `SHANNON_ENTROPY_THRESHOLD` | `4.5` | Minimum entropy bits/char to trigger detection. |
 | `SYNTAX_HASHES` | `redact` | `redact` replaces hashes in their own syntax (`sha256:<hex>` and other algorithm prefixes, image digests, `sha512-` integrity strings, git `commit`, `index` and `Merge:` lines) as 1.8.0 did. `keep` sends them unchanged when they sit inside larger text with no key-like word or credential label near them. That includes a password hash written with its algorithm prefix, so `keep` is for traffic such as coding agents. A value that is only a hash, a hash after a key-like word or label, and bare hex are replaced either way. Settable per role. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
+| `REDACTION_ALLOW_VALUES` | `""` | Values never replaced in text values and replies, comma-separated (a list in `config.yaml` or `policies.yaml`). A detection is kept only when its whole text equals an entry, with ASCII letters compared case-insensitively. `*@example.com` keeps every address at exactly that domain, and `*.internal.example.com` every host name ending in that suffix. A detection that holds or overlaps an allowed value is still replaced. Keys, tokens and encoded values are always replaced, and an entry shaped like one stops start-up. At most 1,000 entries of at most 256 characters; more stops start-up. Settable per role. See [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep). |
+| `REDACTION_DISABLED_TYPES` | `""` | Entity types not replaced in text values and replies, comma-separated (a list in `config.yaml` or `policies.yaml`), by their exact names (`EMAIL`, `PHONE`, `IP_ADDRESS`, a custom pattern name). An unknown name stops start-up and the line lists the valid names. Turning off a key or token type sends those keys to the provider, and start-up logs a warning naming it. Settable per role. |
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |

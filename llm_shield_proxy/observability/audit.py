@@ -423,6 +423,12 @@ class AuditLogger:
             "total_entities_redacted": sum(entity_counts.values()),
             "entity_breakdown": entity_counts,
         }
+        # Detections REDACTION_ALLOW_VALUES kept in the request, per type: numbers, never values.
+        from llm_shield_proxy.engines.pii_engine import allowed_counts
+
+        allowed = allowed_counts()
+        if allowed:
+            log_entry["allowed_breakdown"] = allowed
 
         if settings.AUDIT_LOG_FORMAT == "RFC6902_DIFF" and patch_operations is not None:
             log_entry["patch_operations"] = patch_operations

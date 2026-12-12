@@ -23,6 +23,7 @@ import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
@@ -31,8 +32,9 @@ from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import syntax_hashes
+from llm_shield_proxy.engines import redaction_choices, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
+from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
@@ -1156,6 +1158,50 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     return completed
 
 
+def _without_allowed_values(
+    spans: List[_Span], raw_spans: List[_Span], allow: "redaction_choices.AllowList", metered: bool
+) -> List[_Span]:
+    """`spans` without those REDACTION_ALLOW_VALUES keeps (see redaction_choices).
+
+    A span is kept out only when its whole text is allowed and every detection that touches
+    its characters lies within its bounds and has a type an entry may keep. So a detection that
+    holds an allowed value, overlaps one or grew past one is replaced whole, with the allowed
+    value, and a key or an encoded run never is kept. `raw_spans` is sorted by start
+    (_resolve_overlaps sorted it). Per span: a set lookup, then two bisections and the
+    detections that start inside it (an allowed value is at most a few hundred characters).
+    """
+    starts: List[int] = []
+    reach: List[int] = []
+    kept: List[_Span] = []
+    allowed: Counter[str] = Counter()
+    for span in spans:
+        start, end, entity_type, value = span
+        if entity_type in NEVER_ALLOWED_TYPES or not allow.allows(value):
+            kept.append(span)
+            continue
+        if not starts:
+            starts = [raw[0] for raw in raw_spans]
+            reach = list(accumulate((raw[1] for raw in raw_spans), max))  # furthest end so far
+        first = bisect.bisect_left(starts, start)
+        inside = range(first, bisect.bisect_left(starts, end))
+        if (first > 0 and reach[first - 1] > start) or any(
+            raw_spans[i][1] > end or raw_spans[i][2] in NEVER_ALLOWED_TYPES for i in inside
+        ):
+            kept.append(span)
+            continue
+        allowed[entity_type] += 1
+    budget = _scan_budget.get()
+    if allowed and metered and budget is not None:
+        budget.allowed.update(allowed)
+    return kept
+
+
+def allowed_counts() -> Dict[str, int]:
+    """Detections REDACTION_ALLOW_VALUES kept in this request's text, per type (numbers only)."""
+    budget = _scan_budget.get()
+    return dict(sorted(budget.allowed.items())) if budget is not None else {}
+
+
 def safe_json_path(json_path: str) -> str:
     """A JSON path as an audit record or an error body may carry it.
 
@@ -1494,11 +1540,12 @@ class _ScanBudget:
     PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
     """
 
-    __slots__ = ("_limit", "spent")
+    __slots__ = ("_limit", "spent", "allowed")
 
     def __init__(self) -> None:
         self._limit: Optional[int] = None
         self.spent = 0
+        self.allowed: Counter[str] = Counter()  # REDACTION_ALLOW_VALUES detections kept, per type
 
     @property
     def limit(self) -> int:
@@ -1516,13 +1563,14 @@ _scan_budget: contextvars.ContextVar[Optional[_ScanBudget]] = contextvars.Contex
 
 
 @contextmanager
-def request_scan_budget(separate: bool = False) -> Iterator[None]:
+def request_scan_budget(separate: bool = False, limit: Optional[int] = None) -> Iterator[None]:
     """Bounds the detector work of one request to PAYLOAD_MAX_SCAN_CHARS characters.
 
     Opened where a request enters (the HTTP middleware, the ext_proc body handler). Inside
     an open budget this does nothing, so nested walks of the same request share it.
     `separate` opens a new one regardless: the FAIL_OPEN fallback is a second pass over the
-    same request and is bounded on its own.
+    same request and is bounded on its own. `limit` sets that budget's size instead of
+    PAYLOAD_MAX_SCAN_CHARS (the start-up check of REDACTION_ALLOW_VALUES entries).
 
     Every scan of request text is charged whether or not a budget is open: a scan with no
     budget open is bounded by a budget of its own (see `PIIEngine.detect_spans`).
@@ -1530,7 +1578,9 @@ def request_scan_budget(separate: bool = False) -> Iterator[None]:
     if _scan_budget.get() is not None and not separate:
         yield
         return
-    token = _scan_budget.set(_ScanBudget())
+    budget = _ScanBudget()
+    budget._limit = limit  # None: PAYLOAD_MAX_SCAN_CHARS, read at the first charge
+    token = _scan_budget.set(budget)
     try:
         yield
     finally:
@@ -1781,6 +1831,10 @@ class PIIEngine:
         self._global_strict_profile = CompiledProfile(
             name="global_strict", tier1_patterns=all_tier1, tier3_ner_entities=all_tier3
         )
+        # Every type name a detection can carry: what REDACTION_DISABLED_TYPES may list.
+        self.entity_types: frozenset[str] = (
+            frozenset(name for name, _pattern in all_tier1) | {"SECRET_KEY"} | ENCODED_TYPES | all_tier3
+        )
 
         # Fires at construction and on every policy hot-reload.
         self._warn_if_ner_is_declared_but_unbacked()
@@ -1838,6 +1892,7 @@ class PIIEngine:
         metered: bool = True,
         tier1_only: bool = False,
         formats_of_1_8: bool = False,
+        operator_choices: bool = True,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -1862,6 +1917,9 @@ class PIIEngine:
                 media-field check in redact_payload), and for identifiers: JSON object keys
                 (detect_key_spans), request headers, session ids, MCP tool names and JSON
                 paths (header_scan._scan_piece).
+            operator_choices: False ignores REDACTION_DISABLED_TYPES and REDACTION_ALLOW_VALUES.
+                They apply to text values and replies only: never with `tier1_only` or
+                `formats_of_1_8` (identifiers, encoded-data decisions, the query credential check).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -2118,7 +2176,21 @@ class PIIEngine:
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
-        return _resolve_overlaps(text, raw_spans, formats_of_1_8)
+        choices = None
+        if operator_choices and not (tier1_only or formats_of_1_8):
+            choices = redaction_choices.current(
+                settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
+            )
+        if choices is None:
+            return _resolve_overlaps(text, raw_spans, formats_of_1_8)
+        # The operator's choices, in this one place. A type turned off leaves before the overlap
+        # rule, so a detection of another type that overlaps it is kept whole.
+        if choices.disabled:
+            raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
+        spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
+        if choices.allow:
+            spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
+        return spans
 
     def redact_text(
         self,

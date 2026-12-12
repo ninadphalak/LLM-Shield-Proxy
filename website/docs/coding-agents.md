@@ -72,6 +72,21 @@ cache does not match.
   and not streamed, and values are put back in text, tool-call input and thinking. This works with
   `UPSTREAM_BASE_URL=https://api.anthropic.com` and with another Anthropic-format gateway as the
   upstream.
+- **The Gemini native API and the Ollama native API**, streamed and not streamed. On
+  `.../models/<model>:generateContent` and `:streamGenerateContent`, values are put back in
+  candidate text and thought text, in the strings of `functionCall.args` and
+  `functionResponse.response`, and in `executableCode.code` and `codeExecutionResult.output`. On
+  `/api/chat` and `/api/generate`, they are put back in `message.content`, `message.thinking`,
+  `response`, `thinking` and the strings of `tool_calls[].function.arguments`. A Gemini stream
+  with `alt=sse` and an Ollama stream reach the agent as they arrive. A value split across
+  chunks comes back whole: the proxy holds back the last characters while they could be the
+  start of a value, and sends them in the chunk that ends the text, or in one extra chunk just
+  before it. A Gemini stream without `alt=sse` (one JSON array) is read whole and restored the
+  same way. When the request carried no values and `ENABLE_RESPONSE_PII_REDACTION` is off (the
+  default), a stream reaches the agent byte for byte. When it carried values, the text is the
+  same, but a piece of it may arrive in a later chunk, because the proxy held it back. A stream
+  that fails ends with one error the SDK raises: a Gemini error object, or an Ollama
+  `{"error": ...}` line, and any held text is sent before it.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
@@ -81,10 +96,11 @@ cache does not match.
 
 ## What does not work yet
 
-- **Replies on the Gemini native and Ollama native routes are not restored.** On
-  `/v1beta/models/...:generateContent` and `/api/chat` the provider gets the stand-ins, and the
-  agent gets the stand-ins back, not your values. There is no error. Use the provider's
-  OpenAI-compatible chat-completions route where the agent offers one.
+- **Gemini native and Ollama native replies keep some fields as sent.** Grounding data,
+  citations, `logprobsResult` and a Gemini function call streamed in parts (`partialArgs`) are
+  passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
+  replies. FinOps metering does not count them. An error the proxy answers itself on these routes
+  (401, 413, 502, a provider error) has the OpenAI error shape; the SDKs still raise on its status.
 - **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never
