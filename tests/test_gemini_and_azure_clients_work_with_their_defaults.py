@@ -233,18 +233,31 @@ def test_a_proxy_held_key_replaces_a_key_in_every_header(httpx_mock, monkeypatch
 # 3. Azure AI Foundry hosts read the key from api-key on the Azure OpenAI routes.
 
 
-@pytest.mark.parametrize("sent_as", ["authorization", "api-key"])
-def test_foundry_openai_route_gets_the_key_in_api_key(httpx_mock, monkeypatch, virtual_keys, sent_as):
+@pytest.mark.parametrize("case", ["authorization", "api-key", "key-header-authorization", "own-entra-token"])
+def test_foundry_openai_route_gets_the_key_in_api_key(httpx_mock, monkeypatch, virtual_keys, case):
+    """The provider key goes in api-key. UPSTREAM_KEY_HEADER=authorization brings back Bearer, and
+    a client's own Bearer token (an Entra token) passes through unchanged."""
     monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"{FOUNDRY}/openai/v1")
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
     httpx_mock.add_response(method="POST", url=f"{FOUNDRY}/openai/v1/chat/completions", json=CHAT_REPLY)
-    value = f"Bearer {VIRTUAL_KEY}" if sent_as == "authorization" else VIRTUAL_KEY
+    sent_as, value, expected = "authorization", f"Bearer {VIRTUAL_KEY}", {"api-key": AZURE_PROVIDER_KEY}
+    if case == "api-key":
+        sent_as, value = "api-key", VIRTUAL_KEY
+    elif case == "key-header-authorization":
+        monkeypatch.setattr(settings, "UPSTREAM_KEY_HEADER", "authorization")
+        expected = {"authorization": f"Bearer {AZURE_PROVIDER_KEY}"}
+    elif case == "own-entra-token":
+        entra_token = "eyJ" + "hbGciOiJSUzI1NiJ9.e30.test-signature"
+        monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+        monkeypatch.setattr(settings, "BYOK_KEY_PREFIXES", "eyJ")
+        value = f"Bearer {entra_token}"
+        expected = {"authorization": value}
 
     response = client.post("/v1/chat/completions", headers={sent_as: value}, json=CHAT_BODY)
 
     assert response.status_code == 200, response.text
     sent = httpx_mock.get_requests()[0]
-    assert _credentials(sent) == {"api-key": AZURE_PROVIDER_KEY}
+    assert _credentials(sent) == expected
     assert VIRTUAL_KEY not in str(sent.headers.raw)
 
 
