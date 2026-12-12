@@ -62,6 +62,16 @@ def without_grpc_libraries(monkeypatch):
     monkeypatch.setitem(sys.modules, "betterproto", None)
 
 
+def _let_the_server_logger_reach_caplog(caplog, monkeypatch) -> None:
+    """A server started earlier in this process may have set a level, turned propagation off or
+    disabled the logger the start-up line is written to. Undone after the test."""
+    for name in ("uvicorn", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "propagate", True)
+        monkeypatch.setattr(logger, "disabled", False)
+        caplog.set_level(logging.INFO, logger=name)
+
+
 def _metric(state: str) -> float:
     return REGISTRY.get_sample_value("llm_shield_ext_proc_listener", {"state": state})
 
@@ -82,8 +92,7 @@ def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(
     unchanged."""
     # The line goes to the server's logger; a server started earlier in this process may
     # have stopped it from reaching the root logger that caplog reads.
-    for name in ("uvicorn", "uvicorn.error"):
-        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+    _let_the_server_logger_reach_caplog(caplog, monkeypatch)
     with caplog.at_level(logging.DEBUG):
         with TestClient(main.app) as client:
             _assert_state(client, "not_installed")
@@ -180,8 +189,7 @@ def test_a_disabled_listener_is_reported_as_disabled(ext_proc_on):
 def test_enable_ext_proc_false_writes_no_ext_proc_line(ext_proc_on, without_grpc_libraries, caplog, monkeypatch):
     settings.ENABLE_EXT_PROC = False
     ext_proc_on("ENABLE_EXT_PROC")
-    for name in ("uvicorn", "uvicorn.error"):
-        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+    _let_the_server_logger_reach_caplog(caplog, monkeypatch)
     with caplog.at_level(logging.DEBUG):
         with TestClient(main.app) as client:
             _assert_state(client, "disabled")
