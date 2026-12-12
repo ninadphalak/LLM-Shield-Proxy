@@ -14,7 +14,7 @@ Instead of routing traffic out of the service mesh to the proxy via standard HTT
 
 ## Setting it up safely
 
-- **Set `ENABLE_EXT_PROC=true` explicitly.** It is on by default, but only an explicit setting (or an explicit `EXT_PROC_SOCK_PATH`) makes a listener that cannot start a startup error. Left at the default, a listener that cannot start is skipped with a warning so that a plain HTTP install still runs. The Helm chart sets it from `extProc.enabled` (default `true`) and mounts the socket directory as a shared `emptyDir`.
+- **Set `ENABLE_EXT_PROC=true` explicitly.** It is on by default, but only an explicit setting (or an explicit `EXT_PROC_SOCK_PATH`) makes a listener that cannot start a startup error. Left at the default, a listener that cannot start is skipped with one log line so that a plain HTTP install still runs. Since 1.11.0 that line is INFO when only the gRPC libraries are missing, so watch the state below rather than the log. The Helm chart sets it from `extProc.enabled` (default `true`) and mounts the socket directory as a shared `emptyDir`.
 - **Install the gRPC libraries.** The container image includes them. From PyPI they are the `ext-proc` extra: `pip install "llm-shield-proxy[ext-proc]"`, or with uv `uv pip install "llm-shield-proxy[ext-proc]" "betterproto>=2.0.0b6"`.
 - **Keep `failure_mode_allow: false` in Envoy's `ext_proc` filter.** With `true`, Envoy forwards requests unprocessed, personal data included, whenever the listener is unreachable.
 - **Watch the listener's state.** `/healthz` and `/readyz` report `ext_proc` as `running`, `disabled`, `not_installed` or `not_started`, and the `llm_shield_ext_proc_listener{state=...}` metric is 1 for the current state. Alert on anything but `running` where Envoy uses the listener.
