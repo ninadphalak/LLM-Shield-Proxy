@@ -243,6 +243,40 @@ def test_a_one_way_mode_replaces_every_form_and_gives_none_back(mode, stream, ht
         assert address not in sent and address not in got, (address, sent, got)
 
 
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+def test_an_ipv6_address_in_a_reply_is_replaced_with_response_redaction_on(stream, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    reply = "The host is [2001:db8::77]:443 and fe80::1ff:fe23:4567:890a%eth0."
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        if not stream:
+            return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": reply}}]})
+        events = "".join(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n" for piece in reply
+        )
+        return httpx.Response(
+            200, content=(events + "data: [DONE]\n\n").encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    httpx_mock.add_callback(provider, method="POST", url=OPENAI_CHAT)
+    body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": "which host?"}], "stream": stream}
+    response = client.post("/v1/chat/completions", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    if stream:
+        got = "".join(
+            (choice.get("delta") or {}).get("content") or ""
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+            for choice in json.loads(line[6:]).get("choices", [])
+        )
+    else:
+        got = response.json()["choices"][0]["message"]["content"]
+
+    assert "2001:db8::77" not in got and "fe80::1ff" not in got, got
+    assert got == "The host is [[IP_ADDRESS_REDACTED]]:443 and [IP_ADDRESS_REDACTED]%eth0.", got
+
+
 # --- Speed --------------------------------------------------------------------------------
 
 
