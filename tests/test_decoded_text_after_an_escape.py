@@ -145,12 +145,13 @@ def test_one_megabyte_of_encoded_escapes_is_scanned_in_linear_time():
     percent = quote(decoded, safe="")[:8000]
     entity = decoded.replace(BS, "&#92;")[:8000]
     b64 = base64.b64encode(decoded.encode()).decode()[:8000]
-    unit = percent + " " + entity + " " + b64 + " "
+    b64_dense = base64.b64encode(((BS + "n1") * 2000).encode()).decode()[:8000]
+    unit = percent + " " + entity + " " + b64 + " " + b64_dense + " "
     text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
     start = time.perf_counter()
     pe.pii_engine.detect_spans(text, metered=False)
     elapsed = time.perf_counter() - start
-    assert elapsed < 20, f"{elapsed:.1f} s"
+    assert elapsed < 10, f"{elapsed:.1f} s"
 
 
 # ---------------------------------------------------------------------------
