@@ -54,6 +54,12 @@ FORMS = {
     # The escape written as text, as a log excerpt holds it. In tool-call arguments the
     # backslash is then itself escaped, and a value after "\\n" is not read (LIMITATIONS.md).
     "after an escape written as text": ("line1\\n2001:db8::6 down", ["2001:db8::6"]),
+    # An address that starts on an escape letter ("\\f", "\\b") is replaced from the
+    # backslash, as an email is, so no letter of it stays in clear.
+    "after a backslash and an escape letter": (
+        "path \\fe80::1 and \\bad1::1234 x",
+        ["\\fe80::1", "\\bad1::1234"],
+    ),
 }
 # What is left of each text once its addresses are taken out.
 _PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
@@ -74,6 +80,8 @@ NOT_ADDRESSES = [
     "a:hover::after and v1.2::3 and 1.2.3:4:5",
     # Below the floor: no group of three hex digits.
     "hosts 10::1 and ff:1::2",
+    # Above the floor, but part of a dotted number or of a longer colon run.
+    "v1.2::3:abc1 and 1.2.3:4:5::abc and ver 1.2.:abc1::5",
     # Slices with a bound of 100 or more, and passwd records with an empty field.
     "thin = df.values[::100]  # every 100th row",
     "head, tail = rows[:1000], rows[1000::]; del a[::1000]; b = data[100::2]",
@@ -127,7 +135,12 @@ def test_an_ipv6_address_in_tool_call_arguments_and_tool_results_is_replaced(nam
     sent = _sent(body, httpx_mock)["messages"]
 
     sent_arguments = sent[1]["tool_calls"][0]["function"]["arguments"]
-    if name != "after an escape written as text":
+    if name == "after a backslash and an escape letter":
+        # In tool-call arguments the backslash is itself escaped, so it is not read as an
+        # escape: the address after it is replaced whole and the backslash stays.
+        log = json.loads(sent_arguments)["log"].removeprefix("line0\n")
+        assert _PLACEHOLDER.sub("\0", log) == "path \\\0 and \\\0 x", log
+    elif name != "after an escape written as text":
         _check_replaced(name, json.loads(sent_arguments)["log"].removeprefix("line0\n"))
     _check_replaced(name, sent[2]["content"])
 
