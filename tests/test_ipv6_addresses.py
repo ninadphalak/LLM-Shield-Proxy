@@ -68,6 +68,11 @@ FORMS = {
     "a dot and a port (netstat)": ("tcp6 0 0 2001:db8::7.22 2001:db8::9.51000 ESTAB", ["2001:db8::7", "2001:db8::9"]),
     # The IPv4 rule reads "192.0.2.1.443" as one value, port included, as 1.9 did.
     "IPv4-mapped, a dot and a port": ("tcp4 0 0 ::ffff:192.0.2.1.443 ESTAB", ["::ffff:192.0.2.1.443"]),
+    # Two addresses joined by one colon or one dot are replaced together, as one value.
+    "two addresses joined by one colon or dot": (
+        "tunnel 2001:db8::a:2001:db8::b and fe80::c.fe80::d up",
+        ["2001:db8::a:2001:db8::b", "fe80::c.fe80::d"],
+    ),
 }
 # What is left of each text once its addresses are taken out.
 _PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
@@ -97,6 +102,8 @@ NOT_ADDRESSES = [
     # A dot and a number after text that is not an address, or after the start of an IPv4 tail.
     "ver 1.2::3.4, 10::1.5 at 12:30:45.123, ratio 16:9.5, x[1000::2.5] and y[100::25.75]",
     "::ffff:1.2 and ::ffff:1.2.3 and ::ffff:192.0.2 and 1:2:3:4:5:6:7:8.443",
+    # Two "::" or more than eight groups, but not two addresses.
+    "std::abc::fed and abc::12:fed::ace and 10:20:30:40:50:60:70:80:90:100 and x[100::2:1000::3]",
 ]
 
 

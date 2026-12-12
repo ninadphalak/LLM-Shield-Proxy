@@ -696,7 +696,8 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
 
     One dot or a single colon at the end is punctuation after the address and is left out, and
     so is a port after an IPv4 tail ("::ffff:192.0.2.1:8080", as Node.js logs a client) or
-    after a dot ("2001:db8::1.443", see below).
+    after a dot ("2001:db8::1.443", see below). Two addresses joined by one colon or dot
+    are kept together.
     What remains must parse as an IPv6 address, hold a decimal digit and hold a group of three
     or four hex digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
     "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios), groups of two hex
@@ -708,7 +709,7 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
         end -= 1
     if run.endswith(":", 0, end) and not run.endswith("::", 0, end):
         end -= 1
-    value = run[:end]
+    whole = value = run[:end]
     if "." in value:
         head, _colon, port = value.rpartition(":")
         if "." in head and port.isdigit() and len(port) <= 5:
@@ -726,6 +727,13 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
         before, _colon, last = head.rpartition(":")
         if not (last.isdigit() and before[-4:].lower() == "ffff"):
             return 0, len(head)
+    # Two addresses joined by one colon or dot ("2001:db8::a:2001:db8::b"): a run with two "::"
+    # or more than eight groups that splits into two addresses is replaced whole, as one value.
+    if whole.count("::") > 1 or whole.count(":") > 7:
+        for index, character in enumerate(whole):
+            if character in ":." and ":" not in (whole[index - 1 : index], whole[index + 1 : index + 2]):
+                if _is_ipv6_address(whole[:index]) and _is_ipv6_address(whole[index + 1 :]):
+                    return 0, len(whole)
     return None
 
 
