@@ -127,6 +127,8 @@ def test_openai_clients_on_googles_openai_endpoint_are_unchanged(httpx_mock, mon
     (GEMINI, "v1beta/models/g:generateContent", f"{GEMINI}/v1beta/models/g:generateContent"),
     (f"{GEMINI}/v1beta/openai", "v1/models/g:generateContent", f"{GEMINI}/v1beta/openai/models/g:generateContent"),
     (f"{GEMINI}/v1", "v1/models/g:generateContent", f"{GEMINI}/v1/models/g:generateContent"),
+    (f"{GEMINI}/v1beta", "v1/models/g:generateContent", f"{GEMINI}/v1beta/models/g:generateContent"),
+    (f"{GEMINI}/v1alpha/", "v1/models", f"{GEMINI}/v1alpha/models"),
     ("https://api.openai.com/v1", "v1/models", "https://api.openai.com/v1/models"),
     ("https://api.openai.com", "v1/models/g:generateContent", "https://api.openai.com/v1/models/g:generateContent"),
 ])

@@ -1182,9 +1182,7 @@ def build_target_url(upstream_base: str, path: str) -> str:
     if p.startswith("v1/"):
         if base.endswith("/v1"):
             p = p[3:]
-        elif "generativelanguage" in base and not (
-            _is_gemini_native_route(p) and "openai" not in urlparse(base).path.split("/")
-        ):
+        elif "generativelanguage" in base and not (_is_gemini_native_route(p) and _base_has_no_version(base)):
             # An OpenAI SDK sends /v1/...; Google's OpenAI-compatible endpoint has no v1/.
             p = p[3:]
     return f"{base}/{p}"
@@ -1203,6 +1201,14 @@ def _is_gemini_native_route(p: str) -> bool:
     if colon:
         return bool(name) and method in _GEMINI_NATIVE_METHODS
     return parts[1] == "models" and len(parts) <= 3
+
+
+def _base_has_no_version(base: str) -> bool:
+    """True when the base URL's path names no API version (v1, v1beta, ...) and no openai
+    segment: the client's path then carries the version. A base such as .../v1beta keeps
+    taking v1/ off, as before."""
+    segments = urlparse(base).path.split("/")
+    return "openai" not in segments and not any(s[:1] == "v" and s[1:2].isdigit() for s in segments)
 
 
 _BODY_DEADLINE_DETAIL = (
