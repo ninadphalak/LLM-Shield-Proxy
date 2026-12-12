@@ -677,7 +677,7 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Start even when SHIELD_ENCRYPTION_KEY is a published example key or one repeated "
-            "byte. Temporary (to be removed in 1.9.0), for installs that must upgrade before "
+            "byte. Temporary (to be removed in a later release), for installs that must upgrade before "
             "they can change the key on every replica. Logs an error on every start."
         ),
     )

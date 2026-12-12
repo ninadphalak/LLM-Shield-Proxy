@@ -39,7 +39,7 @@ byte repeated or an example published in this repository (up to 1.7.3, `.env.exa
 shipped 64 zeros). The error names the generation command above.
 `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true` starts it anyway and logs an error on every start.
 It exists only so an install that ran on the example key can upgrade first and change the
-key on every replica in a planned step; it will be removed in 1.9.0.
+key on every replica in a planned step; it will be removed in a later release.
 
 A key shorter than 32 bytes starts, with one error line at every start that gives the
 generation command. `STATELESS_CRYPTO` refuses it at first use, as it always did, because it

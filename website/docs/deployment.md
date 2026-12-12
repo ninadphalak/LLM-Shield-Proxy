@@ -179,7 +179,7 @@ settings against each other rather than as an end-to-end latency figure.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SHIELD_ENCRYPTION_KEY` | `None` | 256-bit AES-GCM key used for `STATELESS_CRYPTO` masking and stream digest receipts. Without it no stream digest receipt is written (one warning at the first stream). Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. The proxy does not start on a key that is one byte repeated or an example published in this repository. A key shorter than 32 bytes starts with one error line at every start, and `STATELESS_CRYPTO` refuses it. |
-| `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` | `False` | Start anyway with such a key, and log an error on every start. Temporary: for an install that ran on the old `.env.example` key and must upgrade before it can change the key on every replica. Will be removed in 1.9.0. |
+| `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` | `False` | Start anyway with such a key, and log an error on every start. Temporary: for an install that ran on the old `.env.example` key and must upgrade before it can change the key on every replica. Will be removed in a later release. |
 | `AUDIT_DURABILITY` | `best_effort` | Durability mode (`best_effort`, `durable`, `required`). |
 | `AUDIT_DURABLE_PATH` | `None` | File path for append-only JSONL logs (required for durable modes). |
 | `AUDIT_SIGNING_KEY_FILE` | `None` | Path to Ed25519 private key for signing audit logs. |

@@ -87,5 +87,5 @@ def weak_key_message(reason: str) -> str:
         f"Generate a key with: {KEY_GENERATION_COMMAND} and set SHIELD_ENCRYPTION_KEY to "
         "its output on every replica at once. Tokens made with the old key stop "
         "decrypting. To start anyway while you plan that change, set "
-        "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true (temporary; it will be removed in 1.9.0)."
+        "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true (temporary; it will be removed in a later release)."
     )
