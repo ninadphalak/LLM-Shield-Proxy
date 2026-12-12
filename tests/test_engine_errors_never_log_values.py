@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
+import types
 
 from llm_shield_proxy.engines.pii_engine import PIIEngine
 from llm_shield_proxy.engines.vault import VaultStore
@@ -28,9 +30,15 @@ def _everything_logged(caplog) -> str:
     return "\n".join(parts)
 
 
-def test_onnx_inference_error_logs_type_only(caplog):
+def test_onnx_inference_error_logs_type_only(monkeypatch, caplog):
+    # The inference block starts with "import numpy". A CI install has no numpy, so the
+    # test supplies a stand-in: the error under test must come from the tokenizer.
+    monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
+    calls = []
+
     class _Tokenizer:
         def encode(self, text):
+            calls.append(text)
             raise ValueError(f"cannot encode {text!r} ({PLANTED})")
 
     engine = PIIEngine(enable_tier2=False, enable_tier3=True)
@@ -38,6 +46,7 @@ def test_onnx_inference_error_logs_type_only(caplog):
     engine._tokenizer = _Tokenizer()
     caplog.set_level(logging.DEBUG)
     engine.detect_spans(f"my number is {PLANTED}")
+    assert calls, "the Tier 3 inference path was not reached: the tokenizer was never called"
     logged = _everything_logged(caplog)
     assert "Tier 3 ONNX inference failed" in logged
     assert "ValueError" in logged
@@ -47,7 +56,10 @@ def test_onnx_inference_error_logs_type_only(caplog):
 def test_vault_eviction_sweep_error_logs_type_only(monkeypatch, caplog):
     manager = VaultStore()
 
+    calls = []
+
     def _boom():
+        calls.append(1)
         raise KeyError(f"session {PLANTED}")
 
     monkeypatch.setattr(manager, "_evict_expired", _boom)
@@ -61,6 +73,7 @@ def test_vault_eviction_sweep_error_logs_type_only(monkeypatch, caplog):
         await task
 
     asyncio.run(_run())
+    assert calls, "the eviction sweep was never run"
     logged = _everything_logged(caplog)
     assert "eviction sweep failed" in logged
     assert "KeyError" in logged
