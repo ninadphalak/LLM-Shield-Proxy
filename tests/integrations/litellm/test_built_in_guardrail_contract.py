@@ -20,28 +20,27 @@ import secrets
 import socket
 from pathlib import Path
 
-import pytest
-
-try:
-    from litellm.proxy.guardrails.guardrail_hooks.llm_shield_proxy import LLMShieldProxyGuardrail
-except ImportError:
-    if os.environ.get("LITELLM_BUILT_IN_GUARDRAIL_REQUIRED") == "true":
-        raise
-    pytest.skip("LiteLLM 1.106.0 or later is not installed", allow_module_level=True)
-
 import httpx
-import litellm
+import pytest
 import yaml
-from litellm.caching.caching import DualCache
-from litellm.exceptions import GuardrailRaisedException
-from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
-from litellm.proxy._types import UserAPIKeyAuth
-from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
-from litellm.types.utils import Delta, ModelResponse, ModelResponseStream, StreamingChoices
 
 from llm_shield_proxy.api import guard_router
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+
+try:
+    import litellm
+    from litellm.caching.caching import DualCache
+    from litellm.exceptions import GuardrailRaisedException
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.guardrails.guardrail_hooks.llm_shield_proxy import LLMShieldProxyGuardrail
+    from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
+    from litellm.types.utils import Delta, ModelResponse, ModelResponseStream, StreamingChoices
+except ImportError:
+    if os.environ.get("LITELLM_BUILT_IN_GUARDRAIL_REQUIRED") == "true":
+        raise
+    pytest.skip("needs litellm[proxy] 1.106.0 or later", allow_module_level=True)
 
 CONFIG = Path(__file__).resolve().parents[3] / "examples" / "integrations" / "litellm" / "config.builtin.yaml"
 EMAIL = "maria.lopez@example.org"
