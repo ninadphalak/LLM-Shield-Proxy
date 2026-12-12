@@ -259,3 +259,19 @@ def test_a_header_value_with_an_encoded_value_after_an_escape_is_redacted(httpx_
           headers={**virtual_key, "X-Request-Note": run})
 
     assert run not in httpx_mock.get_requests()[0].headers.get("x-request-note", "")
+
+
+def test_a_reply_with_an_encoded_value_after_an_escape_is_redacted(httpx_mock, monkeypatch):
+    """ENABLE_RESPONSE_PII_REDACTION: the reply is read by the same decoders."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    run = _encode("percent", "id:" + BS + "n" + VALUES["ssn"])
+    reply = {"choices": [{"index": 0, "message": {"role": "assistant", "content": f"see {run} now"}}]}
+    httpx_mock.add_response(method="POST", url=CHAT, json=reply)
+
+    response = client.post(
+        "/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}
+    )
+
+    content = response.json()["choices"][0]["message"]["content"]
+    assert run not in content
+    assert content.startswith("see ") and content.endswith(" now")
