@@ -13,6 +13,7 @@ import bisect
 import contextvars
 import difflib
 import html
+import ipaddress
 import logging
 import math
 import os
@@ -448,6 +449,60 @@ class _Anchored(_Gated):
         return self.full.fullmatch(text)
 
 
+class _Found:
+    """The part of a match that a _Checked pattern keeps, read as a match is read."""
+
+    __slots__ = ("_text", "_start", "_end")
+
+    def __init__(self, text: str, start: int, end: int) -> None:
+        self._text, self._start, self._end = text, start, end
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def span(self) -> Tuple[int, int]:
+        return self._start, self._end
+
+    def group(self, _index: int = 0) -> str:
+        return self._text[self._start : self._end]
+
+
+class _Checked(_Gated):
+    """A pattern whose matches must also pass `check`, a test a regex cannot make.
+
+    `check` gets the matched text and returns the part to keep, as (start, end) within it,
+    or None to drop the match.
+    """
+
+    __slots__ = ("full", "check")
+
+    def __init__(
+        self, regex: re.Pattern[str], needs: Tuple[str, ...], check: Callable[[str], Optional[Tuple[int, int]]]
+    ) -> None:
+        super().__init__(regex, needs)
+        self.full, self.check = regex, check
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _matches(self, text: str) -> Iterator[_Found]:
+        for match in self.full.finditer(text):
+            kept = self.check(match.group(0))
+            if kept is not None:
+                yield _Found(text, match.start() + kept[0], match.start() + kept[1])
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        return self._matches(text) if self._possible(text) else iter(())
+
+    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        found = self.search(text)
+        return found if found is not None and found.span() == (0, len(text)) else None
+
+
 def _patterns_that_can_match(patterns: List[Tuple[str, Any]], text: str) -> List[Tuple[str, Any]]:
     """`patterns`, without the _Gated ones that cannot match anywhere in `text`.
 
@@ -483,11 +538,14 @@ def _escape_aware(pattern: Any) -> Any:
     built-in pattern: a compiled pattern compares equal to one compiled from the same text, so
     the copies a reload of the custom patterns makes (tier1_patterns) add none.
     """
-    if not isinstance(pattern, (re.Pattern, _Anchored)):
+    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked)):
         return pattern
     twin = _ESCAPE_AWARE_TWINS.get(pattern)
     if twin is None:
-        if isinstance(pattern, _Anchored):
+        if isinstance(pattern, _Checked):
+            full = _escape_aware(pattern.full)
+            twin = pattern if full is pattern.full else _Checked(full, pattern.needs, pattern.check)
+        elif isinstance(pattern, _Anchored):
             full = _escape_aware(pattern.full)
             twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
         else:
@@ -510,6 +568,13 @@ def _on_an_escape(pattern: Any) -> Any:
     check it after a digit or "+" cannot start on a letter) and for a custom (RE2) pattern,
     which _escape_aware leaves as written. Cached as _escape_aware is.
     """
+    if isinstance(pattern, _Checked):
+        if pattern not in _ON_AN_ESCAPE_FORMS:
+            form = _on_an_escape(pattern.full)
+            _ON_AN_ESCAPE_FORMS[pattern] = None if form is None else _Checked(
+                form, pattern.needs, _checked_past_the_escape(pattern.check)
+            )
+        return _ON_AN_ESCAPE_FORMS[pattern]
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _ON_AN_ESCAPE_FORMS:
@@ -528,6 +593,23 @@ def _without_the_escape(value: str) -> str:
     if value.startswith("\\u") and len(value) > 6:
         return value[6:]
     return value[2:] if value.startswith("\\") else value
+
+
+def _checked_past_the_escape(
+    check: Callable[[str], Optional[Tuple[int, int]]],
+) -> Callable[[str], Optional[Tuple[int, int]]]:
+    """`check` for a match that starts with an escape (_on_an_escape): the value after the
+    escape is checked, and a value kept from its first character keeps the escape too."""
+
+    def checked(value: str) -> Optional[Tuple[int, int]]:
+        rest = _without_the_escape(value)
+        kept = check(rest)
+        if kept is None:
+            return None
+        skipped = len(value) - len(rest)
+        return (0 if kept[0] == 0 else kept[0] + skipped), kept[1] + skipped
+
+    return checked
 
 
 # A whole escape: a single backslash, then b, f, n, r or t, or u and four hex digits.
@@ -572,6 +654,47 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
         return False
     forms = [form for _entity_type, pattern in patterns if (form := _after_an_escape(pattern)) is not None]
     return any(form.search(decoded_text) for form in forms)
+
+
+# IPv6 addresses (RFC 4291 text forms: eight groups, "::" compression, an IPv4 tail such as
+# "::ffff:192.0.2.1"). The pattern takes a whole run of hex digits, colons and dots that holds
+# two colons near its start, and _ipv6_address decides. The run may not start next to a word
+# character or right after "x:" or "x." where x is a hex digit, a colon or a dot, so a part of
+# a longer colon run (a fingerprint, a hex dump) is never read as an address on its own.
+# What is replaced is the address itself: brackets, a port, a zone id ("%eth0") and a
+# prefix length ("/64") stay as written. The run is bounded, so a scan is linear.
+_IPV6_MAX_CHARS = 45  # "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"
+_IPV6_CANDIDATE = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?<![0-9A-Fa-f:.][:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:.]{2,46}+(?![0-9A-Za-z_:.])"
+)
+_IPV6_HEX_GROUP = re.compile(r"[0-9A-Fa-f]{1,4}")
+
+
+def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
+    """The IPv6 address `run` holds, as (0, end), or None.
+
+    One dot or a single colon at the end is punctuation after the address and is left out.
+    What remains must parse as an IPv6 address, hold a decimal digit and hold a group of three
+    or four digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
+    "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios) and groups of two hex
+    digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) are left alone.
+    """
+    end = len(run)
+    if run.endswith("."):
+        end -= 1
+    if run.endswith(":", 0, end) and not run.endswith("::", 0, end):
+        end -= 1
+    value = run[:end]
+    if len(value) > _IPV6_MAX_CHARS or not any(c.isdigit() for c in value):
+        return None
+    if not any(len(group) >= 3 for group in _IPV6_HEX_GROUP.findall(value)):
+        return None
+    try:
+        ipaddress.IPv6Address(value)
+    except ValueError:
+        return None
+    return 0, end
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
@@ -674,6 +797,8 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             ("PRIVATE KEY",),
         ),
     ),
+    # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
+    ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:

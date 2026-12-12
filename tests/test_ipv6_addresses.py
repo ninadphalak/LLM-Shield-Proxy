@@ -1,0 +1,233 @@
+"""IPv6 addresses in text are replaced as IP_ADDRESS and restored in the reply.
+
+Each test sends a request through the proxy to a stub provider and reads what the provider
+received, or what the client got back. The address itself is replaced: brackets, a port, a
+zone id and a prefix length stay as written, so "[addr]:443" still reads as a host and a
+port after the reply is restored. Text that only looks like an address (MAC addresses,
+times, scope operators, slices, fingerprints) is forwarded unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import pii_engine
+
+OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+
+client = TestClient(app)
+
+# name -> (text, the addresses in it)
+FORMS = {
+    "full form": ("server 2001:0db8:85a3:0000:0000:8a2e:0370:7334 down", ["2001:0db8:85a3:0000:0000:8a2e:0370:7334"]),
+    "compressed": ("server 2001:db8::8a2e:370:7334 down", ["2001:db8::8a2e:370:7334"]),
+    "leading ::": ("addr ::ffff:abcd:1 here", ["::ffff:abcd:1"]),
+    "trailing ::": ("prefix 2001:db8:: here", ["2001:db8::"]),
+    "IPv4-mapped": ("client ::ffff:192.0.2.1 connected", ["::ffff:192.0.2.1"]),
+    "IPv4-embedded": ("nat64 64:ff9b::192.0.2.33 ok", ["64:ff9b::192.0.2.33"]),
+    "zone id": ("ping fe80::1%eth0 now", ["fe80::1"]),
+    "prefix length": ("route 2001:db8:abcd::/48 via", ["2001:db8:abcd::"]),
+    "brackets and port": ("curl [2001:db8::1]:443 failed", ["2001:db8::1"]),
+    "URL": ("GET http://[2001:db8::42]:8080/path HTTP/1.1", ["2001:db8::42"]),
+    "upper case": ("host 2001:DB8::ABCD:1 up", ["2001:DB8::ABCD:1"]),
+    "link-local": ("from fe80::1ff:fe23:4567:890a", ["fe80::1ff:fe23:4567:890a"]),
+    "end of sentence": ("The address was 2001:db8::7.", ["2001:db8::7"]),
+    "colon after": ("error at 2001:db8::7: refused", ["2001:db8::7"]),
+    "after a key and colon": ("addr:2001:db8::9", ["2001:db8::9"]),
+    # A line break, which JSON text such as tool-call arguments writes as an escape.
+    "after a line break": ("line1\n2001:db8::5 down", ["2001:db8::5"]),
+    # The escape written as text, as a log excerpt holds it. In tool-call arguments the
+    # backslash is then itself escaped, and a value after "\\n" is not read (LIMITATIONS.md).
+    "after an escape written as text": ("line1\\n2001:db8::6 down", ["2001:db8::6"]),
+}
+# What is left of each text once its addresses are taken out.
+_PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
+
+NOT_ADDRESSES = [
+    "mac aa:bb:cc:dd:ee:ff and eui 02:1a:2b:ff:fe:3c:4d:5e",
+    "at 12:30:45 it took 1:2:3, then 10:20:30.5",
+    "use std::vector, a::b::c, dead::beef and add::bad",
+    "x[1:2:3] y[1::2] z[::2] w[10::] v[::-1]",
+    "{a: b, c: 1} and key: value",
+    "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48",
+    "1:2:3:4:5:6:7:8:9 and 1::2 and abcd:abcd:abcd:abcd:abcd:abcd:abcd:abcd:abcd",
+    "a::before { } li::marker ::after ::selection",
+    "listen on :: and ::1 port 8080",
+]
+
+
+@pytest.fixture(autouse=True)
+def placeholders(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+
+
+def _sent(body: dict, httpx_mock) -> dict:
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    response = client.post("/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", **body})
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)
+
+
+def _check_replaced(name: str, sent: str) -> None:
+    text, addresses = FORMS[name]
+    for address in addresses:
+        assert address not in sent, sent
+    expected = text
+    for address in addresses:
+        expected = expected.replace(address, "\0")
+    assert _PLACEHOLDER.sub("\0", sent) == expected, sent
+
+
+@pytest.mark.parametrize("name", sorted(FORMS))
+def test_an_ipv6_address_in_message_text_is_replaced(name, httpx_mock):
+    sent = _sent({"messages": [{"role": "user", "content": FORMS[name][0]}]}, httpx_mock)
+
+    _check_replaced(name, sent["messages"][0]["content"])
+
+
+@pytest.mark.parametrize("name", sorted(FORMS))
+def test_an_ipv6_address_in_tool_call_arguments_and_tool_results_is_replaced(name, httpx_mock):
+    text = FORMS[name][0]
+    arguments = json.dumps({"log": "line0\n" + text})
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_log", "arguments": arguments}}
+    body = {
+        "messages": [
+            {"role": "user", "content": "check the log"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": text},
+        ]
+    }
+
+    sent = _sent(body, httpx_mock)["messages"]
+
+    sent_arguments = sent[1]["tool_calls"][0]["function"]["arguments"]
+    if name != "after an escape written as text":
+        _check_replaced(name, json.loads(sent_arguments)["log"].removeprefix("line0\n"))
+    _check_replaced(name, sent[2]["content"])
+
+
+@pytest.mark.parametrize("text", NOT_ADDRESSES)
+def test_text_that_only_looks_like_an_address_is_forwarded_unchanged(text, httpx_mock):
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text
+
+
+def test_disabling_ip_address_turns_off_both_families(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "IP_ADDRESS")
+    text = "hosts 2001:db8::1 and 192.0.2.10"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text
+
+
+# --- Restore ------------------------------------------------------------------------------
+
+RESTORING_MODES = {
+    "tags": ("STRUCTURAL_TAG", False),
+    "synthetic": ("SYNTHETIC", True),
+    "stateless crypto": ("STATELESS_CRYPTO", False),
+}
+ONE_WAY_MODES = {"scrub": "SCRUB", "hmac": "HMAC"}
+ALL_FORMS = " | ".join(text for text, _addresses in FORMS.values())
+ALL_ADDRESSES = [address for _text, addresses in FORMS.values() for address in addresses]
+
+
+def _echo(stream: bool):
+    """A stub provider that echoes the text it received, as JSON or one character per event."""
+
+    def callback(request: httpx.Request) -> httpx.Response:
+        received = json.loads(request.content)["messages"][0]["content"]
+        if not stream:
+            return httpx.Response(
+                200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": received}}]}
+            )
+        events = "".join(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n"
+            for piece in received
+        )
+        return httpx.Response(
+            200, content=(events + "data: [DONE]\n\n").encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    return callback
+
+
+def _round_trip(text: str, mode: str, session: str, stream: bool, httpx_mock) -> tuple[str, str]:
+    httpx_mock.add_callback(_echo(stream), method="POST", url=OPENAI_CHAT)
+    body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": text}]}
+    if stream:
+        body["stream"] = True
+    response = client.post(
+        "/v1/chat/completions", headers={**BYOK, "X-Session-ID": session, "X-Shield-Masking-Mode": mode}, json=body
+    )
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
+    if not stream:
+        return sent, response.json()["choices"][0]["message"]["content"]
+    got = "".join(
+        (choice.get("delta") or {}).get("content") or ""
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", [])
+    )
+    return sent, got
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_every_form_is_restored_in_every_restoring_mode(mode, stream, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text = ALL_FORMS
+    if synthetic:
+        # A bare stand-in right after an escape written as text reads as part of the word
+        # "n...", and is not restored; that holds for every type (an IPv4 address, an SSN).
+        text = text.replace(" | " + FORMS["after an escape written as text"][0], "")
+
+    sent, got = _round_trip(text, header, f"ipv6-{mode}-{stream}", stream, httpx_mock)
+
+    for address in ALL_ADDRESSES:
+        assert address not in sent, (address, sent)
+    assert "[2001:db8::1]:443" not in sent and "]:443 failed" in sent, sent
+    assert got == text, (sent, got)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("mode", sorted(ONE_WAY_MODES))
+def test_a_one_way_mode_replaces_every_form_and_gives_none_back(mode, stream, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "hmac-test-secret-not-a-real-one")
+
+    sent, got = _round_trip(ALL_FORMS, ONE_WAY_MODES[mode], f"ipv6-{mode}-{stream}", stream, httpx_mock)
+
+    for address in ALL_ADDRESSES:
+        assert address not in sent and address not in got, (address, sent, got)
+
+
+# --- Speed --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unit", ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 "], ids=repr
+)
+def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):
+    text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+
+    started = time.perf_counter()
+    pii_engine.detect_spans(text, metered=False)
+    elapsed = time.perf_counter() - started
+
+    # About 1 second here; a quadratic scan would take minutes.
+    assert elapsed < 5.0, elapsed
+
