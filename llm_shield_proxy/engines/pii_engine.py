@@ -665,14 +665,19 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
 # IPv6 addresses (RFC 4291 text forms: eight groups, "::" compression, an IPv4 tail such as
 # "::ffff:192.0.2.1"). The pattern takes a whole run of hex digits, colons and dots that holds
 # two colons near its start, and _ipv6_address decides. The run may not start next to a word
-# character or right after "x:" or "x." where x is a hex digit, a colon or a dot, so a part of
-# a longer colon run (a fingerprint, a hex dump) is never read as an address on its own.
+# character, nor right after "x." where x is a hex digit, a colon or a dot, nor after "::",
+# ".:" or a hex group and ":", so a part of a longer colon run (a fingerprint, a hex dump) or of
+# a dotted number is never read as an address on its own.
 # What is replaced is the address itself: brackets, a port, a zone id ("%eth0") and a
 # prefix length ("/64") stay as written. The run is bounded, so a scan is linear.
 _IPV6_MAX_CHARS = 45  # "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"
 _IPV6_CANDIDATE = re.compile(
     _ASCII_LEFT_BOUNDARY
-    + r"(?<![0-9A-Fa-f:.][:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:.]{2,46}+(?![0-9A-Za-z_:.])"
+    + r"(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)(?<![0-9A-Fa-f:.]\.)(?<![:.]:)"
+    # Not after a group of one to four hex digits that stands alone ("aa:" in "aa:bb:cc"); a
+    # word that ends in one is a label ("src:", "code:").
+    + "".join(rf"(?<!(?<![0-9A-Za-z_])[0-9A-Fa-f]{{{k}}}:)" for k in range(1, 5))
+    + r"[0-9A-Fa-f:.]{2,46}+(?![0-9A-Za-z_:.])"
 )
 # What every address _ipv6_address keeps holds: "::" next to a hex digit, seven colons with a
 # group between each two, or six and an IPv4 tail. Text without it (prose, most code, logs of

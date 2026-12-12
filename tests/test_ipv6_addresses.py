@@ -46,6 +46,7 @@ FORMS = {
     "end of sentence": ("The address was 2001:db8::7.", ["2001:db8::7"]),
     "colon after": ("error at 2001:db8::7: refused", ["2001:db8::7"]),
     "after a key and colon": ("addr:2001:db8::9", ["2001:db8::9"]),
+    "after a label that ends in a hex letter": ("src:2001:db8::a code:fe80::b", ["2001:db8::a", "fe80::b"]),
     # A line break, which JSON text such as tool-call arguments writes as an escape.
     "after a line break": ("line1\n2001:db8::5 down", ["2001:db8::5"]),
     # The escape written as text, as a log excerpt holds it. In tool-call arguments the
