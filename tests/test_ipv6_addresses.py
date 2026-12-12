@@ -155,6 +155,25 @@ def test_disabling_ip_address_turns_off_both_families(httpx_mock, monkeypatch):
 
 
 
+@pytest.mark.parametrize(
+    "allowed, expected",
+    [
+        ("192.0.2.1", "client [IP_ADDRESS_1], gateway 192.0.2.1"),
+        ("::ffff:192.0.2.1", "client ::ffff:192.0.2.1, gateway [IP_ADDRESS_1]"),
+    ],
+)
+def test_an_allowed_value_keeps_the_ipv4_mapped_form_only_when_that_form_is_listed(
+    allowed, expected, httpx_mock, monkeypatch
+):
+    """The mapped form is one detection: an allowed IPv4 address does not keep it (docs, allow values)."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", allowed)
+    text = "client ::ffff:192.0.2.1, gateway 192.0.2.1"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == expected
+
+
 def test_detect_ipv6_addresses_false_forwards_ipv6_and_still_replaces_ipv4(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "DETECT_IPV6_ADDRESSES", False)
 
