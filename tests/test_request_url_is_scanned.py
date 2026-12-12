@@ -158,6 +158,38 @@ def test_a_request_refused_after_the_url_scan_records_the_scanned_path(httpx_moc
     assert response.status_code == 400 and _traffic_path(audit) == "v1/users/REDACTED_EMAIL"
 
 
+# Digits-only query values: checked under a name that says what they are, ids elsewhere.
+NAMED_DIGITS = [("card", "4111111111111111", "CREDIT_CARD"), ("ssn", "123456789", "SSN"), ("phone", "4155550132", "PHONE")]
+ID_NAMES = ["id", "after", "user"]
+
+
+@pytest.mark.parametrize("name, digits, entity", NAMED_DIGITS)
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_digits_under_a_payment_ssn_or_phone_name_are_personal_data(httpx_mock, vk, audit, monkeypatch, policy, name, digits, entity):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+    if policy == "redact":
+        httpx_mock.add_response(method="GET", json={"ok": True})
+
+    response = client.get(f"/v1/files?limit=5&{name}={digits}", headers=vk)
+
+    [event] = _url_events(audit)
+    assert (event["part"], event["entity_types"]) == ("query", [entity])
+    if policy == "block":
+        assert response.status_code == 400 and httpx_mock.get_requests() == [] and digits not in response.text
+    else:
+        assert response.status_code == 200 and _sent(httpx_mock) == "/v1/files?limit=5"
+
+
+@pytest.mark.parametrize("name", ID_NAMES)
+@pytest.mark.parametrize("digits", [d for _, d, _ in NAMED_DIGITS])
+def test_the_same_digits_under_an_id_name_are_an_id(httpx_mock, vk, audit, monkeypatch, name, digits):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "block")
+    httpx_mock.add_response(method="GET", json={"ok": True})
+
+    assert client.get(f"/v1/files/{digits}/content?{name}={digits}", headers=vk).status_code == 200
+    assert _url_events(audit) == []
+
+
 # Names that look like credentials but are not signed-URL parameters: their values are scanned.
 CREDENTIAL_LIKE_NAMES = ["auth_email", "session_id", "postal_code", "pageToken"]
 
@@ -610,6 +642,29 @@ def test_ext_proc_scans_personal_data_under_a_credential_like_name(ext_proc, mon
         assert response.immediate_response.status.code == 400
     else:
         assert _new_path(response) == f"/v1/batches?limit=20&{name}=REDACTED_EMAIL".encode()
+
+
+@pytest.mark.parametrize("name, digits, entity", NAMED_DIGITS)
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_ext_proc_digits_under_a_payment_ssn_or_phone_name(ext_proc, monkeypatch, policy, name, digits, entity):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+
+    response = _ext_proc(f"/v1/files?limit=5&{name}={digits}".encode())
+
+    if policy == "block":
+        assert response.immediate_response.status.code == 400
+    else:
+        assert _new_path(response) == f"/v1/files?limit=5&{name}=REDACTED_{entity}".encode()
+
+
+@pytest.mark.parametrize("name", ID_NAMES)
+@pytest.mark.parametrize("digits", [d for _, d, _ in NAMED_DIGITS])
+def test_ext_proc_the_same_digits_under_an_id_name_are_forwarded(ext_proc, monkeypatch, name, digits):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "block")
+
+    response = _ext_proc(f"/v1/files/{digits}?{name}={digits}".encode())
+
+    assert betterproto.which_one_of(response, "response")[0] == "request_headers" and _new_path(response) is None
 
 
 @pytest.mark.parametrize("value", NEIGHBOURS)

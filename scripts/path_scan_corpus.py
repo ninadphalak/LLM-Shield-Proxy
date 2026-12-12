@@ -16,12 +16,13 @@ changed pieces must be 0. Three corpora, scanned as the Envoy ext_proc listener 
 - personal: emails, SSNs, formatted phone and card numbers in a path segment and in a query
   value, alone in the piece or with a number before or after it in the same piece (a space,
   `%20` or `+` between), raw, percent-encoded once and twice, `+`-encoded and
-  base64url-encoded; and glued to a word by `-` or `_` (reported, not a gate: an id such as
-  `gen-1743464097-8jzP...` has the same shape).
+  base64url-encoded; as digits only under a payment, SSN or phone query name (gated; the
+  same digits under id names are in the provider corpus); and glued to a word by `-` or `_`
+  (reported, not a gate: an id such as `gen-1743464097-8jzP...` has the same shape).
 
 Run: python scripts/path_scan_corpus.py [--random 100000] [--seed 1]
 Synthetic values only; nothing is sent anywhere. Exit status 1 when a provider piece is
-changed or a raw, once-encoded or neighboured personal value is missed.
+changed or a raw, once-encoded, neighboured or named-digits personal value is missed.
 """
 
 from __future__ import annotations
@@ -165,6 +166,8 @@ def _queries(rng: random.Random) -> List[str]:
         f"user_id=user-{uuid.UUID(int=rng.getrandbits(128), version=4)}",
         f"purpose=batch&limit={rng.randint(1, 100)}&order=desc&after=file-{_rand(rng, BASE62, 24)}",
         f"limit=20&after={_rand(rng, LOWER, 24)}&effective_at[gt]={rng.randint(1_600_000_000, 1_999_999_999)}",
+        # Card-, SSN- and phone-shaped digits under id names are ids.
+        f"id=4111111111111111&after={rng.randint(10**8, 10**9 - 1)}&user=415555{rng.randint(1000, 9999)}",
         f"pageSize=100&pageToken={_rand(rng, BASE62 + '-_', 40)}",
     ]
 
@@ -243,9 +246,19 @@ def personal_corpus(rounds: int, seed: int) -> Dict[str, object]:
                     stats = by_kind.setdefault(f"{where}/{encoding}/{kind}", [0, 0])
                     stats[0] += found
                     stats[1] += 1
+        # Digits only under a name that says what they are (gated as "named").
+        digits = {"CREDIT_CARD": card.replace(" ", "").replace("-", ""), "SSN": ssn.replace("-", ""),
+                  "PHONE": "415555" + str(rng.randint(1000, 9999))}
+        for kind, name in (("CREDIT_CARD", rng.choice(["card", "card_number", "cardNumber", "cc", "pan"])),
+                           ("SSN", rng.choice(["ssn", "social_security_number", "tin"])),
+                           ("PHONE", rng.choice(["phone", "mobile", "tel", "msisdn", "phone_number"]))):
+            new_path, new_query = _scan("/v1/files", f"limit=5&{name}={digits[kind]}")
+            stats = by_kind.setdefault(f"query/named/{kind}", [0, 0])
+            stats[0] += digits[kind] not in (new_query or "")
+            stats[1] += 1
     missed = sum(seen - hit for hit, seen in by_kind.values())
     must = sum(seen - hit for key, (hit, seen) in by_kind.items()
-               if key.split("/")[1] in ("raw", "encoded", "plus") or key.split("/")[1].startswith("number"))
+               if key.split("/")[1] in ("raw", "encoded", "plus", "named") or key.split("/")[1].startswith("number"))
     return {"values": sum(seen for _hit, seen in by_kind.values()), "missed": missed, "missed_gated": must,
             "by_kind": {key: f"{hit}/{seen}" for key, (hit, seen) in sorted(by_kind.items())}}
 

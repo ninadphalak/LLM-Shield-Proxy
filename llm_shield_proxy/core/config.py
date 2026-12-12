@@ -496,8 +496,10 @@ class Settings(BaseSettings):
         description=(
             "Personal data in the URL path and query, on the provider routes and in the Envoy "
             "ext_proc listener (`:path`). Each path segment, query name and query value is "
-            "percent-decoded and scanned on its own with the identifier rules; a piece of digits "
-            "only is an id and is not scanned. 'redact' replaces a piece with a detection by "
+            "percent-decoded and scanned on its own with the identifier rules. A piece of digits "
+            "only is an id and is not scanned, except a query value under a payment name "
+            "(card number check, REQUEST_QUERY_PAYMENT_NAMES), an SSN or national id name (9-digit "
+            "SSN check) or a phone name (phone check). 'redact' replaces a piece with a detection by "
             "REDACTED_<TYPE> (on the provider routes a query pair with one is dropped) and writes "
             "one REQUEST_PATH_PII audit record per URL part. 'block' answers 400 "
             "(request_path_pii). Under both, a URL with more than 128 pieces or 8,192 characters "
@@ -505,6 +507,16 @@ class Settings(BaseSettings):
             "parameters (GCS, S3, Azure SAS, CloudFront) and of key, token and access_token are "
             "forwarded unscanned; known key and token formats are hidden in logs. 'pass' forwards "
             "the URL as sent and logs it as 1.8.0 did. Overridable per virtual key."
+        ),
+    )
+    REQUEST_QUERY_PAYMENT_NAMES: str = Field(
+        default="",
+        description=(
+            "Comma-separated URL query names to treat as payment names, added to the names with a "
+            "card, cc, ccn, pan, payment or credit part. Case-insensitive; a trailing * matches a "
+            "prefix. Under REQUEST_PATH_PII_POLICY a query value of digits only is checked as a "
+            "card number (prefix, length, check digit) only under a payment name. Overridable per "
+            "virtual key."
         ),
     )
     QUERY_FORWARD: Literal["allowlist", "none"] = Field(

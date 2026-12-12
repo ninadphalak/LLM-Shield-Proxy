@@ -430,7 +430,18 @@ per virtual key) decides, on the provider routes and on `ext_proc`.
 The URL is scanned once, first. Each path segment, query name and query value is
 percent-decoded and scanned on its own with the identifier rules. Pieces are never joined, so
 no match runs across two pieces. A piece of digits only is an id and is not scanned (an id
-list such as `/v1/items/4111/1111/1111/1111` is forwarded as sent). A number before or after
+list such as `/v1/items/4111/1111/1111/1111` is forwarded as sent), except a query value whose
+name says what it holds. A name is split into parts at `-`, `_`, `.`, `[`, `]`, spaces and
+lower-to-upper case changes; a part or the whole name without separators must match:
+
+| Name | Check on the digits | Found as |
+| :--- | :--- | :--- |
+| `card`, `cc`, `ccn`, `pan`, `payment`, `credit`, `cardnumber`, `creditcard`, `cardno` (`card_number=`, `cardNumber=`), and `REQUEST_QUERY_PAYMENT_NAMES` | 13 to 19 digits with a card prefix, a length its network uses and a valid check digit | `CREDIT_CARD` |
+| `ssn`, `tin`, `itin`, `nino`, `socialsecurity`, `socialsecuritynumber`, `nationalid` (`social_security_number=`) | 9 digits shaped like an SSN (area not 000, 666 or 9xx, group not 00, serial not 0000) | `SSN` |
+| `phone`, `mobile`, `tel`, `telephone`, `msisdn`, `cell`, `phonenumber`, `mobilenumber` | 7 to 15 digits (a leading `+` included, `tel=+14155550132`) | `PHONE` |
+
+So `card=4111111111111111` and `ssn=123456789` are redacted (or refused under `block`), and
+the same digits under `id=`, `after=` or `user=`, or as a path segment, are forwarded as ids. A number before or after
 a value in the same piece does not hide it: `1299 415-555-0132` is caught. A base64 piece
 counts only when its decoded text has a finding of its own, so a paging cursor such as
 `{"id":"batch_1","created_at":1734567890}` in base64 is forwarded as sent by `ext_proc`. On
@@ -492,9 +503,9 @@ Not covered (forwarded as sent):
 
 - a value glued to a word by `-`, `_` or letters (`user-415-555-0132`, `card_4111-1111-1111-1111`);
   provider ids have the same shape;
-- a phone number with `+` between its groups in a path segment (`415+555+0132`), and one
-  written `+14155550132` in a query value (`+` decodes to a space, which leaves digits only:
-  an id);
+- a run of digits only as a path segment, or as a query value under any name other than the
+  payment, SSN and phone names above (`user=4155550132`, `id=4111111111111111`);
+- a phone number with `+` between its groups in a path segment (`415+555+0132`);
 - hex, UTF-16 base64 and three or more rounds of percent-encoding;
 - a value split over two pieces, and an email inside a JWT's claims;
 - the path part of `X-Upstream-Base-Url`, and a second `:path` entry on `ext_proc`.

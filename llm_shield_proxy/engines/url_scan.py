@@ -6,9 +6,13 @@ Called by `request_scan.scan_request_sync` only (the catch-all and the Envoy ext
 - each piece (a path segment, a query name, a query value) is percent-decoded and scanned on
   its own with the identifier rules (`identifier_entities`, `token_bound`), never joined with
   another piece, so no match spans two pieces. A piece of digits only is an id and is not
-  scanned. No result is cached: the answer for a URL never depends on earlier requests;
+  scanned, unless it is a query value under a name that says what it holds (below). No result is cached: the answer for a URL never depends on earlier requests;
 - more than MAX_URL_PIECES pieces or MAX_URL_CHARS characters of path and query: 414 under
   `redact` and `block`, before any detector call;
+- a query value of digits only is checked when its name says what it holds
+  (`named_digits_kind`): a card number (prefix, length, check digit) under a payment name, a
+  9-digit SSN under an SSN or national id name, a phone number under a phone name. Every
+  other digits-only piece is an id;
 - `redact` replaces a piece with personal data by `REDACTED_<TYPE>`; `block` answers 400; a
   detector error answers 503 in both failure modes; `pass` forwards and logs the URL as sent;
 - a credential is forwarded as sent, since the upstream needs it, and replaced in the logged
@@ -34,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, unquote_plus
 
 from llm_shield_proxy.core.config import is_credential_query_name, settings
-from llm_shield_proxy.engines.header_scan import identifier_entities
+from llm_shield_proxy.engines.header_scan import _card_shaped, _exempt_names, identifier_entities
 from llm_shield_proxy.engines.pii_engine import CompiledProfile
 from llm_shield_proxy.engines.query_scan import _KEY_PREFIXES
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -86,6 +90,15 @@ _LOGGED_KEY_FORMATS = re.compile(
 )
 _CREDENTIAL_MARKER = "REDACTED_CREDENTIAL"
 _DIGITS = re.compile(r"[0-9]+")
+# Query names whose digits-only value is checked (`named_digits_kind`). Name parts are split
+# on - _ . [ ] and spaces and at camelCase; a part, or the whole name with separators removed,
+# must match. The payment parts mirror the payment header names (header_scan._PAYMENT_NAME);
+# REQUEST_QUERY_PAYMENT_NAMES adds names, as REQUEST_HEADER_PAYMENT_NAMES does for headers.
+_PAYMENT_PARTS = frozenset({"card", "cc", "ccn", "pan", "payment", "credit", "cardnumber", "creditcard", "cardno"})
+_SSN_PARTS = frozenset({"ssn", "tin", "itin", "nino", "socialsecurity", "socialsecuritynumber", "nationalid"})
+_PHONE_PARTS = frozenset({"phone", "mobile", "tel", "telephone", "msisdn", "cell", "phonenumber", "mobilenumber"})
+_NAME_SPLIT = re.compile(r"[-_.\[\]\s]+")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _MARKER_UNSAFE = re.compile(r"[^A-Z0-9_]")
 # Characters a logged piece keeps; anything else (space, line break, non-ASCII) is encoded.
 _LOG_SAFE = "!$&'()*+,;=:@~%"
@@ -115,16 +128,46 @@ def _log_piece(raw: str, safe: str = _LOG_SAFE) -> str:
     return quote(raw, safe=safe, errors="surrogateescape")
 
 
+def named_digits_kind(name: str) -> str:
+    """CREDIT_CARD, SSN or PHONE for a query name that says its value is one; "" otherwise."""
+    parts = [part.lower() for piece in _NAME_SPLIT.split(name) for part in _CAMEL.split(piece) if part]
+    names = set(parts) | {"".join(parts)}
+    exact, prefixes = _exempt_names(settings.REQUEST_QUERY_PAYMENT_NAMES)
+    lowered = name.lower()
+    if names & _PAYMENT_PARTS or lowered in exact or (bool(prefixes) and lowered.startswith(prefixes)):
+        return "CREDIT_CARD"
+    if names & _SSN_PARTS or "socialsecurity" in "".join(parts):
+        return "SSN"
+    if names & _PHONE_PARTS:
+        return "PHONE"
+    return ""
+
+
+def _named_digits(digits: str, kind: str) -> bool:
+    """Whether a digits-only value has the shape its name says."""
+    if kind == "CREDIT_CARD":
+        return 13 <= len(digits) <= 19 and _card_shaped(digits)
+    if kind == "SSN":
+        area, group, serial = digits[:3], digits[3:5], digits[5:]
+        return len(digits) == 9 and area not in ("000", "666") and area[0] != "9" and group != "00" and serial != "0000"
+    return kind == "PHONE" and 7 <= len(digits) <= 15
+
+
 class _Pieces:
     def __init__(self, profile: Optional[CompiledProfile]) -> None:
         self.profile = profile
         self.found: Dict[str, List[Tuple[int, List[str]]]] = {"path": [], "query": []}
 
-    def scan(self, raw: str, decode: Callable[[str], str]) -> Tuple[str, str, List[str]]:
-        """(forwarded piece, logged piece, personal data types) for one piece."""
+    def scan(self, raw: str, decode: Callable[[str], str], kind: str = "") -> Tuple[str, str, List[str]]:
+        """(forwarded piece, logged piece, personal data types) for one piece. `kind` is what
+        the query name says a digits-only value is (`named_digits_kind`)."""
         # Bytes that are not UTF-8 (ext_proc keeps them as surrogates) are scanned as U+FFFD.
         text = decode(raw).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-        if not raw or not text.strip() or _DIGITS.fullmatch(text):
+        if not raw or not text.strip():
+            return raw, _log_piece(raw), []
+        if _DIGITS.fullmatch(text.strip()):
+            if kind and _named_digits(text.strip(), kind):
+                return marker([kind]), marker([kind]), [kind]
             return raw, _log_piece(raw), []
         types = identifier_entities(text, self.profile, token_bound=True)
         personal = [entity for entity in types if entity not in URL_CREDENTIAL_ENTITIES]
@@ -187,7 +230,7 @@ def scan_url(
                 # A signed parameter, a key or a token: the upstream needs it byte for byte.
                 sent_value, written_value, value_types = value, _CREDENTIAL_MARKER, []
             else:
-                sent_value, written_value, value_types = pieces.scan(value, unquote_plus)
+                sent_value, written_value, value_types = pieces.scan(value, unquote_plus, named_digits_kind(plain_name))
                 if value and written_value == _log_piece(value) and is_credential_query_name(plain_name):
                     written_value = _CREDENTIAL_MARKER  # scanned and clean; never written
             sent_pairs.append(sent_name + sep + sent_value)
