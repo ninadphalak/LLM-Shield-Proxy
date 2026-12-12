@@ -705,12 +705,18 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "IP_ADDRESS")
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", True)
     texts = [_tool_result(i) for i in range(12)] + [f"sha256:{_hex(1, 64)} and commit {_hex(2)} by {_email(1)}"]
+    texts.append("host 2001:db8::1")
     monkeypatch.setattr(DynamicSettingsProxy, "__getattr__", recording)
     for text in texts:
         pii_engine.detect_spans(text, pii_engine.get_profile(KEY_A))
     monkeypatch.setattr(DynamicSettingsProxy, "__getattr__", real)
 
-    assert {"REDACTION_ALLOW_VALUES", "SYNTAX_HASHES", "SHANNON_MIN_LENGTH"} <= read, "the corpus missed a branch"
+    assert {
+        "REDACTION_ALLOW_VALUES",
+        "SYNTAX_HASHES",
+        "SHANNON_MIN_LENGTH",
+        "DETECT_IPV6_ADDRESSES",
+    } <= read, "the corpus missed a branch"
     assert read - {"PAYLOAD_MAX_SCAN_CHARS"} <= set(scan_cache.DETECTOR_SETTINGS)
 
 
