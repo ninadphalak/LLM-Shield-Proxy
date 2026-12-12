@@ -193,13 +193,16 @@ def json_escaped_vault(vault: Any) -> Any:
     return _JsonStringVaultView(vault)
 
 
-def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
-    """Appends flushed `arguments` text to a delta, on the tool call that owns it."""
+def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
+    """Appends flushed `arguments` text to a delta, on the tool call that owns it.
+
+    Returns the position of that tool call in `delta["tool_calls"]`.
+    """
     entries = delta.get("tool_calls")
     if not isinstance(entries, list):
         entries = []
         delta["tool_calls"] = entries
-    for entry in entries:
+    for position, entry in enumerate(entries):
         if not isinstance(entry, dict) or _entry_index(entry) != tool_index:
             continue
         function = entry.get("function")
@@ -208,8 +211,9 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
         # Appended rather than assigned: a fragment for this call may already have been
         # restored into this same event, and the flush belongs after it.
         function["arguments"] = f"{function.get('arguments', '')}{text}"
-        return
+        return position
     entries.append({"index": tool_index, "function": {"arguments": text}})
+    return len(entries) - 1
 
 
 def redact_model_originated_text(text: str, vault: "Vault") -> str:
@@ -894,24 +898,34 @@ async def rehydrate_sse_stream(
             return tuple(sorted(k for k in buffers if k[0] == choice_index and isinstance(k[1], int)))
 
         def _flush_tool_windows_into(
-            delta: dict, choice_index: int
+            delta: dict, choice_index: int, choice_position: int, drained: List[Tuple[int, Tuple[Any, ...]]]
         ) -> Optional[SSERehydrationBuffer]:
-            """Empties this choice's tool-call windows INTO the event that finishes it."""
+            """Empties this choice's tool-call windows INTO the event that finishes it.
+
+            Where the restored text went is recorded in `drained` (choice position, path
+            inside the delta).
+            """
             flushed = None
             for key in _tool_windows_of(choice_index):
                 remaining = _flush_window(key)
                 if remaining:
-                    _append_tool_arguments(delta, key[1], remaining)
+                    position = _append_tool_arguments(delta, key[1], remaining)
+                    drained.append((choice_position, ("tool_calls", position, "function", "arguments")))
                     flushed = buffers[key]
             return flushed
 
         def _flush_text_windows_into(
-            delta: dict, choice_index: int, choice_position: int, windowed: List[Tuple[int, Tuple[Any, ...], str]]
+            delta: dict,
+            choice_index: int,
+            choice_position: int,
+            windowed: List[Tuple[int, Tuple[Any, ...], str]],
+            drained: List[Tuple[int, Tuple[Any, ...]]],
         ) -> Optional[SSERehydrationBuffer]:
             """Empties this choice's content and reasoning windows INTO the event that finishes it.
 
             Reasoning text added here is recorded in `windowed`, so the sibling sweep sets it
-            aside as it does the rest of the event's reasoning.
+            aside as it does the rest of the event's reasoning. Every path that received
+            restored text is recorded in `drained`.
             """
             flushed = None
             for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
@@ -926,10 +940,12 @@ async def rehydrate_sse_stream(
                         entries = delta["reasoning_details"] = []
                     entries.append({**identity, field: remaining})
                     windowed.append((choice_position, ("reasoning_details", len(entries) - 1, field), remaining))
+                    drained.append((choice_position, ("reasoning_details", len(entries) - 1, field)))
                     continue
                 name = "content" if key[1] is None else key[1]
                 held = delta.get(name)
                 delta[name] = (held if isinstance(held, str) else "") + remaining
+                drained.append((choice_position, (name,)))
                 if key[1] is not None:
                     windowed[:] = [w for w in windowed if w[:2] != (choice_position, (name,))]
                     windowed.append((choice_position, (name,), delta[name]))
@@ -1234,6 +1250,9 @@ async def rehydrate_sse_stream(
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
+                                # (choice position, path inside its delta) of each value a finishing
+                                # choice took from its windows: restored text, not the model's.
+                                drained_paths: List[Tuple[int, Tuple[Any, ...]]] = []
                                 json_str = sse_payload
                                 data_obj = json.loads(json_str)
                                 if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
@@ -1396,12 +1415,12 @@ async def rehydrate_sse_stream(
                                         # the message from the chunks may stop at the finish.
                                         if choice.get("finish_reason") is not None:
                                             text_drained = _flush_text_windows_into(
-                                                delta, choice_index, choice_position, windowed_reasoning
+                                                delta, choice_index, choice_position, windowed_reasoning, drained_paths
                                             )
-                                            drained = _flush_tool_windows_into(delta, choice_index) or text_drained
-                                            # Restored text now in the event: the sweep below for
-                                            # unrouted events must not read it as the model's.
-                                            scanned_line = scanned_line or drained is not None
+                                            drained = (
+                                                _flush_tool_windows_into(delta, choice_index, choice_position, drained_paths)
+                                                or text_drained
+                                            )
                                             # Borrow the drained window rather than opening one.
                                             sibling_buffer = sibling_buffer or drained
                                         choice["delta"] = delta
@@ -1567,11 +1586,20 @@ async def rehydrate_sse_stream(
                                                 "not scanned"
                                             )
                                     if sweep_buffer is not None:
+                                        # Restored text a finishing choice took from its windows is
+                                        # set aside: the sweep must not read it as the model's.
+                                        set_aside = []
+                                        for c_pos, field_path in drained_paths:
+                                            holder = _container(data_obj["choices"][c_pos]["delta"], field_path)
+                                            set_aside.append((c_pos, field_path, holder.pop(field_path[-1])))
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
                                             data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
                                         )
+                                        for c_pos, field_path, text in set_aside:
+                                            for target in (data_obj, swept):
+                                                _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {json.dumps(swept).decode('utf-8')}"
                             except (json.JSONDecodeError, TypeError, KeyError):

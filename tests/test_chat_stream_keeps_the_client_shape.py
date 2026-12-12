@@ -283,6 +283,40 @@ def test_reasoning_and_several_choices_each_finish_with_their_own_text(httpx_moc
         assert_finishes_hold_everything(response.text)
 
 
+# Built at run time, like the key: an address the model wrote, not one from the request.
+MODEL_EMAIL = "zed.quorum" + "@" + "corp-example.net"
+
+
+def finish_after_text(finishing_choice: Dict[str, Any]) -> List[bytes]:
+    """One chunk of plain text (response redaction holds its tail), then the given finishing choice."""
+    envelope = {"id": "chatcmpl-2", "object": "chat.completion.chunk", "created": 1733500000, "model": "gpt-4o-mini"}
+    first = {"index": 0, "delta": {"content": "Here is the address you need"}, "logprobs": None, "finish_reason": None}
+    return [f"data: {json.dumps({**envelope, 'choices': [choice]}, separators=(',', ':'))}\n\n".encode()
+            for choice in (first, finishing_choice)] + [b"data: [DONE]\n\n"]
+
+
+def post_frames(httpx_mock, frames: List[bytes]) -> httpx.Response:
+    httpx_mock.add_response(method="POST", url=UPSTREAM + "/v1/chat/completions", stream=IteratorStream(frames),
+                            headers={"content-type": "text/event-stream"})
+    response = client.post("/v1/chat/completions", headers=KEY, json={"model": "m", "stream": True, **chat("Say hello")})
+    assert response.status_code == 200, response.text
+    return response
+
+
+@pytest.mark.parametrize("finishing", [
+    # The legacy functions API: arguments under delta.function_call.
+    {"index": 0, "delta": {"function_call": {"arguments": json.dumps({"to": MODEL_EMAIL})}}, "finish_reason": "function_call"},
+    {"index": 0, "delta": {}, "message": {"role": "assistant", "content": "mail " + MODEL_EMAIL}, "finish_reason": "stop"},
+    {"index": 0, "delta": {}, "logprobs": {"content": [{"token": MODEL_EMAIL, "logprob": -0.1}]}, "finish_reason": "stop"},
+], ids=["function_call", "message_content", "logprobs_content"])
+def test_model_text_in_a_finishing_chunk_that_takes_held_text_is_still_redacted(httpx_mock, monkeypatch, finishing):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    response = post_frames(httpx_mock, finish_after_text(finishing))
+    assert MODEL_EMAIL not in response.text
+    assert said(response.text) == "Here is the address you need"
+    assert_finishes_hold_everything(response.text)
+
+
 def test_legacy_completions_finish_with_their_text(httpx_mock):
     prompt = "Write to " + EMAIL
     response = post(httpx_mock, {"prompt": prompt}, path="/v1/completions", legacy=True, width=5)
