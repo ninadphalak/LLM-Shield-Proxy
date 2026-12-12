@@ -71,3 +71,42 @@ def test_an_operator_who_asked_for_ext_proc_gets_a_startup_error_naming_the_extr
 
 def test_with_the_libraries_installed_the_listener_loads():
     assert callable(main._load_ext_proc())
+
+
+def _requirement_names(lines):
+    return {Requirement(line.split("#")[0]).name.lower() for line in lines if line.split("#")[0].strip()}
+
+
+def test_the_only_otlp_exporter_installed_is_the_one_tracing_imports():
+    """observability/tracing.py imports the OTLP/HTTP exporter and no other.
+
+    The base install named `opentelemetry-exporter-otlp`, which carries no code of its
+    own and also installs the gRPC exporter and grpcio (about 14 MB) that nothing here
+    imports. Both manifests now name the HTTP exporter directly.
+    """
+    source = (ROOT / "llm_shield_proxy" / "observability" / "tracing.py").read_text(encoding="utf-8")
+    assert "from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter" in source
+    assert "opentelemetry.exporter.otlp.proto.grpc" not in source
+
+    manifests = {
+        "pyproject.toml": _requirement_names(PROJECT["dependencies"]),
+        "requirements.txt": _requirement_names((ROOT / "requirements.txt").read_text().splitlines()),
+    }
+    for manifest, names in manifests.items():
+        assert "opentelemetry-exporter-otlp-proto-http" in names, manifest
+        assert "opentelemetry-exporter-otlp" not in names, manifest
+        assert "opentelemetry-exporter-otlp-proto-grpc" not in names, manifest
+
+
+def test_the_declared_otlp_exporter_provides_the_module_tracing_imports():
+    from importlib.metadata import distribution
+
+    files = {str(path).replace("\\", "/") for path in distribution("opentelemetry-exporter-otlp-proto-http").files or []}
+    assert "opentelemetry/exporter/otlp/proto/http/trace_exporter/__init__.py" in files
+
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+    # Building the exporter opens no connection; it is what tracing.py does when
+    # TELEMETRY_ENABLED and TELEMETRY_ENDPOINT_URL are set.
+    exporter = OTLPSpanExporter(endpoint="http://127.0.0.1:9/v1/traces")
+    exporter.shutdown()
