@@ -25,6 +25,8 @@ def test_transient_recovery(monkeypatch, mock_httpx_request):
     """Test 1: Transient Recovery - Mock 429 then 200 OK. Validate retry jitter."""
     monkeypatch.setattr(settings, "ENABLE_RETRY_FAILOVER", True)
     monkeypatch.setattr(settings, "MAX_RETRIES", 3)
+    # A 429 is the client's to retry unless RETRY_ON_RATE_LIMIT is on (1.8.0 behaviour).
+    monkeypatch.setattr(settings, "RETRY_ON_RATE_LIMIT", True)
 
     # First call fails with 429, second succeeds with 200
     mock_response_429 = httpx.Response(429, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"))

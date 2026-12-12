@@ -244,6 +244,37 @@ async def test_a_batch_of_exactly_the_size_does_not_wait_for_a_slot(monkeypatch)
         assert (await large).status_code == 200
 
 
+async def test_a_one_text_redact_does_not_wait_for_a_large_redact_on_the_same_session(monkeypatch):
+    """A caller may use one session id for a whole conversation. A large redact on that
+    session is held inside the engine, after storing a value; a one-text redact on the same
+    session is answered at once while it is held. Each call's audit count is its own, so no
+    call has to wait for another one on the session (a gateway gives each call 10 s)."""
+    monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 2)
+    monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 1000, raising=False)
+    hold = Hold("held-batch")
+    hold.install(monkeypatch)
+    session = {"X-Session-ID": "one-conversation-held"}
+    large = [f"first.{EMAIL} " + "x" * 600, "held-batch " + "y" * 600]
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as client:
+        batch = asyncio.create_task(client.post("/v1/guard/redact", headers=session, json={"texts": large}))
+        try:
+            await hold.until_held(1)
+            started = time.perf_counter()
+            small = await asyncio.wait_for(
+                client.post("/v1/guard/redact", headers=session, json={"texts": [f"mail {EMAIL}"]}), timeout=10
+            )
+            waited = time.perf_counter() - started
+            assert small.status_code == 200
+            assert EMAIL not in small.text
+            # The large call is held for up to 20 s; the small one must not wait for it.
+            assert waited < 2.0
+            assert not batch.done()
+        finally:
+            hold.release.set()
+        assert (await batch).status_code == 200
+
+
 async def test_batches_at_the_size_run_side_by_side_as_on_1_8_0(monkeypatch, meter):
     monkeypatch.setattr(module, "MAX_CONCURRENT_BATCHES", 1)
     monkeypatch.setattr(module, "SMALL_BATCH_MAX_CHARS", 1_000_000, raising=False)

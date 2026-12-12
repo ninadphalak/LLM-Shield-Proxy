@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
+from llm_shield_proxy.engines.vault import note_value_seen
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
     encryption_key_problem,
@@ -183,6 +184,7 @@ class StatelessCryptoVault:
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Encrypts the original value to a token."""
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+        note_value_seen(original_val, entity_type)
         return encrypt_to_token(original_val, self._context)
 
     def get_or_create_one_way_token(self, original_val: str, entity_type: str) -> str:
@@ -190,6 +192,7 @@ class StatelessCryptoVault:
         token = self._one_way.get(original_val)
         if token is None:
             self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+            note_value_seen(original_val, entity_type)
             token = f"[{entity_type}_REDACTED_{len(self._one_way) + 1}]"
             self._one_way[original_val] = token
         return token

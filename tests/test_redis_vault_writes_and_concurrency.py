@@ -12,6 +12,8 @@ The fake Redis below records every write. No network is used.
 from __future__ import annotations
 
 import json
+import logging
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -326,3 +328,110 @@ def test_fail_open_fallback_mints_through_redis(redis_backed, httpx_mock, monkey
     assert_absent(ALICE, httpx_mock.get_requests()[0].content.decode())
     claims = [f for fields in redis_backed.hashes.values() for f in fields if f.startswith("t:")]
     assert claims, "the fallback did not claim the value in Redis"
+
+
+# -- Guard redact audit counts with the Redis store -------------------------------------------
+
+
+def _redact_records(session: str, lines: list) -> list:
+    found = []
+    for line in list(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("event") == "PII_REDACTION_EVENT" and record.get("session_id") == session:
+            found.append(record)
+    return found
+
+
+@pytest.fixture
+def audit_lines():
+    lines: list = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    handler = _Capture()
+    audit = logging.getLogger("llm_shield.audit")
+    audit.addHandler(handler)
+    try:
+        yield lines
+    finally:
+        audit.removeHandler(handler)
+
+
+def _wait_for_records(session: str, lines: list, count: int) -> list:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and len(_redact_records(session, lines)) < count:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    return _redact_records(session, lines)
+
+
+def _emails_counted() -> float:
+    from prometheus_client import REGISTRY
+
+    return REGISTRY.get_sample_value("llm_shield_pii_redacted_total", {"entity_type": "EMAIL"}) or 0.0
+
+
+def test_guard_redact_counts_zero_for_a_value_an_earlier_call_stored(redis_backed, audit_lines):
+    """Each request gets its own vault object, loaded from Redis. A value an earlier call
+    stored is already in it and counts zero; a new value sent twice counts once."""
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer vk-guard", "X-Session-ID": "guard-count-1",
+               "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}
+    first = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"mail {ALICE}"]})
+    second = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"mail {ALICE}", f"and {BOB} and {BOB}"]})
+    assert [first.status_code, second.status_code] == [200, 200]
+    events = _wait_for_records("guard-count-1", audit_lines, 2)
+    assert [e["entity_breakdown"] for e in events] == [{"EMAIL": 1}, {"EMAIL": 1}]
+    joined = "\n".join(audit_lines)
+    assert_absent(ALICE, joined)
+    assert_absent(BOB, joined)
+
+
+async def test_one_new_value_sent_by_two_vaults_at_once_counts_once_in_total(redis_backed, audit_lines, monkeypatch):
+    """Two redacts on one session, as two processes would run them: each has its own vault
+    object on the same Redis key, and both load the session before either stores the value.
+    The first stores it; the second's claim is answered "existing", so it counts zero.
+    Before, the second counted it as well and the record and the metric said two."""
+    import asyncio
+    import threading
+
+    import httpx
+
+    real_redact = pii_engine.redact_text
+    release = threading.Event()
+    held = threading.Event()
+
+    def holding_redact(text, vault, active_profile=None):
+        if text.startswith("hold"):
+            held.set()
+            release.wait(20)
+        return real_redact(text, vault, active_profile=active_profile)
+
+    monkeypatch.setattr(pii_engine, "redact_text", holding_redact)
+    headers = {"Authorization": "Bearer vk-guard", "X-Session-ID": "guard-count-2", "X-Shield-Masking-Mode": "SYNTHETIC"}
+    before = _emails_counted()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as http:
+        # Loaded with an empty session, then held before it stores the value.
+        first = asyncio.create_task(http.post("/v1/guard/redact", headers=headers, json={"texts": [f"hold {ALICE}"]}))
+        try:
+            for _ in range(500):
+                if held.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert held.is_set()
+            second = await http.post("/v1/guard/redact", headers=headers, json={"texts": [f"mail {ALICE}"]})
+            assert second.status_code == 200
+        finally:
+            release.set()
+        assert (await first).status_code == 200
+    events = _wait_for_records("guard-count-2", audit_lines, 2)
+    assert sorted(e["total_entities_redacted"] for e in events) == [0, 1]
+    assert _emails_counted() - before == 1
+    # Both calls hold the same placeholder for the value.
+    assert first.result().json()["texts"][0].split(" ", 1)[1] == second.json()["texts"][0].split(" ", 1)[1]
