@@ -687,9 +687,10 @@ _IPV6_HEX_GROUP = re.compile(r"[0-9A-Fa-f]{1,4}")
 def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     """The IPv6 address `run` holds, as (0, end), or None.
 
-    One dot or a single colon at the end is punctuation after the address and is left out.
+    One dot or a single colon at the end is punctuation after the address and is left out, and
+    so is a port after an IPv4 tail ("::ffff:192.0.2.1:8080", as Node.js logs a client).
     What remains must parse as an IPv6 address, hold a decimal digit and hold a group of three
-    or four digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
+    or four hex digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
     "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios) and groups of two hex
     digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) are left alone.
     """
@@ -701,6 +702,9 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     if run.endswith(":", 0, end) and not run.endswith("::", 0, end):
         end -= 1
     value = run[:end]
+    head, colon, port = value.rpartition(":")
+    if colon and "." in head and port.isdigit() and len(port) <= 5:
+        value, end = head, len(head)
     if len(value) > _IPV6_MAX_CHARS or not any(c.isdigit() for c in value):
         return None
     if "::" not in value and value.count(":") != (6 if "." in value else 7):

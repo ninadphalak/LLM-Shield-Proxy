@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import random
 import re
 import time
 
@@ -38,6 +39,7 @@ FORMS = {
     "zone id": ("ping fe80::1%eth0 now", ["fe80::1"]),
     "prefix length": ("route 2001:db8:abcd::/48 via", ["2001:db8:abcd::"]),
     "brackets and port": ("curl [2001:db8::1]:443 failed", ["2001:db8::1"]),
+    "IPv4-mapped and port": ("from ::ffff:192.0.2.1:52814 closed", ["::ffff:192.0.2.1"]),
     "URL": ("GET http://[2001:db8::42]:8080/path HTTP/1.1", ["2001:db8::42"]),
     "upper case": ("host 2001:DB8::ABCD:1 up", ["2001:DB8::ABCD:1"]),
     "link-local": ("from fe80::1ff:fe23:4567:890a", ["fe80::1ff:fe23:4567:890a"]),
@@ -63,6 +65,10 @@ NOT_ADDRESSES = [
     "1:2:3:4:5:6:7:8:9 and 1::2 and abcd:abcd:abcd:abcd:abcd:abcd:abcd:abcd:abcd",
     "a::before { } li::marker ::after ::selection",
     "listen on :: and ::1 port 8080",
+    "SHA1 Fingerprint=AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01",
+    "dump de:ad:be:ef:ca:fe:ba:be:00:11",
+    '{"time": "12:30:45", "ratio": "16:9"} and ports: ["8080:80", "443:443"]',
+    "a:hover::after and v1.2::3 and 1.2.3:4:5",
 ]
 
 
@@ -140,6 +146,18 @@ def test_detect_ipv6_addresses_false_forwards_ipv6_and_still_replaces_ipv4(httpx
     sent = _sent({"messages": [{"role": "user", "content": "hosts 2001:db8::1 and 192.0.2.10"}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == "hosts 2001:db8::1 and [IP_ADDRESS_1]"
+
+
+def test_an_ipv6_address_that_an_entropy_token_overlaps_is_replaced_past_the_token(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", True)
+    rng = random.Random(3)
+    token = "Q" + "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789") for _ in range(39))
+
+    sent = _sent({"messages": [{"role": "user", "content": f"id {token}-2001:db8::1a7f end"}]}, httpx_mock)
+
+    content = sent["messages"][0]["content"]
+    assert "db8" not in content and "1a7f" not in content and token[:12] not in content, content
+
 
 # --- Restore ------------------------------------------------------------------------------
 
