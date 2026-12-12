@@ -32,7 +32,7 @@ from pydantic import BaseModel
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import redaction_choices, syntax_hashes
+from llm_shield_proxy.engines import redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
@@ -2171,6 +2171,7 @@ class PIIEngine:
                         "for this request and none were approximated: %s",
                         exc,
                     )
+                    scan_cache.scan_incomplete()  # never repeat this result from the cache
 
         # Request text only: a reply scan reads a held window of a stream, too short for the
         # key-word check, so replies are read as in 1.8.0, streamed or not.
@@ -2243,7 +2244,10 @@ class PIIEngine:
         # De-smuggle zero-width Unicode characters and normalize NFKC
         working_text = normalize_and_desmuggle(text)
 
-        spans = self.detect_spans(working_text, active_profile, metered=metered)
+        if metered:
+            spans = self._request_text_spans(working_text, active_profile)
+        else:
+            spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
             return working_text, 0
         spans = _spans_for_vault(spans, working_text, vault)
@@ -2264,6 +2268,47 @@ class PIIEngine:
             cursor = end
         pieces.append(working_text[cursor:])
         return "".join(pieces), len(spans)
+
+    def _request_text_spans(
+        self, text: str, active_profile: Optional[CompiledProfile]
+    ) -> List[Tuple[int, int, str, str]]:
+        """`detect_spans` of request text, through the session's scan cache when one is open.
+
+        The cache is used only while the detector state is the one the key was made from:
+        after a settings reload during the walk, nothing is read or stored for the rest of
+        the request. A hit charges the scan budget and replays the REDACTION_ALLOW_VALUES
+        counts as the scan would, so a request refused without the cache is refused with it.
+        The matched text is read from `text`, which the key covers. A scan is stored only
+        when it ran in full and every span's text is `text[start:end]`.
+        """
+        scope = scan_cache.current()
+        if (
+            scope is None
+            or active_profile is not scope.profile
+            or len(text) < scan_cache.MIN_CHARS
+            or not scope.unchanged()
+        ):
+            return self.detect_spans(text, active_profile)
+        key = scope.key(text)
+        budget = _scan_budget.get() or _ScanBudget()
+        hit = scope.cache.get(key)
+        if hit is not None:
+            budget.charge(len(text))
+            offsets, allowed = hit
+            budget.allowed.update(dict(allowed))
+            return [(start, end, entity_type, text[start:end]) for start, end, entity_type in offsets]
+        before = budget.allowed.copy()
+        scope.incomplete = False
+        spans = self.detect_spans(text, active_profile)
+        if (
+            scope.incomplete
+            or not scope.unchanged()
+            or any(matched != text[start:end] for start, end, _type, matched in spans)
+        ):
+            return spans
+        allowed = budget.allowed - before
+        scope.cache.put(key, tuple(span[:3] for span in spans), tuple(sorted(allowed.items())))
+        return spans
 
     def redact_payload(
         self,

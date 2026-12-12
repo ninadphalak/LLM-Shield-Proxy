@@ -135,6 +135,11 @@ cache does not match.
 The proxy scans the whole request on every turn. A coding agent sends its whole conversation
 on every turn, so the time the proxy adds grows with the length of the session.
 
+With `SCAN_CACHE_ENABLED=true` and an `X-Session-ID` header on each request, the proxy scans
+a string only the first time the session sends it, so later turns cost less. The provider
+receives the same bytes as without the cache. See `SCAN_CACHE_ENABLED` in
+[Deployment](deployment.md).
+
 ## Settings that bring back 1.8.0 behaviour
 
 | Setting | Default | Set to `true` to |
