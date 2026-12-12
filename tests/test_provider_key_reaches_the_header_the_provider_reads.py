@@ -128,10 +128,12 @@ def test_the_setting_brings_back_bearer_for_gemini(httpx_mock, monkeypatch, virt
     assert _credentials(httpx_mock.get_requests()[0]) == {"authorization": f"Bearer {GOOGLE_PROVIDER_KEY}"}
 
 
-def test_vertex_ai_keeps_bearer(httpx_mock, monkeypatch, virtual_keys):
-    """Vertex AI takes an OAuth access token as Bearer; its requests are unchanged."""
+@pytest.mark.parametrize("base", ["https://us-central1-aiplatform.googleapis.com",
+                                  "https://us-central1-aiplatform-psc1.p.googleapis.com"])
+def test_vertex_ai_keeps_bearer(httpx_mock, monkeypatch, virtual_keys, base):
+    """Vertex AI takes an OAuth access token as Bearer; its requests are unchanged, also on a
+    Private Service Connect or gateway host (the path names a project and a location)."""
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "ya29." + "test-access-token")
-    base = "https://us-central1-aiplatform.googleapis.com"
     path = "/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
 
     response = _gemini(monkeypatch, httpx_mock, {"Authorization": f"Bearer {VIRTUAL_KEY}"}, url_path=path, base=base)

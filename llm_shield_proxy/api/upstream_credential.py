@@ -6,7 +6,9 @@ UPSTREAM_KEY_HEADER=auto (the default) it goes in:
 
 - `x-goog-api-key` for the Gemini API: the forwarded path is a Gemini generate route
   (`native_reply_format`: `:generateContent`, `:streamGenerateContent`) on any host but
-  Vertex AI (`aiplatform.googleapis.com`, which takes an OAuth token), or the upstream host is
+  Vertex AI (a host ending in `aiplatform.googleapis.com`, or a Vertex resource path with
+  `/projects/` and `/locations/` segments, as behind Private Service Connect or a gateway;
+  Vertex AI takes an OAuth token), or the upstream host is
   `generativelanguage.googleapis.com` and the forwarded path has no `openai` segment (Google's
   OpenAI-compatible endpoint reads `Authorization: Bearer`);
 - `api-key` for Azure OpenAI: the upstream host ends with `.openai.azure.com` or
@@ -44,10 +46,11 @@ def provider_key_header(host: Optional[str], path: str) -> str:
         return BEARER
     if name.endswith(_AZURE_HOST_SUFFIXES) or "/openai/deployments/" in path:
         return AZURE_KEY_HEADER
-    if name.endswith(_VERTEX_HOST_SUFFIX):
+    segments = path.strip("/").split("/")
+    if name.endswith(_VERTEX_HOST_SUFFIX) or ("projects" in segments and "locations" in segments):
         return BEARER
     if name == _GEMINI_HOST:
-        return BEARER if "openai" in path.strip("/").split("/") else GEMINI_KEY_HEADER
+        return BEARER if "openai" in segments else GEMINI_KEY_HEADER
     return GEMINI_KEY_HEADER if native_reply_format(path) == GEMINI else BEARER
 
 
