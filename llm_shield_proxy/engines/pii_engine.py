@@ -463,7 +463,9 @@ def _escape_aware(pattern: Any) -> Any:
 
     Compiled once per pattern. A pattern without one of the rewritten boundaries is returned
     as it is. So is a custom (RE2) pattern: it has boundaries of its own, and it is not looked
-    up in the cache, which would need it to be hashable.
+    up in the cache, which would need it to be hashable. The cache so holds one entry per
+    built-in pattern: a compiled pattern compares equal to one compiled from the same text, so
+    the copies a reload of the custom patterns makes (tier1_patterns) add none.
     """
     if not isinstance(pattern, (re.Pattern, _Anchored)):
         return pattern

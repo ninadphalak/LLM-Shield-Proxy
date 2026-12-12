@@ -136,3 +136,13 @@ def test_a_custom_re2_pattern_is_scanned_as_written_in_text_with_a_backslash():
         os.remove(path)
 
     assert sorted((span[2], span[3]) for span in spans) == [("EMPLOYEE_ID", "EMP-12345"), ("SSN", "123-45-6789")]
+
+
+def test_the_escape_aware_forms_are_cached_once_per_built_in_pattern():
+    size = len(pe._ESCAPE_AWARE_TWINS)
+    for _round in range(3):
+        for _name, pattern in pe.tier1_patterns():
+            pe._escape_aware(pattern.regex if isinstance(pattern, pe._Gated) else pattern)
+        pii_engine.detect_spans("id" + BS + "n123-45-6789", metered=False)
+
+    assert len(pe._ESCAPE_AWARE_TWINS) == size
