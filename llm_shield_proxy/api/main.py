@@ -46,6 +46,7 @@ from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
+    KEY_HEADERS,
     provider_key_header,
     put_provider_key,
 )
@@ -811,7 +812,9 @@ _UPSTREAM_ERROR_MAX_MESSAGE_CHARS = 512
 # What the PII engine is given to scrub: the output is cut at 512 characters, so nothing past
 # this prefix can appear in it, and a 64 KiB HTML error page never reaches the detectors.
 _UPSTREAM_ERROR_MAX_SCRUB_CHARS = 2048
-_CREDENTIAL_HEADERS = ("authorization", "x-api-key", "x-goog-api-key", "api-key")
+_CREDENTIAL_HEADERS = KEY_HEADERS
+# A browser client may send its key in any of the key headers.
+_CORS_ALLOW_HEADERS = ", ".join(("Authorization", "Content-Type", *KEY_HEADERS[1:], "x-session-id"))
 
 
 def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
@@ -1177,9 +1180,38 @@ def build_target_url(upstream_base: str, path: str) -> str:
     base = upstream_base.rstrip("/")
     p = path.lstrip("/")
     if p.startswith("v1/"):
-        if base.endswith("/v1") or "generativelanguage" in base:
+        if base.endswith("/v1"):
+            p = p[3:]
+        elif "generativelanguage" in base and not (_is_gemini_native_route(p) and _base_has_no_version(base)):
+            # An OpenAI SDK sends /v1/...; Google's OpenAI-compatible endpoint has no v1/.
             p = p[3:]
     return f"{base}/{p}"
+
+
+# Gemini API methods. google-genai calls them under /v1/ by default (its api_version).
+_GEMINI_NATIVE_METHODS = frozenset(
+    {"generateContent", "streamGenerateContent", "countTokens", "embedContent", "batchEmbedContents"}
+)
+
+
+def _is_gemini_native_route(p: str) -> bool:
+    """True for a Gemini API method call or a models list or get. `p` starts with "v1/".
+    False when a version follows v1/ (a client base URL ending in /v1): v1/ is then the proxy's."""
+    parts = p.split("/")
+    if parts[1][:1] == "v" and parts[1][1:2].isdigit():
+        return False
+    name, colon, method = parts[-1].rpartition(":")
+    if colon:
+        return bool(name) and method in _GEMINI_NATIVE_METHODS
+    return parts[1] == "models" and len(parts) <= 3
+
+
+def _base_has_no_version(base: str) -> bool:
+    """True when the base URL's path names no API version (v1, v1beta, ...) and no openai
+    segment: the client's path then carries the version. A base such as .../v1beta keeps
+    taking v1/ off, as before."""
+    segments = urlparse(base).path.split("/")
+    return "openai" not in segments and not any(s[:1] == "v" and s[1:2].isdigit() for s in segments)
 
 
 _BODY_DEADLINE_DETAIL = (
@@ -1620,7 +1652,7 @@ async def _proxy_catch_all_internal(
                 "Access-Control-Allow-Origin": allow_origin,
                 "Vary": "Origin",
                 "Access-Control-Allow-Methods": "GET, POST, OPTIONS, PUT, DELETE",
-                "Access-Control-Allow-Headers": "Authorization, Content-Type, x-api-key, x-goog-api-key, x-session-id",
+                "Access-Control-Allow-Headers": _CORS_ALLOW_HEADERS,
                 "Access-Control-Max-Age": "86400",
             },
         )
@@ -1701,12 +1733,10 @@ async def _proxy_catch_all_internal(
 
     # Extract client authorization
     client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
-    if not client_auth:
-        client_auth = headers.get("x-api-key", "").strip()
-    if not client_auth:
-        client_auth = headers.get("x-goog-api-key", "").strip()
-    if not client_auth:
-        client_auth = headers.get("api-key", "").strip()  # Azure OpenAI clients
+    for key_name in KEY_HEADERS[1:]:
+        if client_auth:
+            break
+        client_auth = headers.get(key_name, "").strip()
 
     valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False
@@ -1823,10 +1853,8 @@ async def _proxy_catch_all_internal(
         put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
 
     if settings.AIR_GAPPED_MODE and not settings.FORWARD_CLIENT_AUTH:
-        headers.pop("authorization", None)
-        headers.pop("x-api-key", None)
-        headers.pop("x-goog-api-key", None)
-        headers.pop("api-key", None)
+        for key_name in KEY_HEADERS:
+            headers.pop(key_name, None)
 
     headers.pop("x-virtual-key-id", None)
 

@@ -91,8 +91,14 @@ cache does not match.
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
-  in `x-goog-api-key`, and on Azure OpenAI in `api-key`. A client key is read from
-  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`. See `UPSTREAM_KEY_HEADER`.
+  in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an
+  Azure AI Foundry host (`*.services.ai.azure.com`). A client key is read from
+  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, on the provider routes and on
+  `/v1/guard/*`. A browser's CORS preflight may name any of them. See `UPSTREAM_KEY_HEADER`.
+- **google-genai with its default settings.** Point `base_url` at the proxy. The default
+  `api_version` (`v1`) and `api_version="v1beta"` both work: on a Gemini upstream, a Gemini API
+  call (`:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`,
+  `:batchEmbedContents`, and `/models` list and get) keeps the version the client sent.
 - **Streams on `/v1/messages` and `/v1/responses` are not refused.** With FinOps metering on,
   the proxy adds `stream_options` only to OpenAI completions requests, so the provider does not
   reject these streams for an unknown field.

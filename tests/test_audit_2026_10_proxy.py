@@ -328,15 +328,19 @@ def test_client_chosen_fallback_must_be_https_to_get_a_proxy_key(httpx_mock, vk,
 # main.py:failover:fallback-inherits-client-chosen-provider-key
 
 
-def test_failover_without_fallback_key_carries_no_proxy_credential(httpx_mock, vk, monkeypatch):
+@pytest.mark.parametrize("upstream", ["https://api.openai.com", "https://my.openai.azure.com"])
+@pytest.mark.parametrize("key_header", ["authorization", "x-api-key", "x-goog-api-key", "api-key"])
+def test_failover_without_fallback_key_carries_no_proxy_credential(httpx_mock, vk, monkeypatch, key_header, upstream):
     monkeypatch.setattr(settings, "ENABLE_RETRY_FAILOVER", True)
     monkeypatch.setattr(settings, "MAX_RETRIES", 0)
     monkeypatch.setattr(settings, "FALLBACK_BASE_URL", "https://fallback-llm.dummy.test")
     monkeypatch.setattr(settings, "FALLBACK_API_KEY", None)
-    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, status_code=404)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)  # Azure gets the proxy key in api-key
+    httpx_mock.add_response(method="POST", url=f"{upstream}/v1/chat/completions", status_code=404)
     httpx_mock.add_response(method="POST", url="https://fallback-llm.dummy.test/v1/chat/completions", json={"choices": []})
 
-    client.post("/v1/chat/completions", headers=_auth(vk), json={"model": "nope", "messages": [{"role": "user", "content": "hi"}]})
+    headers = _auth(vk) if key_header == "authorization" else {key_header: vk}
+    client.post("/v1/chat/completions", headers=headers, json={"model": "nope", "messages": [{"role": "user", "content": "hi"}]})
 
     fallback = httpx_mock.get_requests()[-1]
     assert fallback.url.host == "fallback-llm.dummy.test"

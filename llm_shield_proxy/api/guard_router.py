@@ -49,6 +49,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
@@ -229,10 +230,10 @@ def _authenticate(request: Request) -> Tuple[Optional[str], Optional[str], Optio
     client_auth = headers.get("authorization", "").strip()
     if client_auth.lower().startswith("bearer "):
         client_auth = client_auth[7:].strip()
-    if not client_auth:
-        client_auth = headers.get("x-api-key", "").strip()
-    if not client_auth:
-        client_auth = headers.get("x-goog-api-key", "").strip()
+    for name in KEY_HEADERS[1:]:
+        if client_auth:
+            break
+        client_auth = headers.get(name, "").strip()
 
     valid_keys = settings.valid_virtual_keys_set
 
