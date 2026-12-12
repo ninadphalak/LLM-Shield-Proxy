@@ -204,6 +204,8 @@ def vault_entry_limit_message(limit: int) -> str:
 # the same way, or the placeholder after "\n" stays in the reply.
 _JSON_ESCAPE_LETTERS = frozenset("bfnrt")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+# The last character of an escape: a letter of the first kind, or a hex digit.
+_JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
@@ -684,8 +686,12 @@ class Vault:
                     # passes the plain check does no more work than before. Right after a
                     # value restored in this pass, the output's text is before the
                     # placeholder, not `src`: no escape is read there.
-                    escaped = not adjacent and json_escape_ends_at(src, idx)
-                    if not (escaped and self._is_boundary_safe_chars("", after, token)):
+                    if (
+                        before not in _JSON_ESCAPE_LAST_CHARS
+                        or adjacent
+                        or not json_escape_ends_at(src, idx)
+                        or not self._is_boundary_safe_chars("", after, token)
+                    ):
                         pos = idx + 1
                         continue
 
