@@ -527,6 +527,26 @@ def _without_the_escape(value: str) -> str:
     return value[2:] if value.startswith("\\") else value
 
 
+def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> bool:
+    """Whether one of `patterns` matches the text a decoder produced (base64, percent, HTML entity).
+
+    The patterns as written are searched first, as they always were, so nothing they find is
+    lost. Text without a backslash stops there. In text with one, a value right after a JSON
+    escape ("\\n123-45-6789") is then looked for with the escape-aware form that detect_spans
+    uses on such text (_escape_aware). The forms that match from the backslash
+    (_on_an_escape) are not needed here: they match only where a pattern as written does.
+    """
+    if any(pattern.search(decoded_text) for _entity_type, pattern in patterns):
+        return True
+    if "\\" not in decoded_text:
+        return False
+    for _entity_type, pattern in patterns:
+        twin = _escape_aware(pattern)
+        if twin is not pattern and twin.search(decoded_text):
+            return True
+    return False
+
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
@@ -2060,7 +2080,8 @@ class PIIEngine:
             active_profile = self._global_strict_profile
         # The formats of 1.8.0 are the patterns that are not _Gated (custom patterns
         # included). The decoders below read encoded text with these only: a format added
-        # since is found in text, and encoded data is judged as 1.8.0 judged it.
+        # since is found in text, and encoded data is judged as 1.8.0 judged it. Decoded
+        # text that holds a backslash is also read after a JSON escape (_found_in_decoded).
         patterns_of_1_8 = [entry for entry in active_profile.tier1_patterns if not isinstance(entry[1], _Gated)]
         tier1_patterns = patterns_of_1_8 if formats_of_1_8 else active_profile.tier1_patterns
 
@@ -2164,10 +2185,7 @@ class PIIEngine:
                 if len(decoded_text) < 6:
                     break
 
-                if any(
-                    pattern.search(decoded_text)
-                    for _entity_type, pattern in patterns_of_1_8
-                ):
+                if _found_in_decoded(decoded_text, patterns_of_1_8):
                     # The span stays the whole source run, as it was.
                     raw_spans.append((start, end, "BASE64_OBFUSCATED_PII", token))
                     break
@@ -2202,10 +2220,7 @@ class PIIEngine:
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:
                     continue
-                if any(
-                    pattern.search(decoded_text)
-                    for _entity_type, pattern in patterns_of_1_8
-                ):
+                if _found_in_decoded(decoded_text, patterns_of_1_8):
                     raw_spans.append((start, end, "PERCENT_OBFUSCATED_PII", token))
                     break
 
@@ -2239,10 +2254,7 @@ class PIIEngine:
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:
                     continue
-                if any(
-                    pattern.search(decoded_text)
-                    for _entity_type, pattern in patterns_of_1_8
-                ):
+                if _found_in_decoded(decoded_text, patterns_of_1_8):
                     raw_spans.append((start, end, "ENTITY_OBFUSCATED_PII", token))
                     break
 
