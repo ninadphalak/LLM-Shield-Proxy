@@ -697,8 +697,9 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     so is a port after an IPv4 tail ("::ffff:192.0.2.1:8080", as Node.js logs a client).
     What remains must parse as an IPv6 address, hold a decimal digit and hold a group of three
     or four hex digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
-    "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios) and groups of two hex
-    digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) are left alone.
+    "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios), groups of two hex
+    digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) and "::" with at
+    most two groups of decimal digits ("::100", "1000::", "100::2") are left alone.
     """
     end = len(run)
     if run.endswith("."):
@@ -714,6 +715,11 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     if "::" not in value and value.count(":") != (6 if "." in value else 7):
         return None
     if len(value) > _IPV6_MAX_CHARS or not _IPV6_LONG_GROUP.search(value) or not _IPV6_DIGIT.search(value):
+        return None
+    # "::" with one or two groups of decimal digits only is a slice ("[::100]", "[1000::]") or
+    # the empty field of a passwd record ("103:104::"), not an address.
+    groups = [group for group in value.split(":") if group]
+    if "::" in value and len(groups) <= 2 and all(group.isdigit() for group in groups):
         return None
     if not settings.DETECT_IPV6_ADDRESSES:
         return None

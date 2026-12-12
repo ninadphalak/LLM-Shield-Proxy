@@ -28,8 +28,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - IPv6 addresses are found in text values and replies since 1.10.0, not in JSON keys, headers
   (an IPv6 address in a client-IP header is forwarded as before) or decoded text. An address with
   no group of three or four hex digits (`1:2:3:4:5:6:7:8`, `10::1`) is not found, nor is one with
-  no decimal digit (`dead::beef`): such short forms are scope operators, slices and ratios in
-  code far more often than addresses. `::` and `::1` are left as they are. A zone id, a prefix
+  no decimal digit (`dead::beef`), nor is `::` with one or two groups of decimal digits only
+  (`2001::1`, `::1000`): such short forms are scope operators, slices (`[::100]`), passwd
+  records and ratios in code far more often than addresses. `::` and `::1` are left as they are. A zone id, a prefix
   length and a port stay outside the stand-in.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.

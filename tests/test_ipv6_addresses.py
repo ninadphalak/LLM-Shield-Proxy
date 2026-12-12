@@ -70,6 +70,10 @@ NOT_ADDRESSES = [
     "dump de:ad:be:ef:ca:fe:ba:be:00:11",
     '{"time": "12:30:45", "ratio": "16:9"} and ports: ["8080:80", "443:443"]',
     "a:hover::after and v1.2::3 and 1.2.3:4:5",
+    # Slices with a bound of 100 or more, and passwd records with an empty field.
+    "thin = df.values[::100]  # every 100th row",
+    "head, tail = rows[:1000], rows[1000::]; del a[::1000]; b = data[100::2]",
+    "www:x:103:104::/var/www:/bin/false and user:x:500:500::/home/user:/bin/sh",
 ]
 
 
