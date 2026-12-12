@@ -929,11 +929,17 @@ async def rehydrate_sse_stream(
             """
             flushed = None
             for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
+                details = key in reasoning_detail_shapes
+                name = "reasoning_details" if details else ("content" if key[1] is None else key[1])
+                if delta.get(name) is not None and not isinstance(delta[name], list if details else str):
+                    # The event holds another shape there (content parts, say). Its held
+                    # text leaves at the end of the stream instead, as it did before.
+                    continue
                 remaining = _flush_window(key)
                 if not remaining:
                     continue
                 flushed = buffers[key]
-                if key in reasoning_detail_shapes:
+                if details:
                     field, identity = reasoning_detail_shapes[key]
                     entries = delta.get("reasoning_details")
                     if not isinstance(entries, list):
@@ -942,7 +948,6 @@ async def rehydrate_sse_stream(
                     windowed.append((choice_position, ("reasoning_details", len(entries) - 1, field), remaining))
                     drained.append((choice_position, ("reasoning_details", len(entries) - 1, field)))
                     continue
-                name = "content" if key[1] is None else key[1]
                 held = delta.get(name)
                 delta[name] = (held if isinstance(held, str) else "") + remaining
                 drained.append((choice_position, (name,)))

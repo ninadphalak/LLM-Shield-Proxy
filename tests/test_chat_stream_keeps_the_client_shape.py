@@ -317,6 +317,21 @@ def test_model_text_in_a_finishing_chunk_that_takes_held_text_is_still_redacted(
     assert_finishes_hold_everything(response.text)
 
 
+def test_content_parts_in_a_finishing_chunk_are_kept(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    parts = [{"type": "text", "text": "mail " + MODEL_EMAIL}]
+    response = post_frames(httpx_mock, finish_after_text(
+        {"index": 0, "delta": {"content": parts}, "logprobs": None, "finish_reason": "stop"}))
+    assert MODEL_EMAIL not in response.text
+    finishing = [e for e in events(response.text) if e["choices"] and e["choices"][0].get("finish_reason")]
+    kept = finishing[0]["choices"][0]["delta"]["content"]
+    assert isinstance(kept, list) and kept[0]["type"] == "text" and kept[0]["text"].startswith("mail ")
+    # The held text still reaches the client, at the end of the stream, as it did before.
+    text = "".join(c["delta"]["content"] for e in events(response.text) for c in e["choices"]
+                   if isinstance(c.get("delta", {}).get("content"), str))
+    assert text == "Here is the address you need"
+
+
 def test_legacy_completions_finish_with_their_text(httpx_mock):
     prompt = "Write to " + EMAIL
     response = post(httpx_mock, {"prompt": prompt}, path="/v1/completions", legacy=True, width=5)
