@@ -17,12 +17,13 @@ import time
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import pii_engine as pii_engine_module
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import PIIEngine, pii_engine
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -244,6 +245,28 @@ def test_an_allowed_address_before_a_dot_and_a_port_is_kept(httpx_mock, monkeypa
     sent = _sent({"messages": [{"role": "user", "content": "IP6 2001:db8::1.443 > 2001:db8::2.51234: x"}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > [IP_ADDRESS_1].51234: x"
+
+
+def test_an_address_after_a_backslash_and_an_escape_letter_keeps_the_dot_and_the_port_out(httpx_mock):
+    sent = _sent({"messages": [{"role": "user", "content": "path \\fe80::1.443 x"}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "path [IP_ADDRESS_1].443 x"
+
+
+def test_a_custom_ip_address_match_with_a_colon_still_grows_over_a_dot_and_digits(httpx_mock, monkeypatch, tmp_path):
+    """Only an IPv6 address keeps the dot and the digits after it out of its stand-in. A custom
+    IP_ADDRESS pattern that ends on a digit before ".5" is grown over it, as in 1.10."""
+    patterns = tmp_path / "patterns.yaml"
+    pattern = r"\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}"
+    patterns.write_text(yaml.safe_dump({"custom_patterns": [{"name": "IP_ADDRESS", "pattern": pattern}]}))
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(patterns))
+    engine = PIIEngine()
+    monkeypatch.setattr(pii_engine, "_global_strict_profile", engine._global_strict_profile)
+    monkeypatch.setattr(pii_engine, "entity_types", engine.entity_types)
+
+    sent = _sent({"messages": [{"role": "user", "content": "peer 10.0.0.1:8080.5 and 10.0.0.2:22.123 x"}]}, httpx_mock)
+
+    assert re.fullmatch(r"peer \[IP_ADDRESS_\d+\] and \[IP_ADDRESS_\d+\] x", sent["messages"][0]["content"]), sent
 
 
 @pytest.mark.parametrize("allowed", ["", "2001:db8::100"])

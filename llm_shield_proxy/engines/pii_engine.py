@@ -1488,11 +1488,15 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
     # A span that ends on a digit while the run continues is a partial match. An IPv6
-    # address before a dot is whole: the digits after the dot are a port (_ipv6_address).
+    # address before a dot is whole: the digits after the dot are a port (_ipv6_address). A
+    # custom IP_ADDRESS pattern that ends there still grows, as it did before.
     completed: List[Tuple[int, int, str, str]] = []
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
         if end > start and text[end - 1].isdigit() and not (
-            entity_type == "IP_ADDRESS" and ":" in matched_text and text[end : end + 1] == "."
+            entity_type == "IP_ADDRESS"
+            and ":" in matched_text
+            and text[end : end + 1] == "."
+            and _is_ipv6_address(_without_the_escape(matched_text))
         ):
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
             if formats_of_1_8:
