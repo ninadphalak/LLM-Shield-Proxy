@@ -442,22 +442,34 @@ def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, ta
 
 
 def test_under_pass_the_access_line_and_the_traffic_record_are_as_in_1_8(access_lines, monkeypatch, audit):
-    """Written by uvicorn and recorded by the route exactly as 1.8.0 did (captured on main)."""
+    """Written as the ASGI server writes it without the proxy's filter (1.8.0 had none), in
+    whatever form this uvicorn version uses, and recorded with the route's path."""
+    from llm_shield_proxy.engines.url_scan import AccessLogPathFilter
+
     get, lines, _stub = access_lines
     monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "pass")
-    expected = [
-        ("/v1/models?model=openai/gpt-4o&include[]=a.b&after=x%2By", "v1/models"),
-        ("/v1/files/my%20file%C3%A9.txt", "v1/files/my file\u00e9.txt"),
-        ("/v1/users/bob%40example.com", "v1/users/bob@example.com"),
-        ("/v1/x/a/b", "v1/x/a/b"),
-    ]
-    for target in ("/v1/models?model=openai/gpt-4o&include[]=a.b&after=x%2By", "/v1/files/my%20file%C3%A9.txt",
-                   "/v1/users/bob@example.com", "/v1/x/a%2Fb"):
+    targets = ["/v1/models?model=openai/gpt-4o&include[]=a.b&after=x%2By", "/v1/files/my%20file%C3%A9.txt",
+               "/v1/users/bob@example.com", "/v1/x/a%2Fb"]
+    access = logging.getLogger("uvicorn.access")
+    ours = [item for item in access.filters if isinstance(item, AccessLogPathFilter)]
+    for item in ours:
+        access.removeFilter(item)
+    try:
+        for target in targets:
+            assert get(target) == 200
+    finally:
+        for item in ours:
+            access.addFilter(item)
+    as_sent = [line.split('"')[1] for line in lines]
+    lines.clear()
+    audit.clear()
+
+    for target in targets:
         assert get(target) == 200
 
-    assert [line.split('"')[1] for line in lines] == [f"GET {logged} HTTP/1.1" for logged, _ in expected]
+    assert [line.split('"')[1] for line in lines] == as_sent
     recorded = [e["path"] for e in audit if e.get("event") == "PROXY_TRAFFIC_EVENT"]
-    assert recorded == [path for _, path in expected]
+    assert recorded == [unquote(target.partition("?")[0])[1:] for target in targets]
 
 
 def test_the_access_line_of_a_request_refused_before_the_scan_names_no_path(access_lines):
@@ -477,7 +489,7 @@ def test_a_key_that_redacts_under_a_global_pass_gets_its_access_line_scanned(acc
     monkeypatch.setattr(settings, "_flattened_policies", {"strict": {"REQUEST_PATH_PII_POLICY": "redact"}})
     assert get(f"/v1/users/{EMAIL}", headers={"Authorization": "Bearer wrong"}) == 401
 
-    assert f"/v1/users/{quote(EMAIL)}" in lines[0]  # every key passes: written as sent, as in 1.8.0
+    assert EMAIL in unquote(lines[0])  # every key passes: written as sent, as in 1.8.0
     assert '"GET [path not recorded] HTTP/1.1" 401' in lines[1]
 
 
