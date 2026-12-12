@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import time
 from typing import Any, Dict
 from urllib.parse import quote
@@ -129,6 +130,24 @@ def test_the_escape_aware_forms_are_tried_right_after_each_escape():
         assert pe._found_in_decoded(decoded, patterns)
     for decoded in ("a" + BS + "nx" + VALUES["ssn"], BS + "u00z" + VALUES["ip"], BS + BS + "t" + VALUES["card"]):
         assert not pe._found_in_decoded(decoded, patterns)
+
+
+def test_one_search_per_pattern_finds_what_the_escape_aware_form_finds_after_each_escape():
+    """_after_an_escape writes the escape in front of the escape-aware form. It finds a match
+    exactly where the escape-aware form matches right after one of the escapes in the text."""
+    patterns = [entry for entry in pe.TIER1_PATTERNS if not isinstance(entry[1], pe._Gated)]
+    twins = [twin for _entity_type, pattern in patterns if (twin := pe._escape_aware(pattern)) is not pattern]
+    forms = [form for _entity_type, pattern in patterns if (form := pe._after_an_escape(pattern)) is not None]
+    assert len(forms) == len(twins) > 0
+    chosen = random.Random(1291)
+    pieces = list("abnrtu0123456789-.:@ ") + [BS] * 4 + list(ESCAPES.values()) + list(VALUES.values())
+    found = 0
+    for _ in range(4000):
+        text = "".join(chosen.choice(pieces) for _ in range(chosen.randint(2, 12)))
+        expected = any(twin.match(text, escape.end()) for escape in pe._AN_ESCAPE.finditer(text) for twin in twins)
+        assert any(form.search(text) for form in forms) is expected, text
+        found += expected
+    assert found > 0
 
 
 def test_a_custom_pattern_is_searched_as_written_in_decoded_text():

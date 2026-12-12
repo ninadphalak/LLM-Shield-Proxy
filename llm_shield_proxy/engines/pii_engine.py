@@ -530,6 +530,26 @@ def _without_the_escape(value: str) -> str:
 # A whole escape: a single backslash, then b, f, n, r or t, or u and four hex digits.
 _AN_ESCAPE = re.compile(_AT_AN_ESCAPE + r"(?:[bfnrt]|u[0-9A-Fa-f]{4})")
 
+# Built-in pattern -> its escape-aware form with a whole escape written in front, or None.
+_AFTER_AN_ESCAPE_FORMS: Dict[Any, Any] = {}
+
+
+def _after_an_escape(pattern: Any) -> Any:
+    """The escape-aware form of `pattern` (_escape_aware) right after a whole escape (_AN_ESCAPE).
+
+    One search of it finds what the escape-aware form matches right after any escape. None for a
+    pattern that _escape_aware leaves as it is, a custom (RE2) pattern included. Cached as
+    _escape_aware is.
+    """
+    if not isinstance(pattern, re.Pattern):
+        return None
+    if pattern not in _AFTER_AN_ESCAPE_FORMS:
+        twin = _escape_aware(pattern)
+        _AFTER_AN_ESCAPE_FORMS[pattern] = (
+            None if twin is pattern else re.compile(_AN_ESCAPE.pattern + "(?:" + twin.pattern + ")", twin.flags)
+        )
+    return _AFTER_AN_ESCAPE_FORMS[pattern]
+
 
 def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> bool:
     """Whether one of `patterns` matches the text a decoder produced (base64, percent, HTML entity).
@@ -539,18 +559,16 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
     escape ("\\n123-45-6789") is then looked for with the escape-aware form that detect_spans
     uses on such text (_escape_aware). That form differs only in its left boundary, at the
     start of the pattern: where the patterns as written found nothing, it can match only
-    right after an escape, so it is tried there alone rather than over the whole text. The
-    forms that match from the backslash (_on_an_escape) are not needed: they match only
-    where a pattern as written does.
+    right after an escape, so it is tried there alone (_after_an_escape) rather than over the
+    whole text. The forms that match from the backslash (_on_an_escape) are not needed: they
+    match only where a pattern as written does.
     """
     if any(pattern.search(decoded_text) for _entity_type, pattern in patterns):
         return True
     if "\\" not in decoded_text:
         return False
-    twins = [twin for _entity_type, pattern in patterns if (twin := _escape_aware(pattern)) is not pattern]
-    return any(
-        twin.match(decoded_text, escape.end()) for escape in _AN_ESCAPE.finditer(decoded_text) for twin in twins
-    )
+    forms = [form for _entity_type, pattern in patterns if (form := _after_an_escape(pattern)) is not None]
+    return any(form.search(decoded_text) for form in forms)
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
