@@ -8,7 +8,8 @@ PROVIDER_FAILOVER_TRIGGERED audit record. They now name the scheme and host only
 proxy's own retry line names the error type, the status and that host.
 
 A failing durable audit sink is covered too: the audit worker logged the sink's exception
-with its message and traceback, and that message can quote a record. It now logs the type.
+with its message and traceback, and that message can quote a record. It now logs the type,
+and the OS error name (ENOSPC, EACCES) when the cause is an OS error.
 So does a failed token metric on a reply, which logged the exception message.
 
 The stub provider is pytest-httpx; the client is the ASGI app. No network is used.
@@ -18,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import httpx
@@ -27,7 +30,10 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.observability.audit_sink import JSONLFileAuditSink
+from llm_shield_proxy.observability.log_safety import url_origin
 
 client = TestClient(app, raise_server_exceptions=False)
 
@@ -81,11 +87,11 @@ def _assert_no_url_values(text: str) -> None:
         assert value not in text, value
 
 
-def _chat(stream: bool):
+def _chat(stream: bool, content: str = "hello"):
     return client.post(
         f"/v1/chat/completions?key={QUERY_KEY}",
         headers={"Authorization": f"Bearer {CLIENT_KEY}"},
-        json={"model": "gpt-test", "stream": stream, "messages": [{"role": "user", "content": "hello"}]},
+        json={"model": "gpt-test", "stream": stream, "messages": [{"role": "user", "content": content}]},
     )
 
 
@@ -248,3 +254,78 @@ def test_a_failed_token_metric_logs_the_error_type_only(httpx_mock, monkeypatch,
     text = _logged(caplog)
     assert LABEL_VALUE not in text
     assert "token metrics (ValueError)" in text
+
+
+def test_user_info_in_the_upstream_url_is_never_logged(httpx_mock, monkeypatch, caplog):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://svc-user:Pa55-word-77@api.openai.com/v1")
+    caplog.set_level(logging.DEBUG)
+    httpx_mock.add_response(method="POST", status_code=503, json={"error": {"message": "down"}}, is_reusable=True)
+    response = _chat(stream=False)
+
+    assert response.status_code == 503
+    text = _logged(caplog)
+    assert "Pa55-word-77" not in text
+    assert "svc-user" not in text
+    assert "Upstream request attempt failed (HTTP 503, https://api.openai.com)" in text
+
+
+def test_the_origin_keeps_the_ascii_host_port_and_ipv6_brackets():
+    assert url_origin("https://bücher.example:8443/accounts/x?key=1") == "https://xn--bcher-kva.example:8443"
+    assert url_origin("http://[::1]:8080/v1") == "http://[::1]:8080"
+    assert url_origin("https://api.openai.com:443/v1") == "https://api.openai.com"
+    assert url_origin("not a url") == "<unparsed URL>"
+
+
+def test_an_unwritable_durable_sink_logs_the_os_error_name_not_its_path(httpx_mock, caplog, tmp_path):
+    path = tmp_path / PERSON / "audit.jsonl"
+    sink = JSONLFileAuditSink(str(path), fsync=False)
+    path.mkdir()  # a directory where the file should be: every append fails in the OS
+    original = (AuditLogger._durability, AuditLogger._durable_sink)
+    _drain_audit_queue()
+    AuditLogger._durability, AuditLogger._durable_sink = "durable", sink
+    try:
+        caplog.set_level(logging.DEBUG)
+        _ok(httpx_mock, UPSTREAM, stream=False)
+        response = _chat(stream=False)
+        text = _logged(caplog)
+    finally:
+        AuditLogger._durability, AuditLogger._durable_sink = original
+
+    assert response.status_code == 500
+    assert PERSON not in text
+    assert "audit.jsonl" not in text
+    # EACCES on Windows, EISDIR on Linux and macOS.
+    assert re.search(r"Audit worker failed to persist an event \(AuditPersistenceError, E[A-Z]+\)", text)
+
+
+def test_a_failed_redaction_metric_logs_the_error_type_only(httpx_mock, monkeypatch, caplog):
+    from llm_shield_proxy.observability import metrics
+
+    monkeypatch.setattr(metrics, "llm_shield_pii_redacted_total", _FailingCounter())
+    caplog.set_level(logging.DEBUG)
+    # The audit logger is set to INFO; its debug line shows only when an operator lowers it.
+    caplog.set_level(logging.DEBUG, logger="llm_shield.audit")
+    _ok(httpx_mock, UPSTREAM, stream=False)
+    response = _chat(stream=False, content="write to anna.lee@example.org")
+
+    assert response.status_code == 200
+    text = _logged(caplog)
+    assert LABEL_VALUE not in text
+    assert "Metrics recording exception: ValueError" in text
+
+
+def test_a_failed_candidate_decode_logs_the_error_type_only(httpx_mock, monkeypatch, caplog):
+    def _raise(probe, *args, **kwargs):
+        raise ValueError(f"cannot decode {probe}")
+
+    monkeypatch.setattr(pii_engine_module, "unquote", _raise)
+    monkeypatch.setattr(pii_engine_module, "html", SimpleNamespace(unescape=_raise))
+    caplog.set_level(logging.DEBUG)
+    _ok(httpx_mock, UPSTREAM, stream=False)
+    response = _chat(stream=False, content="ask zed.quill%40example.org or zed.quill&#64;example.org")
+
+    assert response.status_code == 200
+    text = _logged(caplog)
+    assert "zed.quill" not in text
+    assert "Percent candidate decode failed: ValueError" in text
+    assert "HTML entity candidate decode failed: ValueError" in text

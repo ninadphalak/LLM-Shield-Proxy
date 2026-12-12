@@ -19,7 +19,8 @@ def url_origin(url: Any) -> str:
     """`scheme://host[:port]` of `url` (a str or an httpx.URL), or a fixed placeholder."""
     try:
         parsed = url if isinstance(url, httpx.URL) else httpx.URL(str(url))
-        host = parsed.host
+        # The ASCII (punycode) form, as httpx printed it: a log handler may not take non-ASCII.
+        host = parsed.raw_host.decode("ascii")
         if not parsed.scheme or not host:
             return _UNPARSED
         if ":" in host:
