@@ -215,6 +215,17 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     _warn_rate_limited((route, header or "no-key"), "%s refused a request with 401: %s.", route, reason)
 
 
+def key_header_for_log(header: str, client_auth: str) -> Optional[str]:
+    """The header to name in a 401 line, or None when no key was sent.
+
+    A value that is only an auth scheme counts as no key: ``Authorization: Bearer $KEY``
+    with KEY unset reaches the app as ``Bearer``, because the server strips trailing spaces.
+    """
+    if not client_auth or client_auth.lower() in ("bearer", "basic"):
+        return None
+    return header
+
+
 def _note_restore_without_vault(route: str) -> None:
     """A restore found no stored values for its session in this process: count and warn."""
     from llm_shield_proxy.observability.metrics import llm_shield_guard_restore_without_vault_total
@@ -272,7 +283,7 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
 
     from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE
 
-    note_refused_key(route, key_header if client_auth else None)
+    note_refused_key(route, key_header_for_log(key_header, client_auth))
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 

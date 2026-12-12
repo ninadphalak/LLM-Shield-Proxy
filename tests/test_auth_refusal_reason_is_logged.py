@@ -151,3 +151,14 @@ def test_control_characters_in_a_key_header_never_reach_a_log_line(listed_key, c
     assert len(lines) == 1 and "header x-api-key " in lines[0]
     assert not any(c in lines[0] for c in "\r\n\x1b\x00")
     assert not any("FORGED" in r.getMessage() + repr(r.args) for r in caplog.records)
+
+
+@pytest.mark.parametrize("value", [b"Bearer", b"bearer", b"Basic"])
+@pytest.mark.parametrize("path, label", [("/v1/guard/redact", "/v1/guard/redact"), ("/v1/chat/completions", "The proxy route")])
+def test_an_auth_scheme_with_no_key_is_logged_as_no_key(listed_key, caplog, value, path, label):
+    """`Authorization: Bearer $KEY` with KEY unset reaches the app as `Bearer`: the server
+    strips trailing spaces. That is the unset-key case, so the line says no key was sent."""
+    with caplog.at_level(logging.DEBUG):
+        assert _raw_post(path, [(b"authorization", value)]) == 401
+    lines = [r.getMessage() for r in _refusal_lines(caplog)]
+    assert len(lines) == 1 and lines[0].startswith(f"{label} refused a request with 401: {NO_KEY}"), lines
