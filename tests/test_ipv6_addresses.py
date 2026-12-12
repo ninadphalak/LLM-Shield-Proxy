@@ -74,6 +74,8 @@ FORMS = {
         "tunnel 2001:db8::a:2001:db8::b and fe80::c.fe80::d up",
         ["2001:db8::a:2001:db8::b", "fe80::c.fe80::d"],
     ),
+    # More than eight groups with one "::": a full form joined to a compressed one.
+    "full form joined to a compressed one": ("tunnel 2001:db8:1:2:3:4:5:6.fe80::1 up", ["2001:db8:1:2:3:4:5:6.fe80::1"]),
 }
 # What is left of each text once its addresses are taken out.
 _PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
@@ -225,6 +227,23 @@ def test_detect_ipv6_addresses_false_reads_a_dot_and_a_port_as_before(httpx_mock
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:[IP_ADDRESS_1] y"
+
+
+def test_an_address_before_a_dot_and_a_number_that_is_not_a_port_is_forwarded(httpx_mock):
+    """A port has 1 to 5 digits and is at most 65535 (docs): with any other number the run is not read."""
+    text = "IP6 2001:db8::1.70000 > 2001:db8::2.123456: x, 2001:db8::3.000443"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text
+
+
+def test_an_allowed_address_before_a_dot_and_a_port_is_kept(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "2001:db8::1")
+
+    sent = _sent({"messages": [{"role": "user", "content": "IP6 2001:db8::1.443 > 2001:db8::2.51234: x"}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > [IP_ADDRESS_1].51234: x"
 
 
 @pytest.mark.parametrize("allowed", ["", "2001:db8::100"])
