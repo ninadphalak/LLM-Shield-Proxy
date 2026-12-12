@@ -41,6 +41,8 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
 with `uvicorn` directly ignores them.
 
+At any log level, including `DEBUG` on the root logger, the proxy drops the records of the `hpack` library. At DEBUG they carry the HTTP/2 request headers of calls to the provider, among them the `:path` with a `?key=` query and the `x-goog-api-key` value.
+
 The `llm-shield-proxy` command checks the settings before it starts. A value it cannot use (a
 number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE_URL`,
 `FALLBACK_BASE_URL`, `REDIS_URL` or, with `AIR_GAPPED_MODE`, `EGRESS_GATEWAY_URL` without a
