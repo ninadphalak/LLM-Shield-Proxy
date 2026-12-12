@@ -266,6 +266,10 @@ role.
   The image is `linux/amd64` only up to the current release. The next release publishes
   `linux/amd64` and `linux/arm64` under the same tags, and Docker picks the matching one.
 - **pip:** `pip install --upgrade llm-shield-proxy`.
+- **Pull before you run.** `docker run` does not update an image that is already on the
+  machine, even for `latest`. Run `docker pull ghcr.io/ninadphalak/llm-shield-proxy:latest`, or
+  add `--pull always` to `docker run`, then restart the container. To see the version it runs:
+  `docker exec <container> python -c "import importlib.metadata as m; print(m.version('llm-shield-proxy'))"`.
 - **What changed:** each release from 1.8.0 on has a page under
   [Release notes](releases/index.md), with migration notes when it changes behaviour.
 - **The proxy does not check for updates.** It makes no call to PyPI, GitHub or this site.

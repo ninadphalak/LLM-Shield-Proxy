@@ -1,0 +1,24 @@
+# LiteLLM's built-in LLM Shield Proxy guardrail. Needs LiteLLM 1.106.0 or later.
+# Steps: website/docs/features/litellm-integration.md
+#
+# 1. Start the Shield (1.9.1 or later) with VALID_VIRTUAL_KEYS=<a key you choose>.
+# 2. Export the same value where LiteLLM runs:
+#      export LLM_SHIELD_PROXY_API_KEY=<that key>
+# 3. litellm --config config.builtin.yaml
+model_list:
+  - model_name: my-model
+    litellm_params:
+      model: openai/gpt-4o-mini       # replace with your provider and model
+      api_key: os.environ/OPENAI_API_KEY
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+guardrails:
+  - guardrail_name: llm-shield
+    litellm_params:
+      guardrail: llm_shield_proxy
+      # Both halves: pre_call redacts the request, post_call restores the reply.
+      mode: [pre_call, post_call]
+      default_on: true
+      # The Shield's root URL, without /v1.
+      api_base: http://localhost:8000
+      api_key: os.environ/LLM_SHIELD_PROXY_API_KEY

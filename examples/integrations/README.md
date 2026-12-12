@@ -14,9 +14,19 @@ production rollout.
 | Envoy `ext_proc` | [`envoy/envoy.yaml`](envoy/envoy.yaml) | body modes, buffer limits, timeout/failure policy, UDS permissions. Run the proxy with `ENABLE_EXT_PROC=true` set explicitly (from PyPI: `llm-shield-proxy[ext-proc]`) and keep `failure_mode_allow: false` |
 | MCP JSON-RPC gateway | [`mcp_jsonrpc.py`](mcp_jsonrpc.py) | supported methods, policy resolver, upstream URL policy, response types |
 
-## LiteLLM: in front of the proxy, or inside it
+## LiteLLM: built-in guardrail, in-process guardrail, or in front
 
-`litellm/` ships two wirings, and they are not interchangeable.
+`litellm/` has three wirings, and they are not interchangeable. Use the built-in guardrail
+unless your LiteLLM is older than 1.106.0.
+
+**Built-in** (LiteLLM 1.106.0 or later) — `litellm/config.builtin.yaml`. LiteLLM ships the
+guardrail itself as `guardrail: llm_shield_proxy`, so nothing is mounted. See LiteLLM's
+[LLM Shield Proxy guardrail](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy)
+page and [Running behind LiteLLM](../../website/docs/features/litellm-integration.md). Use
+llm-shield-proxy 1.9.1 or later.
+
+The in-process guardrail is for LiteLLM older than 1.106.0. "In front" puts the Shield before
+LiteLLM instead, which is a different direction.
 
 **In front** — `litellm/docker-compose.yml`. Clients call LLM Shield, which forwards to
 LiteLLM. Nothing is installed into LiteLLM. The cost is that the shield then owns the
@@ -25,18 +35,12 @@ and the shield must be trusted with the route. `docker compose up` returns befor
 is ready, which takes about half a minute; until `docker compose logs litellm` shows
 `Application startup complete`, a request through the shield answers 503.
 
-**In-process** — `litellm/config.guardrail.yaml`. LiteLLM calls the shield as a guardrail and
-keeps the model path. `pre_call` redacts the outbound request, `post_call` restores the reply,
+**In-process** (LiteLLM older than 1.106.0) — `litellm/config.guardrail.yaml`. LiteLLM calls
+the shield as a guardrail and keeps the model path. `pre_call` redacts the outbound request, `post_call` restores the reply,
 and streaming replies are restored as chunks arrive rather than buffered. Mount
 `litellm/litellm_guardrail.py` where the proxy can import it and reference
 `litellm_guardrail.LLMShieldProxyGuardrail` by dotted path. No file in LiteLLM's repository is
 modified, so there is nothing to keep in sync with upstream.
-
-**Built-in** — LiteLLM now ships the guardrail itself as `guardrail: llm_shield_proxy`, so
-nothing is mounted. See LiteLLM's
-[LLM Shield Proxy guardrail](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy)
-page. It is on LiteLLM's `main` branch and not yet in a tagged release; until then, use the
-in-process wiring above.
 
 ## Common client configuration
 
