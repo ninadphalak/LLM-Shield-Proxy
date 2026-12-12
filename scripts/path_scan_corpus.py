@@ -8,14 +8,20 @@ changed pieces must be 0. Three corpora, scanned as the Envoy ext_proc listener 
   Mistral, Cohere, Ollama, OpenRouter and LiteLLM APIs, plus N random provider-style ids
   (file, batch, assistant, thread, run, response, generation and fine-tune ids, UUIDs,
   Bedrock ARNs, model names with dates) in the segment they occupy;
-- query: query strings clients send (presigned S3 links, JWT `access_token=`, GitHub tokens,
-  Gemini `key=`, Azure SAS, paging cursors, OpenRouter ids), one round per 10 random ids;
+- query: query strings clients send (presigned S3 links, GCS V2 and V4 signed URLs, Azure SAS
+  with a signing key id, CloudFront signed URLs, JWT `access_token=`, GitHub tokens, Gemini
+  `key=`, OpenRouter ids, random cursors and base64 JSON cursors holding ids and timestamps,
+  Hugging Face Hub style), every shape once per 50 random ids; base64 JSON cursors also as
+  path segments;
 - personal: emails, SSNs, formatted phone and card numbers in a path segment and in a query
-  value, raw, percent-encoded once and twice, `+`-encoded and base64url-encoded.
+  value, alone in the piece or with a number before or after it in the same piece (a space,
+  `%20` or `+` between), raw, percent-encoded once and twice, `+`-encoded and
+  base64url-encoded; and glued to a word by `-` or `_` (reported, not a gate: an id such as
+  `gen-1743464097-8jzP...` has the same shape).
 
 Run: python scripts/path_scan_corpus.py [--random 100000] [--seed 1]
 Synthetic values only; nothing is sent anywhere. Exit status 1 when a provider piece is
-changed or a raw or once-encoded personal value is missed.
+changed or a raw, once-encoded or neighboured personal value is missed.
 """
 
 from __future__ import annotations
@@ -101,7 +107,21 @@ def _random_ids(rng: random.Random) -> List[Tuple[str, str]]:
         ("model/{}/converse", f"anthropic.claude-3-haiku-{date}-v1:0"),
         ("v1/projects/{}/locations/us-central1/endpoints/1:predict", account),
         ("api/v1/generation/{}", _openrouter_id(rng)),
+        ("v1/cursors/{}", _cursor(rng)),
     ]
+
+
+def _cursor(rng: random.Random) -> str:
+    """A base64 JSON paging cursor: ids and timestamps, Hugging Face Hub style included."""
+    shapes = [
+        {"id": "batch_" + _rand(rng, BASE62, 12), "created_at": rng.randint(1_600_000_000, 1_999_999_999)},
+        {"id": "obj_" + _rand(rng, BASE62, 12), "ts": rng.randint(1_600_000_000_000, 1_999_999_999_999)},
+        {"last_id": rng.randint(10**9, 10**10 - 1)},
+        {"last_id": rng.randint(10**15, 10**16 - 1)},
+        {"$or": [{"downloads": rng.randint(0, 5_000_000)}, {"_id": {"$gt": "%024x" % rng.getrandbits(96)}}]},
+    ]
+    raw = json.dumps(rng.choice(shapes), separators=(",", ":")).encode()
+    return _b64url(raw) if rng.random() < 0.5 else quote(base64.b64encode(raw).decode(), safe="")
 
 
 def _openrouter_id(rng: random.Random) -> str:
@@ -120,8 +140,21 @@ def _queries(rng: random.Random) -> List[str]:
         [_b64url(b'{"alg":"RS256","typ":"JWT"}'), _b64url(json.dumps({"sub": str(rng.randint(10**8, 10**12))}).encode()),
          _rand(rng, BASE62 + "-_", 43)]
     )
+    account = f"runner-{_rand(rng, LOWER, 6)}@proj-{_rand(rng, LOWER, 6)}.iam.gserviceaccount.com"
+    policy = _b64url(json.dumps({"Statement": [{"Resource": "https://d1.cloudfront.net/*", "Condition": {
+        "DateLessThan": {"AWS:EpochTime": rng.randint(1_700_000_000, 1_999_999_999)}}}]}).encode())
     return [
         f"id={_openrouter_id(rng)}",
+        "X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=" + quote(f"{account}/{date}/auto/storage/goog4_request", safe="")
+        + f"&X-Goog-Date={date}T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature={_rand(rng, HEX, 256)}",
+        "GoogleAccessId=" + quote(account, safe="") + f"&Expires={rng.randint(1_700_000_000, 1_999_999_999)}&Signature="
+        + quote(base64.b64encode(rng.randbytes(128)).decode(), safe=""),
+        f"sv=2022-11-02&sr=b&sp=r&skoid={uuid.UUID(int=rng.getrandbits(128), version=4)}&sktid="
+        f"{uuid.UUID(int=rng.getrandbits(128), version=4)}&skt={dashed_date(date)}T00%3A00%3A00Z&sig="
+        + quote(base64.b64encode(rng.randbytes(32)).decode(), safe=""),
+        f"Policy={policy}&Signature={_rand(rng, BASE62 + '-_~', 172)}&Key-Pair-Id=K{_rand(rng, string.ascii_uppercase + string.digits, 13)}",
+        f"limit=20&after={_cursor(rng)}",
+        f"cursor={_cursor(rng)}",
         "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + quote(f"{key_id}/{date}/us-east-1/s3/aws4_request", safe="")
         + f"&X-Amz-Date={date}T120000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature={_rand(rng, HEX, 64)}",
         f"model=gpt-4o-realtime-preview&access_token={jwt}",
@@ -134,6 +167,10 @@ def _queries(rng: random.Random) -> List[str]:
         f"limit=20&after={_rand(rng, LOWER, 24)}&effective_at[gt]={rng.randint(1_600_000_000, 1_999_999_999)}",
         f"pageSize=100&pageToken={_rand(rng, BASE62 + '-_', 40)}",
     ]
+
+
+def dashed_date(date: str) -> str:
+    return f"{date[:4]}-{date[4:6]}-{date[6:]}"
 
 
 def _scan(path: str, query: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -162,8 +199,8 @@ def provider_corpus(count: int, seed: int) -> Dict[str, object]:
         for template, identifier in _random_ids(rng)[: count - ids]:
             targets.append(("/" + template.format(identifier), None))
             ids += 1
-            if ids % 10 == 0:
-                targets.append(("/v1/files", rng.choice(_queries(rng))))
+            if ids % 50 == 0:
+                targets.extend(("/v1/files", query) for query in _queries(rng))
     started = time.perf_counter()
     for path, query in targets:
         urls += 1
@@ -187,11 +224,18 @@ def personal_corpus(rounds: int, seed: int) -> Dict[str, object]:
         card = rng.choice(["4111 1111 1111 1111", "5555-5555-5555-4444", "6011 1111 1111 1117"])
         for kind, value in (("EMAIL", f"maria.garcia{rng.randint(1, 999)}@example.com"), ("SSN", ssn),
                             ("PHONE", phone), ("CREDIT_CARD", card)):
+            number = str(rng.randint(1, 9999))
             for encoding, piece in (("raw", value), ("encoded", quote(value, safe="")), ("plus", quote_plus(value)),
                                     ("encoded-twice", quote(quote(value, safe=""), safe="")),
-                                    ("base64url", _b64url(value.encode()))):
+                                    ("base64url", _b64url(value.encode())),
+                                    ("number-before", quote(number + " " + value, safe="")),
+                                    ("number-after", quote(value + " " + number, safe="")),
+                                    ("number-before-plus", quote_plus(number + " " + value)),
+                                    ("number-after-plus", quote_plus(value + " " + number)),
+                                    ("glued-dash", "user-" + quote(value, safe="")),
+                                    ("glued-underscore", quote(value, safe="") + "_files")):
                 for where in ("path", "query"):
-                    if where == "path" and encoding == "plus":
+                    if where == "path" and "plus" in encoding:
                         continue
                     path, query = ("/v1/users/" + piece + "/files", "limit=5") if where == "path" else ("/v1/files", "to=" + piece)
                     new_path, new_query = _scan(path, query)
@@ -200,8 +244,9 @@ def personal_corpus(rounds: int, seed: int) -> Dict[str, object]:
                     stats[0] += found
                     stats[1] += 1
     missed = sum(seen - hit for hit, seen in by_kind.values())
-    must = sum(seen - hit for key, (hit, seen) in by_kind.items() if key.split("/")[1] in ("raw", "encoded", "plus"))
-    return {"values": sum(seen for _hit, seen in by_kind.values()), "missed": missed, "missed_raw_or_once_encoded": must,
+    must = sum(seen - hit for key, (hit, seen) in by_kind.items()
+               if key.split("/")[1] in ("raw", "encoded", "plus") or key.split("/")[1].startswith("number"))
+    return {"values": sum(seen for _hit, seen in by_kind.values()), "missed": missed, "missed_gated": must,
             "by_kind": {key: f"{hit}/{seen}" for key, (hit, seen) in sorted(by_kind.items())}}
 
 
@@ -214,7 +259,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     with patch.object(settings, "REQUEST_PATH_PII_POLICY", "redact"), patch.object(AuditLogger, "_enqueue_log", lambda *_a: None):
         result = {"provider": provider_corpus(args.random, args.seed), "personal": personal_corpus(args.personal, args.seed)}
     print(json.dumps(result, indent=2))
-    failed = result["provider"]["pieces_changed"] or result["personal"]["missed_raw_or_once_encoded"]
+    failed = result["provider"]["pieces_changed"] or result["personal"]["missed_gated"]
     return 1 if failed else 0
 
 

@@ -22,5 +22,5 @@ def test_the_corpus_changes_no_provider_piece_and_misses_no_value(capsys):
 
     result = json.loads(capsys.readouterr().out)
     assert result["provider"]["pieces_changed"] == 0, result["provider"]["changed_examples"]
-    assert result["personal"]["missed"] == 0, result["personal"]["by_kind"]
+    assert result["personal"]["missed_gated"] == 0, result["personal"]["by_kind"]
     assert status == 0
