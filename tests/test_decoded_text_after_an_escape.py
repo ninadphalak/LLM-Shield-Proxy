@@ -150,6 +150,21 @@ def test_one_search_per_pattern_finds_what_the_escape_aware_form_finds_after_eac
     assert found > 0
 
 
+def test_the_escapes_tried_in_decoded_text_are_the_escapes_of_the_boundary():
+    """_AN_ESCAPE, where the escape-aware forms are tried, covers every escape after which the
+    escape-aware boundary lets an SSN start, and nothing else."""
+    ssn = next(
+        pattern for entity_type, pattern in pe.TIER1_PATTERNS if entity_type == "SSN" and not isinstance(pattern, pe._Gated)
+    )
+    twin = pe._escape_aware(ssn)
+    bodies = [chr(c) for c in range(33, 127) if chr(c) != BS] + ["u000a", "u00E9", "u00g1", "u12"]
+    for body in bodies:
+        text = "x" + BS + body + VALUES["ssn"]
+        if ssn.search(text):
+            continue  # a boundary as written already: nothing to try after it
+        assert bool(pe._AN_ESCAPE.fullmatch(BS + body)) is bool(twin.search(text)), body
+
+
 def test_a_custom_pattern_is_searched_as_written_in_decoded_text():
     custom = [("EMPLOYEE_ID", pe.re.compile(r"EMP-\d{6}"))]
     assert pe._found_in_decoded("id:" + BS + "nEMP-123456", custom)

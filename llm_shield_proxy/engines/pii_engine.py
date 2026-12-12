@@ -148,11 +148,14 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 # backslash (_on_an_escape). The value is then replaced whole, with the escape before it; in
 # JSON text the escape goes into the placeholder, which holds no backslash, so the JSON stays
 # valid and restoring the value puts the escape back.
+# What follows the backslash of an escape. _WORD_CHAR_NOT_ENDING_AN_ESCAPE spells it out again,
+# one lookbehind per width (a lookbehind has a fixed width): change the two together.
+_ESCAPE_BODY = r"(?:[bfnrt]|u[0-9A-Fa-f]{4})"
 _WORD_CHAR_NOT_ENDING_AN_ESCAPE = r"(?<!(?<!\\)\\[bfnrt])(?<!(?<!\\)\\u[0-9A-Fa-f]{4})"
-_NOT_ON_AN_ESCAPE_LETTER = r"(?<!(?<!\\)\\(?=[bfnrt]|u[0-9A-Fa-f]{4}))"
+_NOT_ON_AN_ESCAPE_LETTER = r"(?<!(?<!\\)\\(?=" + _ESCAPE_BODY + "))"
 # A single backslash (the character before it is not a backslash), then an escape letter.
 # Written with the backslash first, so a scan skips ahead from one backslash to the next.
-_AT_AN_ESCAPE = r"\\(?<!\\\\)(?=[bfnrt]|u[0-9A-Fa-f]{4})"
+_AT_AN_ESCAPE = r"\\(?<!\\\\)(?=" + _ESCAPE_BODY + ")"
 _ESCAPE_AWARE_REWRITES: Tuple[Tuple[str, str], ...] = (
     (
         _ASCII_LEFT_BOUNDARY,
@@ -528,7 +531,7 @@ def _without_the_escape(value: str) -> str:
 
 
 # A whole escape: a single backslash, then b, f, n, r or t, or u and four hex digits.
-_AN_ESCAPE = re.compile(_AT_AN_ESCAPE + r"(?:[bfnrt]|u[0-9A-Fa-f]{4})")
+_AN_ESCAPE = re.compile(_AT_AN_ESCAPE + _ESCAPE_BODY)
 
 # Built-in pattern -> its escape-aware form with a whole escape written in front, or None.
 _AFTER_AN_ESCAPE_FORMS: Dict[Any, Any] = {}
