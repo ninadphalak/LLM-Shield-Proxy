@@ -124,7 +124,7 @@ def test_a_connection_error_with_retries_logs_type_and_host_only(httpx_mock, cap
     text = _logged(caplog)
     _assert_no_url_values(text)
     assert "ConnectError" in text
-    assert "https://api.openai.com" in text
+    assert '"url": "https://api.openai.com"' in text
     assert '"event": "UPSTREAM_RETRY_ATTEMPT"' in text
 
 
