@@ -269,10 +269,6 @@ def test_every_form_is_restored_in_every_restoring_mode(mode, stream, httpx_mock
     header, synthetic = RESTORING_MODES[mode]
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
     text = ALL_FORMS
-    if synthetic:
-        # A bare stand-in right after an escape written as text reads as part of the word
-        # "n...", and is not restored; that holds for every type (an IPv4 address, an SSN).
-        text = text.replace(" | " + FORMS["after an escape written as text"][0], "")
 
     sent, got = _round_trip(text, header, f"ipv6-{mode}-{stream}", stream, httpx_mock)
 
