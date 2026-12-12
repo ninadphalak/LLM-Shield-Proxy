@@ -42,8 +42,13 @@ flowchart TD
 **Q: Can I use different OpenAI keys for different departments?**
 A: Yes. While the global environment variables set a baseline, you can define `upstream_api_key` overrides directly inside specific roles in `policies.yaml`. When a user authenticates, the proxy will resolve and inject the role-specific key instead of the global one.
 
-**Q: How does this work with Azure OpenAI authentication?**
-A: The proxy does not automatically select Azure's `api-key` header via this registry mechanism. You must configure and verify Azure-specific headers separately before relying on the proxy to forward traffic to Azure.
+**Q: How does this work with Azure OpenAI and the Gemini API?**
+A: The proxy puts the key in the header each one reads (`UPSTREAM_KEY_HEADER=auto`, the default):
+
+- **Azure OpenAI** (`UPSTREAM_BASE_URL=https://<resource>.openai.azure.com`): set the Azure key as `UPSTREAM_API_KEY`. It is sent in `api-key`. Clients send their virtual key the way their SDK does: `AzureOpenAI(api_key=<virtual key>, azure_endpoint=<proxy URL>)` sends it in `api-key`, which the proxy accepts like a Bearer key. A client's own Azure key in `api-key` passes through under `ENABLE_OPEN_BYOK_PASSTHROUGH` when it starts with a prefix in `BYOK_KEY_PREFIXES`, or under `OVERRIDE_CLIENT_AUTH` when `UPSTREAM_API_KEY` is unset.
+- **Gemini API** (`UPSTREAM_BASE_URL=https://generativelanguage.googleapis.com`): set `GEMINI_API_KEY`. It is sent in `x-goog-api-key`. `genai.Client(api_key=<virtual key>, http_options=HttpOptions(base_url=<proxy URL>, api_version="v1beta"))` sends the virtual key in `x-goog-api-key`. A client's own `AIza...` key passes through in `x-goog-api-key` under `ENABLE_OPEN_BYOK_PASSTHROUGH`. A key sent as `?key=` is not used: send it in the `x-goog-api-key` header, as google-genai and Google's other SDKs do by default.
+
+Google's OpenAI-compatible endpoint (`.../v1beta/openai`) and every other upstream get `Authorization: Bearer`. To send `Authorization: Bearer` everywhere, as 1.9.0 did (for example an access token set as `UPSTREAM_API_KEY`), set `UPSTREAM_KEY_HEADER=authorization`. The exact rule is in [deployment.md](/docs/deployment).
 
 ## Practical Effect
 This feature eliminates the need for developers to manage external provider keys. The proxy acts as a secure credential broker, allowing operators to rotate, revoke, and manage keys centrally without requiring changes to downstream client applications.
