@@ -77,6 +77,23 @@ _REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
 _REASONING_DETAIL_TEXT_KEYS = ("text", "summary")
 _REASONING_DETAIL_IDENTITY_KEYS = ("type", "index", "id", "format")
 
+# Every field of the chunk an OpenAI provider adds at the end of a stream when the request
+# asked for usage: `choices` is empty and `usage` holds the counts. A chunk with any other
+# field is not this one (Azure's prompt_filter_results chunk, for one).
+_USAGE_CHUNK_KEYS = frozenset(
+    {"id", "object", "created", "model", "system_fingerprint", "service_tier", "obfuscation", "choices", "usage"}
+)
+
+
+def _is_usage_chunk(event: Any) -> bool:
+    """True for the usage-only chunk a provider sends when the request asked for usage."""
+    return (
+        isinstance(event, dict)
+        and event.get("choices") == []
+        and isinstance(event.get("usage"), dict)
+        and event.keys() <= _USAGE_CHUNK_KEYS
+    )
+
 
 def _container(root: Any, path: Tuple[Any, ...]) -> Any:
     """The object that holds the last key of `path`, below `root`."""
@@ -176,13 +193,16 @@ def json_escaped_vault(vault: Any) -> Any:
     return _JsonStringVaultView(vault)
 
 
-def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
-    """Appends flushed `arguments` text to a delta, on the tool call that owns it."""
+def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
+    """Appends flushed `arguments` text to a delta, on the tool call that owns it.
+
+    Returns the position of that tool call in `delta["tool_calls"]`.
+    """
     entries = delta.get("tool_calls")
     if not isinstance(entries, list):
         entries = []
         delta["tool_calls"] = entries
-    for entry in entries:
+    for position, entry in enumerate(entries):
         if not isinstance(entry, dict) or _entry_index(entry) != tool_index:
             continue
         function = entry.get("function")
@@ -191,8 +211,9 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> None:
         # Appended rather than assigned: a fragment for this call may already have been
         # restored into this same event, and the flush belongs after it.
         function["arguments"] = f"{function.get('arguments', '')}{text}"
-        return
+        return position
     entries.append({"index": tool_index, "function": {"arguments": text}})
+    return len(entries) - 1
 
 
 def redact_model_originated_text(text: str, vault: "Vault") -> str:
@@ -793,6 +814,7 @@ async def rehydrate_sse_stream(
     path: str = "v1/chat/completions",
     request_id: Optional[str] = None,
     client_format: str = "openai",
+    hide_added_usage: bool = False,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -800,6 +822,11 @@ async def rehydrate_sse_stream(
     Anthropic event stream into OpenAI chunks, for an OpenAI client the proxy routed to
     Anthropic. "anthropic" keeps Anthropic events as they are and restores values inside
     them, for a client of the Anthropic Messages API, whatever upstream answers it.
+
+    `hide_added_usage` is True when the proxy, not the client, asked the provider for
+    usage. Metering still reads it, but the client gets the stream the provider would have
+    sent it without the request: no usage-only chunk and no `"usage": null` on a chunk
+    that carries choices.
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -836,6 +863,10 @@ async def rehydrate_sse_stream(
         # reasoning_details windows -> (text field, the entry's identity fields), so a held
         # tail is flushed as an entry of the same type and index.
         reasoning_detail_shapes: Dict[_WindowKey, Tuple[str, Dict[str, Any]]] = {}
+        # id, object, created and model of the provider's first chunk with choices. Held text
+        # flushed in a chunk of its own carries them: openai-python's stream helper skips
+        # a chunk whose object is not "chat.completion.chunk".
+        chunk_envelope: Dict[str, Any] = {}
 
         def _channel_vault(key: _WindowKey) -> Any:
             """The vault a channel restores against: escaped for JSON, raw for prose."""
@@ -873,15 +904,62 @@ async def rehydrate_sse_stream(
             return tuple(sorted(k for k in buffers if k[0] == choice_index and isinstance(k[1], int)))
 
         def _flush_tool_windows_into(
-            delta: dict, choice_index: int
+            delta: dict, choice_index: int, choice_position: int, drained: List[Tuple[int, Tuple[Any, ...]]]
         ) -> Optional[SSERehydrationBuffer]:
-            """Empties this choice's tool-call windows INTO the event that finishes it."""
+            """Empties this choice's tool-call windows INTO the event that finishes it.
+
+            Where the restored text went is recorded in `drained` (choice position, path
+            inside the delta).
+            """
             flushed = None
             for key in _tool_windows_of(choice_index):
                 remaining = _flush_window(key)
                 if remaining:
-                    _append_tool_arguments(delta, key[1], remaining)
+                    position = _append_tool_arguments(delta, key[1], remaining)
+                    drained.append((choice_position, ("tool_calls", position, "function", "arguments")))
                     flushed = buffers[key]
+            return flushed
+
+        def _flush_text_windows_into(
+            delta: dict,
+            choice_index: int,
+            choice_position: int,
+            windowed: List[Tuple[int, Tuple[Any, ...], str]],
+            drained: List[Tuple[int, Tuple[Any, ...]]],
+        ) -> Optional[SSERehydrationBuffer]:
+            """Empties this choice's content and reasoning windows INTO the event that finishes it.
+
+            Reasoning text added here is recorded in `windowed`, so the sibling sweep sets it
+            aside as it does the rest of the event's reasoning. Every path that received
+            restored text is recorded in `drained`.
+            """
+            flushed = None
+            for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
+                details = key in reasoning_detail_shapes
+                name = "reasoning_details" if details else ("content" if key[1] is None else key[1])
+                if delta.get(name) is not None and not isinstance(delta[name], list if details else str):
+                    # The event holds another shape there (content parts, say). Its held
+                    # text leaves at the end of the stream instead, as it did before.
+                    continue
+                remaining = _flush_window(key)
+                if not remaining:
+                    continue
+                flushed = buffers[key]
+                if details:
+                    field, identity = reasoning_detail_shapes[key]
+                    entries = delta.get("reasoning_details")
+                    if not isinstance(entries, list):
+                        entries = delta["reasoning_details"] = []
+                    entries.append({**identity, field: remaining})
+                    windowed.append((choice_position, ("reasoning_details", len(entries) - 1, field), remaining))
+                    drained.append((choice_position, ("reasoning_details", len(entries) - 1, field)))
+                    continue
+                held = delta.get(name)
+                delta[name] = (held if isinstance(held, str) else "") + remaining
+                drained.append((choice_position, (name,)))
+                if key[1] is not None:
+                    windowed[:] = [w for w in windowed if w[:2] != (choice_position, (name,))]
+                    windowed.append((choice_position, (name,), delta[name]))
             return flushed
 
         def _flush_all_windows() -> Iterator[bytes]:
@@ -910,15 +988,15 @@ async def rehydrate_sse_stream(
                     # The held end of one reasoning_details entry, in that entry's own shape.
                     field, identity = reasoning_detail_shapes[key]
                     entry = {**identity, field: remaining}
-                    flush_obj = {"choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if isinstance(tool_index, str):
-                    flush_obj = {"choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None and choice_index in completion_choices:
-                    flush_obj: dict = {"choices": [{"index": choice_index, "text": remaining}]}
+                    flush_obj: dict = {**chunk_envelope, "choices": [{"index": choice_index, "text": remaining}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None:
@@ -926,7 +1004,7 @@ async def rehydrate_sse_stream(
                 else:
                     delta = {}
                     _append_tool_arguments(delta, tool_index, remaining)
-                flush_obj = {"choices": [{"index": choice_index, "delta": delta}]}
+                flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": delta}]}
                 yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
 
         # Anthropic block index -> the OpenAI tool-call ordinal it translates to. Anthropic
@@ -1064,6 +1142,9 @@ async def rehydrate_sse_stream(
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
         stream_has_event_headers = False
+        # True after a usage chunk the client did not ask for was dropped: the blank line
+        # that ends its event goes with it.
+        drop_blank_line = False
 
         def _take_held_fields() -> str:
             """The held field lines of the current event, ready to precede its data."""
@@ -1173,10 +1254,16 @@ async def rehydrate_sse_stream(
 
                         # The space after `data:` is optional in the SSE spec.
                         sse_payload = stripped[5:].lstrip() if stripped.startswith("data:") else None
+                        if sse_payload is not None:
+                            drop_blank_line = False
                         if sse_payload is not None and sse_payload != "[DONE]":
+                            drop_event = False
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
+                                # (choice position, path inside its delta) of each value a finishing
+                                # choice took from its windows: restored text, not the model's.
+                                drained_paths: List[Tuple[int, Tuple[Any, ...]]] = []
                                 json_str = sse_payload
                                 data_obj = json.loads(json_str)
                                 if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
@@ -1227,6 +1314,9 @@ async def rehydrate_sse_stream(
                                             app_state.spawn_background_task(
                                                 asyncio.to_thread(_record_sse_metrics, v_id, model, prompt_tokens, completion_tokens, total_tokens, s_id)
                                             )
+                                if hide_added_usage and _is_usage_chunk(data_obj):
+                                    # Read above for metering; the client did not ask for it.
+                                    drop_event = True
 
                                 # 1. OpenAI Chat Completion Delta
                                 choices = data_obj.get("choices", [])
@@ -1248,6 +1338,13 @@ async def rehydrate_sse_stream(
                                     if restored_event is not None:
                                         line = f"data: {json.dumps(restored_event).decode('utf-8')}"
                                 elif choices and isinstance(choices, list):
+                                    if hide_added_usage and "usage" in data_obj and data_obj["usage"] is None:
+                                        # Only there because the proxy asked for usage.
+                                        del data_obj["usage"]
+                                    if not chunk_envelope:
+                                        chunk_envelope.update(
+                                            (k, data_obj[k]) for k in ("id", "object", "created", "model") if k in data_obj
+                                        )
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
                                     # Reasoning text this event already sent through its window:
@@ -1324,9 +1421,17 @@ async def rehydrate_sse_stream(
                                                 function["arguments"]
                                             )
                                             sibling_buffer = tool_window
-                                        # A finished choice parses its arguments now.
+                                        # A finished choice takes its held text and parses its
+                                        # arguments now, inside this event: a client that builds
+                                        # the message from the chunks may stop at the finish.
                                         if choice.get("finish_reason") is not None:
-                                            drained = _flush_tool_windows_into(delta, choice_index)
+                                            text_drained = _flush_text_windows_into(
+                                                delta, choice_index, choice_position, windowed_reasoning, drained_paths
+                                            )
+                                            drained = (
+                                                _flush_tool_windows_into(delta, choice_index, choice_position, drained_paths)
+                                                or text_drained
+                                            )
                                             # Borrow the drained window rather than opening one.
                                             sibling_buffer = sibling_buffer or drained
                                         choice["delta"] = delta
@@ -1492,11 +1597,20 @@ async def rehydrate_sse_stream(
                                                 "not scanned"
                                             )
                                     if sweep_buffer is not None:
+                                        # Restored text a finishing choice took from its windows is
+                                        # set aside: the sweep must not read it as the model's.
+                                        set_aside = []
+                                        for c_pos, field_path in drained_paths:
+                                            holder = _container(data_obj["choices"][c_pos]["delta"], field_path)
+                                            set_aside.append((c_pos, field_path, holder.pop(field_path[-1])))
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
                                             data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
                                         )
+                                        for c_pos, field_path, text in set_aside:
+                                            for target in (data_obj, swept):
+                                                _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {json.dumps(swept).decode('utf-8')}"
                             except (json.JSONDecodeError, TypeError, KeyError):
@@ -1507,6 +1621,11 @@ async def rehydrate_sse_stream(
                                 header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
                                 for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
+                            if drop_event:
+                                # Its field lines and the blank line after it go with it.
+                                _take_held_fields()
+                                drop_blank_line = True
+                                continue
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         elif sse_payload == "[DONE]":
@@ -1559,6 +1678,8 @@ async def rehydrate_sse_stream(
 
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
+                        elif drop_blank_line and not stripped:
+                            drop_blank_line = False
                         else:
                             # A blank line ends the event; any other data line is its own.
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):

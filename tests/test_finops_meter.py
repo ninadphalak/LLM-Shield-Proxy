@@ -62,7 +62,8 @@ async def test_streaming_usage_metering(mocker):
     async with AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/v1/chat/completions",
-            json={"messages": [{"role": "user", "content": "hello"}], "stream": True},
+            # A client that asks for usage gets the usage chunk; one that does not, does not.
+            json={"messages": [{"role": "user", "content": "hello"}], "stream": True, "stream_options": {"include_usage": True}},
             headers={"Authorization": "Bearer sk-proj-test"}
         )
         assert response.status_code == 200

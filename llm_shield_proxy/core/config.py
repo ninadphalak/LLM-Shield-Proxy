@@ -1038,6 +1038,13 @@ class Settings(BaseSettings):
             "Off: only requests to an OpenAI completions path get it."
         ),
     )
+    FINOPS_STREAM_USAGE_TO_ALL_CLIENTS: bool = Field(
+        default=False,
+        description=(
+            "Send the usage chunk that metering asked for to every streaming client, as earlier "
+            "releases did. Off: only a client that asked for usage itself gets it."
+        ),
+    )
 
     # Dynamic Policies
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
