@@ -40,7 +40,8 @@ ASKED = {"include_usage": True}
 
 
 def provider_stream(body: Dict[str, Any], width: int = 3, n: int = 1, reasoning: str = "", legacy: bool = False,
-                    finish: str = "own-chunk", usage_in_finish: bool = False, azure_filter: bool = False) -> List[bytes]:
+                    finish: str = "own-chunk", usage_in_finish: bool = False, azure_filter: bool = False,
+                    tool: bool = False) -> List[bytes]:
     """What an OpenAI-compatible provider sends for this body, in compact JSON as the OpenAI API writes it.
 
     The reply echoes the last user message, so a stand-in the proxy sent comes back in it.
@@ -49,7 +50,7 @@ def provider_stream(body: Dict[str, Any], width: int = 3, n: int = 1, reasoning:
     """
     asked = bool((body.get("stream_options") or {}).get("include_usage"))
     prompt = body["prompt"] if legacy else body["messages"][-1]["content"]
-    text = "Sure, " + prompt
+    text = json.dumps({"note": "Sure, " + prompt}) if tool else "Sure, " + prompt
     pieces = [text[i:i + width] for i in range(0, len(text), width)]
     envelope = {"id": "chatcmpl-1", "object": "text_completion" if legacy else "chat.completion.chunk",
                 "created": 1733500000, "model": "gpt-4o-mini-2024-07-18", "system_fingerprint": "fp_1"}
@@ -61,7 +62,8 @@ def provider_stream(body: Dict[str, Any], width: int = 3, n: int = 1, reasoning:
         return f"data: {json.dumps(event, separators=(',', ':'), ensure_ascii=False)}\n\n".encode()
 
     def choice(index: int, field: str, piece: str, done: bool = False) -> Dict[str, Any]:
-        body_part = {"text": piece} if legacy else {"delta": {field: piece}}
+        delta = {"tool_calls": [{"index": 0, "function": {"arguments": piece}}]} if field == "tool" else {field: piece}
+        body_part = {"text": piece} if legacy else {"delta": delta}
         return {"index": index, **body_part, "logprobs": None, "finish_reason": "stop" if done else None}
 
     out: List[bytes] = []
@@ -73,7 +75,7 @@ def provider_stream(body: Dict[str, Any], width: int = 3, n: int = 1, reasoning:
             out.append(frame([choice(index, "reasoning_content", reasoning[i:i + width])]))
         for position, piece in enumerate(pieces):
             last = position == len(pieces) - 1
-            out.append(frame([choice(index, "content", piece, done=last and finish == "with-text")]))
+            out.append(frame([choice(index, "tool" if tool else "content", piece, done=last and finish == "with-text")]))
         if finish == "own-chunk":
             done = {"index": index, **({"text": ""} if legacy else {"delta": {}}), "logprobs": None, "finish_reason": "stop"}
             out.append(frame([done], **({"usage": USAGE} if usage_in_finish else {})))
@@ -119,7 +121,11 @@ def said(text: str, index: int = 0, field: str = "content") -> str:
     for event in events(text):
         for choice in event["choices"]:
             if choice["index"] == index:
-                out += (choice.get("text") if field == "text" else choice.get("delta", {}).get(field)) or ""
+                delta = choice.get("delta", {})
+                if field == "arguments":
+                    out += "".join(call["function"]["arguments"] for call in delta.get("tool_calls") or [])
+                else:
+                    out += (choice.get("text") if field == "text" else delta.get(field)) or ""
     return out
 
 
@@ -220,6 +226,78 @@ def test_a_provider_that_ignores_stream_options_is_passed_unchanged(httpx_mock):
     assert response.content == expected
 
 
+# --- R1: held text leaves inside the chunk that finishes its choice ------------------------
+
+
+def assert_finishes_hold_everything(text: str) -> None:
+    """No text for a choice after its finish, and every chunk carries the provider's envelope."""
+    finished: set = set()
+    for event in events(text):
+        assert {"id", "object", "created", "model"} <= event.keys(), event
+        for choice in event["choices"]:
+            carried = (choice.get("delta") or {}).get("content") or (choice.get("delta") or {}).get("reasoning_content") or choice.get("text")
+            assert not (choice["index"] in finished and carried), f"text after the finish: {event}"
+            if choice.get("finish_reason"):
+                finished.add(choice["index"])
+
+
+@pytest.mark.parametrize("redaction", [True, False])
+@pytest.mark.parametrize("finish", ["own-chunk", "with-text"])
+def test_a_reply_ending_with_a_restored_value_has_it_before_the_finish(httpx_mock, monkeypatch, redaction, finish):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redaction)
+    prompt = "Write to " + EMAIL
+    for width in range(1, 40):
+        httpx_mock.reset()
+        stub.sent.clear()  # type: ignore[attr-defined]
+        response = post(httpx_mock, chat(prompt), width=width, finish=finish)
+        assert EMAIL not in json.dumps(stub.sent)  # type: ignore[attr-defined]
+        assert said(response.text) == "Sure, " + prompt, width
+        assert_finishes_hold_everything(response.text)
+
+
+@pytest.mark.parametrize("redaction", [True, False])
+def test_tool_arguments_ending_with_a_restored_value_keep_it(httpx_mock, monkeypatch, redaction):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redaction)
+    prompt = "Write to " + EMAIL
+    for width in (1, 5, 9):
+        httpx_mock.reset()
+        response = post(httpx_mock, chat(prompt), width=width, tool=True)
+        assert json.loads(said(response.text, field="arguments")) == {"note": "Sure, " + prompt}
+
+
+@pytest.mark.parametrize("redaction", [True, False])
+def test_reasoning_and_several_choices_each_finish_with_their_own_text(httpx_mock, monkeypatch, redaction):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redaction)
+    prompt = "Write to " + EMAIL
+    for width in (1, 4, 7):
+        httpx_mock.reset()
+        response = post(httpx_mock, {**chat(prompt), "n": 2}, width=width, n=2, reasoning="Thinking about " + prompt)
+        for index in (0, 1):
+            assert said(response.text, index) == "Sure, " + prompt
+        reasoning = said(response.text, 0, "reasoning_content")
+        assert reasoning.startswith("Thinking about Write to ") and EMAIL not in json.dumps(stub.sent)  # type: ignore[attr-defined]
+        if not redaction:
+            # With response redaction on, held reasoning that ends with a restored value
+            # comes out redacted, before this change as after it: a separate issue.
+            assert reasoning == "Thinking about " + prompt
+        assert_finishes_hold_everything(response.text)
+
+
+def test_legacy_completions_finish_with_their_text(httpx_mock):
+    prompt = "Write to " + EMAIL
+    response = post(httpx_mock, {"prompt": prompt}, path="/v1/completions", legacy=True, width=5)
+    assert said(response.text, field="text") == "Sure, " + prompt
+    assert_finishes_hold_everything(response.text)
+
+
+def test_a_stream_cut_off_before_its_finish_still_delivers_the_held_text(httpx_mock):
+    prompt = "Write to " + EMAIL
+    response = post(httpx_mock, chat(prompt), width=4, finish="none")
+    assert said(response.text) == "Sure, " + prompt
+    last = events(response.text)[-1]
+    assert last["id"] == "chatcmpl-1" and last["object"] == "chat.completion.chunk"
+
+
 # --- the real openai SDK, when the test environment has it ---------------------------------
 
 
@@ -243,3 +321,13 @@ def test_the_openai_quickstart_loop_completes(httpx_mock):
     httpx_mock.add_callback(stub(), method="POST", url=UPSTREAM + "/v1/chat/completions", is_reusable=True)
     stream = sdk.chat.completions.create(model="gpt-4o-mini", stream=True, **chat("Say hello"))
     assert "".join(chunk.choices[0].delta.content or "" for chunk in stream) == "Sure, Say hello"
+
+
+def test_the_openai_stream_helper_keeps_a_restored_value_at_the_end(httpx_mock):
+    sdk = _sdk_client()
+    httpx_mock.add_callback(stub(width=3), method="POST", url=UPSTREAM + "/v1/chat/completions", is_reusable=True)
+    prompt = "Write to " + EMAIL
+    with sdk.chat.completions.stream(model="gpt-4o-mini", **chat(prompt)) as stream:
+        final = stream.get_final_completion()
+    assert final.choices[0].message.content == "Sure, " + prompt
+    assert EMAIL not in json.dumps(stub.sent)  # type: ignore[attr-defined]

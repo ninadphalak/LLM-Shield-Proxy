@@ -852,6 +852,10 @@ async def rehydrate_sse_stream(
         # reasoning_details windows -> (text field, the entry's identity fields), so a held
         # tail is flushed as an entry of the same type and index.
         reasoning_detail_shapes: Dict[_WindowKey, Tuple[str, Dict[str, Any]]] = {}
+        # id, object, created and model of the provider's first chunk with choices. Held text
+        # flushed in a chunk of its own carries them: openai-python's stream helper skips
+        # a chunk whose object is not "chat.completion.chunk".
+        chunk_envelope: Dict[str, Any] = {}
 
         def _channel_vault(key: _WindowKey) -> Any:
             """The vault a channel restores against: escaped for JSON, raw for prose."""
@@ -900,6 +904,36 @@ async def rehydrate_sse_stream(
                     flushed = buffers[key]
             return flushed
 
+        def _flush_text_windows_into(
+            delta: dict, choice_index: int, choice_position: int, windowed: List[Tuple[int, Tuple[Any, ...], str]]
+        ) -> Optional[SSERehydrationBuffer]:
+            """Empties this choice's content and reasoning windows INTO the event that finishes it.
+
+            Reasoning text added here is recorded in `windowed`, so the sibling sweep sets it
+            aside as it does the rest of the event's reasoning.
+            """
+            flushed = None
+            for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
+                remaining = _flush_window(key)
+                if not remaining:
+                    continue
+                flushed = buffers[key]
+                if key in reasoning_detail_shapes:
+                    field, identity = reasoning_detail_shapes[key]
+                    entries = delta.get("reasoning_details")
+                    if not isinstance(entries, list):
+                        entries = delta["reasoning_details"] = []
+                    entries.append({**identity, field: remaining})
+                    windowed.append((choice_position, ("reasoning_details", len(entries) - 1, field), remaining))
+                    continue
+                name = "content" if key[1] is None else key[1]
+                held = delta.get(name)
+                delta[name] = (held if isinstance(held, str) else "") + remaining
+                if key[1] is not None:
+                    windowed[:] = [w for w in windowed if w[:2] != (choice_position, (name,))]
+                    windowed.append((choice_position, (name,), delta[name]))
+            return flushed
+
         def _flush_all_windows() -> Iterator[bytes]:
             """Drains every window still open, one event per channel, tagged with its keys.
 
@@ -926,15 +960,15 @@ async def rehydrate_sse_stream(
                     # The held end of one reasoning_details entry, in that entry's own shape.
                     field, identity = reasoning_detail_shapes[key]
                     entry = {**identity, field: remaining}
-                    flush_obj = {"choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {"reasoning_details": [entry]}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if isinstance(tool_index, str):
-                    flush_obj = {"choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None and choice_index in completion_choices:
-                    flush_obj: dict = {"choices": [{"index": choice_index, "text": remaining}]}
+                    flush_obj: dict = {**chunk_envelope, "choices": [{"index": choice_index, "text": remaining}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None:
@@ -942,7 +976,7 @@ async def rehydrate_sse_stream(
                 else:
                     delta = {}
                     _append_tool_arguments(delta, tool_index, remaining)
-                flush_obj = {"choices": [{"index": choice_index, "delta": delta}]}
+                flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": delta}]}
                 yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
 
         # Anthropic block index -> the OpenAI tool-call ordinal it translates to. Anthropic
@@ -1276,6 +1310,10 @@ async def rehydrate_sse_stream(
                                     if hide_added_usage and "usage" in data_obj and data_obj["usage"] is None:
                                         # Only there because the proxy asked for usage.
                                         del data_obj["usage"]
+                                    if not chunk_envelope:
+                                        chunk_envelope.update(
+                                            (k, data_obj[k]) for k in ("id", "object", "created", "model") if k in data_obj
+                                        )
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
                                     # Reasoning text this event already sent through its window:
@@ -1352,9 +1390,17 @@ async def rehydrate_sse_stream(
                                                 function["arguments"]
                                             )
                                             sibling_buffer = tool_window
-                                        # A finished choice parses its arguments now.
+                                        # A finished choice takes its held text and parses its
+                                        # arguments now, inside this event: a client that builds
+                                        # the message from the chunks may stop at the finish.
                                         if choice.get("finish_reason") is not None:
-                                            drained = _flush_tool_windows_into(delta, choice_index)
+                                            text_drained = _flush_text_windows_into(
+                                                delta, choice_index, choice_position, windowed_reasoning
+                                            )
+                                            drained = _flush_tool_windows_into(delta, choice_index) or text_drained
+                                            # Restored text now in the event: the sweep below for
+                                            # unrouted events must not read it as the model's.
+                                            scanned_line = scanned_line or drained is not None
                                             # Borrow the drained window rather than opening one.
                                             sibling_buffer = sibling_buffer or drained
                                         choice["delta"] = delta
