@@ -117,7 +117,7 @@ class DistributedRateLimiter:
                 # rather than permanently degrading to per-process limiting.
                 self._lua_sha = None
                 logging.getLogger(__name__).warning(
-                    "Redis error during rate limit evaluation; degrading to in-memory bucket for this call: %s", e
+                    "Redis error during rate limit evaluation; degrading to in-memory bucket for this call: error_type=%s", type(e).__name__
                 )
 
         # Fallback to in-memory bucket
@@ -178,7 +178,7 @@ class DistributedBlastRadiusLimiter:
                 # recovery and fall back to the strict per-process in-memory limit.
                 self._lua_sha = None
                 logging.getLogger(__name__).warning(
-                    "Redis error during blast radius evaluation; degrading to in-memory limiter (fail-closed): %s", e
+                    "Redis error during blast radius evaluation; degrading to in-memory limiter (fail-closed): error_type=%s", type(e).__name__
                 )
 
         # Fallback to in-memory bucket if no Redis (but we still want to limit)
