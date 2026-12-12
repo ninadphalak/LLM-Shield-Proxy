@@ -55,7 +55,7 @@ from llm_shield_proxy.engines.pii_engine import (
     scan_budget_error_message,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, scan_query
-from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, vault_entry_limit_message
+from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.circuit_breaker import request_digests
 
@@ -170,6 +170,9 @@ class ScannedRequest:
     findings: List[Any] = field(default_factory=list)
     # Values replaced in the body (0 for the FAIL_OPEN fallback, which cannot count).
     entities: int = 0
+    # The guard route: values this call stored as new in the session, by type, as the
+    # store answered (distinct values of the call for vaults that store nothing).
+    new_values: Dict[str, int] = field(default_factory=dict)
     # The stateless cipher when the JSON-RPC AST path ran; the reply side needs it.
     cipher: Any = None
     # True when the body went out through FAIL_OPEN's text-level fallback pass.
@@ -726,7 +729,9 @@ def scan_request_sync(
     """
     with request_scan_budget(separate=separate_budget):
         if route == ROUTE_GUARD:
-            return ScannedRequest(route=route, method=method, body=_scan_texts(texts or [], vault, profile), body_kind="texts")
+            with counting_new_values() as new_values:
+                redacted = _scan_texts(texts or [], vault, profile)
+            return ScannedRequest(route=route, method=method, body=redacted, body_kind="texts", new_values=dict(new_values))
         if route == ROUTE_MCP:
             walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")

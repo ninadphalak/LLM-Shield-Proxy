@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any, Optional
 
 from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.engines.vault import note_value_seen
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ class ScrubVault:
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+        note_value_seen(original_val, entity_type)
         return "[REDACTED]"
 
     # Nothing this vault mints is ever restored.
@@ -106,6 +108,7 @@ class HmacVault:
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
+        note_value_seen(original_val, entity_type)
         secret = settings.SHIELD_WATERMARK_SECRET
         if not secret:
             raise ValueError("SHIELD_WATERMARK_SECRET is required for HMAC vault")
