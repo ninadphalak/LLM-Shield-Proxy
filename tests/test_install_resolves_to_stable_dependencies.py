@@ -6,7 +6,7 @@ current release could be installed by a plain `uv pip install llm-shield-proxy`,
 silently fell back to 1.0.20, the newest release that did not need it.
 
 The Envoy ext_proc listener, the only user of betterproto and grpclib, now takes them
-from the `ext-proc` extra. Without them it is not started, with a warning, unless the
+from the `ext-proc` extra. Without them it is not started, with one log line, unless the
 operator asked for it, which stays a startup error that says what to install.
 """
 

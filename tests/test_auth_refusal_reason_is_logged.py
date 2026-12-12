@@ -176,3 +176,12 @@ def test_proxy_401_is_the_same_answer_and_the_log_names_the_reason(listed_key, c
     assert len(lines) == 2, lines
     assert lines[0].startswith(f"The proxy route refused a request with 401: {NO_KEY}")
     assert lines[1].startswith("The proxy route refused a request with 401: the key sent in header x-api-key")
+
+
+def test_an_empty_valid_virtual_keys_is_named_in_the_line(listed_key, caplog, monkeypatch):
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", "")
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset())
+    with caplog.at_level(logging.DEBUG):
+        assert TestClient(app).post("/v1/guard/redact", headers={"x-api-key": PLANTED}, json={"texts": ["a"]}).status_code == 401
+    lines = [r.getMessage() for r in _refusal_lines(caplog)]
+    assert len(lines) == 1 and lines[0].endswith("is not in VALID_VIRTUAL_KEYS (VALID_VIRTUAL_KEYS is empty)."), lines

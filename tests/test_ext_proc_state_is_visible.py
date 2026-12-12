@@ -175,3 +175,14 @@ def test_a_disabled_listener_is_reported_as_disabled(ext_proc_on):
 
     with TestClient(main.app) as client:
         _assert_state(client, "disabled")
+
+
+def test_enable_ext_proc_false_writes_no_ext_proc_line(ext_proc_on, without_grpc_libraries, caplog, monkeypatch):
+    settings.ENABLE_EXT_PROC = False
+    ext_proc_on("ENABLE_EXT_PROC")
+    for name in ("uvicorn", "uvicorn.error"):
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+    with caplog.at_level(logging.DEBUG):
+        with TestClient(main.app) as client:
+            _assert_state(client, "disabled")
+    assert not [r.getMessage() for r in caplog.records if "ext_proc listener" in r.getMessage()]
