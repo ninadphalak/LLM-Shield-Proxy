@@ -12,27 +12,30 @@ import contextlib
 
 from pii_leak_benchmark.http_profile import capture_session, run_http_conformance
 
-
-class BoundCapture(int):
-    """The capture's port number, carrying the open session that owns the socket."""
-
-    session = None
+# Open sessions by port number. The port handed to tests is a plain int: socket.getaddrinfo
+# on Linux rejects an int subclass ("Int or String expected"), and tests pass the port to
+# raw sockets and URLs.
+_OPEN = {}
 
 
 @contextlib.contextmanager
 def bound_capture():
     with capture_session(capture_port=0) as session:
-        port = BoundCapture(session.port)
-        port.session = session
-        yield port
+        port = int(session.port)
+        assert type(port) is int
+        _OPEN[port] = session
+        try:
+            yield port
+        finally:
+            _OPEN.pop(port, None)
 
 
 def run_on(port, target, **kwargs):
     """run_http_conformance on the capture ``port`` came from.
 
     A session is measured once, so a test that measures twice must open a second
-    ``bound_capture()`` for the second run. A plain int still means "bind this port".
+    ``bound_capture()`` for the second run. A port not opened by bound_capture() still means "bind this port".
     """
-    if isinstance(port, BoundCapture):
-        return run_http_conformance(target, session=port.session, **kwargs)
+    if port in _OPEN:
+        return run_http_conformance(target, session=_OPEN[port], **kwargs)
     return run_http_conformance(target, capture_port=port, **kwargs)
