@@ -87,12 +87,10 @@ def build(monkeypatch, shield_calls, env_key, *, base_url=None):
             shield_calls.append(scope["path"])
         await app(scope, receive, send)
 
-    handler = AsyncHTTPHandler()
     if base_url is None:
-        handler.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=recording_app))
+        guardrail.async_handler = AsyncHTTPHandler(transport=httpx.ASGITransport(app=recording_app))
     else:
-        guardrail.api_base = base_url
-    guardrail.async_handler = handler
+        guardrail.api_base = base_url  # LiteLLM's own HTTP client, to a real closed port
     return guardrail
 
 
