@@ -25,6 +25,8 @@ on:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
       - "llm_shield_proxy/api/guard_router.py"
+      - "llm_shield_proxy/core/**"
+      - "llm_shield_proxy/engines/vault.py"
       - ".github/workflows/litellm-contract.yml"
   pull_request:
     branches: [main]
@@ -32,6 +34,8 @@ on:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
       - "llm_shield_proxy/api/guard_router.py"
+      - "llm_shield_proxy/core/**"
+      - "llm_shield_proxy/engines/vault.py"
       - ".github/workflows/litellm-contract.yml"
 
 permissions:

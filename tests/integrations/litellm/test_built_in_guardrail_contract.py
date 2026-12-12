@@ -245,10 +245,6 @@ async def test_a_request_without_personal_data_passes_unchanged(guardrail):
     assert reply.choices[0].message.content == "Paris."
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="a stand-in right after a JSON escape such as \\n is not restored by /v1/guard/rehydrate yet",
-)
 async def test_tool_arguments_with_a_stand_in_right_after_an_escape_are_restored(guardrail):
     data = request(user(PREFIX + EMAIL + SUFFIX))
     await pre_call(guardrail, data)
