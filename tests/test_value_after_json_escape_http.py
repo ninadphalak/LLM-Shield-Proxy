@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Dict, List
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -342,3 +343,46 @@ def test_the_reply_restores_values_replaced_with_their_escape(httpx_mock, monkey
         assert value not in provider_text
     assert json.loads(sent["body"]["messages"][1]["tool_calls"][0]["function"]["arguments"]) == {"note": "Hi,[EMAIL_3]"}
     assert response.json()["choices"][0]["message"]["content"] == content + " | " + json.dumps({"note": note})
+
+
+@pytest.fixture
+def virtual_key(monkeypatch) -> Dict[str, str]:
+    """A proxy key, so the request headers and URL are scanned as on a deployed proxy."""
+    key = "vk-escape-identifiers"
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-proxy-global-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(settings, "REQUEST_HEADER_PII_POLICY", "redact")
+    monkeypatch.setattr(settings, "REQUEST_HEADER_SCAN_EXEMPT", "")
+    for name in ("ENABLE_FINOPS_METERING", "ENABLE_RETRY_FAILOVER", "ENABLE_CANARY_TRIPWIRE", "ENABLE_BLAST_RADIUS_LIMITS"):
+        monkeypatch.setattr(settings, name, False)
+    return {"Authorization": f"Bearer {key}"}
+
+
+def test_a_header_value_with_an_escape_before_a_value_is_redacted_like_the_body(httpx_mock, virtual_key):
+    """A header that carries JSON text: the SSN after the newline escape is found, the escape kept."""
+    httpx_mock.add_response(method="POST", url=CHAT, json={"choices": [{"message": {"content": "ok"}}]})
+    header = '{"note":"SSN:' + BS + 'n123-45-6789"}'
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers={**virtual_key, "X-Request-Note": header},
+        json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert httpx_mock.get_requests()[0].headers["x-request-note"] == '{"note":"SSN:' + BS + 'n[REDACTED_SSN]"}'
+
+
+def test_a_query_value_with_an_escape_before_a_value_is_found(httpx_mock, virtual_key, monkeypatch):
+    """REQUEST_PATH_PII_POLICY=block refuses a query value with personal data: the SSN after the
+    newline escape is found, so the request is refused and nothing is forwarded."""
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "block")
+    httpx_mock.add_response(method="GET", json={"ok": True}, is_optional=True)
+
+    response = client.get("/v1/files?limit=5&note=" + quote("SSN:" + BS + "n123-45-6789"), headers=virtual_key)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["type"] == "request_path_pii"
+    assert httpx_mock.get_requests() == []
