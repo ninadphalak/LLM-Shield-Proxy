@@ -11,12 +11,16 @@ Called by `request_scan.scan_request_sync` only (the catch-all and the Envoy ext
   `redact` and `block`, before any detector call;
 - `redact` replaces a piece with personal data by `REDACTED_<TYPE>`; `block` answers 400; a
   detector error answers 503 in both failure modes; `pass` forwards and logs the URL as sent;
-- a credential (URL_CREDENTIAL_ENTITIES: a presigned link's key id, `access_token=`; or the
-  value of a credential query name such as `key=`) is forwarded as sent, since the upstream
-  needs it, and replaced in the logged target.
+- a credential is forwarded as sent, since the upstream needs it, and replaced in the logged
+  target: the value of a credential query name (`key=`, `sig=`, `X-Goog-Credential=`) or of a
+  signed-URL key id (`GoogleAccessId=`, `skoid=`), which is not scanned at all; a detected
+  key or token (URL_CREDENTIAL_ENTITIES: a presigned link's key id, a JWT, a GitHub token);
+  and a prefixed provider key (`query_scan._KEY_PREFIXES`: `AIza...`, `sk-proj-...`).
 
 The result is used everywhere: the forwarded URL, the access-log line, error lines and the
-traffic record (`logged`). Log lines written outside a scanned request name PATH_NOT_RECORDED.
+traffic record (`logged`). Under `pass` nothing is rewritten and they are written exactly as
+1.8.0 wrote them (LOGGED_AS_SENT). Log lines written outside a scanned request name
+PATH_NOT_RECORDED.
 """
 
 from __future__ import annotations
@@ -31,9 +35,12 @@ from urllib.parse import quote, unquote, unquote_plus
 from llm_shield_proxy.core.config import is_credential_query_name, settings
 from llm_shield_proxy.engines.header_scan import identifier_entities
 from llm_shield_proxy.engines.pii_engine import CompiledProfile
+from llm_shield_proxy.engines.query_scan import _KEY_PREFIXES
 from llm_shield_proxy.observability.audit import AuditLogger
 
 PATH_NOT_RECORDED = "[path not recorded]"
+# A stored result meaning "write the target as the line would without the scan" (`pass`).
+LOGGED_AS_SENT = "[as sent]"
 MAX_URL_PIECES = 128
 MAX_URL_CHARS = 8192
 MAX_RECORDED_INDEXES = 20
@@ -43,6 +50,10 @@ LOG_TARGET_KEY = "url_log_target"
 URL_CREDENTIAL_ENTITIES = frozenset(
     {"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "SECRET_KEY"}
 )
+# Signed-URL parameters that name the signing key (a service account email, an object id)
+# without a credential word in their name. Lower case.
+_SIGNED_URL_KEY_NAMES = frozenset({"googleaccessid", "skoid", "sktid"})
+_CREDENTIAL_MARKER = "REDACTED_CREDENTIAL"
 _DIGITS = re.compile(r"[0-9]+")
 _MARKER_UNSAFE = re.compile(r"[^A-Z0-9_]")
 # Characters a logged piece keeps; anything else (space, line break, non-ASCII) is encoded.
@@ -88,7 +99,9 @@ class _Pieces:
         personal = [entity for entity in types if entity not in URL_CREDENTIAL_ENTITIES]
         if personal:
             return marker(personal), marker(personal), personal
-        return raw, marker(types) if types else _log_piece(raw), []
+        if types:
+            return raw, marker(types), []
+        return raw, _CREDENTIAL_MARKER if _KEY_PREFIXES.search(text) else _log_piece(raw), []
 
 
 def _count(path: str, query: Optional[str]) -> int:
@@ -112,8 +125,7 @@ def scan_url(
     leading = "/" if path.startswith("/") else ""
     policy = settings.REQUEST_PATH_PII_POLICY
     if policy == "pass":
-        logged = "/" + _log_piece(path[len(leading):], _LOG_SAFE + "/")
-        return UrlResult(path, query, logged + ("" if query is None else "?" + _log_piece(query)))
+        return UrlResult(path, query, LOGGED_AS_SENT)
     if len(path) + len(query or "") > MAX_URL_CHARS or _count(path, query) > MAX_URL_PIECES:
         raise UrlRefused(
             414,
@@ -138,9 +150,12 @@ def scan_url(
         for index, segment in enumerate(query.split("&")):
             name, sep, value = segment.partition("=")
             sent_name, written_name, name_types = pieces.scan(name, unquote_plus)
-            sent_value, written_value, value_types = pieces.scan(value, unquote_plus)
-            if value and written_value == _log_piece(value) and is_credential_query_name(unquote_plus(name)):
-                written_value = marker(["CREDENTIAL"])  # `key=`, `sig=`: forwarded, never logged
+            plain_name = unquote_plus(name)
+            if value and (is_credential_query_name(plain_name) or plain_name.lower() in _SIGNED_URL_KEY_NAMES):
+                # A key, a signature or a signing key id: the upstream needs it byte for byte.
+                sent_value, written_value, value_types = value, _CREDENTIAL_MARKER, []
+            else:
+                sent_value, written_value, value_types = pieces.scan(value, unquote_plus)
             sent_pairs.append(sent_name + sep + sent_value)
             written_pairs.append(written_name + sep + written_value)
             if name_types or value_types:
@@ -210,10 +225,12 @@ def _targets_scanned() -> bool:
 
 
 def logged_target(state: Any, target: str, fixed_paths: frozenset = frozenset()) -> str:
-    """What a log line or record names for a request: the stored scan result, else the target
-    as sent when no key scans URLs or it is a fixed route path without a query, else
-    PATH_NOT_RECORDED. Never scans."""
+    """What a log line or record names for a request: the stored scan result (`target`
+    itself for LOGGED_AS_SENT), else the target as sent when no key scans URLs or it is a
+    fixed route path without a query, else PATH_NOT_RECORDED. Never scans."""
     stored = state.get(LOG_TARGET_KEY) if isinstance(state, dict) else None
+    if stored == LOGGED_AS_SENT:
+        return target
     if isinstance(stored, str):
         return stored
     if target in fixed_paths or not _targets_scanned():

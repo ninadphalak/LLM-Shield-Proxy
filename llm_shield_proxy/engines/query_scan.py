@@ -67,9 +67,11 @@ _SHAPES = {name: re.compile(shape) for name, shape in QUERY_VALUE_SHAPES.items()
 # Key and token formats of Tier 1. Not the entropy tier: cursors and ids are random strings.
 _CREDENTIAL_TYPES = frozenset({"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "SSH_PRIVATE_KEY", "JWT_TOKEN"})
 # Prefixed key formats Tier 1 does not cover: Google, Anthropic OAuth and admin, OpenRouter, a
-# plain sk- key, Stripe, Hugging Face, Groq, xAI, GitLab. A cursor is told from them by the prefix.
+# plain sk- key, an OpenAI project, service-account or admin key, Stripe, Hugging Face, Groq,
+# xAI, GitLab. A cursor is told from them by the prefix.
 _KEY_PREFIXES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_\-]{30,}|sk-ant-[a-z]+\d{2}-|sk-or-v\d-|sk-[A-Za-z0-9]{20,}"
+    r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"
     r"|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}"
     r"|xai-[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,})"
 )

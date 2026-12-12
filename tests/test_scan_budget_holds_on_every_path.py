@@ -399,6 +399,9 @@ CALLERS = {
     ("engines/header_scan.py", "_scan_piece", "detect_spans"): (
         "charged: request header values and names; ext_proc headers phase, own budget"
     ),
+    ("engines/header_scan.py", "_beaten_spans", "detect_spans"): (
+        "charged: the part of a header value or URL piece a dropped match covered, at most 32 per value"
+    ),
     ("engines/query_scan.py", "_value_problem", "detect_spans"): (
         "charged: query values, own budget; at most 32 values of 256 characters"
     ),

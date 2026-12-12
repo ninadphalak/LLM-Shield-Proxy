@@ -18,7 +18,7 @@ import logging
 import re
 from typing import Iterator
 from unittest.mock import patch
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus, unquote
 
 import betterproto
 import pytest
@@ -38,6 +38,22 @@ PHONE = "415-555-0132"
 GITHUB_TOKEN = "gh" + "p_" + "a1B2" * 9  # built at run time: no token-shaped literal in the source
 OPENROUTER_ID = "gen-" + "1743464097" + "-8jzPde0IgxLd6GncfBAe"
 GOOGLE_KEY = "AI" + "za" + "SyA-1234567890abcdefghijklmnopqrstu"
+OPENAI_KEY = "sk-" + "proj-" + "Ab1Cd2Ef3Gh4" * 4
+SERVICE_ACCOUNT = "batch-runner@my-proj.iam.gserviceaccount.com"
+# Paging cursors: base64 JSON whose numbers are ids, not phone or card numbers.
+CURSOR = base64.urlsafe_b64encode(b'{"id":"batch_1","created_at":1734567890}').decode().rstrip("=")
+HUB_CURSOR = base64.urlsafe_b64encode(
+    b'{"$or":[{"downloads":4183920},{"_id":{"$gt":"65f1c2a9b8e7d6c5b4a39281"}}]}'
+).decode().rstrip("=")
+# A number next to a value in the same piece (a space, %20 or + between them).
+NEIGHBOURS = [
+    "1299 415-555-0132",
+    "1299 123-45-6789",
+    "123-45-6789 1234",
+    "1234 4111-1111-1111-1111",
+    "4111-1111-1111-1111 12",
+    "2024 415 555 0132",
+]
 
 client = TestClient(app, raise_server_exceptions=False)
 
@@ -145,7 +161,7 @@ def test_a_request_refused_after_the_url_scan_records_the_scanned_path(httpx_moc
 def test_ids_and_credentials_in_the_url_reach_the_provider_unchanged(httpx_mock, vk, audit):
     httpx_mock.add_response(json={"ok": True}, is_reusable=True)
 
-    for segment in (GITHUB_TOKEN, OPENROUTER_ID, "file-abc123XYZ789", "2024-01-15"):
+    for segment in (GITHUB_TOKEN, OPENROUTER_ID, "file-abc123XYZ789", "2024-01-15", CURSOR, HUB_CURSOR, OPENAI_KEY):
         response = client.get(f"/v1/things/{segment}/content?limit=20", headers=vk)
         assert response.status_code == 200
         assert _sent(httpx_mock) == f"/v1/things/{segment}/content?limit=20"
@@ -153,6 +169,39 @@ def test_ids_and_credentials_in_the_url_reach_the_provider_unchanged(httpx_mock,
 
 
 # D1, D2: every piece on its own; digits-only pieces are ids; one fixed cap.
+
+
+@pytest.mark.parametrize("value", NEIGHBOURS)
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_a_number_next_to_a_value_in_the_same_piece_does_not_hide_it(httpx_mock, vk, audit, monkeypatch, policy, value):
+    """The card pattern used to cover `1299 415-555-0132`, win the overlap and be dropped."""
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+    if policy == "redact":
+        httpx_mock.add_response(method="GET", json={"ok": True})
+
+    response = client.get(f"/v1/files/{quote(value)}/content?limit=5&q={quote_plus(value)}", headers=vk)
+
+    assert [(e["part"], e["action"]) for e in _url_events(audit)] == [
+        ("path", "BLOCKED" if policy == "block" else "REDACTED"),
+        ("query", "BLOCKED" if policy == "block" else "REDACTED"),
+    ]
+    if policy == "block":
+        assert response.status_code == 400 and httpx_mock.get_requests() == []
+    else:
+        assert response.status_code == 200
+        assert _sent(httpx_mock) == "/v1/files/" + _sent(httpx_mock).split("/")[3] + "/content?limit=5"
+        assert _sent(httpx_mock).split("/")[3].startswith("REDACTED_")
+
+
+def test_a_number_next_to_a_value_in_a_header_does_not_hide_it(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "REQUEST_HEADER_PII_POLICY", "redact")
+    httpx_mock.add_response(method="GET", json={"ok": True})
+
+    client.get("/v1/models", headers={**vk, "X-Note": "1299 415-555-0132", "X-Card": "1234 4111-1111-1111-1111"})
+
+    sent = httpx_mock.get_requests()[0].headers
+    assert sent["x-note"] == "1299 [REDACTED_PHONE]"
+    assert sent["x-card"] == "1234 [REDACTED_CREDIT_CARD]"
 
 
 @pytest.mark.parametrize("value", [PHONE, "123-45-6789", "4111-1111-1111-1111", EMAIL])
@@ -318,8 +367,15 @@ def access_lines(served, vk, monkeypatch):
             "/v1/tenants/1001/REDACTED_SSN?limit=5&to=REDACTED_EMAIL",
             "/v1/tenants/1001/REDACTED_SSN?limit=5",
         ),
-        ("/v1/files?limit=5&token=" + GITHUB_TOKEN, "/v1/files?limit=5&token=REDACTED_GITHUB_PAT", "/v1/files?limit=5"),
+        ("/v1/files?limit=5&token=" + GITHUB_TOKEN, "/v1/files?limit=5&token=REDACTED_CREDENTIAL", "/v1/files?limit=5"),
+        ("/v1/files?limit=5&state=" + GITHUB_TOKEN, "/v1/files?limit=5&state=REDACTED_GITHUB_PAT", "/v1/files?limit=5"),
         ("/v1/models?limit=5&key=" + GOOGLE_KEY, "/v1/models?limit=5&key=REDACTED_CREDENTIAL", "/v1/models?limit=5"),
+        ("/v1/files/" + OPENAI_KEY + "?alt=" + GOOGLE_KEY, "/v1/files/REDACTED_CREDENTIAL?alt=REDACTED_CREDENTIAL", "/v1/files/" + OPENAI_KEY),
+        (
+            "/b/o?GoogleAccessId=" + quote(SERVICE_ACCOUNT, safe="") + "&Expires=1704067200",
+            "/b/o?GoogleAccessId=REDACTED_CREDENTIAL&Expires=1704067200",
+            "/b/o",
+        ),
     ],
 )
 def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, target, expected, forwarded):
@@ -334,10 +390,34 @@ def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, ta
     [line] = lines
     assert f'"GET {expected} HTTP/1.1" 200' in line
     assert stub.requests[0]["path"] == forwarded
-    for value in (PHONE, EMAIL, quote(EMAIL), GITHUB_TOKEN, GOOGLE_KEY):
+    for value in (PHONE, EMAIL, quote(EMAIL), GITHUB_TOKEN, GOOGLE_KEY, OPENAI_KEY, "batch-runner"):
         assert value not in line
     # The pieces were scanned once, by the request scan; the log line added no detector call.
-    assert len(calls) == len([p for p in re.split(r"[/?&=]", target) if p and not p.isdigit()])
+    path, _sep, query = target.partition("?")
+    during_request = len(calls)
+    with patch.object(AuditLogger, "_enqueue_log"):
+        url_scan.scan_url("catch_all", unquote(path).lstrip("/"), query or None, None, "vk", None)
+    assert during_request and len(calls) == 2 * during_request
+
+
+
+def test_under_pass_the_access_line_and_the_traffic_record_are_as_in_1_8(access_lines, monkeypatch, audit):
+    """Written by uvicorn and recorded by the route exactly as 1.8.0 did (captured on main)."""
+    get, lines, _stub = access_lines
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "pass")
+    expected = [
+        ("/v1/models?model=openai/gpt-4o&include[]=a.b&after=x%2By", "v1/models"),
+        ("/v1/files/my%20file%C3%A9.txt", "v1/files/my file\u00e9.txt"),
+        ("/v1/users/bob%40example.com", "v1/users/bob@example.com"),
+        ("/v1/x/a/b", "v1/x/a/b"),
+    ]
+    for target in ("/v1/models?model=openai/gpt-4o&include[]=a.b&after=x%2By", "/v1/files/my%20file%C3%A9.txt",
+                   "/v1/users/bob@example.com", "/v1/x/a%2Fb"):
+        assert get(target) == 200
+
+    assert [line.split('"')[1] for line in lines] == [f"GET {logged} HTTP/1.1" for logged, _ in expected]
+    recorded = [e["path"] for e in audit if e.get("event") == "PROXY_TRAFFIC_EVENT"]
+    assert recorded == [path for _, path in expected]
 
 
 def test_the_access_line_of_a_request_refused_before_the_scan_names_no_path(access_lines):
@@ -443,12 +523,33 @@ def _b64url(raw: bytes) -> str:
         "/v1/files?token=" + GITHUB_TOKEN,
         "/api/v1/generation?id=" + OPENROUTER_ID,
         "/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse&key=" + GOOGLE_KEY,
+        "/b/o.jsonl?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential="
+        + quote(SERVICE_ACCOUNT + "/20240101/auto/storage/goog4_request", safe="")
+        + "&X-Goog-Date=20240101T000000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=" + "ab12" * 32,
+        "/b/o.jsonl?GoogleAccessId=" + quote(SERVICE_ACCOUNT, safe="") + "&Expires=1704067200&Signature=" + quote("AbC+/=" * 10, safe=""),
+        "/c/b.json?sv=2022-11-02&sr=b&sp=r&skoid=" + SERVICE_ACCOUNT + "&se=2026-12-31T00%3A00%3A00Z&sig=" + quote("Ab+/" * 11, safe=""),
+        "/v1/batches?limit=20&after=" + CURSOR,
+        "/v1/cursors/" + CURSOR + "?cursor=" + HUB_CURSOR,
     ],
-    ids=["presigned-s3", "jwt-access-token", "github-token", "openrouter-id", "gemini-key"],
+    ids=["presigned-s3", "jwt-access-token", "github-token", "openrouter-id", "gemini-key", "gcs-v4", "gcs-v2", "azure-sas",
+         "cursor-query", "cursor-path"],
 )
-def test_ext_proc_leaves_credentials_and_ids_alone(ext_proc, audit, target):
-    assert _new_path(_ext_proc(target.encode())) is None
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_ext_proc_leaves_credentials_and_ids_alone(ext_proc, audit, monkeypatch, policy, target):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+
+    response = _ext_proc(target.encode())
+
+    assert betterproto.which_one_of(response, "response")[0] == "request_headers"
+    assert _new_path(response) is None
     assert _url_events(audit) == []
+
+
+@pytest.mark.parametrize("value", NEIGHBOURS)
+def test_ext_proc_a_number_next_to_a_value_does_not_hide_it(ext_proc, value):
+    redacted = _new_path(_ext_proc(f"/v1/files/{quote(value)}?q={quote_plus(value)}".encode()))
+
+    assert redacted is not None and redacted.startswith(b"/v1/files/REDACTED_") and b"q=REDACTED_" in redacted
 
 
 def test_ext_proc_keeps_the_bytes_of_pieces_it_does_not_change(ext_proc):
