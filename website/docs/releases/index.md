@@ -12,6 +12,10 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.9.1](1.9.1.md): security fix release. A value right after a JSON escape such as `
+` is found
+  in tool-call arguments, request headers, URL query values and base64, percent-encoded and
+  HTML-entity text. No new settings.
 - [1.9.0](1.9.0.md): minor release that changes behaviour. `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` is
   removed; the URL path and query are scanned (`REQUEST_PATH_PII_POLICY`); a provider 429 or 529 goes
   back to the client instead of being retried (`RETRY_ON_RATE_LIMIT`); native Anthropic, Responses,
