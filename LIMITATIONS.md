@@ -20,6 +20,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   An underscore counts as a letter here, so a value joined to a word by an underscore
   (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
   SSN split by a line break. IPv6 addresses are not detected.
+  A JSON escape written as text (`\n`, `\t`, `é`) counts as a boundary. A value that could
+  also start on the escape letter, such as an email, is replaced together with the escape.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
