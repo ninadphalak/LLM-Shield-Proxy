@@ -74,6 +74,14 @@ jobs:
           pip install -e . "$LITELLM_SPEC" pytest pytest-asyncio pytest-httpx pytest-mock
           python -c "import importlib.metadata as m; print('litellm', m.version('litellm'), 'llm-shield-proxy', m.version('llm-shield-proxy'))"
 
+      # pip falls back to an older LiteLLM when the newest one conflicts with our pins.
+      - name: Check that the newest LiteLLM release was installed
+        if: matrix.label == 'newest release'
+        run: |
+          newest=$(curl -fsS --max-time 30 https://pypi.org/pypi/litellm/json | python -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")
+          installed=$(python -c "import importlib.metadata as m; print(m.version('litellm'))")
+          [ "$installed" = "$newest" ] || { echo "::error::installed litellm $installed, newest on PyPI is $newest"; exit 1; }
+
       - name: Run the LiteLLM tests against the installed release
         env:
           LITELLM_BUILT_IN_GUARDRAIL_REQUIRED: "true"
