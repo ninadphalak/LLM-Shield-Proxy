@@ -39,8 +39,8 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 | `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
 
-The URL path is not scanned, as in 1.8.0. See [URL path](#url-path). Only named query
-parameters are forwarded, each with a value shape. See [URL query](#url-query).
+The URL path and query are scanned before anything else reads them. See [URL path](#url-path).
+Only named query parameters are forwarded, each with a value shape. See [URL query](#url-query).
 
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
@@ -53,7 +53,8 @@ record named the raw session id before any scan.
 `PROXY_TRAFFIC_EVENT` is still written for every request other than POST that passes
 authentication and the key policy, refused or forwarded, as in 1.8.0. It is now written once
 the request has its answer, with the status the client got (1.8.0 wrote `200` before the
-body was read, even for a request it then refused). It names the path as 1.8.0 did.
+body was read, even for a request it then refused). It names the path the URL scan returned,
+or `[path not recorded]` for a request refused before the scan or by the URL scan itself.
 
 Before 1.9.0 three request shapes went out unscanned or failed:
 
@@ -416,12 +417,47 @@ The OpenAI, Anthropic, Gemini and Azure OpenAI SDK headers are forwarded without
 
 ## URL path
 
-The URL path is not scanned, as in 1.8.0. A path such as
-`/v1/users/bob@example.com/files` reaches the provider, the audit records that name a path
-(`PROXY_TRAFFIC_EVENT`, the unhandled-error record, retry and failover URLs) and the
-server's access log as sent. The server's access log also shows the query as sent. The
-Envoy `ext_proc` listener leaves `:path` and its query alone. Keep personal data out of
-request URLs.
+1.8.0 forwarded the URL path as sent, the Envoy `ext_proc` listener left `:path` and its
+query alone, and the server's access line, the error lines and `PROXY_TRAFFIC_EVENT` named the
+path and query as sent. Since 1.9.0 `REQUEST_PATH_PII_POLICY` (default `redact`, overridable
+per virtual key) decides, on the provider routes and on `ext_proc`.
+
+The URL is scanned once, first. Each path segment, query name and query value is
+percent-decoded and scanned on its own with the identifier rules. Pieces are never joined, so
+no match runs across two pieces. A piece of digits only is an id and is not scanned (an id
+list such as `/v1/items/4111/1111/1111/1111` is forwarded as sent). Nothing is cached: a URL
+gets the same answer in every process.
+
+| Value | What happens |
+| :--- | :--- |
+| `redact` (default) | A piece with personal data becomes `REDACTED_<TYPE>`: `/v1/users/bob@example.com/files` is forwarded as `/v1/users/REDACTED_EMAIL/files`. On the provider routes a query pair with personal data is dropped (`QUERY_FORWARD` picks the other pairs as before). |
+| `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. |
+| `pass` | The URL is forwarded and logged as sent, as 1.8.0 did. |
+
+Under `redact` and `block`:
+
+- a URL with more than 128 pieces (path segments, query names and query values) or more than
+  8,192 characters of path and query is refused with `HTTP 414` (`request_path_pii`) before
+  any scan. Use `pass` for a key whose clients send longer URLs;
+- a detector error refuses the request with `HTTP 503` in both failure modes;
+- one `REQUEST_PATH_PII` audit record per URL part (`path`, `query`) names the route, how many
+  pieces had personal data, the first 20 indexes and the entity types, never the value.
+
+A credential in a URL (a presigned link's key id, a JWT in `access_token=`, a GitHub token)
+is forwarded as sent, because the upstream needs it, and replaced in log lines. This is the
+one difference between the forwarded URL and the logged one. A phone or card shape inside a
+longer id (`gen-1743464097-8jzPde0IgxLd6GncfBAe`) is part of the id and is left alone.
+
+The forwarded URL, the server's access line, the error lines and `PROXY_TRAFFIC_EVENT` all use
+the result of that one scan. The access line never scans by itself: a request refused before
+the scan (a wrong key, a body over the size limit) is written as `[path not recorded]`. Fixed
+routes such as `/health` are written as sent. When every key has `pass`, lines are written as
+sent, as in 1.8.0. `ext_proc` sends a changed `:path` back to Envoy and asks it to pick the
+route again; pieces it does not change keep their bytes. The path counts toward
+`PAYLOAD_MAX_SCAN_CHARS`.
+
+Not covered: the path part of `X-Upstream-Base-Url`, a second `:path` entry on `ext_proc`, a
+value split over two pieces, and an email inside a JWT's claims.
 
 ## URL query
 
@@ -508,7 +544,8 @@ and is reported once per key in the log. The proxy does not read a client key fr
 either: a Gemini client that sends `?key=` must send its key in a header, as before.
 
 `QUERY_FORWARD=none` drops the whole query, as 1.8.0 did. The Envoy `ext_proc` listener,
-`/v1/mcp` and `/v1/guard/redact` are unchanged.
+`/v1/mcp` and `/v1/guard/redact` are unchanged. The query is also scanned as the
+[URL path](#url-path) section says.
 
 ## Session ids in audit records
 
