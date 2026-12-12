@@ -270,6 +270,24 @@ def test_failover_to_azure_puts_the_fallback_key_in_api_key(httpx_mock, monkeypa
     assert _credentials(httpx_mock.get_requests()[-1]) == {"api-key": AZURE_PROVIDER_KEY}
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_failover_reads_the_fallback_url_for_the_header(httpx_mock, monkeypatch, virtual_keys, stream):
+    """Google's OpenAI-compatible endpoint as the fallback: its path has /openai/, so Bearer."""
+    for name, value in (("UPSTREAM_API_KEY", "sk-" + "primary-test-key"), ("ENABLE_RETRY_FAILOVER", True), ("MAX_RETRIES", 0),
+                        ("FALLBACK_BASE_URL", f"{GEMINI}/v1beta/openai"), ("FALLBACK_API_KEY", GOOGLE_PROVIDER_KEY),
+                        ("UPSTREAM_BASE_URL", "https://primary.example.com")):
+        monkeypatch.setattr(settings, name, value)
+    httpx_mock.add_response(method="POST", url="https://primary.example.com/v1/chat/completions", status_code=503, json={})
+    sse = b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[]}\n\ndata: [DONE]\n\n'
+    httpx_mock.add_response(method="POST", url=f"{GEMINI}/v1beta/openai/chat/completions", **(
+        {"headers": {"content-type": "text/event-stream"}, "content": sse} if stream else {"json": CHAT_REPLY}))
+
+    response = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {VIRTUAL_KEY}"}, json={**CHAT_BODY, "stream": stream})
+
+    assert response.status_code == 200, response.text
+    assert _credentials(httpx_mock.get_requests()[-1]) == {"authorization": f"Bearer {GOOGLE_PROVIDER_KEY}"}
+
+
 # A wrong key is refused the same way in every header, and no key is written anywhere.
 
 
