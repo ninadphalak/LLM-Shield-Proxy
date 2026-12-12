@@ -332,6 +332,47 @@ def test_content_parts_in_a_finishing_chunk_are_kept(httpx_mock, monkeypatch):
     assert text == "Here is the address you need"
 
 
+@pytest.mark.parametrize("redaction", [False, True])
+@pytest.mark.parametrize("field", ["reasoning_details", "reasoning_details.summary", "reasoning", "reasoning_content"])
+def test_held_reasoning_ending_with_a_restored_value_keeps_it(httpx_mock, monkeypatch, redaction, field):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redaction)
+    envelope = {"id": "chatcmpl-3", "object": "chat.completion.chunk", "created": 1733500000, "model": "gpt-4o-mini"}
+
+    def reasoning_then_ok(width: int):
+        def answer(request: httpx.Request) -> httpx.Response:
+            thought = "Thinking about " + json.loads(request.content)["messages"][-1]["content"]
+            frames = []
+            for i in range(0, len(thought), width):
+                piece = thought[i:i + width]
+                if field == "reasoning_details":
+                    delta: Dict[str, Any] = {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": piece}]}
+                elif field == "reasoning_details.summary":
+                    delta = {"reasoning_details": [{"type": "reasoning.summary", "index": 0, "summary": piece}]}
+                else:
+                    delta = {field: piece}
+                frames.append({**envelope, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]})
+            frames.append({**envelope, "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]})
+            body = [f"data: {json.dumps(frame)}\n\n".encode() for frame in frames] + [b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(body))
+        return answer
+
+    prompt = "Write to " + EMAIL
+    for width in range(1, 25):
+        httpx_mock.reset()
+        httpx_mock.add_callback(reasoning_then_ok(width), method="POST", url=UPSTREAM + "/v1/chat/completions")
+        response = client.post("/v1/chat/completions", headers=KEY, json={"model": "m", "stream": True, **chat(prompt)})
+        got = ""
+        for event in events(response.text):
+            delta = event["choices"][0].get("delta") or {}
+            if field.startswith("reasoning_details"):
+                text_key = "summary" if field.endswith("summary") else "text"
+                got += "".join(entry.get(text_key, "") for entry in delta.get("reasoning_details") or [])
+            else:
+                got += delta.get(field) or ""
+        assert got == "Thinking about " + prompt, (width, got)
+        assert_finishes_hold_everything(response.text)
+
+
 def test_legacy_completions_finish_with_their_text(httpx_mock):
     prompt = "Write to " + EMAIL
     response = post(httpx_mock, {"prompt": prompt}, path="/v1/completions", legacy=True, width=5)
