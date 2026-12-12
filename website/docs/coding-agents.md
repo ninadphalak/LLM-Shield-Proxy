@@ -140,6 +140,37 @@ a string only the first time the session sends it, so later turns cost less. The
 receives the same bytes as without the cache. See `SCAN_CACHE_ENABLED` in
 [Deployment](deployment.md).
 
+Measured on one laptop (Windows, Python 3.14, other programs running, so the numbers move
+from run to run). To reproduce, run `python benchmarks/scan_cache_latency.py --messages 200`
+(or `800`). It builds a synthetic history, sends it as a growing session with the cache off and
+then on, and checks that both runs give the same bytes. Each turn adds two messages and sends
+the whole history. The figures are the median of the last ten turns of an eleven-turn run. The
+raw results are in `benchmarks/scan_cache_latency/results-200.json` and `results-800.json`.
+
+| History | Request body | Cache off, per turn | Cache on, per turn |
+| --- | --- | --- | --- |
+| 200 messages | 208 KiB | 113 ms | 23 ms |
+| 800 messages | 806 KiB | 520 ms | 82 ms |
+
+The first turn of a session costs the same as without the cache. The gain is larger when the
+NER model is on, which these runs did not load.
+
+### How to check that it works
+
+Send `X-Session-ID` on every request, then watch these on `/metrics`:
+
+- `llm_shield_scan_cache_hits_total` should grow on every turn after the first. The
+  `hits / (hits + misses)` ratio of a long session should be above 0.9.
+- `llm_shield_scan_cache_misses_total` grows by the number of new strings on each turn.
+- `llm_shield_scan_cache_stores_skipped_total{reason}` with `reload`, `incomplete`, `too_large`,
+  `mismatch` or `offset`. A steady rate means strings are scanned but not kept.
+- `llm_shield_scan_cache_evictions_total{reason}` with `size` or `expired`. A high `size` rate
+  means `SCAN_CACHE_MAX_BYTES` is too small for the sessions in use.
+- `llm_shield_scan_cache_bytes` and `llm_shield_scan_cache_entries` are the current size.
+
+With the cache off, or without `X-Session-ID`, all of them stay at zero. The labels are fixed
+reason names. No session id, key or text is ever a label.
+
 ## Settings that bring back 1.8.0 behaviour
 
 | Setting | Default | Set to `true` to |
