@@ -43,6 +43,7 @@ FORMS = {
     "IPv4-mapped and port": ("from ::ffff:192.0.2.1:52814 closed", ["::ffff:192.0.2.1"]),
     "URL": ("GET http://[2001:db8::42]:8080/path HTTP/1.1", ["2001:db8::42"]),
     "upper case": ("host 2001:DB8::ABCD:1 up", ["2001:DB8::ABCD:1"]),
+    "longest group of three hex digits": ("route fd0::1:2 and abc:1::2 up", ["fd0::1:2", "abc:1::2"]),
     "link-local": ("from fe80::1ff:fe23:4567:890a", ["fe80::1ff:fe23:4567:890a"]),
     "end of sentence": ("The address was 2001:db8::7.", ["2001:db8::7"]),
     "colon after": ("error at 2001:db8::7: refused", ["2001:db8::7"]),
@@ -71,6 +72,8 @@ NOT_ADDRESSES = [
     "dump de:ad:be:ef:ca:fe:ba:be:00:11",
     '{"time": "12:30:45", "ratio": "16:9"} and ports: ["8080:80", "443:443"]',
     "a:hover::after and v1.2::3 and 1.2.3:4:5",
+    # Below the floor: no group of three hex digits.
+    "hosts 10::1 and ff:1::2",
     # Slices with a bound of 100 or more, and passwd records with an empty field.
     "thin = df.values[::100]  # every 100th row",
     "head, tail = rows[:1000], rows[1000::]; del a[::1000]; b = data[100::2]",
