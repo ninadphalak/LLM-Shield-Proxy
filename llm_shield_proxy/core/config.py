@@ -590,6 +590,15 @@ class Settings(BaseSettings):
     )
     ENABLE_RETRY_FAILOVER: bool = Field(default=True, description="Enable upstream retry and explicit failover logic")
     MAX_RETRIES: int = Field(default=3, description="Maximum transient retry attempts")
+    RETRY_ON_RATE_LIMIT: bool = Field(
+        default=False,
+        description=(
+            "Retry a provider 429 or 529 inside the proxy, as 1.8.0 did. Off, the reply goes "
+            "straight back to the client with the provider's retry headers, so the client's own "
+            "backoff decides; failover to FALLBACK_BASE_URL still happens. On, a retry waits at "
+            "least the provider's retry-after, and a retry-after over 60 s is not waited for."
+        ),
+    )
     FALLBACK_BASE_URL: Optional[str] = Field(default=None, description="Global fallback provider URL")
     FALLBACK_API_KEY: Optional[str] = Field(default=None, description="Fallback provider API key")
 
@@ -643,6 +652,21 @@ class Settings(BaseSettings):
             "scrubbing it: every credential the proxy sent upstream is removed, the text goes "
             "through the PII engine one-way, and it is cut at 512 characters. Off, the client "
             "gets only 'Failed to communicate with upstream provider.' and the status."
+        ),
+    )
+    UPSTREAM_ERROR_GENERIC_TYPE: bool = Field(
+        default=False,
+        description=(
+            "Give every relayed provider error the type 'upstream_error' and the HTTP status as "
+            "its code, as 1.8.0 did. Off, the provider's own type, code and param stay in their "
+            "places in the error body (scrubbed like the message)."
+        ),
+    )
+    HIDE_UPSTREAM_RATE_LIMIT_HEADERS: bool = Field(
+        default=False,
+        description=(
+            "Drop the provider's retry-after, x-should-retry, rate-limit and request-id headers "
+            "from error replies, as 1.8.0 did."
         ),
     )
     ENABLE_RESPONSE_PII_REDACTION: bool = Field(
