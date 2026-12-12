@@ -36,6 +36,7 @@ FORMS = {
     "trailing ::": ("prefix 2001:db8:: here", ["2001:db8::"]),
     "IPv4-mapped": ("client ::ffff:192.0.2.1 connected", ["::ffff:192.0.2.1"]),
     "IPv4-embedded": ("nat64 64:ff9b::192.0.2.33 ok", ["64:ff9b::192.0.2.33"]),
+    "full form with an IPv4 tail": ("peer 2001:db8:1:2:3:4:192.0.2.1 up", ["2001:db8:1:2:3:4:192.0.2.1"]),
     "zone id": ("ping fe80::1%eth0 now", ["fe80::1"]),
     "prefix length": ("route 2001:db8:abcd::/48 via", ["2001:db8:abcd::"]),
     "brackets and port": ("curl [2001:db8::1]:443 failed", ["2001:db8::1"]),
