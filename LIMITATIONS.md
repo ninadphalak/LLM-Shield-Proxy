@@ -22,6 +22,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   SSN split by a line break. IPv6 addresses are not detected.
   A JSON escape written as text (`\n`, `\t`, `é`) counts as a boundary. A value that could
   also start on the escape letter, such as an email, is replaced together with the escape.
+  After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
+  read as one, so a value right after it is not found, in text or in decoded text.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
