@@ -3,23 +3,26 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The **Exponential Retries** feature automatically recovers from temporary upstream failures (like HTTP `429 Too Many Requests` or `502 Bad Gateway`) by waiting and trying again. It progressively increases the wait time between attempts to avoid overwhelming the provider.
+The **Exponential Retries** feature retries the same provider after a temporary failure, such as HTTP `502 Bad Gateway`, `503` or a connection error. The wait grows between attempts so the provider is not flooded.
+
+A provider rate limit (HTTP `429`, or `529` from Anthropic) is not retried by default. The proxy sends it back to the client once, with the provider's `retry-after`, `x-should-retry` and rate-limit headers, and the client's own backoff decides when to try again. A configured fallback provider is still tried once first. `RETRY_ON_RATE_LIMIT=true` brings back retries on a rate limit.
 
 ## How It Works
-If a client application retries immediately after a `429`, it contributes to a "thundering herd" problem, causing the API provider to throttle them further. The proxy intercepts these errors and handles backoff internally.
-
-1. **Jittered Backoff:** The proxy uses the `tenacity` library to implement `wait_exponential_jitter`. If the first request fails, the proxy waits ~1 second. If the second fails, it waits ~2 seconds, then ~4 seconds, up to a configurable maximum.
-2. **Randomized Jitter:** A random delay (jitter) is added to spread out retry attempts and reduce synchronized retry bursts across concurrent requests.
-3. **Rate limits are the client's to retry.** A provider 429 or 529 is not retried by default: the client gets the provider's `retry-after`, `x-should-retry` and rate-limit headers and backs off itself. With `RETRY_ON_RATE_LIMIT=true` the proxy retries it, waits at least the provider's `retry-after`, and gives up when `retry-after` is over 60 seconds.
+1. **Backoff:** Before retry number n (counted from 0), the proxy waits `min(5, 0.5 * 2^n)` seconds times a random factor between 0.5 and 1. The first wait is at most 0.5 seconds, the second at most 1 second, and no wait is longer than 5 seconds.
+2. **Jitter:** The random factor spreads retries from concurrent requests over time.
+3. **Rate limits go back to the client.** A provider 429 or 529 is not retried by default. Most SDKs and coding agents retry on their own and read `retry-after`; a second retry loop in the proxy would multiply the requests the provider sees. With `RETRY_ON_RATE_LIMIT=true` the proxy retries a 429 or 529 up to `MAX_RETRIES` times. Each wait is then at least the provider's `retry-after-ms` or `retry-after`, and a `retry-after` over 60 seconds ends the retries: the client gets the reply.
 
 ```mermaid
 flowchart TD
-    A[Initial Request] --> B(OpenAI API)
-    B -.->|429 Rate Limited| C(Calculate Backoff)
-    C -->|Wait 1s + Jitter| D[Retry 1]
+    A[Initial Request] --> B(Provider)
+    B -.->|502 or 503| C(Calculate Backoff)
+    C -->|Wait up to 0.5s| D[Retry 1]
     D -.->|503 Unavailable| C
-    C -->|Wait 2s + Jitter| E[Retry 2]
-    E -.->|200 OK| F[Stream to Client]
+    C -->|Wait up to 1s| E[Retry 2]
+    E -.->|200 OK| F[Reply to Client]
+    B -.->|429 or 529| G{Fallback configured?}
+    G -->|Yes| H[Try fallback once]
+    G -->|No| I[Reply to client with retry-after]
 ```
 
 ## Performance Profile
@@ -30,7 +33,7 @@ flowchart TD
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `MAX_RETRIES` | The maximum number of retry attempts before returning the error to the client (default 3). | [View in deployment.md](/docs/deployment) |
-| `RETRY_ON_RATE_LIMIT` | Retry a provider 429 or 529 inside the proxy (default false). | [View in deployment.md](/docs/deployment) |
+| `RETRY_ON_RATE_LIMIT` | Retry a provider 429 or 529 inside the proxy, honouring `retry-after` up to 60 seconds (default false). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Non-Recoverable Errors:** The retry engine ignores client-side errors like `400 Bad Request` or `401 Unauthorized` because retrying them will never succeed. 
@@ -42,10 +45,10 @@ flowchart TD
 A: Possibly, depending on your client's timeout configuration. If you set `MAX_RETRIES=5`, the total backoff sleep time could exceed 15 seconds. Client applications connecting to the proxy should configure their `read_timeout` to at least 30 seconds to allow the proxy enough time to recover the request.
 
 **Q: Does this conflict with Provider Failover Routing?**
-A: No. The proxy executes retries *first*. Only if the `MAX_RETRIES` limit is completely exhausted will the proxy escalate the failure to the Provider Failover Routing engine to attempt a secondary provider. A provider 429 or 529 is not retried by default, so it goes to the secondary provider at once when one is configured.
+A: No. For other failures the proxy retries first, and only when `MAX_RETRIES` is used up does it try the secondary provider. A provider 429 or 529 is not retried by default, so it goes to the secondary provider at once when one is configured, and back to the client when none is.
 
 ## Practical Effect
-This feature transparently shields client applications from transient network blips and API rate limits. By waiting and retrying with jitter, it improves reliability without requiring complex retry logic in downstream SDKs.
+The proxy absorbs short provider outages and connection errors. It does not absorb rate limits by default: the client sees the 429 or 529 with the provider's retry headers and backs off on its own. Clients that cannot retry need `RETRY_ON_RATE_LIMIT=true`.
 
 ## Related Tests
 Tests: [`tests/test_antifragile_dispatcher.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_antifragile_dispatcher.py).
