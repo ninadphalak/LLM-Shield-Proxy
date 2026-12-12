@@ -53,8 +53,10 @@ def test_the_providers_reason_comes_back_without_the_credential(httpx_mock, stre
     assert message.startswith("Upstream provider answered HTTP 401: ")
     assert "Incorrect API key provided: [REDACTED]" in message
     assert CLIENT_KEY not in response.text
-    assert body["error"]["type"] == "upstream_error"
-    assert body["error"]["code"] == 401
+    # The provider's own type and code, in their places (UPSTREAM_ERROR_GENERIC_TYPE=true
+    # gives "upstream_error" and the status, as 1.8.0 did).
+    assert body["error"]["type"] == "invalid_request_error"
+    assert body["error"]["code"] == "invalid_api_key"
     assert body["error"]["upstream"] == {"type": "invalid_request_error", "code": "invalid_api_key"}
 
 

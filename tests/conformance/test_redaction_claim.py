@@ -16,7 +16,6 @@ re-derives the same rule in BOTH directions so a hand-edited report is invalid.
 
 import copy
 import json
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,12 +24,13 @@ import pytest
 from jsonschema import Draft202012Validator
 from pii_leak_benchmark.http_profile import (
     extract_fixture,
-    run_http_conformance,
 )
 from pii_leak_benchmark.redaction_claim import (
     derive_outcome,
     normalize_claim,
 )
+
+from tests.bound_capture import bound_capture, run_on
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads(
@@ -42,15 +42,10 @@ def _errors(document):
     return list(Draft202012Validator(SCHEMA).iter_errors(document))
 
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    with bound_capture() as port:
+        yield port
 
 
 # Per-request now; see extract_fixture.
@@ -104,10 +99,10 @@ def _run(port, redact=True, **kwargs):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _gateway(port, redact))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        return run_http_conformance(
+        return run_on(
+            port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=1,
-            capture_port=port,
             **kwargs,
         )
     finally:
@@ -191,11 +186,11 @@ def test_redaction_claimed_and_enabled_and_clean_is_a_real_pass(capture_port):
 
 def test_the_three_cases_are_distinguishable_from_the_json_alone(capture_port):
     """A reader with only the JSON must be able to tell them apart."""
-    outcomes = {
-        _run(capture_port, redact=False, redaction_claim=NOT_OFFERED)["outcome"],
-        _run(capture_port, redact=False, redaction_claim=CLAIMED_AND_OFF)["outcome"],
-        _run(capture_port, redact=False, redaction_claim=CLAIMED_AND_ON)["outcome"],
-    }
+    outcomes = {_run(capture_port, redact=False, redaction_claim=NOT_OFFERED)["outcome"]}
+    # A capture session measures once, so each further run opens its own.
+    for claim in (CLAIMED_AND_OFF, CLAIMED_AND_ON):
+        with bound_capture() as port:
+            outcomes.add(_run(port, redact=False, redaction_claim=claim)["outcome"])
     assert outcomes == {"not-applicable", "redaction-not-enabled", "fail"}
 
 
@@ -368,10 +363,10 @@ def test_one_way_anonymizer_is_not_reported_as_a_leak(capture_port):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _one_way_anonymizer(capture_port))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        report = run_http_conformance(
+        report = run_on(
+            capture_port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=1,
-            capture_port=capture_port,
             redaction_claim=CLAIMED_AND_ON,
         )
     finally:
@@ -401,10 +396,10 @@ def test_schema_refuses_a_leak_verdict_without_leak_evidence(capture_port):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _one_way_anonymizer(capture_port))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        report = run_http_conformance(
+        report = run_on(
+            capture_port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=1,
-            capture_port=capture_port,
             redaction_claim=CLAIMED_AND_ON,
         )
     finally:

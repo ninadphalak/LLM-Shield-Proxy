@@ -45,6 +45,16 @@ def wait_for_port(port: int, timeout: float = 20.0) -> None:
     raise AssertionError(f"nothing listening on port {port}")
 
 
+async def _close_server(server: asyncio.Server) -> None:
+    """Closes a server on its own loop.
+
+    `asyncio.Server.close()` is not thread-safe. Called from the test thread while the
+    loop thread drops the last connection, both threads can run the server's wake-up
+    step, and the second one fails with "TypeError: 'NoneType' object is not iterable".
+    """
+    server.close()
+
+
 class _LoopThread:
     """An event loop on a daemon thread, for servers the test talks to over sockets."""
 
@@ -222,7 +232,64 @@ class StubProvider:
             pass
 
     def close(self) -> None:
-        self._server.close()
+        self._loop.run(_close_server(self._server))
+        self._loop.stop()
+
+
+class StalledTLSServer:
+    """Accepts TCP and reads the TLS ClientHello without answering it.
+
+    `send_garbage()` then sends bytes that are not TLS: a handshake still in progress
+    fails on them and its socket is closed, while a socket that nobody reads any more
+    stays open. `connections` records, per connection, whether the proxy has sent its
+    first bytes (the ClientHello) and whether it has closed the connection.
+    """
+
+    def __init__(self) -> None:
+        self._loop = _LoopThread()
+        self.port = free_port()
+        self.connections: List[Dict[str, bool]] = []
+        self._writers: List[asyncio.StreamWriter] = []
+        self._server = self._loop.run(asyncio.start_server(self._handle, "127.0.0.1", self.port))
+
+    @property
+    def url(self) -> str:
+        return f"https://127.0.0.1:{self.port}"
+
+    def all_closed(self) -> bool:
+        return not any(c["open"] for c in self.connections)
+
+    def handshake_started(self) -> bool:
+        return any(c["hello"] for c in self.connections)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        record = {"open": True, "hello": False}
+        self.connections.append(record)
+        self._writers.append(writer)
+        try:
+            while await reader.read(65536):
+                record["hello"] = True
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            record["open"] = False
+            writer.close()
+
+    def send_garbage(self) -> None:
+        async def send() -> None:
+            for writer in self._writers:
+                if not writer.is_closing():
+                    writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+        self._loop.run(send())
+
+    def close(self) -> None:
+        async def shutdown() -> None:
+            for writer in self._writers:
+                writer.close()
+            await _close_server(self._server)
+
+        self._loop.run(shutdown())
         self._loop.stop()
 
 

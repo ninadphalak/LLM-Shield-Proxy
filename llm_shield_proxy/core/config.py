@@ -212,6 +212,44 @@ def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str])
     return ""
 
 
+# Settings that no longer exist, with the release that removed them. extra="ignore" drops
+# an unknown name without a word, so removed_settings_text() looks for these.
+REMOVED_SETTINGS = {"ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY": "1.9.0"}
+
+
+def _names_given_a_value(path: str) -> set[str]:
+    """The setting names a .env file or config.yaml gives a value, upper case. No value is kept."""
+    try:
+        items: Any
+        if os.path.basename(path) == "config.yaml":
+            import yaml
+
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            items = data.items() if isinstance(data, dict) else ()
+        else:
+            from dotenv import dotenv_values
+
+            items = dotenv_values(path, encoding="utf-8").items()
+        return {str(key).upper() for key, value in items if value not in (None, "")}
+    except Exception:  # nosec B110 noqa: S110 - an unreadable file names nothing
+        return set()
+
+
+def removed_settings_text(paths: Any) -> str:
+    """One sentence per removed setting still given a value, naming every place: the
+    environment and each of `paths` (.env files, config.yaml). Empty when none is set."""
+    env_names = {key.upper() for key, value in os.environ.items() if value}
+    in_files = [(path, _names_given_a_value(path)) for path in paths]
+    sentences = []
+    for name, version in REMOVED_SETTINGS.items():
+        places = ["the environment"] if name in env_names else []
+        places += [path for path, names in in_files if name in names]
+        if places:
+            sentences.append(f"{name} was removed in {version} and has no effect; remove it from {' and '.join(places)}.")
+    return " ".join(sentences)
+
+
 def _not_applied(path: str) -> str:
     return f"Settings file {path} was not applied" if path else "A settings file was not applied"
 
@@ -453,6 +491,34 @@ class Settings(BaseSettings):
             "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
         ),
     )
+    REQUEST_PATH_PII_POLICY: Literal["redact", "block", "pass"] = Field(
+        default="redact",
+        description=(
+            "Personal data in the URL path and query, on the provider routes and in the Envoy "
+            "ext_proc listener (`:path`). Each path segment, query name and query value is "
+            "percent-decoded and scanned on its own with the identifier rules. A piece of digits "
+            "only is an id and is not scanned, except a query value under a payment name "
+            "(card number check, REQUEST_QUERY_PAYMENT_NAMES), an SSN or national id name (9-digit "
+            "SSN check) or a phone name (phone check). 'redact' replaces a piece with a detection by "
+            "REDACTED_<TYPE> (on the provider routes a query pair with one is dropped) and writes "
+            "one REQUEST_PATH_PII audit record per URL part. 'block' answers 400 "
+            "(request_path_pii). Under both, a URL with more than 128 pieces or 8,192 characters "
+            "is answered 414 (request_path_pii) and a detector error 503. The values of signed-URL "
+            "parameters (GCS, S3, Azure SAS, CloudFront) and of key, token and access_token are "
+            "forwarded unscanned; known key and token formats are hidden in logs. 'pass' forwards "
+            "the URL as sent and logs it as 1.8.0 did. Overridable per virtual key."
+        ),
+    )
+    REQUEST_QUERY_PAYMENT_NAMES: str = Field(
+        default="",
+        description=(
+            "Comma-separated URL query names to treat as payment names, added to the names with a "
+            "card, cc, ccn, pan, payment or credit part. Case-insensitive; a trailing * matches a "
+            "prefix. Under REQUEST_PATH_PII_POLICY a query value of digits only is checked as a "
+            "card number (prefix, length, check digit) only under a payment name. Overridable per "
+            "virtual key."
+        ),
+    )
     QUERY_FORWARD: Literal["allowlist", "none"] = Field(
         default="allowlist",
         description=(
@@ -590,6 +656,15 @@ class Settings(BaseSettings):
     )
     ENABLE_RETRY_FAILOVER: bool = Field(default=True, description="Enable upstream retry and explicit failover logic")
     MAX_RETRIES: int = Field(default=3, description="Maximum transient retry attempts")
+    RETRY_ON_RATE_LIMIT: bool = Field(
+        default=False,
+        description=(
+            "Retry a provider 429 or 529 inside the proxy, as 1.8.0 did. Off, the reply goes "
+            "straight back to the client with the provider's retry headers, so the client's own "
+            "backoff decides; failover to FALLBACK_BASE_URL still happens. On, a retry waits at "
+            "least the provider's retry-after, and a retry-after over 60 s is not waited for."
+        ),
+    )
     FALLBACK_BASE_URL: Optional[str] = Field(default=None, description="Global fallback provider URL")
     FALLBACK_API_KEY: Optional[str] = Field(default=None, description="Fallback provider API key")
 
@@ -634,6 +709,24 @@ class Settings(BaseSettings):
             "forwarded. 0 means no limit, the 1.7.3 behaviour. Settable per role."
         ),
     )
+    SCAN_CACHE_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Keep, per session, where the detectors found something in each request string, so a "
+            "string the session sends again is not scanned again. Applies to provider-route "
+            "requests with X-Session-ID only. Stores span offsets and type names, never text, "
+            "values or tokens; values are still minted through the session vault, so the provider "
+            "receives the same bytes. Settable per role."
+        ),
+    )
+    SCAN_CACHE_MAX_BYTES: int = Field(
+        default=33554432,
+        ge=0,
+        description=(
+            "Accounted size of the scan cache of one process, in bytes. The least recently used "
+            "entries are dropped past it. 0 turns the cache off. Not read from a role."
+        ),
+    )
 
     # Redaction & Detection Cascade Settings
     RELAY_UPSTREAM_ERROR_MESSAGES: bool = Field(
@@ -641,8 +734,25 @@ class Settings(BaseSettings):
         description=(
             "When the provider answers 4xx/5xx, pass its error message back to the client after "
             "scrubbing it: every credential the proxy sent upstream is removed, the text goes "
-            "through the PII engine one-way, and it is cut at 512 characters. Off, the client "
-            "gets only 'Failed to communicate with upstream provider.' and the status."
+            "through the PII engine one-way, and it is cut at 512 characters. Off, the error body "
+            "holds only 'Failed to communicate with upstream provider.' and the status; the "
+            "provider's rate-limit headers are still passed on unless "
+            "HIDE_UPSTREAM_RATE_LIMIT_HEADERS is on."
+        ),
+    )
+    UPSTREAM_ERROR_GENERIC_TYPE: bool = Field(
+        default=False,
+        description=(
+            "Give every relayed provider error the type 'upstream_error' and the HTTP status as "
+            "its code, as 1.8.0 did. Off, the provider's own type, code and param stay in their "
+            "places in the error body (scrubbed like the message)."
+        ),
+    )
+    HIDE_UPSTREAM_RATE_LIMIT_HEADERS: bool = Field(
+        default=False,
+        description=(
+            "Drop the provider's retry-after, x-should-retry, rate-limit and request-id headers "
+            "from error replies, as 1.8.0 did."
         ),
     )
     ENABLE_RESPONSE_PII_REDACTION: bool = Field(
@@ -672,14 +782,6 @@ class Settings(BaseSettings):
     )
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
-    )
-    ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY: bool = Field(
-        default=False,
-        description=(
-            "Start even when SHIELD_ENCRYPTION_KEY is a published example key or one repeated "
-            "byte. Temporary (to be removed in a later release), for installs that must upgrade before "
-            "they can change the key on every replica. Logs an error on every start."
-        ),
     )
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
@@ -1150,15 +1252,19 @@ class Settings(BaseSettings):
             # A reload never installs a key the startup check would refuse. The running key
             # stays; the reason is logged, never the key.
             if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
-                from llm_shield_proxy.security.key_strength import encryption_key_problem
+                from llm_shield_proxy.security.key_strength import KEY_GENERATION_COMMAND, encryption_key_problem
 
                 reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
-                if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+                if reason:
+                    # At import this line is the start-up refusal, so it carries what the key
+                    # check would add: the generation command and any removed setting still set.
+                    leftovers = removed_settings_text(_existing_files(env_files + ([config_path] if has_yaml else [])))
                     self._rejected(
                         initial,
                         base_files,
                         f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
-                        "Fix SHIELD_ENCRYPTION_KEY in that file or remove it from the file.",
+                        f"Fix SHIELD_ENCRYPTION_KEY in that file (generate a key with: {KEY_GENERATION_COMMAND}) "
+                        f"or remove it from the file. {leftovers}".rstrip(),
                         "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
                         reason,
                     )
@@ -1213,6 +1319,10 @@ class Settings(BaseSettings):
     def settings_files_read(self) -> tuple[str, ...]:
         """The .env and config.yaml files the live settings were built from (paths only)."""
         return self._settings_files_read
+
+    def removed_settings_text(self) -> str:
+        """removed_settings_text() over the environment and the files the live settings came from."""
+        return removed_settings_text(self._settings_files_read)
 
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.

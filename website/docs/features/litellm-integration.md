@@ -94,7 +94,8 @@ INFO:     172.17.0.1:41468 - "POST /v1/guard/redact HTTP/1.1" 200 OK
 INFO:     172.17.0.1:41468 - "POST /v1/guard/rehydrate HTTP/1.1" 200 OK
 ```
 
-One `redact` line and one `rehydrate` line for the request mean it is on. A streamed reply
+One `redact` line and one `rehydrate` line for the request mean it is on. Each redact also
+writes a `PII_REDACTION_EVENT` audit line with `"path": "v1/guard/redact"`. A streamed reply
 shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 
 | What you see | What it means | What to do |
@@ -147,12 +148,25 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
   `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS` or `VAULT_MAX_ENTRIES_PER_SESSION`. A
   restore over its 16 MiB output limit has no setting; the line says so.
 - **Check that it ran** with one line: `docker logs --since 1m shield 2>&1 | grep guard/redact`
-  shows a `POST /v1/guard/redact` line for each redact call. A request with a system prompt
-  can make two redact calls, so two lines.
-- **The guard API writes no audit record and no redaction metric yet.** The guard routes
-  write no `PII_REDACTION_EVENT` line and do not count `llm_shield_pii_redacted_total`; only
-  the provider routes do. Behind a gateway, the record of each request is in the gateway's
-  own logs.
+  shows a `POST /v1/guard/redact` line and a `PII_REDACTION_EVENT` audit line for each redact
+  call. A request with a system prompt can make two redact calls, so two of each.
+- **Each redact writes an audit record and counts the redaction metric.** Since 1.9.0 every
+  completed `/v1/guard/redact` call writes one `PII_REDACTION_EVENT` line with
+  `"path": "v1/guard/redact"` and adds its counts to `llm_shield_pii_redacted_total`. Before,
+  the guard routes wrote neither. The record holds counts by entity type, never a value. It
+  counts the values that call stored as new in the session: a value an earlier call already
+  stored counts 0. With `REDIS_URL`, two calls on one session that store the same new value
+  at the same moment, on one replica or several, count it once in `SYNTHETIC` mode (the
+  default). In `STRUCTURAL_TAG` mode each of those calls stores its own placeholder for the
+  value, and each counts it. `SYNTHETIC` does the same when every stand-in for the value is
+  already taken by other values in the session. With `SCRUB`, `HMAC` or `STATELESS_CRYPTO`
+  nothing is stored, so each call counts its own distinct values. (On the provider routes the
+  count is the session's running total.) A refused redact writes no record. A redact that
+  stores values and then fails (`500` `redaction_error`, `413` at
+  `VAULT_MAX_ENTRIES_PER_SESSION`, or the `500` `audit_error` described next) writes no record
+  either, but the values it stored stay in the session, so a retry records them as 0. With
+  `AUDIT_DURABILITY` set to `durable` or `required`, a redact whose record cannot be written
+  is refused with `500` (`audit_error`) and returns no text. Rehydrate calls write no record.
 - **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
   cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
   other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket

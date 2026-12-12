@@ -19,6 +19,13 @@ The proxy delegates trace export to the standard OTel Python SDK.
 ## Configuration Flags
 The proxy uses standard OpenTelemetry environment variables (e.g., `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`).
 
+## Installed exporter
+The proxy exports spans over OTLP/HTTP. A plain `pip install llm-shield-proxy` installs that
+exporter (`opentelemetry-exporter-otlp-proto-http`) and no other. Before this release it also
+installed the OTLP/gRPC exporter and `grpcio`, which the proxy never used. If you run the proxy
+under `opentelemetry-instrument` with the gRPC exporter, install
+`opentelemetry-exporter-otlp-proto-grpc` yourself.
+
 ## Implementation Details & Edge Cases
 * **Queue Limits:** If your OTLP collector goes down or becomes slow, the proxy's internal span queue will fill up. Once full, the SDK will drop new spans to protect proxy memory and latency.
 * **Data Privacy:** Spans should never contain protected PII or raw prompt text. They are meant for system observability, not data recording.

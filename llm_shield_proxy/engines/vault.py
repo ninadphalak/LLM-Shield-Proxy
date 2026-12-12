@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -25,7 +26,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Optional, Tuple, Type
+from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 
 from faker import Faker
 
@@ -49,6 +50,59 @@ except ImportError:
     _WATCH_ERRORS = ()
 
 _faker_ctx: contextvars.ContextVar[Faker] = contextvars.ContextVar("faker_ctx")
+
+
+class _NewValues:
+    """The values one call stored as new, by entity type (see `counting_new_values`)."""
+
+    __slots__ = ("counts", "seen")
+
+    def __init__(self) -> None:
+        self.counts: Dict[str, int] = {}
+        # For vaults that store nothing: the (type, value) pairs this call already counted.
+        # Dropped with the call; never logged.
+        self.seen: Set[Tuple[str, str]] = set()
+
+
+_new_values_ctx: contextvars.ContextVar[Optional[_NewValues]] = contextvars.ContextVar(
+    "vault_new_values", default=None
+)
+
+
+def note_new_value(entity_type: str) -> None:
+    """The session store answered that the current call stored a new value of this type.
+
+    Called only where the store decides: under the in-process vault's lock after the
+    "already stored" check, or on a Redis claim answered "new". A no-op when no caller
+    counts (see `counting_new_values`).
+    """
+    counter = _new_values_ctx.get()
+    if counter is not None:
+        counter.counts[entity_type] = counter.counts.get(entity_type, 0) + 1
+
+
+def note_value_seen(original_val: str, entity_type: str) -> None:
+    """For a vault that stores nothing: counts a value once per call, the first time."""
+    counter = _new_values_ctx.get()
+    if counter is not None and (entity_type, original_val) not in counter.seen:
+        counter.seen.add((entity_type, original_val))
+        counter.counts[entity_type] = counter.counts.get(entity_type, 0) + 1
+
+
+@contextlib.contextmanager
+def counting_new_values() -> Iterator[Dict[str, int]]:
+    """Yields a dict that counts, by type, the values the current call stores as new.
+
+    The count lives in a context variable, and each call runs in its own copy of the
+    context, so calls on one session vault can overlap without waiting for each other
+    and without counting each other's values.
+    """
+    counter = _NewValues()
+    token = _new_values_ctx.set(counter)
+    try:
+        yield counter.counts
+    finally:
+        _new_values_ctx.reset(token)
 
 
 _SYNTHETIC_SEED_KEY: Optional[bytes] = None
@@ -357,7 +411,9 @@ class Vault:
         A store that shares vaults between processes overrides this to claim the token
         where every process can see the claim (see RedisVault).
         """
-        return self._mint_token(original_val, entity_type)
+        token = self._mint_token(original_val, entity_type)
+        note_new_value(entity_type)
+        return token
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Retrieves an existing token or generates a deterministic replacement.
@@ -1057,6 +1113,10 @@ class RedisVault(Vault):
         if outcome == "existing":
             # The value already had this token: no new entry, so give the slot back.
             self._client.hincrby(self._redis_key, "n", -1)
+        else:
+            # Counted only on the store's own answer: of several processes that claim one
+            # value, only the one whose claim was written counts it.
+            note_new_value(entity_type)
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
         return token
 

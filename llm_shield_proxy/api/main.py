@@ -15,8 +15,10 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore
 
 import datetime
+import email.utils
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -26,7 +28,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -46,7 +48,7 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
-from llm_shield_proxy.engines import query_scan, request_scan
+from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
@@ -54,6 +56,8 @@ from llm_shield_proxy.engines.pii_engine import (
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
+from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
+from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
@@ -106,6 +110,11 @@ from llm_shield_proxy.streaming.streaming import (
 )
 
 logger = logging.getLogger(__name__)
+# httpx logs each provider call with its full URL; keep the origin only.
+install_httpx_url_filter()
+
+# hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
+silence_hpack_logs()
 
 APP_VERSION = "1.9.0"
 
@@ -630,6 +639,17 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
     for header, value in SECURITY_HEADERS.items():
         response.headers[header] = value
     if request_id:
+        # A provider's own request id (forwarded with its reply) moves to X-Upstream-Request-ID:
+        # X-Request-ID stays the proxy's id, which the audit log records. An id holding a
+        # provider key the proxy is configured with is dropped.
+        provider_id = response.headers.get("x-request-id")
+        if (
+            provider_id
+            and provider_id != request_id
+            and _SAFE_REQUEST_ID_PATTERN.fullmatch(provider_id)
+            and not any(secret in provider_id for secret in _sent_credentials(None))
+        ):
+            response.headers["X-Upstream-Request-ID"] = provider_id
         response.headers["X-Request-ID"] = request_id
     return response
 
@@ -665,6 +685,42 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
                 app_state.shutdown_event.set()
 
 
+# Outermost layer: the access-log filter reads the request's scanned target from its state.
+app.add_middleware(url_scan.LogStateMiddleware)
+
+
+def _route_paths(routes: Any) -> Iterator[str]:
+    for route in routes:
+        included = getattr(route, "original_router", None)  # a router included without a prefix
+        yield from _route_paths(included.routes) if included is not None else [getattr(route, "path", "{")]
+
+
+@functools.lru_cache(maxsize=1)
+def _fixed_paths() -> frozenset:
+    """The app's route paths without a parameter (`/health`): written as sent in log lines."""
+    return frozenset(path for path in _route_paths(app.routes) if "{" not in path)
+
+
+# The ASGI server's access line names the request target as sent; it is written scanned.
+logging.getLogger("uvicorn.access").addFilter(url_scan.AccessLogPathFilter(_fixed_paths))
+
+
+def _request_state(request: Any) -> Any:
+    """The ASGI scope's state of a request; None for an object without a scope."""
+    scope = getattr(request, "scope", None)
+    return scope.get("state") if isinstance(scope, dict) else None
+
+
+def _logged_path(request: Request) -> str:
+    """The request path (no query) as a log line or record outside the scan names it. An
+    object without an ASGI scope (a handler called directly, not by the server) never went
+    through the URL scan or the access log; its path is named as given."""
+    path = str(getattr(getattr(request, "url", None), "path", ""))
+    if not isinstance(getattr(request, "scope", None), dict):
+        return path
+    return url_scan.logged_target(_request_state(request), path, _fixed_paths()).partition("?")[0]
+
+
 _TRACEBACK_FRAME_LIMIT = 20
 
 
@@ -687,17 +743,18 @@ def _format_sanitized_traceback(exc: BaseException) -> str:
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Sanitized global exception handler preventing raw PII or stack trace leaks."""
     request_id = getattr(request.state, "request_id", None) or "n/a"
+    logged_path = _logged_path(request)
     logger.error(
         "Unhandled exception on %s %s (request_id=%s, exception_type=%s)\n%s",
         request.method,
-        request.url.path,
+        logged_path,
         request_id,
         type(exc).__name__,
         _format_sanitized_traceback(exc),
     )
     AuditLogger.log_unhandled_exception(
         request_id=request_id,
-        path=request.url.path,
+        path=logged_path,
         method=request.method,
         exc=exc,
     )
@@ -721,7 +778,7 @@ if _RedisError is not None:
         """A session-store failure outside the vault load (for example the agent breaker's
         state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
         store denies when the store fails."""
-        logger.error("Session store failure on %s (%s)", request.url.path, type(exc).__name__)
+        logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
         response = JSONResponse(
             status_code=503,
             content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
@@ -853,23 +910,111 @@ async def _read_error_body(upstream_res: Optional[httpx.Response]) -> Optional[b
     return b"".join(pieces)[:_UPSTREAM_ERROR_MAX_BODY_BYTES] or None
 
 
+# The provider's retry signal on an error reply, so the client's own backoff sees it. An
+# allow-list: set-cookie, hop-by-hop and every other provider header stay behind. A value
+# must be 1 to 128 characters of letters, digits, space and _ . , : ; = / + - (so an e-mail
+# address or a long text is dropped), and a value holding a credential the proxy sent is
+# dropped too. Values are not scanned for personal data: short free text passes.
+_UPSTREAM_RETRY_HEADERS = frozenset({"retry-after", "retry-after-ms", "x-should-retry", "request-id", "x-request-id"})
+_UPSTREAM_RETRY_HEADER_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-")
+_UPSTREAM_HEADER_VALUE = re.compile(r"[A-Za-z0-9 _.,:;=/+\-]{1,128}")
+
+
+def _upstream_retry_headers(upstream_headers: Any, sent_headers: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The provider's retry-after, x-should-retry, rate-limit and request-id headers."""
+    if upstream_headers is None or settings.HIDE_UPSTREAM_RATE_LIMIT_HEADERS:
+        return {}
+    secrets = _sent_credentials(sent_headers)
+    kept: Dict[str, str] = {}
+    for name, value in upstream_headers.items():
+        lowered = name.lower()
+        if lowered not in _UPSTREAM_RETRY_HEADERS and not lowered.startswith(_UPSTREAM_RETRY_HEADER_PREFIXES):
+            continue
+        if _UPSTREAM_HEADER_VALUE.fullmatch(value) and not any(secret in value for secret in secrets):
+            kept[lowered] = value
+    return kept
+
+
+_RATE_LIMIT_STATUSES = frozenset({429, 529})
+# A retry-after longer than this goes back to the client instead of holding the request open.
+_MAX_RETRY_AFTER_SECONDS = 60.0
+
+
+def _retry_after_seconds(headers: Any) -> Optional[float]:
+    """The provider's retry-after-ms, else its retry-after (seconds or an HTTP date), in seconds."""
+    for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+        raw = (headers.get(name) or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw) * scale
+        except ValueError:
+            if name != "retry-after":
+                continue
+            try:
+                when = email.utils.parsedate_to_datetime(raw)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            value = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        if math.isfinite(value):
+            return max(0.0, value)
+    return None
+
+
+def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[float]:
+    """Seconds to wait before trying the same provider again, or None to stop trying it.
+
+    A 429 or 529 is not retried unless RETRY_ON_RATE_LIMIT is on: the client gets the
+    provider's retry headers and backs off itself. When it is on, the wait is at least the
+    provider's retry-after, and a retry-after over 60 s ends the retries. Failover to the
+    fallback provider is decided by the caller either way.
+    """
+    if attempt >= max_retries:
+        return None
+    # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
+    backoff = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
+    if not isinstance(err, httpx.HTTPStatusError) or err.response.status_code not in _RATE_LIMIT_STATUSES:
+        return backoff
+    if not settings.RETRY_ON_RATE_LIMIT:
+        return None
+    wait = _retry_after_seconds(err.response.headers)
+    if wait is None:
+        return backoff
+    return max(backoff, wait) if wait <= _MAX_RETRY_AFTER_SECONDS else None
+
+
+def _provider_fields_in_place(error: Dict[str, Any], upstream: Dict[str, Any], client_format: str) -> None:
+    """The provider's type, code and param where its own error body has them."""
+    if isinstance(upstream.get("type"), str):
+        error["type"] = upstream["type"]
+    if "code" in upstream:
+        error["code"] = upstream["code"]
+    if "param" in upstream and client_format != "anthropic":
+        error["param"] = upstream["param"]
+
+
 async def _upstream_error_response(
     raw: Optional[bytes],
     status_code: int,
     sent_headers: Optional[Dict[str, Any]],
     client_format: str = "openai",
     no_reply_message: Optional[str] = None,
+    upstream_headers: Any = None,
 ) -> JSONResponse:
     """The client's view of a provider error: the status, and the provider's reason, scrubbed.
 
     In the client's API shape (`client_format`). `no_reply_message` replaces the generic
     message when the provider sent no reply at all (refused, timed out, reset).
+    `upstream_headers` are the provider's reply headers; their retry signal is passed on.
     """
     content: Dict[str, Any] = upstream_io.error_body(
         client_format, no_reply_message or _UPSTREAM_ERROR_GENERIC, "upstream_error", status_code
     )
+    headers = _upstream_retry_headers(upstream_headers, sent_headers)
     if not raw or not settings.RELAY_UPSTREAM_ERROR_MESSAGES:
-        return JSONResponse(status_code=status_code, content=content)
+        return JSONResponse(status_code=status_code, content=content, headers=headers)
     message, details = _provider_error_fields(raw)
     if message:
         scrubbed = await _scrub_provider_text(message, sent_headers)
@@ -879,7 +1024,9 @@ async def _upstream_error_response(
         for key, value in details.items():
             upstream[key] = await _scrub_provider_text(value, sent_headers) if isinstance(value, str) else value
         content["error"]["upstream"] = upstream
-    return JSONResponse(status_code=status_code, content=content)
+        if not settings.UPSTREAM_ERROR_GENERIC_TYPE:
+            _provider_fields_in_place(content["error"], upstream, client_format)
+    return JSONResponse(status_code=status_code, content=content, headers=headers)
 
 class UnsafeUpstreamPath(ValueError):
     """The client's path would leave the operator's base path or smuggle a query."""
@@ -1423,15 +1570,17 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
     before the body was read, always with status 200. Now it is written for the same
     requests, refused or forwarded, with the status the client got, and for a forwarded
     POST whose JSON root is not an object (1.8.0 answered that one 500). It names the path
-    as 1.8.0 did (the URL path is not scanned in this version). The session is named by its
-    reference.
+    the URL scan returned (without the leading "/" and the query, as 1.8.0 did), or
+    PATH_NOT_RECORDED for a request refused before or by the scan (see `url_scan`). The
+    session is named by its reference.
     """
     if not getattr(request.state, "traffic_due", False):
         return
     request.state.traffic_due = False
+    recorded = url_scan.logged_target(_request_state(request), "/" + path).partition("?")[0]
     AuditLogger.log_proxy_event(
         request_scan.session_ref(x_session_id),
-        path,
+        recorded[1:] if recorded.startswith("/") else recorded,
         request.method,
         getattr(request.state, "virtual_key_id", "BYOK"),
         status_code,
@@ -1775,9 +1924,13 @@ async def _proxy_catch_all_internal(
             breaker_key=breaker_key,
         )
     except request_scan.RequestRefused as refusal:
+        setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
     headers = scanned.headers
     session_ref = scanned.session_ref
+    # From here on the path is the scanned one: forwarded, retried, logged and audited.
+    path = scanned.path if scanned.path is not None else path
+    setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
     target_url = build_target_url(upstream_base, path)
 
     # Handle POST Payload Redaction
@@ -2093,8 +2246,10 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        # Type and status only: an HTTPStatusError names the URL with its query.
-                        logger.warning("Upstream streaming attempt failed (%s)", _attempt_error(err))
+                        # Type, status and origin only: the path and query can hold a value.
+                        logger.warning(
+                            "Upstream streaming attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2110,9 +2265,8 @@ async def _proxy_catch_all_internal(
                         if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
                             break
 
-                        if attempt < max_retries:
-                            # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
-                            sleep_time = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
+                        sleep_time = _retry_delay(err, attempt, max_retries)
+                        if sleep_time is not None:
                             AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
                             await asyncio.sleep(sleep_time)
                             attempt += 1
@@ -2151,6 +2305,7 @@ async def _proxy_catch_all_internal(
                         upstream_error_headers,
                         client_api_format(path),
                         no_reply_message if upstream_res is None else None,
+                        upstream_res.headers if upstream_res is not None else None,
                     )
                     if upstream_res is not None:
                         try:
@@ -2287,7 +2442,9 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(502)
                         return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning("Upstream request attempt failed (%s)", _attempt_error(err))
+                        logger.warning(
+                            "Upstream request attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2299,9 +2456,8 @@ async def _proxy_catch_all_internal(
                         if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
                             break
 
-                        if attempt < max_retries:
-                            # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
-                            sleep_time = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
+                        sleep_time = _retry_delay(err, attempt, max_retries)
+                        if sleep_time is not None:
                             AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
                             await asyncio.sleep(sleep_time)
                             attempt += 1
@@ -2349,6 +2505,7 @@ async def _proxy_catch_all_internal(
                         upstream_error_headers,
                         client_api_format(path),
                         no_reply_message if upstream_res is None else None,
+                        upstream_res.headers if upstream_res is not None else None,
                     )
 
                 AuditLogger.log_redaction_event(
@@ -2434,7 +2591,7 @@ async def _proxy_catch_all_internal(
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
                                 except Exception as e:
-                                    logger.error(f"Failed to record token metrics: {e}")
+                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
                             if total_tokens > 0:
@@ -2562,7 +2719,9 @@ async def _proxy_catch_all_internal(
 
     if upstream_res.status_code >= 400:
         # The provider's reason, with the credential the proxy attached removed first.
-        return await _upstream_error_response(content or None, upstream_res.status_code, headers, client_api_format(path))
+        return await _upstream_error_response(
+            content or None, upstream_res.status_code, headers, client_api_format(path), upstream_headers=upstream_res.headers
+        )
 
     # A retrieval (GET /v1/responses/{id}, a stored chat completion) returns model output too.
     # A file download (a binary content type) is not read.
