@@ -90,6 +90,10 @@ cache does not match.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
+- **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
+  in `x-goog-api-key`, and on Azure OpenAI in `api-key`. A client key is read from
+  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, and on the Gemini API from
+  `?key=`, which never leaves the proxy. See `UPSTREAM_KEY_HEADER`.
 - **Streams on `/v1/messages` and `/v1/responses` are not refused.** With FinOps metering on,
   the proxy adds `stream_options` only to OpenAI completions requests, so the provider does not
   reject these streams for an unknown field.
