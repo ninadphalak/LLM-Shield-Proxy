@@ -138,21 +138,26 @@ class Scope:
     """The cache of one request: its session's key prefix, the profile it was opened for, and
     the detector state its key was made from."""
 
-    __slots__ = ("cache", "profile", "_prefix", "_state", "incomplete")
+    __slots__ = ("cache", "profile", "_prefix", "_state", "_closed", "incomplete")
 
     def __init__(self, scan_cache: ScanCache, profile: Any, prefix: Any, state: Tuple[Any, ...]) -> None:
         self.cache = scan_cache
         self.profile = profile
         self._prefix = prefix
         self._state = state
+        self._closed = False
         # Set by a scan that did not run in full (a failed NER inference): not stored.
         self.incomplete = False
 
     def unchanged(self) -> bool:
-        """False once the detector state differs from the one the key was made from: a
-        settings reload during the walk. A scan made after it must not be stored under this
-        key, or the session would be served it after the change is undone."""
-        return all(now is then or now == then for now, then in zip(_detector_state(), self._state))
+        """False from the first time the detector state differs from the one the key was made
+        from (a settings reload during the walk), and for the rest of the request: the scope
+        is then closed, nothing is read from or stored in the cache, and every string is
+        scanned with the settings in force."""
+        # Tuple equality checks identity first, item by item, so an unchanged state costs no deep compare.
+        if not self._closed and _detector_state() != self._state:
+            self._closed = True
+        return not self._closed
 
     def key(self, text: str) -> bytes:
         digest = self._prefix.copy()
@@ -180,11 +185,15 @@ def _detector_state() -> Tuple[Any, ...]:
     every detector setting as this request reads it."""
     from llm_shield_proxy.engines.pii_engine import pii_engine
 
+    # What `settings.NAME` returns (the role's value, else the process value), read straight
+    # from the two dicts: this runs for every string the cache is asked about.
+    role = request_policy_ctx.get() or {}
+    values = vars(_global_settings)
     return (
-        vars(_global_settings),
+        values,
         pii_engine.entity_types,
         pii_engine.entropy_threshold,
-        *(getattr(settings, name) for name in DETECTOR_SETTINGS),
+        *(role[name] if name in role else values[name] for name in DETECTOR_SETTINGS),
     )
 
 

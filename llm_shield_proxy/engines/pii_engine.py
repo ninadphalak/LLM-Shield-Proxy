@@ -2274,14 +2274,20 @@ class PIIEngine:
     ) -> List[Tuple[int, int, str, str]]:
         """`detect_spans` of request text, through the session's scan cache when one is open.
 
-        A hit charges the scan budget and replays the REDACTION_ALLOW_VALUES counts as the
-        scan would, so a request refused without the cache is refused with it. The matched
-        text is read from `text`, which the key covers. A scan is stored only when it ran in
-        full, under the detector state the key was made from (no settings reload since the
-        scope opened), and every span's text is `text[start:end]`.
+        The cache is used only while the detector state is the one the key was made from:
+        after a settings reload during the walk, nothing is read or stored for the rest of
+        the request. A hit charges the scan budget and replays the REDACTION_ALLOW_VALUES
+        counts as the scan would, so a request refused without the cache is refused with it.
+        The matched text is read from `text`, which the key covers. A scan is stored only
+        when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
+        if (
+            scope is None
+            or active_profile is not scope.profile
+            or len(text) < scan_cache.MIN_CHARS
+            or not scope.unchanged()
+        ):
             return self.detect_spans(text, active_profile)
         key = scope.key(text)
         budget = _scan_budget.get() or _ScanBudget()

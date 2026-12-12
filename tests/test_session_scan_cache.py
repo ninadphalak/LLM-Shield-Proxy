@@ -17,7 +17,6 @@ import re
 import types
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -286,7 +285,35 @@ def test_a_reload_during_a_walk_is_not_served_after_it_is_undone(monkeypatch, pr
     assert value.encode() not in on[1][1]
 
 
-def test_a_settings_reload_closes_the_store_for_the_open_scope(monkeypatch):
+@pytest.mark.parametrize("change", sorted(MID_WALK))
+def test_a_reload_during_a_walk_closes_the_cache_for_the_rest_of_the_request(monkeypatch, proxy, change):
+    """The first copy of a string is stored before the reload; the second copy, after it, must
+    be scanned with the new settings, not served from the entry made before."""
+    name, during, before, value = MID_WALK[change]  # from the looser setting to the stricter one
+    real = pii_module.PIIEngine.detect_spans
+    repeated = f"Send the build report to {_email(7)} with the token {TOKEN} when it passes."
+
+    def reload_after_the_middle_string(self, text, *args, **kwargs):
+        spans = real(self, text, *args, **kwargs)
+        if text.startswith("Between the two copies"):
+            setattr(settings, name, during)
+        return spans
+
+    def start_each_run_with_the_old_setting(_index):
+        setattr(settings, name, before)
+
+    monkeypatch.setattr(settings, name, before)
+    monkeypatch.setattr(pii_module.PIIEngine, "detect_spans", reload_after_the_middle_string)
+    body = {"model": "gpt-4o", "messages": [
+        {"role": "user", "content": repeated},
+        {"role": "user", "content": "Between the two copies the configuration file is saved."},
+        {"role": "user", "content": repeated},
+    ]}
+    _hits, on = _same_with_cache_on_and_off(monkeypatch, proxy, [(body, _headers())], before_step=start_each_run_with_the_old_setting)
+    assert on[0][1].count(value.encode()) == 1, "the second copy was not scanned with the new setting"
+
+
+def test_a_settings_reload_closes_the_open_scope_for_good(monkeypatch):
     from llm_shield_proxy.core.config import _global_settings
 
     monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
@@ -300,10 +327,13 @@ def test_a_settings_reload_closes_the_store_for_the_open_scope(monkeypatch):
             assert not scope.unchanged()
         finally:
             object.__setattr__(_global_settings, "__dict__", original)
-        assert scope.unchanged()
+        assert not scope.unchanged(), "a closed scope opened again"
 
 
 # T3 (NER), T10: a stand-in NER model.
+
+
+np = None
 
 
 class _FakeNer:
@@ -332,6 +362,8 @@ class _FakeNer:
 
 @pytest.fixture
 def ner(monkeypatch):
+    global np
+    np = pytest.importorskip("numpy")  # the engine's NER step needs it; not a test dependency
     fake = _FakeNer()
     monkeypatch.setattr(pii_engine, "_onnx_session", fake)
     monkeypatch.setattr(pii_engine, "_tokenizer", fake)
