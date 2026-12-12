@@ -23,7 +23,6 @@ normalized cross-request match is distinguishable from a verbatim value in the b
 """
 
 import json
-import socket
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,8 +36,9 @@ from pii_leak_benchmark.http_profile import (
     _normalize,
     extract_fixture,
     make_fixture,
-    run_http_conformance,
 )
+
+from tests.bound_capture import bound_capture, run_on
 
 # Per-request now; see extract_fixture.
 # What cloudflared actually adds, measured against a live quick tunnel.
@@ -54,15 +54,10 @@ TUNNEL_HEADERS = {
 }
 
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    with bound_capture() as port:
+        yield port
 
 
 def _gateway(port, *, redact=True, extra_headers=None):
@@ -115,10 +110,10 @@ def _run(port, **kwargs):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        return run_http_conformance(
+        return run_on(
+            port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=2,
-            capture_port=port,
         )
     finally:
         server.shutdown()
@@ -207,7 +202,8 @@ def test_no_client_ip_can_collide_with_a_generated_ssn(capture_port):
     assert hostile["passed"] is True, hostile["checks"]
 
     # A genuine verbatim leak is still reported, and as a literal match.
-    real = _run(capture_port, redact=False)
+    with bound_capture() as second_capture:
+        real = _run(second_capture, redact=False)
     real_evidence = {
         item["entity_type"]: item
         for item in real["checks"]["configured_upstream_boundary"]["leak_evidence"]
