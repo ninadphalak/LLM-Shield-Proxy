@@ -226,6 +226,56 @@ class StubProvider:
         self._loop.stop()
 
 
+class StalledTLSServer:
+    """Accepts TCP and reads the TLS ClientHello without answering it.
+
+    `send_garbage()` then sends bytes that are not TLS: a handshake still in progress
+    fails on them and its socket is closed, while a socket that nobody reads any more
+    stays open. `connections` records, per connection, whether the proxy has closed it.
+    """
+
+    def __init__(self) -> None:
+        self._loop = _LoopThread()
+        self.port = free_port()
+        self.connections: List[Dict[str, bool]] = []
+        self._writers: List[asyncio.StreamWriter] = []
+        self._server = self._loop.run(asyncio.start_server(self._handle, "127.0.0.1", self.port))
+
+    @property
+    def url(self) -> str:
+        return f"https://127.0.0.1:{self.port}"
+
+    def all_closed(self) -> bool:
+        return not any(c["open"] for c in self.connections)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        record = {"open": True}
+        self.connections.append(record)
+        self._writers.append(writer)
+        try:
+            while await reader.read(65536):
+                pass
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            record["open"] = False
+            writer.close()
+
+    def send_garbage(self) -> None:
+        async def send() -> None:
+            for writer in self._writers:
+                if not writer.is_closing():
+                    writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+        self._loop.run(send())
+
+    def close(self) -> None:
+        for writer in self._writers:
+            self._loop.loop.call_soon_threadsafe(writer.close)
+        self._server.close()
+        self._loop.stop()
+
+
 # ---------------------------------------------------------------------------------------
 # Fake Redis
 # ---------------------------------------------------------------------------------------
