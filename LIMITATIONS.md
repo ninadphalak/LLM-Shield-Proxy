@@ -33,7 +33,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   records and ratios in code far more often than addresses. `::` and `::1` are left as they are. A zone id, a prefix
   length and a port stay outside the stand-in.
   Since 1.11.0 an address followed by a dot and a port, as tcpdump and BSD netstat print it
-  (`2001:db8::1.443`), is found, and the dot and the port stay as written. With an IPv4 tail
+  (`2001:db8::1.443`), is found, and the dot and the port stay as written. When the last group is
+  three or four decimal digits and the port has four (`2001:db8::100.8080`), the phone rule reads
+  them as one number: the dot and the port are replaced too, as `PHONE`, and
+  `REDACTION_ALLOW_VALUES` cannot keep that address. With an IPv4 tail
   (`::ffff:192.0.2.1.443`) the port is replaced too, as the IPv4 rule did before. Two addresses
   joined by a single colon or dot (`2001:db8::1:2001:db8::2`) are found and replaced together, as
   one value. Still not found: an address followed by a dot and anything but one port number up to

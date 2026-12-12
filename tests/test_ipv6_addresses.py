@@ -226,6 +226,18 @@ def test_detect_ipv6_addresses_false_reads_a_dot_and_a_port_as_before(httpx_mock
     assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:[IP_ADDRESS_1] y"
 
 
+@pytest.mark.parametrize("allowed", ["", "2001:db8::100"])
+def test_a_four_digit_port_after_a_decimal_last_group_is_replaced_as_a_phone_number(allowed, httpx_mock, monkeypatch):
+    """The phone rule reads "100.8080" as one number (docs): the dot and the port go into a
+    PHONE stand-in, and the allow list cannot keep the address that the phone match runs past."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", allowed)
+    text = "tcp6 0 0 2001:db8::100.8080 2001:db8::9.51000 ESTABLISHED"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+
+    assert re.fullmatch(r"tcp6 0 0 \[IP_ADDRESS_\d+\]\[PHONE_\d+\] \[IP_ADDRESS_\d+\]\.51000 ESTABLISHED", sent), sent
+
+
 def test_an_ipv6_address_that_an_entropy_token_overlaps_is_replaced_past_the_token(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", True)
     rng = random.Random(3)
