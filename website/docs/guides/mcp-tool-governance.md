@@ -183,6 +183,8 @@ app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 
 A URI containing a `..` path segment is always refused. A fail-closed policy (an empty allowlist under `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL`, or a resolver failure) refuses every method, `tools/list` and `resources/read` included, without contacting the tool server.
 
+If the client disconnects while the tool server is still answering, the gateway stops the call and closes its connection to the tool server, as the provider routes do. In a batch, the calls not yet sent are never sent. No audit record is written for this, as none is written for an answered call. Earlier releases waited for the tool server's reply and then sent the rest of the batch. No setting brings that back: the client has gone and cannot read any reply.
+
 ---
 
 ## 3. JSON-RPC 2.0 Examples

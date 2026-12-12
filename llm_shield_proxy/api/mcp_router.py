@@ -41,6 +41,7 @@ import httpx
 import orjson
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.types import Receive
 
 from llm_shield_proxy.api import upstream_io
 from llm_shield_proxy.engines import request_scan
@@ -479,6 +480,17 @@ def _jsonrpc_error_response(req_id: Any, code: int, message: str, status_code: i
     return JSONResponse(status_code=status_code, content=_jsonrpc_error(req_id, code, message))
 
 
+def _client_gone_response() -> Response:
+    """For a client that disconnected while the MCP server was answering; nobody reads it.
+
+    No audit record, as for a call that is answered: the MCP route records refusals and
+    MCP server failures, and this is neither (the provider routes' 499 record is their
+    per-request redaction record, which this route does not write).
+    """
+    logger.info("Client disconnected before the MCP server answered; the MCP request was stopped.")
+    return Response(status_code=499)
+
+
 async def _process_single_call(
     item: Any,
     allowed: set,
@@ -488,11 +500,14 @@ async def _process_single_call(
     http_client: httpx.AsyncClient,
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
+    client_receive: Optional[Receive] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
     Returns the JSON-RPC response object, or None if `item` is a notification
-    (no `id` member) — per spec, notifications never receive a response.
+    (no `id` member) — per spec, notifications never receive a response. With
+    `client_receive`, a client that disconnects while the MCP server is answering stops
+    the call with `upstream_io.ClientGone`.
     """
     has_id = isinstance(item, dict) and "id" in item
     req_id = item.get("id") if isinstance(item, dict) else None
@@ -705,7 +720,8 @@ async def _process_single_call(
         #
         # Read like a provider reply: 30 s between two pieces as before, the attempt limit
         # for the whole reply (HTTP_TIMEOUT_SECONDS, or UPSTREAM_ATTEMPT_TIMEOUT_SECONDS),
-        # at most MAX_UPSTREAM_RESPONSE_BYTES, and stopped when the proxy drains.
+        # at most MAX_UPSTREAM_RESPONSE_BYTES, and stopped when the proxy drains or the
+        # client disconnects.
         upstream_res, upstream_body = await upstream_io.send_bounded(
             http_client,
             http_client.build_request(
@@ -717,9 +733,12 @@ async def _process_single_call(
                 timeout=30.0,
             ),
             _MCP_ERROR_BODY_LIMIT,
+            client_receive=client_receive,
         )
         upstream_res.raise_for_status()
         upstream_json = orjson.loads(upstream_body)
+    except upstream_io.ClientGone:
+        raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
         AuditLogger.log_security_event(
             event_type="mcp_upstream_failure",
@@ -878,7 +897,8 @@ async def mcp_gateway(
         try:
             for item in req_data:
                 resp = await _process_single_call(
-                    item, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys
+                    item, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
+                    client_receive=request.receive,
                 )
                 if resp is not None:
                     responses.append(resp)
@@ -886,6 +906,9 @@ async def mcp_gateway(
             # Unreachable after the check above, which counts a superset; kept so the
             # refusal never surfaces as a 500.
             return _scan_budget_error_response(budget_error)
+        except upstream_io.ClientGone:
+            # The calls after this one are never sent: nobody is left to read their replies.
+            return _client_gone_response()
 
         if not responses:
             return Response(status_code=204)
@@ -893,10 +916,13 @@ async def mcp_gateway(
 
     try:
         resp = await _process_single_call(
-            req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys
+            req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
+            client_receive=request.receive,
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
+    except upstream_io.ClientGone:
+        return _client_gone_response()
     if resp is None:
         return Response(status_code=204)
     return JSONResponse(status_code=200, content=resp)

@@ -4,6 +4,7 @@
 reads the provider's error body before the stream starts; a Gemini stream without
 `alt=sse` (one JSON array) carries no `"stream"` field, so the proxy reads it as one reply. Each of these reads is
 bounded like a non-streamed provider reply, and each is stopped when the proxy drains.
+A `/v1/mcp` call is also stopped when its client disconnects, as on the provider routes.
 Over real sockets: the app under uvicorn, a localhost stub for the provider and the
 MCP server.
 """
@@ -12,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, List
 
 import httpx
 import pytest
@@ -195,6 +197,114 @@ def test_mcp_call_waiting_at_drain_is_stopped(proxy, stub, monkeypatch, mcp_to_s
     assert time.monotonic() - started < 5.0
     body = results["response"].json()
     assert "result" not in body and body["error"]["message"]
+
+
+class _Lines(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@pytest.fixture
+def proxy_logs() -> Iterator[_Lines]:
+    """Audit records and the proxy's and uvicorn's own log lines, as they are written."""
+    lines = _Lines()
+    names = ("llm_shield.audit", "llm_shield_proxy", "uvicorn.error", "")
+    for name in names:
+        logging.getLogger(name).addHandler(lines)
+    router_logger = logging.getLogger(mcp_router_module.__name__)
+    level = router_logger.level
+    router_logger.setLevel(logging.INFO)
+    yield lines
+    router_logger.setLevel(level)
+    for name in names:
+        logging.getLogger(name).removeHandler(lines)
+
+
+def _mcp_client_leaves(proxy: ProxyServer, body: Any) -> None:
+    with pytest.raises(httpx.ReadTimeout):
+        httpx.post(
+            proxy.url + "/v1/mcp",
+            headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+            json=body,
+            timeout=1.0,
+        )
+
+
+def _no_failure_logged(lines: _Lines) -> None:
+    errors = [r.getMessage() for r in lines.records if r.levelno >= logging.ERROR]
+    assert not errors, errors
+    # Nothing failed upstream: the proxy ended the call itself, as a provider route does.
+    assert not [r for r in lines.records if "mcp_upstream_failure" in r.getMessage()]
+
+
+def test_mcp_call_is_stopped_when_the_client_leaves(proxy, stub, monkeypatch, mcp_to_stub, proxy_logs):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+    answered = {"n": 0}
+
+    async def slow(conn: StubConnection) -> None:
+        await asyncio.sleep(15)
+        answered["n"] += 1
+        await conn.json_reply(_mcp_result("late"))
+
+    stub.reset(slow)
+    tasks_before = proxy.tasks()
+    _mcp_client_leaves(proxy, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                               "params": {"name": "lookup", "arguments": {}}})
+    assert wait_until(lambda: len(stub.requests) == 1, 5)
+    # The MCP server's connection is closed soon after the client left, not 15 s later.
+    assert wait_until(stub.all_closed, 5)
+    assert answered["n"] == 0
+    assert wait_until(lambda: proxy.tasks() <= tasks_before, 5), (proxy.tasks(), tasks_before)
+    assert wait_until(lambda: any("MCP request was stopped" in r.getMessage() for r in proxy_logs.records), 5)
+    _no_failure_logged(proxy_logs)
+
+
+def test_mcp_batch_sends_no_more_calls_after_the_client_leaves(proxy, stub, monkeypatch, mcp_to_stub, proxy_logs):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+    answered = {"n": 0}
+
+    async def first_slow(conn: StubConnection) -> None:
+        if conn.json["id"] == 1:
+            await asyncio.sleep(3)
+        answered["n"] += 1
+        await conn.json_reply({"jsonrpc": "2.0", "id": conn.json["id"], "result": {}})
+
+    stub.reset(first_slow)
+    calls = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}}
+             for n in (1, 2, 3)]
+    started = time.monotonic()
+    _mcp_client_leaves(proxy, calls)
+    assert wait_until(stub.all_closed, 5)
+    # Past the time the first call would have been answered and the next one sent.
+    time.sleep(max(0.0, 4.5 - (time.monotonic() - started)))
+    assert len(stub.requests) == 1, [r["body"] for r in stub.requests]
+    assert answered["n"] == 0
+    _no_failure_logged(proxy_logs)
+
+
+def test_mcp_batch_with_the_client_present_is_unchanged(proxy, stub, mcp_to_stub):
+    """Control: every call of a batch is forwarded and answered, in order."""
+
+    async def reply(conn: StubConnection) -> None:
+        await asyncio.sleep(0.2)
+        await conn.json_reply({"jsonrpc": "2.0", "id": conn.json["id"], "result": {"n": conn.json["id"]}})
+
+    stub.reset(reply)
+    calls = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}}
+             for n in (1, 2, 3)]
+    response = httpx.post(
+        proxy.url + "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+        json=calls,
+        timeout=30,
+    )
+    assert response.status_code == 200
+    assert [item["result"]["n"] for item in response.json()] == [1, 2, 3]
+    assert len(stub.requests) == 3
 
 
 # --- a streamed request whose provider answers with an error ------------------------
