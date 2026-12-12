@@ -2019,11 +2019,17 @@ async def _proxy_catch_all_internal(
             # Inject stream_options for FinOps usage extraction, into the scanned body and
             # only where the API defines it.
             # Never on a native Gemini or Ollama request: neither API defines the field.
+            # True when the client did not ask for usage itself: the usage the provider then
+            # sends is read for metering and kept from the client.
+            hide_added_usage = False
             if is_streaming and not native_format and adds_stream_options(path, enable_finops_metering):
                 if "stream_options" not in payload:
                     payload["stream_options"] = {"include_usage": True}
+                    hide_added_usage = True
                 elif isinstance(payload["stream_options"], dict):
+                    hide_added_usage = not payload["stream_options"].get("include_usage")
                     payload["stream_options"]["include_usage"] = True
+                hide_added_usage = hide_added_usage and not settings.FINOPS_STREAM_USAGE_TO_ALL_CLIENTS
 
             # Pre-bound: it is assigned further down inside this try, and read again in the
             # response path, which pyright showed can be reached without the assignment
@@ -2406,6 +2412,7 @@ async def _proxy_catch_all_internal(
                                 path=path,
                                 request_id=request_id,
                                 client_format=client_format,
+                                hide_added_usage=hide_added_usage,
                             ):
                                 yield b_chunk
                     except upstream_io.UpstreamStreamStopped as stopped:

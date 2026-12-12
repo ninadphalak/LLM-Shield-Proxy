@@ -77,6 +77,23 @@ _REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
 _REASONING_DETAIL_TEXT_KEYS = ("text", "summary")
 _REASONING_DETAIL_IDENTITY_KEYS = ("type", "index", "id", "format")
 
+# Every field of the chunk an OpenAI provider adds at the end of a stream when the request
+# asked for usage: `choices` is empty and `usage` holds the counts. A chunk with any other
+# field is not this one (Azure's prompt_filter_results chunk, for one).
+_USAGE_CHUNK_KEYS = frozenset(
+    {"id", "object", "created", "model", "system_fingerprint", "service_tier", "obfuscation", "choices", "usage"}
+)
+
+
+def _is_usage_chunk(event: Any) -> bool:
+    """True for the usage-only chunk a provider sends when the request asked for usage."""
+    return (
+        isinstance(event, dict)
+        and event.get("choices") == []
+        and isinstance(event.get("usage"), dict)
+        and event.keys() <= _USAGE_CHUNK_KEYS
+    )
+
 
 def _container(root: Any, path: Tuple[Any, ...]) -> Any:
     """The object that holds the last key of `path`, below `root`."""
@@ -787,6 +804,7 @@ async def rehydrate_sse_stream(
     path: str = "v1/chat/completions",
     request_id: Optional[str] = None,
     client_format: str = "openai",
+    hide_added_usage: bool = False,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -794,6 +812,10 @@ async def rehydrate_sse_stream(
     Anthropic event stream into OpenAI chunks, for an OpenAI client the proxy routed to
     Anthropic. "anthropic" keeps Anthropic events as they are and restores values inside
     them, for a client of the Anthropic Messages API, whatever upstream answers it.
+
+    `hide_added_usage` is True when the proxy, not the client, asked the provider for
+    usage. Metering still reads it, but the client gets the stream the provider would have
+    sent it without the request: no usage-only chunk and no `"usage": null` on each chunk.
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -1058,6 +1080,9 @@ async def rehydrate_sse_stream(
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
         stream_has_event_headers = False
+        # True after a usage chunk the client did not ask for was dropped: the blank line
+        # that ends its event goes with it.
+        drop_blank_line = False
 
         def _take_held_fields() -> str:
             """The held field lines of the current event, ready to precede its data."""
@@ -1167,7 +1192,10 @@ async def rehydrate_sse_stream(
 
                         # The space after `data:` is optional in the SSE spec.
                         sse_payload = stripped[5:].lstrip() if stripped.startswith("data:") else None
+                        if sse_payload is not None:
+                            drop_blank_line = False
                         if sse_payload is not None and sse_payload != "[DONE]":
+                            drop_event = False
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
@@ -1221,6 +1249,9 @@ async def rehydrate_sse_stream(
                                             app_state.spawn_background_task(
                                                 asyncio.to_thread(_record_sse_metrics, v_id, model, prompt_tokens, completion_tokens, total_tokens, s_id)
                                             )
+                                if hide_added_usage and _is_usage_chunk(data_obj):
+                                    # Read above for metering; the client did not ask for it.
+                                    drop_event = True
 
                                 # 1. OpenAI Chat Completion Delta
                                 choices = data_obj.get("choices", [])
@@ -1242,6 +1273,9 @@ async def rehydrate_sse_stream(
                                     if restored_event is not None:
                                         line = f"data: {json.dumps(restored_event).decode('utf-8')}"
                                 elif choices and isinstance(choices, list):
+                                    if hide_added_usage and "usage" in data_obj and data_obj["usage"] is None:
+                                        # Only there because the proxy asked for usage.
+                                        del data_obj["usage"]
                                     # Every choice the event carries, not just the first.
                                     sibling_buffer = None
                                     # Reasoning text this event already sent through its window:
@@ -1501,6 +1535,11 @@ async def rehydrate_sse_stream(
                                 header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
                                 for ready in _queue_output((header + pre_line + "\n\n").encode("utf-8")):
                                     yield ready
+                            if drop_event:
+                                # Its field lines and the blank line after it go with it.
+                                _take_held_fields()
+                                drop_blank_line = True
+                                continue
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         elif sse_payload == "[DONE]":
@@ -1553,6 +1592,8 @@ async def rehydrate_sse_stream(
 
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
+                        elif drop_blank_line and not stripped:
+                            drop_blank_line = False
                         else:
                             # A blank line ends the event; any other data line is its own.
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
