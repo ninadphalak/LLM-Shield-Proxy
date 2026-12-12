@@ -155,14 +155,18 @@ Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
   `"path": "v1/guard/redact"` and adds its counts to `llm_shield_pii_redacted_total`. Before,
   the guard routes wrote neither. The record holds counts by entity type, never a value. It
   counts the values that call stored as new in the session: a value an earlier call already
-  stored counts 0. With `REDIS_URL` and the default `SYNTHETIC` mode, a new value that two
-  replicas store at the same moment counts once; with `STRUCTURAL_TAG` each replica then
-  stores its own placeholder for it, and each counts it. With `SCRUB`, `HMAC` or
-  `STATELESS_CRYPTO` nothing is stored, so each call counts its own distinct values. (On the
-  provider routes the count is the session's running total.) A refused or failed redact
-  writes no record. With `AUDIT_DURABILITY` set to `durable` or `required`, a redact whose
-  record cannot be written is refused with `500` (`audit_error`) and returns no text.
-  Rehydrate calls write no record.
+  stored counts 0. With `REDIS_URL`, two calls on one session that store the same new value
+  at the same moment, on one replica or several, count it once in `SYNTHETIC` mode (the
+  default). In `STRUCTURAL_TAG` mode each of those calls stores its own placeholder for the
+  value, and each counts it. `SYNTHETIC` does the same when every stand-in for the value is
+  already taken by other values in the session. With `SCRUB`, `HMAC` or `STATELESS_CRYPTO`
+  nothing is stored, so each call counts its own distinct values. (On the provider routes the
+  count is the session's running total.) A refused redact writes no record. A redact that
+  stores values and then fails (`500` `redaction_error`, `413` at
+  `VAULT_MAX_ENTRIES_PER_SESSION`, or the `500` `audit_error` described next) writes no record
+  either, but the values it stored stay in the session, so a retry records them as 0. With
+  `AUDIT_DURABILITY` set to `durable` or `required`, a redact whose record cannot be written
+  is refused with `500` (`audit_error`) and returns no text. Rehydrate calls write no record.
 - **Streaming makes one Shield call per chunk.** A Shield restart or deploy during a stream
   cuts that stream; run more than one replica with `REDIS_URL` so one can restart while the
   other serves. With `ENABLE_RATE_LIMITING=true` these calls use their own bucket
