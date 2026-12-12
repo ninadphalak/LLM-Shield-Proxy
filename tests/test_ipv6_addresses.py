@@ -60,6 +60,14 @@ FORMS = {
         "path \\fe80::1 and \\bad1::1234 x",
         ["\\fe80::1", "\\bad1::1234"],
     ),
+    # tcpdump and BSD netstat write the port after a dot. The dot and the port stay.
+    "a dot and a port (tcpdump)": (
+        "IP6 2001:db8::1.443 > fe80::1ff:fe23:4567:890a.51234: Flags [S]",
+        ["2001:db8::1", "fe80::1ff:fe23:4567:890a"],
+    ),
+    "a dot and a port (netstat)": ("tcp6 0 0 2001:db8::7.22 2001:db8::9.51000 ESTAB", ["2001:db8::7", "2001:db8::9"]),
+    # The IPv4 rule reads "192.0.2.1.443" as one value, port included, as 1.9 did.
+    "IPv4-mapped, a dot and a port": ("tcp4 0 0 ::ffff:192.0.2.1.443 ESTAB", ["::ffff:192.0.2.1.443"]),
 }
 # What is left of each text once its addresses are taken out.
 _PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
@@ -86,6 +94,9 @@ NOT_ADDRESSES = [
     "thin = df.values[::100]  # every 100th row",
     "head, tail = rows[:1000], rows[1000::]; del a[::1000]; b = data[100::2]",
     "www:x:103:104::/var/www:/bin/false and user:x:500:500::/home/user:/bin/sh",
+    # A dot and a number after text that is not an address, or after the start of an IPv4 tail.
+    "ver 1.2::3.4, 10::1.5 at 12:30:45.123, ratio 16:9.5, x[1000::2.5] and y[100::25.75]",
+    "::ffff:1.2 and ::ffff:1.2.3 and ::ffff:192.0.2 and 1:2:3:4:5:6:7:8.443",
 ]
 
 
@@ -197,6 +208,15 @@ def test_detect_ipv6_addresses_false_forwards_ipv6_and_still_replaces_ipv4(httpx
     sent = _sent({"messages": [{"role": "user", "content": "hosts 2001:db8::1 and 192.0.2.10"}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == "hosts 2001:db8::1 and [IP_ADDRESS_1]"
+
+
+def test_detect_ipv6_addresses_false_reads_a_dot_and_a_port_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_IPV6_ADDRESSES", False)
+    text = "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:192.0.2.1.443 y"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:[IP_ADDRESS_1] y"
 
 
 def test_an_ipv6_address_that_an_entropy_token_overlaps_is_replaced_past_the_token(httpx_mock, monkeypatch):
@@ -331,7 +351,9 @@ def test_an_ipv6_address_in_a_reply_is_replaced_with_response_redaction_on(strea
 
 
 @pytest.mark.parametrize(
-    "unit", ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 "], ids=repr
+    "unit",
+    ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5."],
+    ids=repr,
 )
 def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):
     text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]

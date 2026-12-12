@@ -695,7 +695,8 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     """The IPv6 address `run` holds, as (0, end), or None.
 
     One dot or a single colon at the end is punctuation after the address and is left out, and
-    so is a port after an IPv4 tail ("::ffff:192.0.2.1:8080", as Node.js logs a client).
+    so is a port after an IPv4 tail ("::ffff:192.0.2.1:8080", as Node.js logs a client) or
+    after a dot ("2001:db8::1.443", see below).
     What remains must parse as an IPv6 address, hold a decimal digit and hold a group of three
     or four hex digits ("fe80::1", "2001:db8::", "::ffff:192.0.2.1"). So "::" and "::1" (no host),
     "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios), groups of two hex
@@ -712,23 +713,41 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
         head, _colon, port = value.rpartition(":")
         if "." in head and port.isdigit() and len(port) <= 5:
             value, end = head, len(head)
+    if _is_ipv6_address(value):
+        return 0, end
+    # tcpdump and BSD netstat write the port after a dot: "2001:db8::1.443". The dot and the
+    # port stay as written. An address with an IPv4 tail ("::ffff:192.0.2.1.443") is kept
+    # whole, port included: the IPv4 rule reads "192.0.2.1.443" as one value, as in 1.9.
+    # Decimal digits and a dot after "ffff:" start an IPv4 tail ("::ffff:1.2"), not a port.
+    head, _dot, port = value.rpartition(".")
+    if port.isdigit() and len(port) <= 5 and int(port) <= 65535 and _is_ipv6_address(head):
+        if "." in head:
+            return 0, end
+        before, _colon, last = head.rpartition(":")
+        if not (last.isdigit() and before[-4:].lower() == "ffff"):
+            return 0, len(head)
+    return None
+
+
+def _is_ipv6_address(value: str) -> bool:
+    """Whether `value` is an IPv6 address that _ipv6_address keeps (see there)."""
     # Cheap tests first: most runs are times, MAC addresses, slices and ratios.
     if "::" not in value and value.count(":") != (6 if "." in value else 7):
-        return None
+        return False
     if len(value) > _IPV6_MAX_CHARS or not _IPV6_LONG_GROUP.search(value) or not _IPV6_DIGIT.search(value):
-        return None
+        return False
     # "::" with one or two groups of decimal digits only is a slice ("[::100]", "[1000::]") or
     # the empty field of a passwd record ("103:104::"), not an address.
     groups = [group for group in value.split(":") if group]
     if "::" in value and len(groups) <= 2 and all(group.isdigit() for group in groups):
-        return None
+        return False
     if not settings.DETECT_IPV6_ADDRESSES:
-        return None
+        return False
     try:
         ipaddress.IPv6Address(value)
     except ValueError:
-        return None
-    return 0, end
+        return False
+    return True
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
@@ -1455,10 +1474,13 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     if dropped:
         non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
 
-    # A span that ends on a digit while the run continues is a partial match.
+    # A span that ends on a digit while the run continues is a partial match. An IPv6
+    # address before a dot is whole: the digits after the dot are a port (_ipv6_address).
     completed: List[Tuple[int, int, str, str]] = []
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
-        if end > start and text[end - 1].isdigit():
+        if end > start and text[end - 1].isdigit() and not (
+            entity_type == "IP_ADDRESS" and ":" in matched_text and text[end : end + 1] == "."
+        ):
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
             if formats_of_1_8:
                 grown = _extend_span_over_digit_run(text, end, limit)
