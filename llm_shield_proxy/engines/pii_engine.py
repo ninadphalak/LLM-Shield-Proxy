@@ -2070,7 +2070,7 @@ class PIIEngine:
                 try:
                     decoded_text = unquote(probe, errors="ignore")
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("Percent candidate decode failed: %s", exc)
+                    logger.debug("Percent candidate decode failed: %s", type(exc).__name__)
                     continue
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:
@@ -2107,7 +2107,7 @@ class PIIEngine:
                 try:
                     decoded_text = html.unescape(probe)
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("HTML entity candidate decode failed: %s", exc)
+                    logger.debug("HTML entity candidate decode failed: %s", type(exc).__name__)
                     continue
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:

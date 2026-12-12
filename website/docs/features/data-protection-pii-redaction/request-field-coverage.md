@@ -491,8 +491,11 @@ Every other value is scanned, also under a name that looks like a credential (`s
 URL and the logged one. A phone or card shape inside a longer id
 (`gen-1743464097-8jzPde0IgxLd6GncfBAe`) is part of the id and is left alone.
 
-The forwarded URL, the server's access line, the error lines and `PROXY_TRAFFIC_EVENT` all use
-the result of that one scan. The access line never scans by itself: a request refused before
+The forwarded URL, the server's access line, the error lines, `PROXY_TRAFFIC_EVENT` and
+`PII_REDACTION_EVENT` all use the result of that one scan. The retry and failover records
+(`UPSTREAM_RETRY_ATTEMPT` `url`, `PROVIDER_FAILOVER_TRIGGERED` `fallback_url`) and the httpx
+`HTTP Request:` log line name the provider's scheme, host and port only, never the path or
+query. The access line never scans by itself: a request refused before
 the scan (a wrong key, a body over the size limit) is written as `[path not recorded]`. Fixed
 routes such as `/health` are written as sent. When every key has `pass`, lines are written as
 in 1.8.0. `ext_proc` sends a changed `:path` back to Envoy and asks it to pick the

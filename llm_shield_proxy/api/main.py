@@ -57,6 +57,7 @@ from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
+from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
@@ -109,6 +110,8 @@ from llm_shield_proxy.streaming.streaming import (
 )
 
 logger = logging.getLogger(__name__)
+# httpx logs each provider call with its full URL; keep the origin only.
+install_httpx_url_filter()
 
 # hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
 silence_hpack_logs()
@@ -2243,8 +2246,10 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        # Type and status only: an HTTPStatusError names the URL with its query.
-                        logger.warning("Upstream streaming attempt failed (%s)", _attempt_error(err))
+                        # Type, status and origin only: the path and query can hold a value.
+                        logger.warning(
+                            "Upstream streaming attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2437,7 +2442,9 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(502)
                         return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning("Upstream request attempt failed (%s)", _attempt_error(err))
+                        logger.warning(
+                            "Upstream request attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2584,7 +2591,7 @@ async def _proxy_catch_all_internal(
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
                                 except Exception as e:
-                                    logger.error(f"Failed to record token metrics: {e}")
+                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
                             if total_tokens > 0:
