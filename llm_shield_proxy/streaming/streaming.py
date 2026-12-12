@@ -815,7 +815,8 @@ async def rehydrate_sse_stream(
 
     `hide_added_usage` is True when the proxy, not the client, asked the provider for
     usage. Metering still reads it, but the client gets the stream the provider would have
-    sent it without the request: no usage-only chunk and no `"usage": null` on each chunk.
+    sent it without the request: no usage-only chunk and no `"usage": null` on a chunk
+    that carries choices.
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
