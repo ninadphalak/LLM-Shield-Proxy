@@ -491,6 +491,21 @@ class Settings(BaseSettings):
             "matches a prefix (x-my-gateway-*). They are still scanned. Overridable per virtual key."
         ),
     )
+    REQUEST_PATH_PII_POLICY: Literal["redact", "block", "pass"] = Field(
+        default="redact",
+        description=(
+            "Personal data in the URL path and query, on the provider routes and in the Envoy "
+            "ext_proc listener (`:path`). Each path segment, query name and query value is "
+            "percent-decoded and scanned on its own with the identifier rules; a piece of digits "
+            "only is an id and is not scanned. 'redact' replaces a piece with a detection by "
+            "REDACTED_<TYPE> (on the provider routes a query pair with one is dropped) and writes "
+            "one REQUEST_PATH_PII audit record per URL part. 'block' answers 400 "
+            "(request_path_pii). Under both, a URL with more than 128 pieces or 8,192 characters "
+            "is answered 414 (request_path_pii) and a detector error 503. Credentials in the URL "
+            "are forwarded and hidden in logs. 'pass' forwards and logs the URL as sent, as 1.8.0 "
+            "did. Overridable per virtual key."
+        ),
+    )
     QUERY_FORWARD: Literal["allowlist", "none"] = Field(
         default="allowlist",
         description=(
