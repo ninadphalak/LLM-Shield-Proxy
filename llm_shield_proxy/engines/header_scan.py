@@ -422,10 +422,10 @@ def _scan_piece(
         return _keep(span, uuids, client_ip, whole, payment_name) and (also_keep is None or also_keep(span, working))
 
     kept: List[Tuple[int, int, str, str]] = []
-    rescans = [_MAX_RESCANS]
+    rescan = _Rescan(working, profile, acted_on, uuids)
     for span in spans:
-        kept.extend([span] if acted_on(span) else _beaten_spans(working, span, profile, acted_on, rescans))
-    kept = _without_overlaps(kept)
+        kept.extend([span] if acted_on(span) else rescan.beaten(span))
+    kept = _without_overlaps(working, kept)
     possible = not payment_name and any(
         span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
         for span in spans
@@ -442,70 +442,85 @@ def _scan_piece(
     return "".join(pieces), [span[2] for span in kept], possible
 
 
-def _beaten_spans(
-    working: str,
-    dropped: Tuple[int, int, str, str],
-    profile: Optional[CompiledProfile],
-    acted_on: Callable[[Tuple[int, int, str, str]], bool],
-    rescans: List[int],
-) -> List[Tuple[int, int, str, str]]:
-    """The detections a dropped one hid.
+class _Rescan:
+    """The detections dropped matches hid, for one value.
 
     Under the 1.8.0 overlap rule the first match wins, so in `1299 415-555-0132` a card match
     covers the phone number and is then not acted on (not high confidence), and in
-    `123-45-6789 1234` it covers the SSN. A dropped match of more than one word is scanned
-    again twice: from its second word on (reading a little past its end, for a value it cut)
-    and without its last word. A match of one word hides nothing. `rescans` bounds the work
-    for one value; past it a dropped match is acted on as it is (fail closed).
+    `123-45-6789 1234` it covers the SSN. A dropped card or phone match of more than one word
+    is scanned again twice: from its second word on (reading a little past its end, for a
+    value it cut) and without its last word. A match of one word hides nothing, and nothing
+    inside a UUID is acted on. Each window is read once; past _MAX_RESCANS windows a dropped
+    match is acted on as it is (fail closed).
     """
-    start, end = dropped[0], dropped[1]
-    second = start
-    while second < end and working[second].isalnum():
-        second += 1
-    while second < end and not working[second].isalnum():
-        second += 1
-    if second >= end:
-        return []
-    if rescans[0] <= 0:
-        return [dropped]
-    rescans[0] -= 1
-    cut = end
-    while cut > start and working[cut - 1].isalnum():
-        cut -= 1
-    while cut > start and not working[cut - 1].isalnum():
-        cut -= 1
-    found: List[Tuple[int, int, str, str]] = []
-    for offset, window in ((second, working[second:min(len(working), end + _BEATEN_WINDOW)]), (start, working[start:cut])):
-        for inner in pii_engine.detect_spans(window, profile, tier1_only=True, formats_of_1_8=True):
-            span = (offset + inner[0], offset + inner[1], inner[2], inner[3])
-            if span[0] < end and span != dropped:
-                found.extend([span] if acted_on(span) else _beaten_spans(working, span, profile, acted_on, rescans))
-    return found
+
+    def __init__(
+        self,
+        working: str,
+        profile: Optional[CompiledProfile],
+        acted_on: Callable[[Tuple[int, int, str, str]], bool],
+        uuids: List[Tuple[int, int]],
+    ) -> None:
+        self.working = working
+        self.profile = profile
+        self.acted_on = acted_on
+        self.uuids = uuids
+        self.windows: set = set()
+
+    def beaten(self, dropped: Tuple[int, int, str, str]) -> List[Tuple[int, int, str, str]]:
+        working = self.working
+        start, end = dropped[0], dropped[1]
+        if dropped[2] not in ("CREDIT_CARD", "PHONE") or any(u[0] < end and start < u[1] for u in self.uuids):
+            return []
+        second = start
+        while second < end and working[second].isalnum():
+            second += 1
+        while second < end and not working[second].isalnum():
+            second += 1
+        if second >= end:
+            return []
+        cut = end
+        while cut > start and working[cut - 1].isalnum():
+            cut -= 1
+        while cut > start and not working[cut - 1].isalnum():
+            cut -= 1
+        found: List[Tuple[int, int, str, str]] = []
+        for window in ((second, min(len(working), end + _BEATEN_WINDOW)), (start, cut)):
+            if window in self.windows or window[0] >= window[1]:
+                continue
+            if len(self.windows) >= _MAX_RESCANS:
+                return [dropped]
+            self.windows.add(window)
+            offset = window[0]
+            for inner in pii_engine.detect_spans(working[offset:window[1]], self.profile, tier1_only=True, formats_of_1_8=True):
+                span = (offset + inner[0], offset + inner[1], inner[2], inner[3])
+                if span[0] < end and span != dropped:
+                    found.extend([span] if self.acted_on(span) else self.beaten(span))
+        return found
 
 
 # How far past a dropped match the second scan reads: the longest phone, card or SSN.
 _BEATEN_WINDOW = 32
-# Second scans for one value (each reads at most the dropped match plus _BEATEN_WINDOW).
-_MAX_RESCANS = 32
+# Windows read again for one value (each at most a dropped match plus _BEATEN_WINDOW).
+_MAX_RESCANS = 64
 
 
-def _without_overlaps(spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
-    """In each group of overlapping spans the longest is kept first, so a second scan's full
-    card number wins over a phone-shaped part of it. Groups are found in one pass."""
-    kept: List[Tuple[int, int, str, str]] = []
-    group: List[Tuple[int, int, str, str]] = []
-    group_end = -1
-    for span in sorted(spans) + [(1 << 62, 1 << 62, "", "")]:
-        if group and span[0] >= group_end:
-            chosen: List[Tuple[int, int, str, str]] = []
-            for candidate in sorted(group, key=lambda item: (item[0] - item[1], item[0])):
-                if all(candidate[1] <= other[0] or candidate[0] >= other[1] for other in chosen):
-                    chosen.append(candidate)
-            kept.extend(sorted(chosen))
-            group = []
-        group.append(span)
-        group_end = max(group_end, span[1]) if len(group) > 1 else span[1]
-    return kept
+def _without_overlaps(working: str, spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
+    """Overlapping spans (a second scan's finds) become one, typed as the longest of them, so
+    no part of a value is left out. Spans that do not overlap are returned as they are."""
+    merged: List[Tuple[int, int, str, str]] = []
+    longest = 0
+    for span in sorted(spans):
+        if merged and span[0] < merged[-1][1]:
+            last = merged[-1]
+            kind = span[2] if span[1] - span[0] > longest else last[2]
+            longest = max(longest, span[1] - span[0])
+            end = max(last[1], span[1])
+            merged[-1] = (last[0], end, kind, working[last[0]:end])
+        else:
+            merged.append(span)
+            longest = span[1] - span[0]
+    return merged
 
 
 def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str], bool]:

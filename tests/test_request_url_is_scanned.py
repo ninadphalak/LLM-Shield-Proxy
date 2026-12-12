@@ -201,7 +201,7 @@ def test_a_number_next_to_a_value_in_a_header_does_not_hide_it(httpx_mock, vk, m
 
     sent = httpx_mock.get_requests()[0].headers
     assert sent["x-note"] == "1299 [REDACTED_PHONE]"
-    assert sent["x-card"] == "1234 [REDACTED_CREDIT_CARD]"
+    assert sent["x-card"] == "[REDACTED_CREDIT_CARD]"  # overlapping finds become one
 
 
 @pytest.mark.parametrize("value", [PHONE, "123-45-6789", "4111-1111-1111-1111", EMAIL])
