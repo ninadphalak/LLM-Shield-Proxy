@@ -348,6 +348,11 @@ mapping and that the naive single-call version really does reproduce that defect
   the Shield's defaults, 4096 and 8,000,000 (before, 256 and 1,000,000). If you raise them on
   the Shield, raise them there as well on that wiring. When the Shield refuses a batch the
   shim sent, the shim blocks the request with `LLM Shield returned 413; blocking the request.`
+- **Do not set `scan_raw_request` or `run_in_parallel` on the `llm_shield_proxy` guardrail.**
+  With `scan_raw_request: true`, LiteLLM throws the redaction away and sends the original
+  request to the provider. It logs only a WARNING line. With `run_in_parallel: true`, the
+  reply is not restored, so the client gets the stand-ins, with no error. Measured with
+  LiteLLM 1.106.0, 1.108.30 and 1.113.3.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON
