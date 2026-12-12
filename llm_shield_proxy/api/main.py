@@ -42,7 +42,7 @@ from watchdog.observers import Observer
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import session_vaults, upstream_io
-from llm_shield_proxy.api.guard_router import guard_router
+from llm_shield_proxy.api.guard_router import guard_router, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
@@ -1743,10 +1743,12 @@ async def _proxy_catch_all_internal(
 
     # Extract client authorization
     client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
         client_auth = headers.get(key_name, "").strip()
+        client_key_header = key_name
 
     valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False
@@ -1770,6 +1772,7 @@ async def _proxy_catch_all_internal(
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
     else:
+        note_refused_key("The proxy route", client_key_header if client_auth else None)
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},
