@@ -283,6 +283,11 @@ def _refusal_cases(tmp: Path) -> Dict[str, Tuple[str, Dict[str, str], str]]:
     not_a_key.write_text("not a key\n", encoding="utf-8")
     return {
         "weak encryption key": ("", {"SHIELD_ENCRYPTION_KEY": "0" * 64}, "SHIELD_ENCRYPTION_KEY"),
+        "weak key with the removed override": (
+            "",
+            {"SHIELD_ENCRYPTION_KEY": "0" * 64, "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY": "true"},
+            "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY was removed in 1.9.0",
+        ),
         "vault unreachable": (
             "",
             {
@@ -306,6 +311,7 @@ def _refusal_cases(tmp: Path) -> Dict[str, Tuple[str, Dict[str, str], str]]:
     "case",
     [
         "weak encryption key",
+        "weak key with the removed override",
         "vault unreachable",
         "fips self-test",
         "ext_proc without libraries",
@@ -321,6 +327,17 @@ def test_each_refusal_is_one_line_and_exit_2(app_dir, case):
     assert code == 2, output[-3000:]
     assert "Traceback" not in output, output[-3000:]
     assert len(_lines_naming(output, names)) == 1, output[-3000:]
+
+
+def test_the_removed_override_in_a_settings_file_is_named_in_the_refusal(app_dir):
+    """ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY (removed in 1.9.0) left in .env: the weak key is
+    still refused, and the one line says where the setting is and how to make a key."""
+    (app_dir / ".env").write_text("ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true\n", encoding="utf-8")
+    code, output = _refused(app_dir, _launcher(free_port(), ""), SHIELD_ENCRYPTION_KEY="0" * 64)
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output, output[-3000:]
+    naming = _lines_naming(output, "was removed in 1.9.0", str(app_dir / ".env"), "secrets.token_hex(32)")
+    assert len(naming) == 1, output[-3000:]
 
 
 def _ask_for_ext_proc(app_dir: Path, where: str) -> None:

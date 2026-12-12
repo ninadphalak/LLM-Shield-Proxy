@@ -31,9 +31,13 @@ WEAK_KEYS = {
 }
 
 
+REMOVED = "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY"
+
+
 @pytest.fixture(autouse=True)
 def _fresh_key_state(monkeypatch):
-    monkeypatch.setattr(settings, "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY", False, raising=False)
+    monkeypatch.delenv(REMOVED, raising=False)
+    monkeypatch.setattr(settings, "_settings_files_read", ())
     crypto_vault.zeroize_crypto_material()
     yield
     crypto_vault.zeroize_crypto_material()
@@ -56,7 +60,8 @@ def test_startup_refuses_a_weak_key_and_says_how_to_generate_one(monkeypatch, ki
     message = str(refused.value)
     assert message.startswith("SHIELD_ENCRYPTION_KEY ")
     assert GENERATE in message
-    assert "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY" in message
+    assert "every replica at once" in message
+    assert REMOVED not in message, "the refusal still offers the removed override"
     key_quoted = key in message
     assert not key_quoted, "the refusal repeats the key"
 
@@ -138,18 +143,54 @@ def test_an_unset_key_still_starts(monkeypatch):
         assert client.get("/healthz").status_code == 200
 
 
-def test_the_override_starts_with_a_loud_error(monkeypatch, caplog):
+def _leave_removed_setting(monkeypatch, tmp_path, where: str) -> str:
+    """Sets the override removed in 1.9.0 in `where`; returns how messages name that place."""
+    if where == "environment":
+        monkeypatch.setenv(REMOVED, "true")
+        return "the environment"
+    path = tmp_path / where
+    line = f"{REMOVED.lower()}: true\n" if where == "config.yaml" else f"{REMOVED}=true\n"
+    path.write_text(line, encoding="utf-8")
+    monkeypatch.setattr(settings, "_settings_files_read", (str(path),))
+    return str(path)
+
+
+@pytest.mark.parametrize("where", ["environment", ".env", "config.yaml"])
+def test_the_removed_override_no_longer_starts_a_weak_key(monkeypatch, tmp_path, where):
+    named = _leave_removed_setting(monkeypatch, tmp_path, where)
     monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0" * 64)
-    monkeypatch.setattr(settings, "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY", True)
-    with caplog.at_level("ERROR"):
+    with pytest.raises(RuntimeError) as refused:
+        with TestClient(app):
+            pass
+    message = str(refused.value)
+    assert f"{REMOVED} was removed in 1.9.0 and has no effect; remove it from {named}." in message
+    assert GENERATE in message and "\n" not in message
+    assert "0" * 64 not in message
+
+
+@pytest.mark.parametrize("where", ["environment", ".env", "config.yaml"])
+def test_the_removed_override_with_a_good_key_starts_with_one_warning(monkeypatch, tmp_path, caplog, where):
+    named = _leave_removed_setting(monkeypatch, tmp_path, where)
+    with caplog.at_level("WARNING"):
         with TestClient(app) as client:
             assert client.get("/healthz").status_code == 200
-    assert "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY" in caplog.text
-    assert GENERATE in caplog.text
+    lines = [r for r in caplog.records if REMOVED in r.getMessage()]
+    assert len(lines) == 1 and lines[0].levelname == "WARNING"
+    assert f"removed in 1.9.0 and has no effect; remove it from {named}." in lines[0].getMessage()
 
 
-def test_stateless_crypto_never_encrypts_under_a_weak_key(monkeypatch):
+def test_an_empty_removed_setting_is_not_reported(monkeypatch, tmp_path):
+    path = tmp_path / ".env"
+    path.write_text(f"{REMOVED}=\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "_settings_files_read", (str(path),))
+    assert settings.removed_settings_found() == {}
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_stateless_crypto_never_encrypts_under_a_weak_key(monkeypatch, override):
     # A weak key that reached the process some other way than startup (a hot reload).
+    if override:
+        monkeypatch.setenv(REMOVED, "true")
     monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0" * 64)
     with pytest.raises(ValueError):
         crypto_vault.get_crypto_dek()
@@ -159,7 +200,9 @@ def test_a_reload_cannot_install_a_weak_key(monkeypatch, tmp_path):
     good = secrets.token_hex(32)
     monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", good)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.yaml").write_text("shield_encryption_key: '" + "0" * 64 + "'\n", encoding="utf-8")
+    weak = "shield_encryption_key: '" + "0" * 64 + "'\n"
+    # The override removed in 1.9.0 does not let a reload install it either.
+    (tmp_path / "config.yaml").write_text(weak + f"{REMOVED.lower()}: true\n", encoding="utf-8")
     monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", good)
     settings.reload()
     kept = settings.SHIELD_ENCRYPTION_KEY == good

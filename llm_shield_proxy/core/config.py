@@ -212,6 +212,30 @@ def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str])
     return ""
 
 
+# Settings that no longer exist, with the release that removed them. extra="ignore" drops
+# an unknown name without a word, so Settings.removed_settings_found() looks for these.
+REMOVED_SETTINGS = {"ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY": "1.9.0"}
+
+
+def _names_given_a_value(path: str) -> set[str]:
+    """The setting names a .env file or config.yaml gives a value, upper case. No value is kept."""
+    try:
+        items: Any
+        if os.path.basename(path) == "config.yaml":
+            import yaml
+
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            items = data.items() if isinstance(data, dict) else ()
+        else:
+            from dotenv import dotenv_values
+
+            items = dotenv_values(path, encoding="utf-8").items()
+        return {str(key).upper() for key, value in items if value not in (None, "")}
+    except Exception:  # nosec B110 noqa: S110 - an unreadable file names nothing
+        return set()
+
+
 def _not_applied(path: str) -> str:
     return f"Settings file {path} was not applied" if path else "A settings file was not applied"
 
@@ -699,14 +723,6 @@ class Settings(BaseSettings):
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
     )
-    ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY: bool = Field(
-        default=False,
-        description=(
-            "Start even when SHIELD_ENCRYPTION_KEY is a published example key or one repeated "
-            "byte. Temporary (to be removed in 1.9.0), for installs that must upgrade before "
-            "they can change the key on every replica. Logs an error on every start."
-        ),
-    )
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
@@ -1179,7 +1195,7 @@ class Settings(BaseSettings):
                 from llm_shield_proxy.security.key_strength import encryption_key_problem
 
                 reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
-                if reason and not candidate.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+                if reason:
                     self._rejected(
                         initial,
                         base_files,
@@ -1239,6 +1255,20 @@ class Settings(BaseSettings):
     def settings_files_read(self) -> tuple[str, ...]:
         """The .env and config.yaml files the live settings were built from (paths only)."""
         return self._settings_files_read
+
+    def removed_settings_found(self) -> dict[str, str]:
+        """Each removed setting still given a value, with where: "the environment" or a file path.
+
+        Looks in the process environment, then in every file the live settings were built from.
+        """
+        sources = [("the environment", {key.upper() for key, value in os.environ.items() if value})]
+        sources += [(path, _names_given_a_value(path)) for path in self._settings_files_read]
+        found: dict[str, str] = {}
+        for where, names in sources:
+            for name in REMOVED_SETTINGS:
+                if name in names and name not in found:
+                    found[name] = where
+        return found
 
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.

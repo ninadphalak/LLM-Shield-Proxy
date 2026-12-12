@@ -13,7 +13,7 @@ from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import REMOVED_SETTINGS, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
@@ -37,33 +37,34 @@ def configured_key_source() -> Optional[str]:
 
 
 def enforce_encryption_key_policy() -> None:
-    """Startup check: refuse a published or one-byte key, unless the operator overrides it.
+    """Startup check: refuse a published or one-byte key.
 
     A key that is only shorter than 32 bytes starts, with one ERROR line on every start.
-    Raises StartupRefusal (a RuntimeError) with weak_key_message(). With ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
-    the proxy starts and logs the same text at ERROR on every start.
+    Raises StartupRefusal (a RuntimeError) with weak_key_message(). A removed setting still
+    set (ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY until 1.8) is named in that refusal, or in one
+    WARNING line when the key is fine.
     """
     key_src = configured_key_source()
     short = short_key_problem(key_src)
     if short:
         # Starts, as in 1.7.3; STATELESS_CRYPTO still refuses it at first use.
         logger.error(short)
+    leftovers = " ".join(
+        f"{name} was removed in {REMOVED_SETTINGS[name]} and has no effect; remove it from {where}."
+        for name, where in settings.removed_settings_found().items()
+    )
     reason = encryption_key_problem(key_src)
-    if reason is None:
-        return
-    message = weak_key_message(reason)
-    if settings.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
-        logger.error("Starting with ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true. %s", message)
-        return
-    raise StartupRefusal(message)
+    if reason is not None:
+        raise StartupRefusal(f"{weak_key_message(reason)} {leftovers}".rstrip())
+    if leftovers:
+        logger.warning(leftovers)
 
 
 def get_crypto_dek() -> bytes:
     """Retrieves or derives the 256-bit AES-GCM encryption key.
 
     Raises ValueError when no valid key is configured, or when the key is a published
-    or trivial one (see encryption_key_problem) and ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY
-    is off.
+    or trivial one (see encryption_key_problem).
     """
     global _DEK
     if _DEK is not None:
@@ -71,7 +72,7 @@ def get_crypto_dek() -> bytes:
 
     key_src = configured_key_source()
     if key_src:
-        if encryption_key_problem(key_src) and not settings.ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY:
+        if encryption_key_problem(key_src):
             raise ValueError("SHIELD_ENCRYPTION_KEY is not usable (see the startup error).")
         key_bytes = decode_key_material(key_src)
         if key_bytes is not None:
