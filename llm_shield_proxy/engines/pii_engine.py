@@ -2277,7 +2277,8 @@ class PIIEngine:
         A hit charges the scan budget and replays the REDACTION_ALLOW_VALUES counts as the
         scan would, so a request refused without the cache is refused with it. The matched
         text is read from `text`, which the key covers. A scan is stored only when it ran in
-        full and every span's text is `text[start:end]`.
+        full, under the detector state the key was made from (no settings reload since the
+        scope opened), and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
@@ -2293,7 +2294,11 @@ class PIIEngine:
         before = budget.allowed.copy()
         scope.incomplete = False
         spans = self.detect_spans(text, active_profile)
-        if scope.incomplete or any(matched != text[start:end] for start, end, _type, matched in spans):
+        if (
+            scope.incomplete
+            or not scope.unchanged()
+            or any(matched != text[start:end] for start, end, _type, matched in spans)
+        ):
             return spans
         allowed = budget.allowed - before
         scope.cache.put(key, tuple(span[:3] for span in spans), tuple(sorted(allowed.items())))

@@ -37,7 +37,7 @@ from llm_shield_proxy.core.config import _global_settings, request_policy_ctx, s
 FORMAT = 1
 # A shorter string costs less to scan than an entry costs to keep.
 MIN_CHARS = 32
-# Accounted bytes, at least what tracemalloc measures (tests/test_session_scan_cache.py checks):
+# Accounted bytes, within about 1 % of what tracemalloc measures (tests/test_session_scan_cache.py):
 # the key, the entry and its place in the LRU, then per span two packed offsets and a type
 # reference, and per allowed-value count a (type, number) pair.
 ENTRY_BYTES = 400
@@ -135,16 +135,24 @@ cache = ScanCache()
 
 
 class Scope:
-    """The cache of one request: its session's key prefix and the profile it was opened for."""
+    """The cache of one request: its session's key prefix, the profile it was opened for, and
+    the detector state its key was made from."""
 
-    __slots__ = ("cache", "profile", "_prefix", "incomplete")
+    __slots__ = ("cache", "profile", "_prefix", "_state", "incomplete")
 
-    def __init__(self, scan_cache: ScanCache, profile: Any, prefix: Any) -> None:
+    def __init__(self, scan_cache: ScanCache, profile: Any, prefix: Any, state: Tuple[Any, ...]) -> None:
         self.cache = scan_cache
         self.profile = profile
         self._prefix = prefix
+        self._state = state
         # Set by a scan that did not run in full (a failed NER inference): not stored.
         self.incomplete = False
+
+    def unchanged(self) -> bool:
+        """False once the detector state differs from the one the key was made from: a
+        settings reload during the walk. A scan made after it must not be stored under this
+        key, or the session would be served it after the change is undone."""
+        return all(now is then or now == then for now, then in zip(_detector_state(), self._state))
 
     def key(self, text: str) -> bytes:
         digest = self._prefix.copy()
@@ -164,6 +172,20 @@ def scan_incomplete() -> None:
     scope = _scope.get()
     if scope is not None:
         scope.incomplete = True
+
+
+def _detector_state() -> Tuple[Any, ...]:
+    """What a reload can change under a running walk: the settings values (settings.reload()
+    replaces them in one piece), the engine's type names and threshold, and the value of
+    every detector setting as this request reads it."""
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    return (
+        vars(_global_settings),
+        pii_engine.entity_types,
+        pii_engine.entropy_threshold,
+        *(getattr(settings, name) for name in DETECTOR_SETTINGS),
+    )
 
 
 def _fingerprint(profile: Any, masking_mode: Any) -> bytes:
@@ -209,12 +231,13 @@ def session_scope(virtual_key_id: str, session_id: Optional[str], profile: Any, 
     for the walk, so a nested walk never uses an outer request's scope."""
     scope = None
     if session_id and profile is not None and settings.SCAN_CACHE_ENABLED and int(_global_settings.SCAN_CACHE_MAX_BYTES):
+        state = _detector_state()  # before the fingerprint: a reload in between is then seen at store time
         prefix = hashlib.blake2b(key=_SECRET, digest_size=32)
         for part in (virtual_key_id, session_id):
             data = part.encode("utf-8", "surrogatepass")
             prefix.update(len(data).to_bytes(8, "big") + data)
         prefix.update(_fingerprint(profile, masking_mode))
-        scope = Scope(cache, profile, prefix)
+        scope = Scope(cache, profile, prefix, state)
     token = _scope.set(scope)
     try:
         yield

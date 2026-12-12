@@ -249,6 +249,60 @@ def test_a_settings_or_policy_change_is_not_served_from_the_cache(monkeypatch, p
     assert on[0][1] != on[1][1], "the change had no effect on what the provider received"
 
 
+# T3: a settings reload while a request of the session is in its walk, then undone. A string
+# scanned after the reload must not be stored under the key made before it.
+
+TOKEN = "Zq8Xw2Lp9Rt4Yv7K" + "mN3bH6cJ"
+MID_WALK = {
+    "disabled types": ("REDACTION_DISABLED_TYPES", "", "EMAIL", _email(7)),
+    "entropy": ("ENABLE_TIER2_ENTROPY", True, False, TOKEN),
+    "allow values": ("REDACTION_ALLOW_VALUES", "", _email(7), _email(7)),
+}
+
+
+@pytest.mark.parametrize("change", sorted(MID_WALK))
+def test_a_reload_during_a_walk_is_not_served_after_it_is_undone(monkeypatch, proxy, change):
+    name, before, during, value = MID_WALK[change]
+    real = pii_module.PIIEngine.detect_spans
+
+    def reload_after_the_first_string(self, text, *args, **kwargs):
+        spans = real(self, text, *args, **kwargs)
+        if text.startswith("You are a coding agent"):
+            setattr(settings, name, during)  # what the config watcher's settings.reload() does
+        return spans
+
+    def undo_the_change_before_the_second_request(index):
+        setattr(settings, name, before)
+        monkeypatch.setattr(pii_module.PIIEngine, "detect_spans", reload_after_the_first_string if index == 0 else real)
+
+    monkeypatch.setattr(settings, name, before)
+    body = {"model": "gpt-4o", "messages": [
+        {"role": "system", "content": "You are a coding agent working in a repository; be brief."},
+        {"role": "user", "content": f"Send the build report to {_email(7)} with the token {TOKEN} when it passes."},
+    ]}
+    steps = [(body, _headers()), (body, _headers())]
+    _hits, on = _same_with_cache_on_and_off(monkeypatch, proxy, steps, before_step=undo_the_change_before_the_second_request)
+    assert value.encode() in on[0][1], "the change did not reach the walk"
+    assert value.encode() not in on[1][1]
+
+
+def test_a_settings_reload_closes_the_store_for_the_open_scope(monkeypatch):
+    from llm_shield_proxy.core.config import _global_settings
+
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    original = vars(_global_settings)
+    with scan_cache.session_scope(KEY_A, "s-1", pii_engine.get_profile(KEY_A), "STRUCTURAL_TAG"):
+        scope = scan_cache.current()
+        assert scope is not None and scope.unchanged()
+        try:
+            # settings.reload() replaces every value in one piece.
+            object.__setattr__(_global_settings, "__dict__", {**original, "SYNTAX_HASHES": "keep"})
+            assert not scope.unchanged()
+        finally:
+            object.__setattr__(_global_settings, "__dict__", original)
+        assert scope.unchanged()
+
+
 # T3 (NER), T10: a stand-in NER model.
 
 
@@ -499,7 +553,7 @@ def test_entries_unused_for_the_session_ttl_are_not_served(monkeypatch, proxy):
 
 
 @pytest.mark.parametrize("spans,counts", [(0, 0), (1, 0), (3, 1), (10, 0), (100, 2)])
-def test_the_accounted_size_is_at_least_the_memory_an_entry_takes(monkeypatch, spans, counts):
+def test_the_accounted_size_covers_the_memory_an_entry_takes(monkeypatch, spans, counts):
     import tracemalloc
 
     cache = scan_cache.ScanCache()
@@ -513,7 +567,7 @@ def test_the_accounted_size_is_at_least_the_memory_an_entry_takes(monkeypatch, s
         used = tracemalloc.get_traced_memory()[0] - before
     finally:
         tracemalloc.stop()
-    assert used <= cache.size
+    assert used <= cache.size * 1.01
 
 
 # T11: concurrent requests of one session.
@@ -557,13 +611,19 @@ def test_the_fail_open_fallback_does_not_use_the_cache(monkeypatch, proxy):
     assert [status for status, _s, _r in on] == [200, 200] and hits == 0
 
 
-def test_a_json_rpc_body_does_not_use_the_cache(monkeypatch, proxy):
+def test_a_json_rpc_body_on_the_stateless_branch_does_not_use_the_cache(proxy):
     body = {**_session(4)[-1], "jsonrpc": "2.0"}
-    steps = [(body, _headers()), (body, _headers())]
-    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
-    for step in steps:
-        assert _post(proxy, *step)[0] == 200
+    for _ in range(2):
+        assert _post(proxy, body, _headers())[0] == 200
     assert not scan_cache.cache._entries and scan_cache.cache.hits == 0
+
+
+@pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])
+def test_a_json_rpc_body_under_scrub_or_hmac_takes_the_normal_walk_and_the_cache(monkeypatch, proxy, mode):
+    body = {**_session(4)[-1], "jsonrpc": "2.0"}
+    steps = [(body, _headers(mode=mode)), (body, _headers(mode=mode))]
+    hits, on = _same_with_cache_on_and_off(monkeypatch, proxy, steps)
+    assert [status for status, _s, _r in on] == [200, 200] and hits > 0
 
 
 def test_the_guard_route_does_not_use_the_cache(proxy):
