@@ -447,7 +447,30 @@ def test_published_image_is_multi_arch_and_signed_by_index_digest():
     assert build["with"]["push"] is True
     assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
 
-    for step in steps[build_index + 1 :]:
-        text = step.get("run", "") + str(step.get("with", {}))
-        if "@${{" in text:
-            assert "steps.build.outputs.digest" in text
+    by_name = {step.get("name", ""): step for step in steps}
+    sign = next(s for n, s in by_name.items() if n.startswith("Keyless-Sign"))
+    assert "steps.build.outputs.digest" in sign["run"]
+
+    resolve = by_name["Resolve per-platform manifest digests"]
+    assert resolve["id"] == "platforms"
+    for arch in ("amd64", "arm64"):
+        assert f"steps.platforms.outputs.{arch}" in "".join(
+            str(step.get("with", {}).get("image", "")) for step in steps
+            if step.get("uses", "").startswith("anchore/sbom-action@")
+        )
+        sbom = [
+            step for step in steps
+            if step.get("uses", "").startswith("anchore/sbom-action@")
+            and f"steps.platforms.outputs.{arch}" in step["with"]["image"]
+        ]
+        assert len(sbom) == 1
+        assert sbom[0]["with"]["output-file"] == f"sbom-linux-{arch}.spdx.json"
+
+    attest = next(s for n, s in by_name.items() if n.startswith("Attach SBOM"))
+    verify = next(s for n, s in by_name.items() if n.startswith("Verify Signature"))
+    for arch in ("amd64", "arm64"):
+        assert f"steps.platforms.outputs.{arch}" in attest["run"]
+        assert f"sbom-linux-${{arch}}.spdx.json" in attest["run"]
+        assert f"steps.platforms.outputs.{arch}" in verify["run"]
+    assert "cosign verify-attestation" in verify["run"]
+    assert "steps.build.outputs.digest" in verify["run"]

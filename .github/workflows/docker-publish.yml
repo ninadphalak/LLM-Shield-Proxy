@@ -120,38 +120,68 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
+      # The index is signed as one object, but an SBOM describes one image. Scanning
+      # the index would make syft pick the runner's platform, so the attestation on a
+      # two-platform index would describe amd64 only. Each platform manifest gets its
+      # own SBOM and its own attestation instead.
+      - name: Resolve per-platform manifest digests
+        id: platforms
+        run: |
+          set -euo pipefail
+          ref="${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
+          manifest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}')
+          for arch in amd64 arm64; do
+            digest=$(jq -r --arg arch "$arch"               '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | first | .digest // empty'               <<<"$manifest")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no linux/$arch manifest in $ref"; exit 1; }
+            echo "$arch=$digest" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Generate SBOM (SPDX JSON) with Syft
+      - name: Generate SBOM (SPDX JSON) with Syft, linux/amd64
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.platforms.outputs.amd64 }}
           format: spdx-json
-          output-file: sbom.spdx.json
+          output-file: sbom-linux-amd64.spdx.json
+          artifact-name: sbom-linux-amd64.spdx.json
           upload-artifact: true
           upload-release-assets: ${{ github.event_name == 'release' }}
 
-      - name: Keyless-Sign the Image Digest with Cosign
+      - name: Generate SBOM (SPDX JSON) with Syft, linux/arm64
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.platforms.outputs.arm64 }}
+          format: spdx-json
+          output-file: sbom-linux-arm64.spdx.json
+          artifact-name: sbom-linux-arm64.spdx.json
+          upload-artifact: true
+          upload-release-assets: ${{ github.event_name == 'release' }}
+
+      - name: Keyless-Sign the Image Index Digest with Cosign
         env:
           COSIGN_EXPERIMENTAL: "1"
         run: |
           cosign sign --yes "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
 
-      - name: Attach SBOM as a Signed In-Toto Attestation
+      - name: Attach SBOM as a Signed In-Toto Attestation (each platform manifest)
         env:
           COSIGN_EXPERIMENTAL: "1"
         run: |
-          cosign attest --yes \
-            --predicate sbom.spdx.json \
-            --type spdxjson \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) digest="${{ steps.platforms.outputs.amd64 }}" ;;
+              arm64) digest="${{ steps.platforms.outputs.arm64 }}" ;;
+            esac
+            cosign attest --yes               --predicate "sbom-linux-${arch}.spdx.json"               --type spdxjson               "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${digest}"
+          done
 
-      - name: Verify Signature (Sanity Check)
+      - name: Verify Signature and Attestations (Sanity Check)
         env:
           COSIGN_EXPERIMENTAL: "1"
         run: |
-          cosign verify \
-            --certificate-identity-regexp "https://github.com/${{ github.repository }}/.*" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
+          cosign verify             --certificate-identity-regexp "https://github.com/${{ github.repository }}/.*"             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"             "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
+          for digest in "${{ steps.platforms.outputs.amd64 }}" "${{ steps.platforms.outputs.arm64 }}"; do
+            cosign verify-attestation --type spdxjson               --certificate-identity-regexp "https://github.com/${{ github.repository }}/.*"               --certificate-oidc-issuer "https://token.actions.githubusercontent.com"               "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${digest}" > /dev/null
+          done
