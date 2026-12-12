@@ -17,7 +17,7 @@ import orjson as json
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import canary_hold_length, json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
@@ -676,6 +676,12 @@ class SSERehydrationBuffer:
                 # instead of rehydrating it prematurely.
                 if is_word_char and len(token) <= len(text) and is_word_char(token[-1]) and text.endswith(token):
                     max_k = max(max_k, len(token))
+
+        # A backslash at the end may start an escape ("\" now, "n" and a placeholder in the
+        # next chunk). Emitting it alone would leave the "n" as a word character before the
+        # placeholder, which is then not restored. Only when there is something to restore.
+        if getattr(self.vault, "token_to_original", None):
+            max_k = max(max_k, open_json_escape_length(text))
 
         if self.canary:
             # Written plainly or with JSON escapes, the start of the canary is never emitted.

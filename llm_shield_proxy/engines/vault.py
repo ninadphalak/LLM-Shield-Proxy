@@ -198,6 +198,70 @@ def vault_entry_limit_message(limit: int) -> str:
     )
 
 
+# JSON text writes a newline as a backslash and "n", and U+00A0 as a backslash, "u" and four
+# hex digits. The detector reads such an escape as no word character before a value
+# (pii_engine._ESCAPE_BODY), so a placeholder can sit right after one. Restoring must read it
+# the same way, or the placeholder after "\n" stays in the reply.
+_JSON_ESCAPE_LETTERS = frozenset("bfnrt")
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def json_escape_ends_at(text: str, end: int) -> bool:
+    """Whether ``text[:end]`` ends with a whole JSON escape whose backslash is not escaped.
+
+    The escape is a backslash and b, f, n, r or t, or a backslash, "u" and four hex digits.
+    The backslash is not escaped when the run of backslashes it ends has an odd length:
+    after two backslashes (one escaped backslash) the "n" is a letter.
+    """
+    for width in (2, 6):
+        slash = end - width
+        if slash < 0 or text[slash] != "\\":
+            continue
+        if width == 2:
+            if text[end - 1] not in _JSON_ESCAPE_LETTERS:
+                continue
+        elif text[slash + 1] != "u" or not all(c in _HEX_DIGITS for c in text[slash + 2 : end]):
+            continue
+        start = slash
+        while start > 0 and text[start - 1] == "\\":
+            start -= 1
+        return (slash - start) % 2 == 0
+    return False
+
+
+# The longest run of backslashes a stream holds back at the end of its text (see below).
+MAX_HELD_BACKSLASHES = 64
+
+
+def open_json_escape_length(text: str) -> int:
+    """Characters at the end of streamed `text` that may be an escape whose end has not arrived.
+
+    That is a run of backslashes, or a run whose last backslash starts "\\u" and up to three
+    hex digits. A stream holds them back, so the escape and the placeholder after it reach
+    `Vault.rehydrate` in one piece, with the whole run that decides whether the backslash is
+    escaped. A run longer than MAX_HELD_BACKSLASHES is not held: the letter after it then
+    arrives without its backslash and counts as a word character, as it did before.
+    """
+    end = len(text)
+    cut = end
+    while cut > 0 and end - cut < 3 and text[cut - 1] in _HEX_DIGITS:
+        cut -= 1
+    if cut > 0 and text[cut - 1] == "u":
+        cut -= 1
+    else:
+        cut = end
+    start = cut
+    while start > 0 and text[start - 1] == "\\" and cut - start <= MAX_HELD_BACKSLASHES:
+        start -= 1
+    run = cut - start
+    if run == 0 or run > MAX_HELD_BACKSLASHES:
+        return 0
+    if cut < end and run % 2 == 0:
+        # An even run before "u": its last backslash is escaped, so no escape is open.
+        return 0
+    return end - start
+
+
 def _session_entry_cap() -> Optional[int]:
     """VAULT_MAX_ENTRIES_PER_SESSION under the caller's role; None when it is 0 (no cap)."""
     cap = int(getattr(settings, "VAULT_MAX_ENTRIES_PER_SESSION", 0) or 0)
@@ -608,13 +672,22 @@ class Vault:
                 end_idx = idx + token_len
 
                 # Verify word boundary to avoid substring collisions
-                if idx > 0 and idx == last and prev_out_char is not None:
+                adjacent = idx > 0 and idx == last and prev_out_char is not None
+                if adjacent:
                     before = prev_out_char
                 else:
                     before = src[idx - 1] if idx > 0 else ""
-                if not self._is_boundary_safe_chars(before, src[end_idx] if end_idx < src_len else "", token):
-                    pos = idx + 1
-                    continue
+                after = src[end_idx] if end_idx < src_len else ""
+                if not self._is_boundary_safe_chars(before, after, token):
+                    # A JSON escape ends in a letter or a hex digit, but it is no word: the
+                    # placeholder after "\n" is restored. Checked only here, so text that
+                    # passes the plain check does no more work than before. Right after a
+                    # value restored in this pass, the output's text is before the
+                    # placeholder, not `src`: no escape is read there.
+                    escaped = not adjacent and json_escape_ends_at(src, idx)
+                    if not (escaped and self._is_boundary_safe_chars("", after, token)):
+                        pos = idx + 1
+                        continue
 
                 # Check if token crosses into the trailing retention window
                 if retention_length > 0 and end_idx > src_len - retention_length:
