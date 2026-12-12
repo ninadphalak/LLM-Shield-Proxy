@@ -135,7 +135,6 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 | A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs a WARNING line that names the limit, the setting that raises it and its value (at most one a minute for each route and setting). | Raise that setting: see [Known limits](#known-limits). |
 | Every request fails with `LLM Shield Proxy returned 404; blocking the request.` | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. Before 1.9.0 the Shield answered `500`, or passed the call to the provider when a provider key was set. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
 | Some replies hold made-up emails or numbers, while `redact` and `rehydrate` lines are there | The restore reached a Shield process that does not hold the values: another worker or replica, or a restart. | Set `REDIS_URL`: see [Before you send real traffic](#before-you-send-real-traffic). |
-| A reply to a tool call that is not streamed holds a made-up email or number that was right after `\n` in the arguments | Known limit: the restore does not see a stand-in that comes right after `\n`. Streamed tool calls are restored. | See [Known limits](#known-limits). |
 | A streamed reply stops part-way with `returned 429` or `is unreachable` | The Shield refused or missed one of the per-chunk calls. | See [Before you send real traffic](#before-you-send-real-traffic). |
 
 Only the first row means data is reaching the provider. In the others the request is
@@ -347,10 +346,6 @@ mapping and that the naive single-call version really does reproduce that defect
   describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
   keeps its own copy of the two limits (still 256 and 1,000,000) in
   `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
-- **A tool call that is not streamed can come back with a stand-in instead of the original.**
-  When the arguments have a stand-in right after `\n`, the restore does not see it, and the
-  client gets the made-up value with no error. Streamed tool calls are restored. This limit
-  is known and not fixed yet.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON
