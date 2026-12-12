@@ -35,6 +35,14 @@ jobs:
       - name: Compute lowercase image name
         run: echo "IMAGE_NAME_LOWER=$(echo '${{ env.IMAGE_NAME }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
+      # QEMU lets the amd64 runner execute the arm64 `RUN` steps of the Dockerfile
+      # (pip install, groupadd). Every dependency has an aarch64 wheel, so nothing is
+      # compiled under emulation.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -106,6 +114,9 @@ jobs:
         with:
           context: .
           push: true
+          # One multi-arch index. `steps.build.outputs.digest` is the index digest, and
+          # the SBOM, signature and attestation below are all taken from it.
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 

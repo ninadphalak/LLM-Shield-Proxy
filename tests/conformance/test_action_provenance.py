@@ -427,3 +427,27 @@ def test_an_evidence_release_cannot_publish_proxy_images_or_assets():
         docker_publish["jobs"]["build-sign-attest"]["if"],
     ):
         assert "!contains(github.event.release.tag_name, 'evidence')" in guard
+
+
+def test_published_image_is_multi_arch_and_signed_by_index_digest():
+    """The image is built for amd64 and arm64 and every later step uses the index digest."""
+    workflow = yaml.safe_load(DOCKER_PUBLISH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-sign-attest"]["steps"]
+    uses = [step.get("uses", "") for step in steps]
+
+    qemu = [step for step in steps if step.get("uses", "").startswith("docker/setup-qemu-action@")]
+    assert len(qemu) == 1
+    assert re.fullmatch(r"docker/setup-qemu-action@[0-9a-f]{40}", qemu[0]["uses"])
+    qemu_index = uses.index(qemu[0]["uses"])
+    buildx_index = next(i for i, u in enumerate(uses) if u.startswith("docker/setup-buildx-action@"))
+    build_index = next(i for i, step in enumerate(steps) if step.get("id") == "build")
+    assert qemu_index < build_index and buildx_index < build_index
+
+    build = steps[build_index]
+    assert build["with"]["push"] is True
+    assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+
+    for step in steps[build_index + 1 :]:
+        text = step.get("run", "") + str(step.get("with", {}))
+        if "@${{" in text:
+            assert "steps.build.outputs.digest" in text
