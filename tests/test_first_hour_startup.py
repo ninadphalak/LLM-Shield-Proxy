@@ -329,15 +329,39 @@ def test_each_refusal_is_one_line_and_exit_2(app_dir, case):
     assert len(_lines_naming(output, names)) == 1, output[-3000:]
 
 
-def test_the_removed_override_in_a_settings_file_is_named_in_the_refusal(app_dir):
-    """ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY (removed in 1.9.0) left in .env: the weak key is
-    still refused, and the one line says where the setting is and how to make a key."""
-    (app_dir / ".env").write_text("ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY=true\n", encoding="utf-8")
-    code, output = _refused(app_dir, _launcher(free_port(), ""), SHIELD_ENCRYPTION_KEY="0" * 64)
+REMOVED = "ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY"
+
+
+@pytest.mark.parametrize(
+    "case", ["leftover in .env", "key and leftover in config.yaml", "key and leftover in a parent .env",
+             "key in config.yaml, leftover in the environment"]
+)
+def test_the_removed_override_is_named_in_the_refusal_wherever_the_key_is(app_dir, case):
+    """ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY (removed in 1.9.0) still set: the weak key is refused,
+    and the one line names the setting, where it is set, and how to make a key. A weak key in
+    config.yaml or a parent .env is refused by the settings-file check, before the key check."""
+    weak = "0" * 64
+    yaml_lines = f"shield_encryption_key: '{weak}'\n{REMOVED.lower()}: true\n"
+    env_lines = f"SHIELD_ENCRYPTION_KEY={weak}\n{REMOVED}=true\n"
+    extra = {"SHIELD_ENCRYPTION_KEY": UNSET}
+    if case == "leftover in .env":
+        (app_dir / ".env").write_text(f"{REMOVED}=true\n", encoding="utf-8")
+        extra, place = {"SHIELD_ENCRYPTION_KEY": weak}, str(app_dir / ".env")
+    elif case == "key and leftover in config.yaml":
+        (app_dir / "config.yaml").write_text(yaml_lines, encoding="utf-8")
+        place = str(app_dir / "config.yaml")
+    elif case == "key and leftover in a parent .env":
+        (app_dir.parent / ".env").write_text(env_lines, encoding="utf-8")
+        place = str(app_dir.parent / ".env")
+    else:
+        (app_dir / "config.yaml").write_text(f"shield_encryption_key: '{weak}'\n", encoding="utf-8")
+        extra[REMOVED], place = "true", "the environment"
+    code, output = _refused(app_dir, _launcher(free_port(), ""), **extra)
     assert code == 2, output[-3000:]
     assert "Traceback" not in output, output[-3000:]
-    naming = _lines_naming(output, "was removed in 1.9.0", str(app_dir / ".env"), "secrets.token_hex(32)")
+    naming = _lines_naming(output, f"{REMOVED} was removed in 1.9.0", f"remove it from {place}", "secrets.token_hex(32)")
     assert len(naming) == 1, output[-3000:]
+    assert weak not in output
 
 
 def _ask_for_ext_proc(app_dir: Path, where: str) -> None:

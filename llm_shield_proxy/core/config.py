@@ -213,7 +213,7 @@ def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str])
 
 
 # Settings that no longer exist, with the release that removed them. extra="ignore" drops
-# an unknown name without a word, so Settings.removed_settings_found() looks for these.
+# an unknown name without a word, so removed_settings_text() looks for these.
 REMOVED_SETTINGS = {"ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY": "1.9.0"}
 
 
@@ -234,6 +234,20 @@ def _names_given_a_value(path: str) -> set[str]:
         return {str(key).upper() for key, value in items if value not in (None, "")}
     except Exception:  # nosec B110 noqa: S110 - an unreadable file names nothing
         return set()
+
+
+def removed_settings_text(paths: Any) -> str:
+    """One sentence per removed setting still given a value, naming every place: the
+    environment and each of `paths` (.env files, config.yaml). Empty when none is set."""
+    env_names = {key.upper() for key, value in os.environ.items() if value}
+    in_files = [(path, _names_given_a_value(path)) for path in paths]
+    sentences = []
+    for name, version in REMOVED_SETTINGS.items():
+        places = ["the environment"] if name in env_names else []
+        places += [path for path, names in in_files if name in names]
+        if places:
+            sentences.append(f"{name} was removed in {version} and has no effect; remove it from {' and '.join(places)}.")
+    return " ".join(sentences)
 
 
 def _not_applied(path: str) -> str:
@@ -1192,15 +1206,19 @@ class Settings(BaseSettings):
             # A reload never installs a key the startup check would refuse. The running key
             # stays; the reason is logged, never the key.
             if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
-                from llm_shield_proxy.security.key_strength import encryption_key_problem
+                from llm_shield_proxy.security.key_strength import KEY_GENERATION_COMMAND, encryption_key_problem
 
                 reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
                 if reason:
+                    # At import this line is the start-up refusal, so it carries what the key
+                    # check would add: the generation command and any removed setting still set.
+                    leftovers = removed_settings_text(_existing_files(env_files + ([config_path] if has_yaml else [])))
                     self._rejected(
                         initial,
                         base_files,
                         f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
-                        "Fix SHIELD_ENCRYPTION_KEY in that file or remove it from the file.",
+                        f"Fix SHIELD_ENCRYPTION_KEY in that file (generate a key with: {KEY_GENERATION_COMMAND}) "
+                        f"or remove it from the file. {leftovers}".rstrip(),
                         "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
                         reason,
                     )
@@ -1256,19 +1274,9 @@ class Settings(BaseSettings):
         """The .env and config.yaml files the live settings were built from (paths only)."""
         return self._settings_files_read
 
-    def removed_settings_found(self) -> dict[str, str]:
-        """Each removed setting still given a value, with where: "the environment" or a file path.
-
-        Looks in the process environment, then in every file the live settings were built from.
-        """
-        sources = [("the environment", {key.upper() for key, value in os.environ.items() if value})]
-        sources += [(path, _names_given_a_value(path)) for path in self._settings_files_read]
-        found: dict[str, str] = {}
-        for where, names in sources:
-            for name in REMOVED_SETTINGS:
-                if name in names and name not in found:
-                    found[name] = where
-        return found
+    def removed_settings_text(self) -> str:
+        """removed_settings_text() over the environment and the files the live settings came from."""
+        return removed_settings_text(self._settings_files_read)
 
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.

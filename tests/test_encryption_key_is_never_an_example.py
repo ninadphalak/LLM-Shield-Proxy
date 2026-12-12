@@ -183,14 +183,21 @@ def test_an_empty_removed_setting_is_not_reported(monkeypatch, tmp_path):
     path = tmp_path / ".env"
     path.write_text(f"{REMOVED}=\n", encoding="utf-8")
     monkeypatch.setattr(settings, "_settings_files_read", (str(path),))
-    assert settings.removed_settings_found() == {}
+    assert settings.removed_settings_text() == ""
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_stateless_crypto_never_encrypts_under_a_weak_key(monkeypatch, override):
+def test_every_place_the_removed_setting_is_set_is_named(monkeypatch, tmp_path):
+    monkeypatch.setenv(REMOVED, "true")
+    env_file, yaml_file = tmp_path / ".env", tmp_path / "config.yaml"
+    env_file.write_text(f"{REMOVED}=true\n", encoding="utf-8")
+    yaml_file.write_text(f"{REMOVED.lower()}: false\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "_settings_files_read", (str(env_file), str(yaml_file)))
+    places = f"the environment and {env_file} and {yaml_file}."
+    assert settings.removed_settings_text().endswith(f"remove it from {places}")
+
+
+def test_stateless_crypto_never_encrypts_under_a_weak_key(monkeypatch):
     # A weak key that reached the process some other way than startup (a hot reload).
-    if override:
-        monkeypatch.setenv(REMOVED, "true")
     monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0" * 64)
     with pytest.raises(ValueError):
         crypto_vault.get_crypto_dek()

@@ -13,7 +13,7 @@ from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from llm_shield_proxy.core.config import REMOVED_SETTINGS, settings
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
@@ -41,7 +41,7 @@ def enforce_encryption_key_policy() -> None:
 
     A key that is only shorter than 32 bytes starts, with one ERROR line on every start.
     Raises StartupRefusal (a RuntimeError) with weak_key_message(). A removed setting still
-    set (ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY until 1.8) is named in that refusal, or in one
+    set (ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY until 1.9.0) is named in that refusal, or in one
     WARNING line when the key is fine.
     """
     key_src = configured_key_source()
@@ -49,10 +49,7 @@ def enforce_encryption_key_policy() -> None:
     if short:
         # Starts, as in 1.7.3; STATELESS_CRYPTO still refuses it at first use.
         logger.error(short)
-    leftovers = " ".join(
-        f"{name} was removed in {REMOVED_SETTINGS[name]} and has no effect; remove it from {where}."
-        for name, where in settings.removed_settings_found().items()
-    )
+    leftovers = settings.removed_settings_text()
     reason = encryption_key_problem(key_src)
     if reason is not None:
         raise StartupRefusal(f"{weak_key_message(reason)} {leftovers}".rstrip())
