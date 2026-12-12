@@ -72,6 +72,8 @@ def take_query_key(raw_query: bytes) -> Tuple[bytes, Optional[str]]:
 
     Google's API takes its key as `?key=`. A credential never travels in a forwarded query,
     so the pairs are removed here, before the query is scanned, logged or forwarded.
+    A value that is not printable ASCII cannot be a header value (the HTTP client would
+    refuse it and could log it at DEBUG), so it is returned as "": no key.
     """
     if not raw_query:
         return raw_query, None
@@ -86,4 +88,6 @@ def take_query_key(raw_query: bytes) -> Tuple[bytes, Optional[str]]:
         kept.append(segment)
     if found is None:
         return raw_query, None
+    if not (found.isascii() and found.isprintable()):
+        found = ""
     return b"&".join(kept), found

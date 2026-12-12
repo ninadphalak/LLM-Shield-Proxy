@@ -187,6 +187,21 @@ def test_the_setting_drops_a_query_key_unused_as_before(monkeypatch, virtual_key
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("tail", ["%0D%0Ax-injected:%20yes", "%00", "%E2%82%AC"])
+def test_a_query_key_that_cannot_be_a_header_value_is_not_used(httpx_mock, monkeypatch, caplog, tail):
+    """A control or non-ASCII character in `?key=`: no key, the normal 401, the key in no log record."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
+
+    response = client.post(f"{GEMINI_PATH}?key={GOOGLE_CLIENT_KEY}{tail}", json=GEMINI_BODY)
+    no_key = client.post(GEMINI_PATH, json=GEMINI_BODY)
+
+    assert response.status_code == 401 and response.json() == no_key.json()
+    assert httpx_mock.get_requests() == []
+    records = [r for r in caplog.records if "http://testserver" not in r.getMessage()]
+    assert GOOGLE_CLIENT_KEY not in " ".join(r.getMessage() + str(r.__dict__) for r in records)
+
+
 # Azure OpenAI.
 
 
