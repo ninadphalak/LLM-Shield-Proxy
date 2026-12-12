@@ -32,10 +32,24 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`2001::1`, `::1000`): such short forms are scope operators, slices (`[::100]`), passwd
   records and ratios in code far more often than addresses. `::` and `::1` are left as they are. A zone id, a prefix
   length and a port stay outside the stand-in.
-  An address that runs straight into more hex digits, colons or dots is not found: two addresses
-  joined by a single colon or dot (`2001:db8::1:2001:db8::2`), and an address followed by a dot and
-  a port, as tcpdump and BSD netstat print it (`2001:db8::1.443`). The whole run must parse as one
-  address; that rule is what keeps fingerprints and hex dumps from being read as addresses.
+  Since 1.11.0 an address followed by a dot and a port, as tcpdump and BSD netstat print it
+  (`2001:db8::1.443`), is found, and the dot and the port stay as written, except where the phone
+  rule reads the port and the digits next to it as one number. It does after a last group of three
+  or four decimal digits and a four-digit port (`2001:db8::100.8080`), and in netstat lines where a
+  four-digit port is followed by a space and an address that starts with four decimal digits
+  (`2001:db8::5.8080 2001:db8::9.443`). There the port is replaced as `PHONE`, the port of the
+  next address goes into that address's stand-in, and `REDACTION_ALLOW_VALUES` cannot keep an
+  address the phone match runs into. With an IPv4 tail
+  (`::ffff:192.0.2.1.443`) the port is replaced too, as the IPv4 rule did before. Two addresses
+  joined by a single colon or dot (`2001:db8::1:2001:db8::2`) are found and replaced together, as
+  one value. Still not found: an address followed by a dot and anything but one port number up to
+  65535 (`2001:db8::1.70000`, `2001:db8::1.2.3`), or by a service name as tcpdump and netstat print
+  it without `-n` (`2001:db8::1.https`); an address whose last groups read as the start of an IPv4
+  tail (`2001:db8::ffff:1.443`); two joined addresses followed by a port
+  (`2001:db8::1:2001:db8::2.443`); and a run of hex digits, colons and dots longer than 46
+  characters (two addresses written with all eight groups of four digits). The run must parse as one
+  address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
+  hex dumps from being read as addresses.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats

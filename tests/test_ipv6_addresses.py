@@ -17,11 +17,13 @@ import time
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
+from llm_shield_proxy.engines.pii_engine import PIIEngine, pii_engine
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -60,6 +62,21 @@ FORMS = {
         "path \\fe80::1 and \\bad1::1234 x",
         ["\\fe80::1", "\\bad1::1234"],
     ),
+    # tcpdump and BSD netstat write the port after a dot. The dot and the port stay.
+    "a dot and a port (tcpdump)": (
+        "IP6 2001:db8::1.443 > fe80::1ff:fe23:4567:890a.51234: Flags [S]",
+        ["2001:db8::1", "fe80::1ff:fe23:4567:890a"],
+    ),
+    "a dot and a port (netstat)": ("tcp6 0 0 2001:db8::7.22 2001:db8::9.51000 ESTAB", ["2001:db8::7", "2001:db8::9"]),
+    # The IPv4 rule reads "192.0.2.1.443" as one value, port included, as 1.9 did.
+    "IPv4-mapped, a dot and a port": ("tcp4 0 0 ::ffff:192.0.2.1.443 ESTAB", ["::ffff:192.0.2.1.443"]),
+    # Two addresses joined by one colon or one dot are replaced together, as one value.
+    "two addresses joined by one colon or dot": (
+        "tunnel 2001:db8::a:2001:db8::b and fe80::c.fe80::d up",
+        ["2001:db8::a:2001:db8::b", "fe80::c.fe80::d"],
+    ),
+    # More than eight groups with one "::": a full form joined to a compressed one.
+    "full form joined to a compressed one": ("tunnel 2001:db8:1:2:3:4:5:6.fe80::1 up", ["2001:db8:1:2:3:4:5:6.fe80::1"]),
 }
 # What is left of each text once its addresses are taken out.
 _PLACEHOLDER = re.compile(r"\[IP_ADDRESS_\d+\]")
@@ -86,6 +103,11 @@ NOT_ADDRESSES = [
     "thin = df.values[::100]  # every 100th row",
     "head, tail = rows[:1000], rows[1000::]; del a[::1000]; b = data[100::2]",
     "www:x:103:104::/var/www:/bin/false and user:x:500:500::/home/user:/bin/sh",
+    # A dot and a number after text that is not an address, or after the start of an IPv4 tail.
+    "ver 1.2::3.4, 10::1.5 at 12:30:45.123, ratio 16:9.5, x[1000::2.5] and y[100::25.75]",
+    "::ffff:1.2 and ::ffff:1.2.3 and ::ffff:192.0.2 and 1:2:3:4:5:6:7:8.443",
+    # Two "::" or more than eight groups, but not two addresses.
+    "std::abc::fed and abc::12:fed::ace and 10:20:30:40:50:60:70:80:90:100 and x[100::2:1000::3]",
 ]
 
 
@@ -197,6 +219,81 @@ def test_detect_ipv6_addresses_false_forwards_ipv6_and_still_replaces_ipv4(httpx
     sent = _sent({"messages": [{"role": "user", "content": "hosts 2001:db8::1 and 192.0.2.10"}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == "hosts 2001:db8::1 and [IP_ADDRESS_1]"
+
+
+def test_detect_ipv6_addresses_false_reads_a_dot_and_a_port_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_IPV6_ADDRESSES", False)
+    text = "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:192.0.2.1.443 y"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > 2001:db8::2.51234: x; tcp4 ::ffff:[IP_ADDRESS_1] y"
+
+
+def test_an_address_before_a_dot_and_a_number_that_is_not_a_port_is_forwarded(httpx_mock):
+    """A port has 1 to 5 digits and is at most 65535 (docs): with any other number the run is not read."""
+    text = "IP6 2001:db8::1.70000 > 2001:db8::2.123456: x, 2001:db8::3.000443"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text
+
+
+def test_an_allowed_address_before_a_dot_and_a_port_is_kept(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "2001:db8::1")
+
+    sent = _sent({"messages": [{"role": "user", "content": "IP6 2001:db8::1.443 > 2001:db8::2.51234: x"}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "IP6 2001:db8::1.443 > [IP_ADDRESS_1].51234: x"
+
+
+def test_an_address_after_a_backslash_and_an_escape_letter_keeps_the_dot_and_the_port_out(httpx_mock):
+    sent = _sent({"messages": [{"role": "user", "content": "path \\fe80::1.443 x"}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "path [IP_ADDRESS_1].443 x"
+
+
+def test_a_custom_ip_address_match_with_a_colon_still_grows_over_a_dot_and_digits(httpx_mock, monkeypatch, tmp_path):
+    """Only an IPv6 address keeps the dot and the digits after it out of its stand-in. A custom
+    IP_ADDRESS pattern that ends on a digit before ".5" is grown over it, as in 1.10."""
+    patterns = tmp_path / "patterns.yaml"
+    pattern = r"\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}"
+    patterns.write_text(yaml.safe_dump({"custom_patterns": [{"name": "IP_ADDRESS", "pattern": pattern}]}))
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(patterns))
+    engine = PIIEngine()
+    monkeypatch.setattr(pii_engine, "_global_strict_profile", engine._global_strict_profile)
+    monkeypatch.setattr(pii_engine, "entity_types", engine.entity_types)
+
+    sent = _sent({"messages": [{"role": "user", "content": "peer 10.0.0.1:8080.5 and 10.0.0.2:22.123 x"}]}, httpx_mock)
+
+    assert re.fullmatch(r"peer \[IP_ADDRESS_\d+\] and \[IP_ADDRESS_\d+\] x", sent["messages"][0]["content"]), sent
+
+
+@pytest.mark.parametrize("allowed", ["", "2001:db8::100"])
+def test_a_four_digit_port_after_a_decimal_last_group_is_replaced_as_a_phone_number(allowed, httpx_mock, monkeypatch):
+    """The phone rule reads "100.8080" as one number (docs): the dot and the port go into a
+    PHONE stand-in, and the allow list cannot keep the address that the phone match runs past."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", allowed)
+    text = "tcp6 0 0 2001:db8::100.8080 2001:db8::9.51000 ESTABLISHED"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+
+    assert re.fullmatch(r"tcp6 0 0 \[IP_ADDRESS_\d+\]\[PHONE_\d+\] \[IP_ADDRESS_\d+\]\.51000 ESTABLISHED", sent), sent
+
+
+@pytest.mark.parametrize("allowed", ["", "2001:db8::9"])
+def test_a_four_digit_port_before_an_address_that_starts_with_four_digits_is_replaced_as_a_phone_number(
+    allowed, httpx_mock, monkeypatch
+):
+    """The phone rule reads "8080 2001" as one number (docs). The rest of the second address is
+    replaced with its port, as a span that ends on a digit before a dot and digits always was,
+    and the allow list cannot keep the address that the phone match runs into."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", allowed)
+    text = "tcp6 0 0 2001:db8::5.8080 2001:db8::9.443 ESTABLISHED"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+
+    assert re.fullmatch(r"tcp6 0 0 \[IP_ADDRESS_\d+\]\.\[PHONE_\d+\]\[IP_ADDRESS_\d+\] ESTABLISHED", sent), sent
 
 
 def test_an_ipv6_address_that_an_entropy_token_overlaps_is_replaced_past_the_token(httpx_mock, monkeypatch):
@@ -325,9 +422,34 @@ def test_an_ipv6_address_in_a_reply_is_replaced_with_response_redaction_on(strea
 
 # --- Speed --------------------------------------------------------------------------------
 
+# Runs with two "::" or more than eight groups that do not split into two addresses.
+TWO_ADDRESS_LOOK_ALIKES = [
+    "abc::1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1::abc ",
+    "abc::1:2:3:4:5:6:abc::1:2:3:4:5:6 ",
+    "fe80::1:2:3:4:5.fe80::1:2:3:4:5.fe80::1:2 ",
+]
+
+
+@pytest.mark.parametrize("unit", TWO_ADDRESS_LOOK_ALIKES, ids=repr)
+def test_a_run_that_cannot_be_two_addresses_is_not_checked_at_every_split(unit, monkeypatch):
+    """A split whose halves cannot be addresses (two "::", more than eight colons, a dot but not
+    an IPv4 tail) is skipped before it is checked, so a run costs a few checks, not one per split."""
+    checks = []
+    check = pii_engine_module._is_ipv6_address
+    monkeypatch.setattr(pii_engine_module, "_is_ipv6_address", lambda value: checks.append(value) or check(value))
+
+    pii_engine.detect_spans(unit * 100, metered=False)
+
+    assert len(checks) <= 6 * 100, len(checks)
+
 
 @pytest.mark.parametrize(
-    "unit", ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 "], ids=repr
+    "unit",
+    [
+        "a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5.",
+        "abc:1::2:3::4 ", *TWO_ADDRESS_LOOK_ALIKES,
+    ],
+    ids=repr,
 )
 def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):
     text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
