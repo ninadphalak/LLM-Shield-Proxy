@@ -4,15 +4,20 @@
   `v1/` off every path on a Gemini upstream, for OpenAI SDKs pointed at Google's
   OpenAI-compatible endpoint, so the native call reached `/models/...` and got 404. A Gemini
   native route now keeps the version the client sent; every other path is built as before.
+- `api-key` is a key header everywhere the other key headers are: the CORS preflight answer
+  and `/v1/guard/*` authentication named only `Authorization`, `x-api-key` and `x-goog-api-key`.
 """
 
 from __future__ import annotations
+
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app, build_target_url
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.header_scan import is_credential_header
 
 client = TestClient(app)
 
@@ -26,6 +31,7 @@ CHAT_REPLY = {"id": "c1", "object": "chat.completion", "created": 1, "model": "m
 GOOGLE_PROVIDER_KEY = "AI" + "za" + "SyProviderHeldTestKey0123456789abcd"
 GOOGLE_CLIENT_KEY = "AI" + "za" + "SyClientOwnTestKey00123456789abcdef"
 VIRTUAL_KEY = "vk-" + "defaults-test-key-123"
+WRONG_KEY = "vk-" + "not-a-configured-key"
 KEY_HEADERS = ("authorization", "x-api-key", "x-goog-api-key", "api-key")
 
 
@@ -122,3 +128,78 @@ def test_openai_clients_on_googles_openai_endpoint_are_unchanged(httpx_mock, mon
 ])
 def test_build_target_url_rule(base, path, expected):
     assert build_target_url(base, path) == expected
+
+
+# 2. api-key is a key header everywhere the other key headers are.
+
+
+def test_cors_preflight_allows_every_key_header(monkeypatch):
+    monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", "https://app.example.com")
+
+    response = client.options("/v1/chat/completions", headers={
+        "Origin": "https://app.example.com", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "api-key, content-type"})
+
+    assert response.status_code == 204
+    allowed = {h.strip().lower() for h in response.headers["access-control-allow-headers"].split(",")}
+    assert set(KEY_HEADERS) <= allowed
+
+
+@pytest.mark.parametrize("name", KEY_HEADERS)
+def test_guard_reads_a_key_from_every_key_header(monkeypatch, caplog, virtual_keys, name):
+    caplog.set_level(logging.DEBUG)
+    value = f"Bearer {VIRTUAL_KEY}" if name == "authorization" else VIRTUAL_KEY
+    wrong = f"Bearer {WRONG_KEY}" if name == "authorization" else WRONG_KEY
+
+    accepted = client.post("/v1/guard/redact", headers={name: value, "X-Session-ID": "g-1"},
+                           json={"texts": ["Email jane.doe@example.com"]})
+    refused = client.post("/v1/guard/redact", headers={name: wrong, "X-Session-ID": "g-1"}, json={"texts": ["x"]})
+    no_key = client.post("/v1/guard/redact", headers={"X-Session-ID": "g-1"}, json={"texts": ["x"]})
+
+    assert accepted.status_code == 200, accepted.text
+    assert "jane.doe@example.com" not in accepted.text
+    assert refused.status_code == 401 and refused.json() == no_key.json()
+    logged = " ".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
+    assert VIRTUAL_KEY not in logged and WRONG_KEY not in logged
+    assert WRONG_KEY not in refused.text
+
+
+def test_every_key_header_is_a_credential_for_the_header_scan():
+    """One list of key headers on the request path; the header scan neither scans nor logs them."""
+    from llm_shield_proxy.api import upstream_credential
+
+    assert upstream_credential.KEY_HEADERS == KEY_HEADERS
+    assert all(is_credential_header(name) for name in KEY_HEADERS)
+
+
+@pytest.mark.parametrize("name", KEY_HEADERS)
+def test_air_gapped_mode_drops_every_key_header(httpx_mock, monkeypatch, name):
+    monkeypatch.setattr(settings, "AIR_GAPPED_MODE", True)
+    monkeypatch.setattr(settings, "FORWARD_CLIENT_AUTH", False)
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "http://10.0.0.5:8080")
+    httpx_mock.add_response(method="POST", url="http://10.0.0.5:8080/v1/chat/completions", json=CHAT_REPLY)
+
+    response = client.post("/v1/chat/completions", headers={name: "client-" + "credential-value"}, json=CHAT_BODY)
+
+    assert response.status_code == 200, response.text
+    assert _credentials(httpx_mock.get_requests()[0]) == {}
+
+
+@pytest.mark.parametrize("name", KEY_HEADERS[1:])
+def test_a_proxy_held_key_replaces_a_key_in_every_header(httpx_mock, monkeypatch, virtual_keys, name):
+    """The client authenticates in Authorization and carries a stray key in another key header:
+    only the provider key, in the header the provider reads, goes up."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+    httpx_mock.add_response(method="POST", json=GEMINI_REPLY)
+    stray = "stray-" + "client-value"
+
+    response = client.post("/v1/models/g:generateContent",
+                           headers={"authorization": f"Bearer {VIRTUAL_KEY}", name: stray}, json=GEMINI_BODY)
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _credentials(sent) == {"x-goog-api-key": GOOGLE_PROVIDER_KEY}
+    assert stray not in str(sent.headers.raw)

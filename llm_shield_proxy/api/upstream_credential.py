@@ -33,7 +33,11 @@ AZURE_KEY_HEADER = "api-key"
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _VERTEX_HOST_SUFFIX = "aiplatform.googleapis.com"
 _AZURE_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
-_OTHER_KEY_HEADERS = ("x-api-key", GEMINI_KEY_HEADER, AZURE_KEY_HEADER)
+# Every header a client or the proxy puts an API key in, in the order the proxy reads a client
+# key. The request path, the failover, the error relay, AIR_GAPPED_MODE, the CORS preflight
+# answer and /v1/guard/* all use this list.
+KEY_HEADERS = (BEARER, "x-api-key", GEMINI_KEY_HEADER, AZURE_KEY_HEADER)
+_OTHER_KEY_HEADERS = KEY_HEADERS[1:]
 
 
 def provider_key_header(host: Optional[str], path: str) -> str:
