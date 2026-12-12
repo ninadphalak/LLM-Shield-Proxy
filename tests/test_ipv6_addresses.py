@@ -359,7 +359,7 @@ def test_an_ipv6_address_in_a_reply_is_replaced_with_response_redaction_on(strea
 
 @pytest.mark.parametrize(
     "unit",
-    ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5."],
+    ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5.", "abc:1::2:3::4 "],
     ids=repr,
 )
 def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):
