@@ -14,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
+import threading
 import time
-from typing import Any, Iterator, List
+from typing import Any, Iterator, List, Tuple
 
 import httpx
 import pytest
@@ -220,11 +222,14 @@ def proxy_logs() -> Iterator[_Lines]:
     names = ("llm_shield.audit", "llm_shield_proxy", "uvicorn.error", "")
     for name in names:
         logging.getLogger(name).addHandler(lines)
-    router_logger = logging.getLogger(mcp_router_module.__name__)
-    level = router_logger.level
-    router_logger.setLevel(logging.INFO)
+    # Their INFO lines say that a request was stopped because its client left.
+    route_loggers = [logging.getLogger(name) for name in (mcp_router_module.__name__, "llm_shield_proxy.api.main")]
+    levels = [route_logger.level for route_logger in route_loggers]
+    for route_logger in route_loggers:
+        route_logger.setLevel(logging.INFO)
     yield lines
-    router_logger.setLevel(level)
+    for route_logger, level in zip(route_loggers, levels):
+        route_logger.setLevel(level)
     for name in names:
         logging.getLogger(name).removeHandler(lines)
 
@@ -312,6 +317,40 @@ def test_mcp_batch_with_the_client_present_is_unchanged(proxy, stub, mcp_to_stub
     assert len(stub.requests) == 3
 
 
+def _watch_the_disconnect(monkeypatch) -> Tuple[threading.Event, List[bool]]:
+    """Set when the proxy has seen its client disconnect, with whether a TLS handshake
+    was in progress at that moment.
+
+    Closing the client's socket ends the client's side only. The proxy's loop sees the
+    disconnect a little later, and on a loaded machine later still. A handshake that
+    fails before that fails while the proxy still serves a client, so the proxy reports
+    a failed upstream (mcp_upstream_failure on /v1/mcp, a 503 on the chat routes), which
+    is right for that order but is not the path under test.
+    """
+    seen = threading.Event()
+    in_handshake: List[bool] = []
+    until_disconnect = upstream_io._ClientWatch.until_disconnect
+
+    async def noting_the_disconnect(self: Any, receive: Any) -> None:
+        await until_disconnect(self, receive)
+        in_handshake.append(self.in_handshake)
+        seen.set()
+
+    monkeypatch.setattr(upstream_io._ClientWatch, "until_disconnect", noting_the_disconnect)
+    return seen, in_handshake
+
+
+def _leave_during_the_handshake(proxy: ProxyServer, tls: StalledTLSServer, path: str, headers: dict, body: Any) -> None:
+    """Sends the request over a plain socket and closes it once the proxy's TLS
+    ClientHello has reached `tls`, so the client leaves inside the handshake."""
+    payload = json.dumps(body).encode()
+    head = f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{proxy.port}\r\nContent-Type: application/json\r\n"
+    head += f"Content-Length: {len(payload)}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+    with socket.create_connection(("127.0.0.1", proxy.port), timeout=10) as client:
+        client.sendall(head.encode() + b"\r\n" + payload)
+        assert wait_until(tls.handshake_started, 10), "the proxy never started a TLS handshake to the upstream"
+
+
 @pytest.mark.parametrize("route", ["mcp", "chat", "chat-stream"])
 def test_client_that_leaves_during_the_tls_handshake_lets_the_socket_close(proxy, monkeypatch, proxy_logs, route):
     """The upstream accepts TCP and has not finished the TLS handshake when the client
@@ -320,19 +359,31 @@ def test_client_that_leaves_during_the_tls_handshake_lets_the_socket_close(proxy
     bytes that are not TLS, and the socket must then be closed at once."""
     monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
     monkeypatch.setattr(settings, "HTTP_CONNECT_TIMEOUT_SECONDS", 30.0)
+    disconnect_seen, in_handshake = _watch_the_disconnect(monkeypatch)
     tls = StalledTLSServer()
     try:
         if route == "mcp":
             _route_mcp_to(monkeypatch, tls.url)
-            _mcp_client_leaves(proxy, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                                       "params": {"name": "lookup", "arguments": {}}})
+            _leave_during_the_handshake(
+                proxy, tls, "/v1/mcp",
+                {"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+                {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}},
+            )
         else:
             monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", tls.url)
-            with pytest.raises(httpx.ReadTimeout):
-                _chat(proxy, stream=route == "chat-stream", timeout=1.0)
-        assert wait_until(lambda: len(tls.connections) == 1, 5)
+            _leave_during_the_handshake(
+                proxy, tls, "/v1/chat/completions", {"Authorization": f"Bearer {KEY}"},
+                {"model": "gpt-test", "stream": route == "chat-stream",
+                 "messages": [{"role": "user", "content": f"Write to {EMAIL} please"}]},
+            )
+        assert len(tls.connections) == 1
+        # The handshake may end only once the proxy knows its client is gone.
+        assert disconnect_seen.wait(10), "the proxy never saw its client disconnect"
+        assert in_handshake == [True], "the proxy saw the disconnect outside the TLS handshake"
         tls.send_garbage()
         assert wait_until(tls.all_closed, 5), "the proxy's socket to the upstream was left open"
+        # Ended as a client that left, not as a failed upstream.
+        assert wait_until(lambda: any("request was stopped" in r.getMessage() for r in proxy_logs.records), 5)
         _no_failure_logged(proxy_logs)
     finally:
         app.dependency_overrides.pop(get_mcp_policy_resolver, None)
