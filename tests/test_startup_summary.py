@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterator, List
 
+import httpx
 import pytest
 
 from llm_shield_proxy.core.startup_checks import url_for_log
@@ -23,6 +24,8 @@ MARKER = "VALUE" + "MUSTNOTPRINT"
 TOKEN16 = "tok" + "en0123456789" + "ab"
 TOKEN8 = "tk" + "123456"
 HIDDEN = " (rest of the URL not shown)"
+# The provider key value since 1.11.0: a Shield that serves only /v1/guard/* needs no key.
+NO_KEY = "no (/v1/guard/* needs none)"
 
 
 @pytest.fixture
@@ -79,7 +82,7 @@ def test_summary_never_prints_a_url_credential_or_query(tmp_path, stub):
     output = _start_up_output(tmp_path, UPSTREAM_BASE_URL=url)
     assert _value(output, "Forwarding to:") == [f"{stub.url} (rest of the URL not shown)"]
     assert _value(output, "Client keys accepted:") == ["0"]
-    assert _value(output, "Provider key set:") == ["no"]
+    assert _value(output, "Provider key set:") == [NO_KEY]
     assert MARKER not in output
 
 
@@ -160,3 +163,28 @@ def test_summary_never_prints_a_token_in_a_url_path(tmp_path, stub, setting):
     label = "Through the egress gateway:" if setting == "EGRESS_GATEWAY_URL" else "Forwarding to:"
     assert _value(output, label) == [stub.url + HIDDEN]
     assert TOKEN8 not in output
+
+
+def test_a_guard_only_shield_says_a_provider_key_is_not_needed_for_the_guard(tmp_path):
+    """The LiteLLM guardrail set-up: client keys only, no provider key, no provider URL. Up to
+    1.10 the line read only "Provider key set: no", which looked like a misconfiguration.
+    It still says "no" first, so a proxy-mode operator sees that forwarding needs a key."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    port = free_port()
+    key = CLIENT_KEYS.split(",")[0]
+    proc = _start(folder, port, VALID_VIRTUAL_KEYS=key)
+    try:
+        assert _serving(proc, port)
+        reply = httpx.post(
+            f"http://127.0.0.1:{port}/v1/guard/redact",
+            headers={"Authorization": f"Bearer {key}", "X-Session-ID": "summary"},
+            json={"texts": ["mail jane@example.com"]},
+            timeout=30,
+        )
+        assert reply.status_code == 200 and "jane@example.com" not in reply.text
+    finally:
+        output = _stop(proc)
+    assert _value(output, "Provider key set:") == [NO_KEY]
+    assert _value(output, "Forwarding to:") == ["https://api.openai.com"]
+    assert key not in output

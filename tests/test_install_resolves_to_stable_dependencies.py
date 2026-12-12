@@ -6,12 +6,13 @@ current release could be installed by a plain `uv pip install llm-shield-proxy`,
 silently fell back to 1.0.20, the newest release that did not need it.
 
 The Envoy ext_proc listener, the only user of betterproto and grpclib, now takes them
-from the `ext-proc` extra. Without them it is not started, with a warning, unless the
+from the `ext-proc` extra. Without them it is not started, with one log line, unless the
 operator asked for it, which stays a startup error that says what to install.
 """
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from pathlib import Path
@@ -54,10 +55,22 @@ def without_grpc_libraries(monkeypatch):
     monkeypatch.setitem(sys.modules, "betterproto", None)
 
 
+def _let_the_server_logger_reach_caplog(caplog, monkeypatch) -> None:
+    """A server started earlier in this process may have set a level, turned propagation off or
+    disabled the logger the start-up line is written to. Undone after the test."""
+    for name in ("uvicorn", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "propagate", True)
+        monkeypatch.setattr(logger, "disabled", False)
+        caplog.set_level(logging.INFO, logger=name)
+
+
 def test_a_default_install_without_the_extra_serves_http_and_says_why(without_grpc_libraries, monkeypatch, caplog):
     monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set=set(), EXT_PROC_SOCK_PATH="/nonexistent/ext_proc.sock"))
 
-    with caplog.at_level("WARNING"):
+    # One INFO line on the server's logger since 1.11.0 (nothing asks for the listener).
+    _let_the_server_logger_reach_caplog(caplog, monkeypatch)
+    with caplog.at_level("INFO"):
         assert main._load_ext_proc() is None
     assert "llm-shield-proxy[ext-proc]" in caplog.text
 

@@ -42,7 +42,7 @@ from watchdog.observers import Observer
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import session_vaults, upstream_io
-from llm_shield_proxy.api.guard_router import guard_router
+from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
@@ -286,34 +286,44 @@ def _load_ext_proc() -> Any:
     (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
     Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
     start: the state is then reported on /healthz, /readyz and the
-    llm_shield_ext_proc_listener metric, and logged once at WARNING. The default socket
-    directory existing is not a setting: up to 1.8.0 it also stopped the start, and a
-    directory left by an earlier run refused a plain pip install. It is named in the warning.
+    llm_shield_ext_proc_listener metric, and logged once: at INFO, or at WARNING when the
+    default socket directory exists. That directory is not a setting: up to 1.8.0 it also
+    stopped the start, and a directory left by an earlier run refused a plain pip install.
+    It is named in the warning.
     """
     try:
         from llm_shield_proxy.api.grpc_service import serve_ext_proc
     except ModuleNotFoundError as exc:
-        if (exc.name or "").split(".")[0] not in _EXT_PROC_MODULES:
+        missing = (exc.name or "").split(".")[0]
+        if missing not in _EXT_PROC_MODULES:
             raise
         if _ext_proc_explicitly_configured():
             raise StartupRefusal(
-                "The Envoy ext_proc listener is configured but its gRPC libraries are not "
+                f"The Envoy ext_proc listener is configured but its gRPC library {missing} is not "
                 f"installed. {_EXT_PROC_FIX}"
             ) from exc
-        prepared = ""
-        if _host_prepared_for_ext_proc():
-            prepared = (
-                f" The socket directory {os.path.dirname(settings.EXT_PROC_SOCK_PATH)} exists (an earlier "
-                "run or a container may have made it); if Envoy uses it, set ENABLE_EXT_PROC=true "
-                "to make this a startup error."
+        _set_ext_proc_state("not_installed")
+        if not _host_prepared_for_ext_proc():
+            # Nothing asks for the listener, and most installs serve HTTP only (LiteLLM's
+            # guardrail calls /v1/guard/*), so this is one INFO line, not a warning.
+            # /healthz, /readyz and the metric still report not_installed.
+            logging.getLogger("uvicorn.error").info(
+                "Envoy ext_proc listener off: its optional library %s is not installed. Only an "
+                "Envoy in front of this proxy uses it; the HTTP routes, /v1/guard/* included, work "
+                "without it. To use it, pip install 'llm-shield-proxy[ext-proc]'; to drop this "
+                "line, set ENABLE_EXT_PROC=false.",
+                missing,
             )
+            return None
         logger.warning(
             "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
-            "gRPC libraries are not installed. The HTTP proxy is unaffected. %s%s",
+            "gRPC library %s is not installed. The HTTP proxy is unaffected. %s The socket "
+            "directory %s exists (an earlier run or a container may have made it); if Envoy uses "
+            "it, set ENABLE_EXT_PROC=true to make this a startup error.",
+            missing,
             _EXT_PROC_FIX,
-            prepared,
+            os.path.dirname(settings.EXT_PROC_SOCK_PATH),
         )
-        _set_ext_proc_state("not_installed")
         return None
     return serve_ext_proc
 
@@ -1733,10 +1743,12 @@ async def _proxy_catch_all_internal(
 
     # Extract client authorization
     client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
         client_auth = headers.get(key_name, "").strip()
+        client_key_header = key_name
 
     valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False
@@ -1760,6 +1772,7 @@ async def _proxy_catch_all_internal(
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
     else:
+        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},
