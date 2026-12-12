@@ -93,6 +93,12 @@ cache does not match.
 - **Streams on `/v1/messages` and `/v1/responses` are not refused.** With FinOps metering on,
   the proxy adds `stream_options` only to OpenAI completions requests, so the provider does not
   reject these streams for an unknown field.
+- **Rate-limit replies reach the agent as the provider sent them.** On a 429 or 529 the proxy
+  passes on `retry-after`, `x-should-retry`, the `x-ratelimit-*` and `anthropic-ratelimit-*`
+  headers and the provider's `request-id`, keeps the provider's error `type`, and does not
+  retry the provider itself. The message starts with `Upstream provider answered HTTP 429:`.
+  The provider's `x-request-id` comes back as `X-Upstream-Request-ID`, because
+  `X-Request-ID` is the proxy's own id, the one in its audit log.
 
 ## What does not work yet
 
@@ -120,9 +126,6 @@ cache does not match.
   `VALID_VIRTUAL_KEYS`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
   `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
-- **Rate-limit replies lose their retry headers.** On a 429 the proxy does not pass on
-  `retry-after` or `x-should-retry`. With `ENABLE_RETRY_FAILOVER` on (the default), the proxy
-  retries the provider `MAX_RETRIES` times (3) before it answers.
 - **FinOps metering does not count these agents.** Metering reads the OpenAI usage fields.
   Anthropic Messages replies and streamed Responses API replies are not counted. See
   [FinOps stream_options injection](features/ultra-low-latency-streaming-traffic-engineering/automatic-finops-stream-options-injection.md).
@@ -132,11 +135,50 @@ cache does not match.
 The proxy scans the whole request on every turn. A coding agent sends its whole conversation
 on every turn, so the time the proxy adds grows with the length of the session.
 
+With `SCAN_CACHE_ENABLED=true` and an `X-Session-ID` header on each request, the proxy scans
+a string only the first time the session sends it, so later turns cost less. The provider
+receives the same bytes as without the cache. See `SCAN_CACHE_ENABLED` in
+[Deployment](deployment.md).
+
+Measured on one laptop (Windows, Python 3.14, other programs running, so the numbers move
+from run to run). To reproduce, run `python benchmarks/scan_cache_latency.py --messages 200`
+(or `800`). It builds a synthetic history, sends it as a growing session with the cache off and
+then on, and checks that both runs give the same bytes. Each turn adds two messages and sends
+the whole history. The figures are the median of the last ten turns of an eleven-turn run. The
+raw results are in `benchmarks/scan_cache_latency/results-200.json` and `results-800.json`.
+
+| History | Request body | Cache off, per turn | Cache on, per turn |
+| --- | --- | --- | --- |
+| 200 messages | 208 KiB | 113 ms | 23 ms |
+| 800 messages | 806 KiB | 520 ms | 82 ms |
+
+The first turn of a session costs the same as without the cache. The gain is larger when the
+NER model is on, which these runs did not load.
+
+### How to check that it works
+
+Send `X-Session-ID` on every request, then watch these on `/metrics`:
+
+- `llm_shield_scan_cache_hits_total` should grow on every turn after the first. The
+  `hits / (hits + misses)` ratio of a long session should be above 0.9.
+- `llm_shield_scan_cache_misses_total` grows by the number of new strings on each turn.
+- `llm_shield_scan_cache_stores_skipped_total{reason}` with `reload`, `incomplete`, `too_large`,
+  `mismatch` or `offset`. A steady rate means strings are scanned but not kept.
+- `llm_shield_scan_cache_evictions_total{reason}` with `size` or `expired`. A high `size` rate
+  means `SCAN_CACHE_MAX_BYTES` is too small for the sessions in use.
+- `llm_shield_scan_cache_bytes` and `llm_shield_scan_cache_entries` are the current size.
+
+With the cache off, or without `X-Session-ID`, all of them stay at zero. The labels are fixed
+reason names. No session id, key or text is ever a label.
+
 ## Settings that bring back 1.8.0 behaviour
 
 | Setting | Default | Set to `true` to |
 | --- | --- | --- |
 | `ANTHROPIC_ADAPTER_ALL_ROUTES` | `false` | Convert every request bound for an Anthropic host from the OpenAI format, and answer in the OpenAI shape, as 1.8.0 did. A native `/v1/messages` request then loses its tools, system blocks and other Messages fields. |
+| `RETRY_ON_RATE_LIMIT` | `false` | Retry a provider 429 or 529 inside the proxy up to `MAX_RETRIES` times, as 1.8.0 did. Each wait is at least the provider's `retry-after`. |
+| `UPSTREAM_ERROR_GENERIC_TYPE` | `false` | Answer every relayed provider error with type `upstream_error` and the HTTP status as its code, as 1.8.0 did. |
+| `HIDE_UPSTREAM_RATE_LIMIT_HEADERS` | `false` | Drop the provider's retry and rate-limit headers from error replies, as 1.8.0 did. |
 | `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `false` | Add `stream_options.include_usage` to every streamed request, as 1.8.0 did. Anthropic-format and Responses API providers may then refuse streamed requests. |
 
 See [Deployment](deployment.md) and [Limitations](limitations.md).

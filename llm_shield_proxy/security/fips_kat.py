@@ -52,5 +52,5 @@ def run_fips_kat_self_test() -> bool:
 
         return sha_passed and aes_passed
     except Exception as e:
-        logger.error(f"FIPS KAT Exception: {e}")
+        logger.error("FIPS KAT Exception: error_type=%s", type(e).__name__)
         return False

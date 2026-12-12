@@ -120,7 +120,6 @@ reports may add narrower constraints; none should imply a broader assurance than
   its own thinking reaches the client unchanged, and is replaced when the client sends that
   block back, so the provider receives text that differs from what it wrote.
 - `multipart/form-data` requests, such as file uploads, are refused with HTTP 400.
-- On an upstream 429, `retry-after` and `x-should-retry` are not passed to the client.
 - [Coding agents](website/docs/coding-agents.md) lists these limits for Claude Code, Codex CLI,
   Aider, Continue and Cline.
 

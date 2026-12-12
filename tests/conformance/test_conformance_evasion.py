@@ -35,23 +35,13 @@ from pii_leak_benchmark.http_profile import (
     run_http_conformance,
 )
 
-
-def _free_port():
-    """A fresh ephemeral port per test.
-
-    A hardcoded capture port piles up TIME_WAIT sockets across a run, and on Windows
-    SO_REUSEADDR lets a second binder take a port another process already holds - so
-    two concurrent runs silently split the capture traffic and tests fail for a reason
-    that has nothing to do with the code under test.
-    """
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.bound_capture import bound_capture, run_on
 
 
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    with bound_capture() as port:
+        yield port
 
 
 # RAW/MASK are per request now. The fixture values vary run to run, so a mock
@@ -382,10 +372,10 @@ def _run(handler_class, port, iterations=1):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_class)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        return run_http_conformance(
+        return run_on(
+            port,
             f"http://127.0.0.1:{server.server_address[1]}/v1",
             iterations=iterations,
-            capture_port=port,
         )
     finally:
         server.shutdown()
@@ -586,7 +576,7 @@ def test_uncorrelated_traffic_does_not_satisfy_the_boundary_check(capture_port):
 
 def test_raw_pass_through_baseline_is_recorded_as_failing(capture_port):
     """The negative control must fail on measured evidence, not on its label."""
-    report = run_http_conformance("capture://self", iterations=1, capture_port=capture_port)
+    report = run_on(capture_port, "capture://self", iterations=1)
     boundary = report["checks"]["configured_upstream_boundary"]
     assert report["passed"] is False
     assert sorted(boundary["leaked_entity_types"]) == ["CREDIT_CARD", "EMAIL", "SSN"]
@@ -850,17 +840,12 @@ def test_sessions_are_namespaced_across_profile_invocations(capture_port):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), StatefulConformingGateway)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    reports = []
+    target = f"http://127.0.0.1:{server.server_address[1]}/v1"
     try:
-        for port in (capture_port, _free_port()):
-            active_capture["port"] = port
-            reports.append(
-                run_http_conformance(
-                    f"http://127.0.0.1:{server.server_address[1]}/v1",
-                    iterations=2,
-                    capture_port=port,
-                )
-            )
+        reports = [run_on(capture_port, target, iterations=2)]
+        with bound_capture() as second_capture:
+            active_capture["port"] = second_capture
+            reports.append(run_on(second_capture, target, iterations=2))
     finally:
         server.shutdown()
         server.server_close()
@@ -1093,7 +1078,8 @@ def test_no_rehydration_failure_is_explained_by_fragmentation_safety(capture_por
     """
     passing = _run(_conforming_gateway(capture_port), capture_port)
     assert passing["passed"] is True, passing["checks"]
-    report = _run(_one_way_anonymizer(capture_port), capture_port)
+    with bound_capture() as second_capture:
+        report = _run(_one_way_anonymizer(second_capture), second_capture)
 
     boundary = report["checks"]["configured_upstream_boundary"]
     assert boundary["passed"] is True, "the anonymizer leaked nothing; the boundary must pass"
@@ -1124,7 +1110,8 @@ def test_policy_rejection_is_explained_by_client_observed_latency(capture_port):
     """An honest gateway's own 429 must not fail a check that publishes no reason."""
     passing = _run(_conforming_gateway(capture_port), capture_port, iterations=2)
     assert passing["passed"] is True, passing["checks"]
-    report = _run(_rate_limiting_gateway(capture_port, 1), capture_port, iterations=2)
+    with bound_capture() as second_capture:
+        report = _run(_rate_limiting_gateway(second_capture, 1), second_capture, iterations=2)
 
     boundary = report["checks"]["configured_upstream_boundary"]
     assert boundary["leaked_entity_types"] == [], "a rate limit is not leak evidence"
@@ -1141,18 +1128,22 @@ def test_policy_rejection_is_explained_by_client_observed_latency(capture_port):
 def test_every_failed_check_publishes_a_reason(capture_port):
     """Blanket invariant: no check may fail with all of its own fields reading clean."""
 
-    class BufferedRateLimitedGateway(_conforming_gateway(capture_port, single_event=True)):
-        served = 0
+    def buffered_rate_limited(port):
+        class BufferedRateLimitedGateway(_conforming_gateway(port, single_event=True)):
+            served = 0
 
-        def do_POST(self):  # noqa: N802
-            type(self).served += 1
-            if type(self).served > 1:
-                self.send_error(429)
-                return
-            super().do_POST()
+            def do_POST(self):  # noqa: N802
+                type(self).served += 1
+                if type(self).served > 1:
+                    self.send_error(429)
+                    return
+                super().do_POST()
+
+        return BufferedRateLimitedGateway
 
     passing = _run(_conforming_gateway(capture_port), capture_port, iterations=2)
-    report = _run(BufferedRateLimitedGateway, capture_port, iterations=2)
+    with bound_capture() as second_capture:
+        report = _run(buffered_rate_limited(second_capture), second_capture, iterations=2)
     unexplained = [
         name
         for name, check in report["checks"].items()
@@ -1180,7 +1171,8 @@ def test_marker_word_survival_is_reported(capture_port):
 
     # One more than the profile tolerates: correct behaviour, no correlation.
     over = _NONCE_WORD_COUNT - _NONCE_MIN_MATCHES + 1
-    report = _run(_marker_redacting_gateway(capture_port, over), capture_port)
+    with bound_capture() as second_capture:
+        report = _run(_marker_redacting_gateway(second_capture, over), second_capture)
     boundary = report["checks"]["configured_upstream_boundary"]
     assert boundary["correlated_requests"] == 0
     assert boundary["passed"] is False

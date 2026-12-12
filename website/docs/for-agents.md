@@ -74,9 +74,9 @@ it is: `LEAK`, `CHECK FAILED` and `NOT MEASURED` are not passes. Stop the trial 
 ## Stay on one version line
 
 - Container: pin `ghcr.io/ninadphalak/llm-shield-proxy:vX.Y.Z` for an image that never changes,
-  or `:1.8` to follow patch releases of 1.8. Avoid `latest` in anything that must not change
+  or `:1.9` to follow patch releases of 1.9. Avoid `latest` in anything that must not change
   under the person.
-- pip: `pip install "llm-shield-proxy~=1.8.0"` stays on 1.8.x.
+- pip: `pip install "llm-shield-proxy~=1.9.0"` stays on 1.9.x.
 - The proxy never checks for updates by itself. See
   [Staying up to date](deployment.md#staying-up-to-date).
 

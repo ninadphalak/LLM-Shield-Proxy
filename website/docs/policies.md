@@ -35,6 +35,11 @@ The following core security features can be overridden on a per-role basis:
    - Values this role's traffic keeps unchanged, and entity types it does not replace. See
      [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep).
 
+7. **`SCAN_CACHE_ENABLED`** (boolean)
+   - Turns the per-session scan cache on or off for this role. With it on, a string the
+     session already sent is not scanned again; the provider receives the same bytes. See
+     `SCAN_CACHE_ENABLED` in [Deployment](deployment.md).
+
 *Note: You can also override network limits like `RATE_LIMIT_RPM` and `MAX_PAYLOAD_SIZE_BYTES` per role.*
 
 ## Example `policies.yaml` Template

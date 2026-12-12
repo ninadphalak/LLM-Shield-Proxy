@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-shield-proxy"
-version = "1.8.0"
+version = "1.9.0"
 description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
 readme = "README.md"
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
@@ -90,7 +90,13 @@ dependencies = [
     "redis>=5.0.0",
     "opentelemetry-api>=1.20.0",
     "opentelemetry-sdk>=1.20.0",
-    "opentelemetry-exporter-otlp>=1.20.0"
+    # The OTLP/HTTP exporter only: observability/tracing.py imports
+    # opentelemetry.exporter.otlp.proto.http and nothing else from the exporters. This
+    # was `opentelemetry-exporter-otlp`, a package with no code of its own that also
+    # installs the gRPC exporter and grpcio (about 14 MB). Nothing in this package
+    # imports either. Someone who runs the proxy under `opentelemetry-instrument` with
+    # the gRPC exporter installs `opentelemetry-exporter-otlp-proto-grpc` themselves.
+    "opentelemetry-exporter-otlp-proto-http>=1.20.0"
 ]
 
 [project.optional-dependencies]
@@ -177,7 +183,7 @@ ignore = [
 # independently of the gateway. It is not listed here on purpose -- the measurer and
 # the measured must not be forced to move together.
 [tool.bumpversion]
-current_version = "1.8.0"
+current_version = "1.9.0"
 commit = true
 tag = true
 

@@ -417,11 +417,15 @@ def _scan_piece(
         return text, [], False
     uuids = [match.span() for match in _UUID.finditer(working)]
     whole = working.strip()
-    kept = [
-        span
-        for span in spans
-        if _keep(span, uuids, client_ip, whole, payment_name) and (also_keep is None or also_keep(span, working))
-    ]
+
+    def acted_on(span: Tuple[int, int, str, str]) -> bool:
+        return _keep(span, uuids, client_ip, whole, payment_name) and (also_keep is None or also_keep(span, working))
+
+    kept: List[Tuple[int, int, str, str]] = []
+    rescan = _Rescan(working, profile, acted_on, uuids)
+    for span in spans:
+        kept.extend([span] if acted_on(span) else rescan.beaten(span))
+    kept = _without_overlaps(working, kept)
     possible = not payment_name and any(
         span[2] == "CREDIT_CARD" and span[3].isdigit() and span[3] == whole and _card_shaped(span[3])
         for span in spans
@@ -436,6 +440,87 @@ def _scan_piece(
         cursor = end
     pieces.append(working[cursor:])
     return "".join(pieces), [span[2] for span in kept], possible
+
+
+class _Rescan:
+    """The detections dropped matches hid, for one value.
+
+    Under the 1.8.0 overlap rule the first match wins, so in `1299 415-555-0132` a card match
+    covers the phone number and is then not acted on (not high confidence), and in
+    `123-45-6789 1234` it covers the SSN. A dropped card or phone match of more than one word
+    is scanned again twice: from its second word on (reading a little past its end, for a
+    value it cut) and without its last word. A match of one word hides nothing, and nothing
+    inside a UUID is acted on. Each window is read once; past _MAX_RESCANS windows a dropped
+    match is acted on as it is (fail closed).
+    """
+
+    def __init__(
+        self,
+        working: str,
+        profile: Optional[CompiledProfile],
+        acted_on: Callable[[Tuple[int, int, str, str]], bool],
+        uuids: List[Tuple[int, int]],
+    ) -> None:
+        self.working = working
+        self.profile = profile
+        self.acted_on = acted_on
+        self.uuids = uuids
+        self.windows: set = set()
+
+    def beaten(self, dropped: Tuple[int, int, str, str]) -> List[Tuple[int, int, str, str]]:
+        working = self.working
+        start, end = dropped[0], dropped[1]
+        if dropped[2] not in ("CREDIT_CARD", "PHONE") or any(u[0] < end and start < u[1] for u in self.uuids):
+            return []
+        second = start
+        while second < end and working[second].isalnum():
+            second += 1
+        while second < end and not working[second].isalnum():
+            second += 1
+        if second >= end:
+            return []
+        cut = end
+        while cut > start and working[cut - 1].isalnum():
+            cut -= 1
+        while cut > start and not working[cut - 1].isalnum():
+            cut -= 1
+        found: List[Tuple[int, int, str, str]] = []
+        for window in ((second, min(len(working), end + _BEATEN_WINDOW)), (start, cut)):
+            if window in self.windows or window[0] >= window[1]:
+                continue
+            if len(self.windows) >= _MAX_RESCANS:
+                return [dropped]
+            self.windows.add(window)
+            offset = window[0]
+            for inner in pii_engine.detect_spans(working[offset:window[1]], self.profile, tier1_only=True, formats_of_1_8=True):
+                span = (offset + inner[0], offset + inner[1], inner[2], inner[3])
+                if span[0] < end and span != dropped:
+                    found.extend([span] if self.acted_on(span) else self.beaten(span))
+        return found
+
+
+# How far past a dropped match the second scan reads: the longest phone, card or SSN.
+_BEATEN_WINDOW = 32
+# Windows read again for one value (each at most a dropped match plus _BEATEN_WINDOW).
+_MAX_RESCANS = 64
+
+
+def _without_overlaps(working: str, spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
+    """Overlapping spans (a second scan's finds) become one, typed as the longest of them, so
+    no part of a value is left out. Spans that do not overlap are returned as they are."""
+    merged: List[Tuple[int, int, str, str]] = []
+    longest = 0
+    for span in sorted(spans):
+        if merged and span[0] < merged[-1][1]:
+            last = merged[-1]
+            kind = span[2] if span[1] - span[0] > longest else last[2]
+            longest = max(longest, span[1] - span[0])
+            end = max(last[1], span[1])
+            merged[-1] = (last[0], end, kind, working[last[0]:end])
+        else:
+            merged.append(span)
+            longest = span[1] - span[0]
+    return merged
 
 
 def _scan_value(name: str, value: str, profile: Optional[CompiledProfile]) -> Tuple[str, List[str], bool]:
@@ -480,15 +565,24 @@ def _inside_token(start: int, end: int, text: str) -> bool:
     return joined(start - 1, -1) or joined(end, 1)
 
 
-def _decodes_to_text(span: Tuple[int, int, str, str]) -> bool:
-    """For a base64 detection in an identifier: whether the run decodes to readable text.
+def _decodes_to_text(
+    span: Tuple[int, int, str, str],
+    profile: Optional[CompiledProfile] = None,
+    token_bound: bool = False,
+    decoded_finding: bool = True,
+) -> bool:
+    """For a base64 detection in an identifier: whether the run decodes to readable text
+    that has a finding of its own under the identifier rules.
 
     Provider ids are random base62 (`run_M1M4aUCgj1cuymvddGezoSyE`). About 2 in 100,000 of
     them decode, as base64, to bytes in which a short `x@y.zz` appears among unprintable
     bytes, and the decoder reports an email. Base64 that really encodes a value decodes to
     text that is almost all printable: at least 90 percent printable characters or
     whitespace (`echo value | base64` adds a line break), a byte that is not UTF-8 counting
-    as unprintable. Other detections are kept as they are.
+    as unprintable. A paging cursor such as `{"id":"batch_1","created_at":1734567890}`
+    decodes to text too; its numbers are ids under the identifier rules (bare digits), so it
+    is kept only when the decoded text itself has a finding (`decoded_finding`; without it,
+    any readable text counts, as in 1.8.0). Other detections are kept as they are.
     """
     if span[2] != "BASE64_OBFUSCATED_PII":
         return True
@@ -497,14 +591,18 @@ def _decodes_to_text(span: Tuple[int, int, str, str]) -> bool:
         return True
     text = decoded.decode("utf-8", errors="replace")
     readable = sum(character != "\ufffd" and (character.isprintable() or character.isspace()) for character in text)
-    return bool(text) and readable >= 0.9 * len(text)
+    if not text or readable < 0.9 * len(text):
+        return False
+    return not decoded_finding or bool(identifier_entities(text, profile, token_bound=token_bound))
 
 
-def _identifier_keep(token_bound: bool) -> Callable[[Tuple[int, int, str, str], str], bool]:
+def _identifier_keep(
+    token_bound: bool, profile: Optional[CompiledProfile] = None, decoded_finding: bool = True
+) -> Callable[[Tuple[int, int, str, str], str], bool]:
     def keep(span: Tuple[int, int, str, str], working: str) -> bool:
         if token_bound and span[2] in _TOKEN_BOUND_ENTITIES and _inside_token(span[0], span[1], working):
             return False
-        return _decodes_to_text(span)
+        return _decodes_to_text(span, profile, token_bound, decoded_finding)
 
     return keep
 
@@ -517,7 +615,9 @@ _IDENTIFIER_KEEP = _identifier_keep(token_bound=False)
 _TOKEN_KEEP = _identifier_keep(token_bound=True)
 
 
-def identifier_entities(text: str, profile: Optional[CompiledProfile] = None, token_bound: bool = False) -> List[str]:
+def identifier_entities(
+    text: str, profile: Optional[CompiledProfile] = None, token_bound: bool = False, decoded_finding: bool = True
+) -> List[str]:
     """Entity types in a short machine value (a session id, a tool name, a header name, a
     JSON path) under the header rules: Tier 1 and its decoders, without the detections
     `_keep` leaves alone (digit runs, UUIDs, bare-digit phone and card numbers, IP addresses),
@@ -528,17 +628,23 @@ def identifier_entities(text: str, profile: Optional[CompiledProfile] = None, to
     timestamp in `gen-1743464097-8jzPde0IgxLd6GncfBAe`. A value that is only written (a
     session id in a record) keeps it: there it is personal data.
 
+    `decoded_finding` False counts a base64 run that decodes to any readable text, as 1.8.0
+    did: for a query value the provider routes forward, where a cursor may be dropped but a
+    card or SSN in one must never pass.
+
     Charged to the request's scan budget like a header value. Raises what the detectors raise.
     """
-    keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
+    if profile is None and decoded_finding:
+        keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
+    else:
+        keep = _identifier_keep(token_bound, profile, decoded_finding)
     return _scan_piece(text, profile, client_ip=False, also_keep=keep)[1]
 
 
 def replace_identifier_spans(text: str, replacement: str, profile: Optional[CompiledProfile] = None) -> str:
     """`text` with each detection `identifier_entities` would report replaced by `replacement`."""
-    return _scan_piece(
-        text, profile, client_ip=False, replacement=lambda _entity_type: replacement, also_keep=_IDENTIFIER_KEEP
-    )[0]
+    keep = _IDENTIFIER_KEEP if profile is None else _identifier_keep(False, profile)
+    return _scan_piece(text, profile, client_ip=False, replacement=lambda _entity_type: replacement, also_keep=keep)[0]
 
 
 def _record(result: HeaderScanResult, finding: HeaderFinding) -> None:
