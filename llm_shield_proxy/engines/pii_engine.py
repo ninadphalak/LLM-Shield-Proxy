@@ -527,24 +527,30 @@ def _without_the_escape(value: str) -> str:
     return value[2:] if value.startswith("\\") else value
 
 
+# A whole escape: a single backslash, then b, f, n, r or t, or u and four hex digits.
+_AN_ESCAPE = re.compile(_AT_AN_ESCAPE + r"(?:[bfnrt]|u[0-9A-Fa-f]{4})")
+
+
 def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> bool:
     """Whether one of `patterns` matches the text a decoder produced (base64, percent, HTML entity).
 
     The patterns as written are searched first, as they always were, so nothing they find is
     lost. Text without a backslash stops there. In text with one, a value right after a JSON
     escape ("\\n123-45-6789") is then looked for with the escape-aware form that detect_spans
-    uses on such text (_escape_aware). The forms that match from the backslash
-    (_on_an_escape) are not needed here: they match only where a pattern as written does.
+    uses on such text (_escape_aware). That form differs only in its left boundary, at the
+    start of the pattern: where the patterns as written found nothing, it can match only
+    right after an escape, so it is tried there alone rather than over the whole text. The
+    forms that match from the backslash (_on_an_escape) are not needed: they match only
+    where a pattern as written does.
     """
     if any(pattern.search(decoded_text) for _entity_type, pattern in patterns):
         return True
     if "\\" not in decoded_text:
         return False
-    for _entity_type, pattern in patterns:
-        twin = _escape_aware(pattern)
-        if twin is not pattern and twin.search(decoded_text):
-            return True
-    return False
+    twins = [twin for _entity_type, pattern in patterns if (twin := _escape_aware(pattern)) is not pattern]
+    return any(
+        twin.match(decoded_text, escape.end()) for escape in _AN_ESCAPE.finditer(decoded_text) for twin in twins
+    )
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.

@@ -108,6 +108,29 @@ def test_decoded_text_without_a_backslash_is_read_with_the_patterns_as_written(m
     assert pe._found_in_decoded(decoded, patterns) is expected
 
 
+def test_the_decoders_patterns_have_the_rewritten_boundary_only_at_their_start():
+    """_found_in_decoded tries the escape-aware forms right after each escape only. That finds
+    all they find where the patterns as written found nothing, because the only difference is
+    the left boundary at the start of the pattern."""
+    for _entity_type, pattern in pe.TIER1_PATTERNS:
+        if isinstance(pattern, pe._Gated):
+            continue
+        rest = pattern.pattern[len(pe._ASCII_LEFT_BOUNDARY):] if pe._on_an_escape(pattern) else pattern.pattern
+        assert not any(old in rest for old, _new in pe._ESCAPE_AWARE_REWRITES), pattern.pattern
+
+
+def test_the_escape_aware_forms_are_tried_right_after_each_escape():
+    patterns = [entry for entry in pe.TIER1_PATTERNS if not isinstance(entry[1], pe._Gated)]
+    for decoded in (
+        "a" + BS + "nb" + BS + "t" + VALUES["ssn"],
+        BS + "u00e9x" + BS + "u000a" + VALUES["ip"] + BS + "n",
+        "C:" + BS + BS + "n" + BS + "r" + VALUES["aws-key"],
+    ):
+        assert pe._found_in_decoded(decoded, patterns)
+    for decoded in ("a" + BS + "nx" + VALUES["ssn"], BS + "u00z" + VALUES["ip"], BS + BS + "t" + VALUES["card"]):
+        assert not pe._found_in_decoded(decoded, patterns)
+
+
 def test_a_custom_pattern_is_searched_as_written_in_decoded_text():
     custom = [("EMPLOYEE_ID", pe.re.compile(r"EMP-\d{6}"))]
     assert pe._found_in_decoded("id:" + BS + "nEMP-123456", custom)
