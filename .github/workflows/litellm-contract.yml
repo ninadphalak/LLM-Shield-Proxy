@@ -1,10 +1,19 @@
 name: LiteLLM contract
 
-# The two interim LiteLLM wirings (examples/integrations/litellm/) against the newest LiteLLM
-# release on PyPI, unpinned on purpose. On 2026-10-06 LiteLLM had changed the type of one
-# response field and the shim's streaming replies were silently truncated; nothing in CI
-# could have seen it, because every other test stubs LiteLLM. This runs weekly and on every
-# change to the wirings, so an upstream change fails here before a user finds it.
+# LiteLLM's code against the Shield in this checkout (installed with `pip install -e .`, never
+# from PyPI). Two kinds of test run here:
+# - test_built_in_guardrail_contract.py builds LiteLLM's own built-in `llm_shield_proxy`
+#   guardrail (LiteLLM 1.106.0 and later) from config.builtin.yaml and sends its guard calls
+#   to this checkout's /v1/guard/* routes. It builds the guardrail that
+#   `guardrail: llm_shield_proxy` creates and runs its hooks, one case through LiteLLM's
+#   proxy dispatch (ProxyLogging).
+# - the other files run our two example wirings (examples/integrations/litellm/) against the
+#   installed LiteLLM's types. On 2026-10-06 LiteLLM had changed the type of one response
+#   field and the shim's streaming replies were silently truncated; nothing else in CI could
+#   have seen it, because every other test stubs LiteLLM.
+# Three LiteLLM versions: the newest release (unpinned on purpose), the newest patch of the
+# 1.108 line, which LiteLLM marks LTS, and 1.106.0, the first release with the built-in
+# guardrail. LITELLM_BUILT_IN_GUARDRAIL_REQUIRED makes a missing module fail, not skip.
 
 on:
   schedule:
@@ -15,12 +24,18 @@ on:
     paths:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
+      - "llm_shield_proxy/api/guard_router.py"
+      - "llm_shield_proxy/core/**"
+      - "llm_shield_proxy/engines/vault.py"
       - ".github/workflows/litellm-contract.yml"
   pull_request:
     branches: [main]
     paths:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
+      - "llm_shield_proxy/api/guard_router.py"
+      - "llm_shield_proxy/core/**"
+      - "llm_shield_proxy/engines/vault.py"
       - ".github/workflows/litellm-contract.yml"
 
 permissions:
@@ -28,11 +43,24 @@ permissions:
 
 jobs:
   litellm-contract:
-    name: LiteLLM contract (newest release)
+    name: LiteLLM contract (${{ matrix.label }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: newest release
+            spec: "litellm[proxy]"
+          - label: 1.108 LTS
+            spec: "litellm[proxy]~=1.108.0"
+          - label: "1.106.0"
+            spec: "litellm[proxy]==1.106.0"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -40,11 +68,25 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install the proxy's test environment and the newest LiteLLM
+      # Not ".[dev]": LiteLLM's proxy extra pins an older `rich` than `twine` accepts.
+      - name: Install the Shield from this checkout and LiteLLM
+        env:
+          LITELLM_SPEC: ${{ matrix.spec }}
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]" litellm
-          python -c "import importlib.metadata as m; print('litellm', m.version('litellm'))"
+          pip install ./pii-leak-benchmark
+          pip install -e . "$LITELLM_SPEC" pytest pytest-asyncio pytest-httpx pytest-mock
+          python -c "import importlib.metadata as m; print('litellm', m.version('litellm'), 'llm-shield-proxy', m.version('llm-shield-proxy'))"
 
-      - name: Run the LiteLLM wiring tests against the installed release
-        run: python -m pytest tests/integrations/litellm -v -p no:cacheprovider
+      # pip falls back to an older LiteLLM when the newest one conflicts with our pins.
+      - name: Check that the newest LiteLLM release was installed
+        if: matrix.label == 'newest release'
+        run: |
+          newest=$(curl -fsS --max-time 30 https://pypi.org/pypi/litellm/json | python -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")
+          installed=$(python -c "import importlib.metadata as m; print(m.version('litellm'))")
+          [ "$installed" = "$newest" ] || { echo "::error::installed litellm $installed, newest on PyPI is $newest"; exit 1; }
+
+      - name: Run the LiteLLM tests against the installed release
+        env:
+          LITELLM_BUILT_IN_GUARDRAIL_REQUIRED: "true"
+        run: python -m pytest tests/integrations/litellm -v -p no:cacheprovider -rxX

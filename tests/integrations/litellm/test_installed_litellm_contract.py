@@ -6,7 +6,8 @@ number to a per-choice list and the shim's number was silently dropped: the stre
 with no holdback and ended mid-stand-in. No test here could have seen it.
 
 These tests run only when `litellm` is importable. The `litellm-contract` workflow installs
-the newest release from PyPI (unpinned on purpose) and runs this file on a schedule and on
+the newest release from PyPI (unpinned on purpose), the 1.108 LTS line and 1.106.0, and
+runs this file on a schedule and on
 every change under `examples/integrations/litellm/`, so an upstream change to the request
 LiteLLM sends, the response fields it reads, the hook names it calls or the stream types it
 hands over fails here before a user finds it.

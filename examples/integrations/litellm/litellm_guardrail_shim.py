@@ -26,8 +26,11 @@ Security posture. This endpoint sits on the request path and speaks about PII, s
   own ``/v1/guard`` surface.
 - **The shim key is mandatory.** With it unset every request is refused rather than
   the app running open.
-- **Bounds mirror the Shield's 1.8.0** guard-API ceilings (256 texts, 1,000,000
-  characters). Invariant 1 applies to this surface exactly as it does to the proxy.
+- **Bounds mirror the Shield's default** guard-API ceilings: 4096 texts and 8,000,000
+  characters. Before 1.11.0 the shim used 256 and 1,000,000. If you raise
+  ``GUARD_MAX_TEXTS_PER_REQUEST`` or ``GUARD_MAX_TOTAL_TEXT_CHARS`` on the Shield, raise
+  the two constants below to the same values; never set them above the Shield's.
+  Invariant 1 applies to this surface exactly as it does to the proxy.
 - **No request or response body is ever logged**, and no text is echoed into an
   error message. Invariant 4.
 - **Session scope.** The Shield scopes a vault by ``(session_id, virtual_key_id)``,
@@ -100,8 +103,8 @@ STREAMING_REHYDRATION: bool = os.environ.get("SHIM_STREAMING_REHYDRATION", "fals
 
 # Mirror llm_shield_proxy.api.guard_router's ceilings. Duplicated deliberately: a
 # bound that lives only in the thing being called is not a bound on the caller.
-MAX_TEXTS_PER_REQUEST = 256
-MAX_TOTAL_TEXT_CHARS = 1_000_000
+MAX_TEXTS_PER_REQUEST = 4096
+MAX_TOTAL_TEXT_CHARS = 8_000_000
 # Bound before the value is used to build a header.
 MAX_SESSION_ID_CHARS = 200
 
@@ -193,6 +196,26 @@ async def _call_shield(path: str, session_id: str, payload: dict[str, Any]) -> d
     return result
 
 
+def _blocked_on_failure(exc: Exception, call: str) -> GuardrailResponse:
+    """Fail closed, and never log the payload: it is the text under inspection.
+
+    A Shield that answered with an error status (for example 413 when a batch is over
+    its guard limits) is reachable, so say which status it gave.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        logger.warning("LLM Shield shim: call to %s returned %s", call, status)
+        return GuardrailResponse(
+            action="BLOCKED",
+            blocked_reason=f"LLM Shield returned {status}; blocking the request.",
+        )
+    logger.warning("LLM Shield shim: call to %s failed", call)
+    return GuardrailResponse(
+        action="BLOCKED",
+        blocked_reason="LLM Shield is unreachable; blocking the request.",
+    )
+
+
 async def _restore_streaming(request: GuardrailRequest, session_id: str) -> GuardrailResponse:
     """Restores one round of an accumulated streaming reply.
 
@@ -219,12 +242,8 @@ async def _restore_streaming(request: GuardrailRequest, session_id: str) -> Guar
                 {"text": text, "carry": "", "final": False},
             )
             complete = await _call_shield(_REHYDRATE_PATH, session_id, {"texts": [text]})
-        except Exception:
-            logger.warning("LLM Shield shim: rehydrate call failed")
-            return GuardrailResponse(
-                action="BLOCKED",
-                blocked_reason="LLM Shield is unreachable; blocking the request.",
-            )
+        except Exception as exc:
+            return _blocked_on_failure(exc, "rehydrate")
 
         carry = carried.get("carry")
         restored_texts = complete.get("texts")
@@ -298,13 +317,8 @@ async def basic_guardrail_api(
     path = _REDACT_PATH if request.input_type == "request" else _REHYDRATE_PATH
     try:
         result = await _call_shield(path, session_id, {"texts": request.texts})
-    except Exception:
-        # Fail closed, and never log the payload: it is the text under inspection.
-        logger.warning("LLM Shield shim: call to %s failed", path)
-        return GuardrailResponse(
-            action="BLOCKED",
-            blocked_reason="LLM Shield is unreachable; blocking the request.",
-        )
+    except Exception as exc:
+        return _blocked_on_failure(exc, path)
 
     replaced = result.get("texts")
     if (
