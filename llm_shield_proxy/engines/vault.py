@@ -240,9 +240,10 @@ def open_json_escape_length(text: str) -> int:
 
     That is a run of backslashes, or a run whose last backslash starts "\\u" and up to three
     hex digits. A stream holds them back, so the escape and the placeholder after it reach
-    `Vault.rehydrate` in one piece, with the whole run that decides whether the backslash is
-    escaped. A run longer than MAX_HELD_BACKSLASHES is not held: the letter after it then
-    arrives without its backslash and counts as a word character, as it did before.
+    `Vault.rehydrate` in one piece. Whether the last backslash is escaped depends only on
+    whether the run is odd or even, so a run longer than MAX_HELD_BACKSLASHES is not held
+    whole: the hold keeps its last MAX_HELD_BACKSLASHES backslashes, or one fewer, so the
+    held part is odd or even as the whole run is. The backslashes before it can be emitted.
     """
     end = len(text)
     cut = end
@@ -253,15 +254,16 @@ def open_json_escape_length(text: str) -> int:
     else:
         cut = end
     start = cut
-    while start > 0 and text[start - 1] == "\\" and cut - start <= MAX_HELD_BACKSLASHES:
+    while start > 0 and text[start - 1] == "\\":
         start -= 1
     run = cut - start
-    if run == 0 or run > MAX_HELD_BACKSLASHES:
+    if run == 0:
         return 0
     if cut < end and run % 2 == 0:
         # An even run before "u": its last backslash is escaped, so no escape is open.
         return 0
-    return end - start
+    held = run if run <= MAX_HELD_BACKSLASHES else MAX_HELD_BACKSLASHES - (run - MAX_HELD_BACKSLASHES) % 2
+    return end - cut + held
 
 
 def _session_entry_cap() -> Optional[int]:

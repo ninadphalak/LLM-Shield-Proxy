@@ -270,3 +270,76 @@ def test_streamed_tool_call_gets_the_original_after_an_escape(httpx_mock, cut):
 
     assert response.status_code == 200
     assert json.loads(_arguments_the_client_got(response.text)) == {"note": "Applicant:\n" + SSN}
+
+
+# --- A long backslash run at the end of a chunk. ---
+# The stream holds at most 64 backslashes. A longer run used to be emitted whole, and the "n"
+# in the next chunk then arrived with no backslash before it, so the placeholder stayed even
+# when the run was odd and the escape real. Only odd or even decides it: the hold keeps a tail
+# that is odd or even as the whole run is.
+
+
+@pytest.mark.parametrize("run", [63, 64, 65, 66, 129, 130])
+def test_guard_stream_restores_after_a_long_backslash_run_split_before_the_letter(guard, monkeypatch, run):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    headers = _headers(f"escape-long-run-{run}")
+    placeholder = _placeholder(SSN, headers)
+    first, second = "Applicant:" + BS * run, "n" + placeholder + " done"
+    reply = first + second
+
+    emissions = _drive_stream([first, second], headers)
+
+    # An odd run ends with a real "\n"; an even one with an escaped backslash and a letter.
+    assert "".join(emissions) == (reply.replace(placeholder, SSN) if run % 2 else reply)
+    # The hold stays bounded: at most 64 backslashes wait for the next chunk.
+    assert len(first) - len(emissions[0]) <= 64
+
+
+@pytest.mark.parametrize("pieces", [(65, 65, 65), (70, 69, 2), (65, 65, 66), (100, 1, 99), (1, 64, 64)])
+def test_guard_stream_restores_after_a_backslash_run_spread_over_three_chunks(guard, monkeypatch, pieces):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    headers = _headers("escape-long-run-" + "-".join(map(str, pieces)))
+    placeholder = _placeholder(SSN, headers)
+    chunks = ["Applicant:" + BS * pieces[0], BS * pieces[1], BS * pieces[2], "n" + placeholder + " done"]
+    reply = "".join(chunks)
+
+    emissions = _drive_stream(chunks, headers)
+
+    # Byte for byte the reply, no backslash lost or repeated, with the placeholder restored
+    # only when the whole run is odd.
+    assert "".join(emissions) == (reply.replace(placeholder, SSN) if sum(pieces) % 2 else reply)
+
+
+@pytest.mark.parametrize("run", [65, 66, 129, 130])
+@pytest.mark.parametrize("cut", ["after-the-run", "inside-the-hex"])
+def test_guard_stream_restores_after_a_long_run_before_a_u_escape(guard, run, cut):
+    headers = _headers(f"escape-long-u-{run}-{cut}")
+    placeholder = _placeholder(SSN, headers)
+    reply = "Applicant:" + BS * run + "u00a0" + placeholder + " done"
+    at = len("Applicant:") + run + (0 if cut == "after-the-run" else 3)
+
+    emissions = _drive_stream([reply[:at], reply[at:]], headers)
+
+    assert "".join(emissions) == (reply.replace(placeholder, SSN) if run % 2 else reply)
+
+
+@pytest.mark.parametrize("run", [65, 66, 129])
+def test_streamed_tool_call_gets_the_original_after_a_long_backslash_run(httpx_mock, run):
+    def reply(request: httpx.Request) -> httpx.Response:
+        arguments = '{"note": "Applicant:' + BS * run + "n" + _placeholder_sent(request) + '"}'
+        at = arguments.index(BS) + run
+        return httpx.Response(
+            200,
+            stream=IteratorStream(_tool_frames([arguments[:at], arguments[at:]])),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    httpx_mock.add_callback(reply, method="POST", url=CHAT)
+
+    response = _ask(SSN, stream=True)
+
+    assert response.status_code == 200
+    placeholder = _placeholder_sent(httpx_mock.get_requests()[0])
+    arguments = '{"note": "Applicant:' + BS * run + "n" + placeholder + '"}'
+    expected = arguments.replace(placeholder, SSN) if run % 2 else arguments
+    assert _arguments_the_client_got(response.text) == expected
