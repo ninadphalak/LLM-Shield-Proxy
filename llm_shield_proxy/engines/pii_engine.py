@@ -666,8 +666,9 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
 # "::ffff:192.0.2.1"). The pattern takes a whole run of hex digits, colons and dots that holds
 # two colons near its start, and _ipv6_address decides. The run may not start next to a word
 # character, nor right after "x." where x is a hex digit, a colon or a dot, nor after "::",
-# ".:" or a hex group and ":", so a part of a longer colon run (a fingerprint, a hex dump) or of
-# a dotted number is never read as an address on its own.
+# ".:" or a hex group of one to four digits and ":", so a part of a longer colon run (a
+# fingerprint, a hex dump) or of a dotted number is not read as an address on its own. After a
+# group of five or more hex digits it can be: "deadbeef1:cafe::1" gives "cafe::1".
 # What is replaced is the address itself: brackets, a port, a zone id ("%eth0") and a
 # prefix length ("/64") stay as written. The run is bounded, so a scan is linear.
 _IPV6_MAX_CHARS = 45  # "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"
