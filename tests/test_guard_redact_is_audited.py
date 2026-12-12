@@ -116,6 +116,18 @@ def test_a_value_stored_by_an_earlier_call_counts_zero(records):
     assert _counted() - before == 1
 
 
+def test_a_session_id_with_personal_data_is_recorded_as_a_digest(records):
+    from llm_shield_proxy.engines.request_scan import session_ref
+
+    raw = "user-" + EMAIL
+    response = client.post("/v1/guard/redact", headers={"X-Session-ID": raw}, json={"texts": [f"to {OTHER}"]})
+    assert response.status_code == 200
+    ref = session_ref(raw)
+    assert ref is not None and ref.startswith("sid-")
+    assert [e["entity_breakdown"] for e in records.wait_for(ref, 1)] == [{"EMAIL": 1}]
+    assert EMAIL not in "\n".join(records.lines)
+
+
 def test_text_without_personal_data_is_recorded_with_zero_counts(records):
     """A record is written for every completed redact, so the operator can see it ran."""
     session = _session()
