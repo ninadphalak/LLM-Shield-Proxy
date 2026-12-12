@@ -4,6 +4,7 @@
 reads the provider's error body before the stream starts; a Gemini stream without
 `alt=sse` (one JSON array) carries no `"stream"` field, so the proxy reads it as one reply. Each of these reads is
 bounded like a non-streamed provider reply, and each is stopped when the proxy drains.
+A `/v1/mcp` call is also stopped when its client disconnects, as on the provider routes.
 Over real sockets: the app under uvicorn, a localhost stub for the provider and the
 MCP server.
 """
@@ -12,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, List
 
 import httpx
 import pytest
@@ -27,6 +29,7 @@ from llm_shield_proxy.security.egress_guard import PinnedTarget
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 from tests.fault_harness import (
     ProxyServer,
+    StalledTLSServer,
     StubConnection,
     StubProvider,
     chat_chunk,
@@ -77,16 +80,20 @@ class _AllowAll(BasePolicyResolver):
         return {"allowed_tools": ["lookup"], "blocked_tools": []}
 
 
-@pytest.fixture
-def mcp_to_stub(monkeypatch, stub) -> Iterator[None]:
-    """Routes /v1/mcp to the stub. The egress gate refuses loopback by design, so the
-    check is replaced by one that pins the stub's own address."""
+def _route_mcp_to(monkeypatch, base_url: str) -> None:
+    """Routes /v1/mcp to `base_url`. The egress gate refuses loopback by design, so the
+    check is replaced by one that pins that local address."""
 
     async def pinned(url: str, policy: Any = None, **_: Any) -> PinnedTarget:
-        return PinnedTarget(url=stub.url + "/mcp", headers={}, extensions={}, host="127.0.0.1", ip="127.0.0.1")
+        return PinnedTarget(url=base_url + "/mcp", headers={}, extensions={}, host="127.0.0.1", ip="127.0.0.1")
 
     monkeypatch.setattr(mcp_router_module, "resolve_pinned_target", pinned)
     app.dependency_overrides[get_mcp_policy_resolver] = lambda: _AllowAll()
+
+
+@pytest.fixture
+def mcp_to_stub(monkeypatch, stub) -> Iterator[None]:
+    _route_mcp_to(monkeypatch, stub.url)
     yield
     app.dependency_overrides.pop(get_mcp_policy_resolver, None)
 
@@ -195,6 +202,141 @@ def test_mcp_call_waiting_at_drain_is_stopped(proxy, stub, monkeypatch, mcp_to_s
     assert time.monotonic() - started < 5.0
     body = results["response"].json()
     assert "result" not in body and body["error"]["message"]
+
+
+class _Lines(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@pytest.fixture
+def proxy_logs() -> Iterator[_Lines]:
+    """Audit records and the proxy's and uvicorn's own log lines, as they are written."""
+    lines = _Lines()
+    names = ("llm_shield.audit", "llm_shield_proxy", "uvicorn.error", "")
+    for name in names:
+        logging.getLogger(name).addHandler(lines)
+    router_logger = logging.getLogger(mcp_router_module.__name__)
+    level = router_logger.level
+    router_logger.setLevel(logging.INFO)
+    yield lines
+    router_logger.setLevel(level)
+    for name in names:
+        logging.getLogger(name).removeHandler(lines)
+
+
+def _mcp_client_leaves(proxy: ProxyServer, body: Any) -> None:
+    with pytest.raises(httpx.ReadTimeout):
+        httpx.post(
+            proxy.url + "/v1/mcp",
+            headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+            json=body,
+            timeout=1.0,
+        )
+
+
+def _no_failure_logged(lines: _Lines) -> None:
+    errors = [r.getMessage() for r in lines.records if r.levelno >= logging.ERROR]
+    assert not errors, errors
+    # Nothing failed upstream: the proxy ended the call itself, as a provider route does.
+    assert not [r for r in lines.records if "mcp_upstream_failure" in r.getMessage()]
+
+
+def test_mcp_call_is_stopped_when_the_client_leaves(proxy, stub, monkeypatch, mcp_to_stub, proxy_logs):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+    answered = {"n": 0}
+
+    async def slow(conn: StubConnection) -> None:
+        await asyncio.sleep(15)
+        answered["n"] += 1
+        await conn.json_reply(_mcp_result("late"))
+
+    stub.reset(slow)
+    tasks_before = proxy.tasks()
+    _mcp_client_leaves(proxy, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                               "params": {"name": "lookup", "arguments": {}}})
+    assert wait_until(lambda: len(stub.requests) == 1, 5)
+    # The MCP server's connection is closed soon after the client left, not 15 s later.
+    assert wait_until(stub.all_closed, 5)
+    assert answered["n"] == 0
+    assert wait_until(lambda: proxy.tasks() <= tasks_before, 5), (proxy.tasks(), tasks_before)
+    assert wait_until(lambda: any("MCP request was stopped" in r.getMessage() for r in proxy_logs.records), 5)
+    _no_failure_logged(proxy_logs)
+
+
+def test_mcp_batch_sends_no_more_calls_after_the_client_leaves(proxy, stub, monkeypatch, mcp_to_stub, proxy_logs):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+    answered = {"n": 0}
+
+    async def first_slow(conn: StubConnection) -> None:
+        if conn.json["id"] == 1:
+            await asyncio.sleep(3)
+        answered["n"] += 1
+        await conn.json_reply({"jsonrpc": "2.0", "id": conn.json["id"], "result": {}})
+
+    stub.reset(first_slow)
+    calls = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}}
+             for n in (1, 2, 3)]
+    started = time.monotonic()
+    _mcp_client_leaves(proxy, calls)
+    assert wait_until(stub.all_closed, 5)
+    # Past the time the first call would have been answered and the next one sent.
+    time.sleep(max(0.0, 4.5 - (time.monotonic() - started)))
+    assert len(stub.requests) == 1, [r["body"] for r in stub.requests]
+    assert answered["n"] == 0
+    _no_failure_logged(proxy_logs)
+
+
+def test_mcp_batch_with_the_client_present_is_unchanged(proxy, stub, mcp_to_stub):
+    """Control: every call of a batch is forwarded and answered, in order."""
+
+    async def reply(conn: StubConnection) -> None:
+        await asyncio.sleep(0.2)
+        await conn.json_reply({"jsonrpc": "2.0", "id": conn.json["id"], "result": {"n": conn.json["id"]}})
+
+    stub.reset(reply)
+    calls = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}}
+             for n in (1, 2, 3)]
+    response = httpx.post(
+        proxy.url + "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": VIRTUAL_KEY, "X-Shield-Upstream-URL": "https://mcp.example.com/mcp"},
+        json=calls,
+        timeout=30,
+    )
+    assert response.status_code == 200
+    assert [item["result"]["n"] for item in response.json()] == [1, 2, 3]
+    assert len(stub.requests) == 3
+
+
+@pytest.mark.parametrize("route", ["mcp", "chat", "chat-stream"])
+def test_client_that_leaves_during_the_tls_handshake_lets_the_socket_close(proxy, monkeypatch, proxy_logs, route):
+    """The upstream accepts TCP and has not finished the TLS handshake when the client
+    leaves. A handshake cancelled from outside leaves its socket open for good (httpcore
+    closes it only on an error), so the proxy lets the handshake end. Here it fails on
+    bytes that are not TLS, and the socket must then be closed at once."""
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(settings, "HTTP_CONNECT_TIMEOUT_SECONDS", 30.0)
+    tls = StalledTLSServer()
+    try:
+        if route == "mcp":
+            _route_mcp_to(monkeypatch, tls.url)
+            _mcp_client_leaves(proxy, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                       "params": {"name": "lookup", "arguments": {}}})
+        else:
+            monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", tls.url)
+            with pytest.raises(httpx.ReadTimeout):
+                _chat(proxy, stream=route == "chat-stream", timeout=1.0)
+        assert wait_until(lambda: len(tls.connections) == 1, 5)
+        tls.send_garbage()
+        assert wait_until(tls.all_closed, 5), "the proxy's socket to the upstream was left open"
+        _no_failure_logged(proxy_logs)
+    finally:
+        app.dependency_overrides.pop(get_mcp_policy_resolver, None)
+        tls.close()
 
 
 # --- a streamed request whose provider answers with an error ------------------------

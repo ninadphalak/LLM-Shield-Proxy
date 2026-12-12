@@ -146,31 +146,72 @@ class ClientGone(Exception):
     """The client closed its connection while the proxy waited for the provider."""
 
 
-async def _until_disconnect(receive: Receive, scope: anyio.CancelScope) -> None:
-    """Cancels `scope` when the ASGI server reports that the client disconnected."""
-    while True:
-        message = await receive()
-        if message.get("type") == "http.disconnect":
-            scope.cancel()
-            return
+class _ClientWatch:
+    """Stops one exchange when its client disconnects, but never inside a TLS handshake.
+
+    httpcore closes a socket whose handshake fails with an error, not one whose handshake
+    is cancelled: a cancel there would leave the socket to the provider open for good. A
+    disconnect seen during the handshake is held; the handshake ends on its own (bounded
+    by the connect timeout), and the exchange then stops before the first request byte
+    is written (`ClientGone` raised from the request's trace hook).
+    """
+
+    def __init__(self, scope: anyio.CancelScope, request: httpx.Request) -> None:
+        self.scope = scope
+        self.in_handshake = False
+        self.gone = False
+        earlier = request.extensions.get("trace")
+
+        async def trace(event: str, info: Dict[str, Any]) -> None:
+            if event.endswith("start_tls.started"):
+                self.in_handshake = True
+            elif event.endswith(("start_tls.complete", "start_tls.failed")):
+                self.in_handshake = False
+            elif event.endswith("send_request_headers.started") and self.gone:
+                raise ClientGone()
+            if earlier is not None:
+                await earlier(event, info)
+
+        request.extensions["trace"] = trace
+
+    async def until_disconnect(self, receive: Receive) -> None:
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                self.gone = True
+                if not self.in_handshake:
+                    self.scope.cancel()
+                return
 
 
-async def _run_guarded(work: Callable[[], Awaitable[_Result]], client_receive: Optional[Receive]) -> _Result:
+async def _run_guarded(
+    work: Callable[[], Awaitable[_Result]], client_receive: Optional[Receive], request: httpx.Request
+) -> _Result:
     """Runs one provider exchange so that it can be stopped from outside.
 
     `stop_all_exchanges()` (the drain) stops it with `UpstreamStreamStopped`. With
     `client_receive` (the ASGI receive of a request whose body was already read), a
-    client that disconnects stops it with `ClientGone`.
+    client that disconnects stops it with `ClientGone` (see `_ClientWatch`).
     """
     result: Optional[_Result] = None
     guard = _Guard()
     _active.add(guard)
+    watch: Optional[_ClientWatch] = None
     try:
         with anyio.CancelScope() as scope:
             guard.scope = scope
-            watcher = asyncio.ensure_future(_until_disconnect(client_receive, scope)) if client_receive else None
+            watcher = None
+            if client_receive is not None:
+                watch = _ClientWatch(scope, request)
+                watcher = asyncio.ensure_future(watch.until_disconnect(client_receive))
             try:
                 result = await work()
+            except Exception:
+                # A handshake that failed or timed out after the client left: the client
+                # is told nothing, so this is recorded as the client leaving.
+                if watch is not None and watch.gone and guard.stopped is None:
+                    raise ClientGone() from None
+                raise
             finally:
                 if watcher is not None:
                     watcher.cancel()
@@ -198,7 +239,7 @@ async def send_bounded(
     and, with `client_receive`, a client that disconnects stop the exchange (see
     `_run_guarded`). The connection to the provider is closed before this returns.
     """
-    return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit), client_receive)
+    return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit), client_receive, request)
 
 
 async def _send_bounded(
@@ -242,7 +283,7 @@ async def send_stream_bounded(
     without limit. The drain and a client that disconnects stop the wait (see
     `_run_guarded`). A successful response is returned open, for the caller to stream.
     """
-    return await _run_guarded(lambda: _send_stream(client, request, error_body_limit), client_receive)
+    return await _run_guarded(lambda: _send_stream(client, request, error_body_limit), client_receive, request)
 
 
 async def _send_stream(
