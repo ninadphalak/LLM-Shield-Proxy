@@ -633,9 +633,15 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
         response.headers[header] = value
     if request_id:
         # A provider's own request id (forwarded with its reply) moves to X-Upstream-Request-ID:
-        # X-Request-ID stays the proxy's id, which the audit log records.
+        # X-Request-ID stays the proxy's id, which the audit log records. An id holding a
+        # provider key the proxy is configured with is dropped.
         provider_id = response.headers.get("x-request-id")
-        if provider_id and provider_id != request_id and _SAFE_REQUEST_ID_PATTERN.fullmatch(provider_id):
+        if (
+            provider_id
+            and provider_id != request_id
+            and _SAFE_REQUEST_ID_PATTERN.fullmatch(provider_id)
+            and not any(secret in provider_id for secret in _sent_credentials(None))
+        ):
             response.headers["X-Upstream-Request-ID"] = provider_id
         response.headers["X-Request-ID"] = request_id
     return response

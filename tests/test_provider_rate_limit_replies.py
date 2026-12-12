@@ -198,6 +198,19 @@ def test_a_successful_reply_keeps_the_providers_request_id(httpx_mock, stream):
     assert response.headers["x-upstream-request-id"] == "req_provider_0002"
 
 
+def test_a_provider_request_id_holding_the_configured_key_is_dropped(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-configured-provider-key-1234", raising=False)
+    httpx_mock.add_response(
+        method="POST", url=UPSTREAM, headers={"x-request-id": "sk-configured-provider-key-1234"},
+        json={"id": "c", "choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+    )
+    response = _chat()
+
+    assert response.headers["x-request-id"] == "client-corr-1"
+    assert "x-upstream-request-id" not in response.headers
+    assert "sk-configured-provider-key-1234" not in str(response.headers)
+
+
 def test_the_1_8_0_reply_can_be_brought_back(httpx_mock, monkeypatch, sleeps):
     monkeypatch.setattr(settings, "HIDE_UPSTREAM_RATE_LIMIT_HEADERS", True, raising=False)
     monkeypatch.setattr(settings, "UPSTREAM_ERROR_GENERIC_TYPE", True, raising=False)
