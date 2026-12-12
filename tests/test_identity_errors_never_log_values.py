@@ -227,3 +227,50 @@ async def test_valid_request_unchanged_and_quiet(caplog):
     await verify_agent_identity(req)
     assert req.state.agent_identity_claim == EMAIL
     assert "blocked request" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_client_chosen_kid_never_logged(caplog):
+    now = int(time.time())
+    claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": "a", "exp": now + 300}
+    kid = f"kid-{EMAIL}"
+    token = jwt.encode(claims, _ISSUER_KEY, algorithm="RS256", headers={"kid": kid})
+    dpop = _dpop()
+    text = await _blocked(caplog, token, dpop)
+    assert "signing key lookup failed" in text
+    assert "PyJWKClientError" in text
+    assert kid not in text and EMAIL not in text
+    _assert_clean(text, token, dpop)
+
+
+@pytest.mark.asyncio
+async def test_dpop_jwk_without_kty_never_logged(caplog):
+    token = _access_token()
+    bad_jwk = {"note": EMAIL, "n": "abc"}
+    dpop = jwt.encode(
+        {"htm": "POST", "htu": URL, "iat": int(time.time()), "jti": "z"},
+        _DPOP_KEY,
+        algorithm="RS256",
+        headers={"jwk": bad_jwk},
+    )
+    text = await _blocked(caplog, token, dpop)
+    assert "DPoP key invalid" in text
+    assert "InvalidKeyError" in text
+    assert EMAIL not in text and "kty" not in text
+    _assert_clean(text, token, dpop)
+
+
+@pytest.mark.parametrize(
+    ("exc", "stage", "reason"),
+    [
+        (jwt.PyJWKSetError(f"x {EMAIL}"), "access_token", "JWKS invalid"),
+        (jwt.InvalidKeyError(f"x {EMAIL}"), "access_token", "signing key invalid"),
+        (jwt.InvalidKeyError(f"x {EMAIL}"), "dpop", "DPoP key invalid"),
+        (jwt.InvalidIssuedAtError(f"x {EMAIL}"), "access_token", "issued-at invalid"),
+        (jwt.InvalidIssuedAtError(f"x {EMAIL}"), "dpop", "issued-at invalid"),
+        (jwt.PyJWKClientError(f"x {EMAIL}"), "access_token", "signing key lookup failed"),
+        (ValueError(EMAIL), "dpop", "unexpected error"),
+    ],
+)
+def test_failure_reason_mapping_is_fixed(exc, stage, reason):
+    assert identity._failure_reason(exc, stage) == reason
