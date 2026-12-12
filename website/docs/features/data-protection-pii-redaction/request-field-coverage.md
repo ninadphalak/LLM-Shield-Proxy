@@ -418,8 +418,10 @@ The OpenAI, Anthropic, Gemini and Azure OpenAI SDK headers are forwarded without
 
 The URL path is not scanned, as in 1.8.0. A path such as
 `/v1/users/bob@example.com/files` reaches the provider, the audit records that name a path
-(`PROXY_TRAFFIC_EVENT`, the unhandled-error record, retry and failover URLs) and the
-server's access log as sent. The server's access log also shows the query as sent. The
+(`PROXY_TRAFFIC_EVENT`, `PII_REDACTION_EVENT`, the unhandled-error record) and the
+server's access log as sent. The retry and failover records (`UPSTREAM_RETRY_ATTEMPT` `url`,
+`PROVIDER_FAILOVER_TRIGGERED` `fallback_url`) and the httpx `HTTP Request:` log line name
+the provider's scheme, host and port only, never the path or query. The server's access log also shows the query as sent. The
 Envoy `ext_proc` listener leaves `:path` and its query alone. Keep personal data out of
 request URLs.
 
