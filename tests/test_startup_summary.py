@@ -25,7 +25,7 @@ TOKEN16 = "tok" + "en0123456789" + "ab"
 TOKEN8 = "tk" + "123456"
 HIDDEN = " (rest of the URL not shown)"
 # The provider key value since 1.11.0: a Shield that serves only /v1/guard/* needs no key.
-NO_KEY = "no (needed to forward requests to the provider; /v1/guard/* needs none)"
+NO_KEY = "no (/v1/guard/* needs none)"
 
 
 @pytest.fixture

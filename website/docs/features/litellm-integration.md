@@ -45,8 +45,8 @@ is acceptable while the Shield listens on `127.0.0.1` only, as it does above. Re
 before anything else can reach the port. The Shield needs no provider key on this route:
 LiteLLM makes the model call. A Shield that serves only this route prints `Forwarding to:
 https://api.openai.com` and `Provider key set: no` in its start-up summary. Both are expected
-here. Since 1.11.0 the second line ends with `/v1/guard/* needs none`, and a missing `ext_proc`
-library is one INFO line, not a warning. It stays a warning when the folder
+here. Since 1.11.0 the second line reads `Provider key set: no (/v1/guard/* needs none)`, and
+a missing `ext_proc` library is one INFO line, not a warning. It stays a warning when the folder
 `/var/run/llm-shield` exists, and older versions always print it as a warning. That is
 expected too.
 

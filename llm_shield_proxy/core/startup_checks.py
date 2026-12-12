@@ -259,8 +259,9 @@ def _provider_key_state(settings: Any) -> str:
 
 
 # Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
-# provider key, and a proxy-mode operator still reads "no" first.
-NO_PROVIDER_KEY = "no (needed to forward requests to the provider; /v1/guard/* needs none)"
+# provider key. The provider routes may not need one either: a role can carry its own key,
+# and BYOK passthrough forwards the client's key. A proxy-mode operator still reads "no" first.
+NO_PROVIDER_KEY = "no (/v1/guard/* needs none)"
 
 
 def _open_admission(settings: Any) -> str:
