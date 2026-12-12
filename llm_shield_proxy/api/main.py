@@ -702,9 +702,20 @@ def _fixed_paths() -> frozenset:
 logging.getLogger("uvicorn.access").addFilter(url_scan.AccessLogPathFilter(_fixed_paths))
 
 
+def _request_state(request: Any) -> Any:
+    """The ASGI scope's state of a request; None for an object without a scope."""
+    scope = getattr(request, "scope", None)
+    return scope.get("state") if isinstance(scope, dict) else None
+
+
 def _logged_path(request: Request) -> str:
-    """The request path (no query) as a log line or record outside the scan names it."""
-    return url_scan.logged_target(request.scope.get("state"), request.url.path, _fixed_paths()).partition("?")[0]
+    """The request path (no query) as a log line or record outside the scan names it. An
+    object without an ASGI scope (a handler called directly, not by the server) never went
+    through the URL scan or the access log; its path is named as given."""
+    path = str(getattr(getattr(request, "url", None), "path", ""))
+    if not isinstance(getattr(request, "scope", None), dict):
+        return path
+    return url_scan.logged_target(_request_state(request), path, _fixed_paths()).partition("?")[0]
 
 
 _TRACEBACK_FRAME_LIMIT = 20
@@ -1563,7 +1574,7 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
     if not getattr(request.state, "traffic_due", False):
         return
     request.state.traffic_due = False
-    recorded = url_scan.logged_target(request.scope.get("state"), "/" + path).partition("?")[0]
+    recorded = url_scan.logged_target(_request_state(request), "/" + path).partition("?")[0]
     AuditLogger.log_proxy_event(
         request_scan.session_ref(x_session_id),
         recorded[1:] if recorded.startswith("/") else recorded,
