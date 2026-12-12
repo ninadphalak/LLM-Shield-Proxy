@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
+from pytest_httpx import IteratorStream
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
@@ -317,5 +318,37 @@ def test_a_reply_with_an_encoded_value_after_an_escape_is_redacted(httpx_mock, m
     )
 
     content = response.json()["choices"][0]["message"]["content"]
+    assert run not in content
+    assert content.startswith("see ") and content.endswith(" now")
+
+
+def test_a_streamed_reply_with_an_encoded_value_after_an_escape_is_redacted(httpx_mock, monkeypatch):
+    """ENABLE_RESPONSE_PII_REDACTION on a streamed reply: the text deltas go through the same decoders."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    run = _encode("base64", "id:" + BS + "n" + VALUES["ssn"])
+    frames = [
+        "data: " + json.dumps({"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta}]})
+        + "\n\n"
+        for delta in ({"role": "assistant", "content": "see "}, {"content": run}, {"content": " now"})
+    ]
+    httpx_mock.add_response(
+        method="POST",
+        url=CHAT,
+        stream=IteratorStream([frame.encode() for frame in frames] + [b"data: [DONE]\n\n"]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers=BYOK,
+        json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    content = "".join(
+        choice["delta"].get("content") or ""
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", [])
+    )
     assert run not in content
     assert content.startswith("see ") and content.endswith(" now")
