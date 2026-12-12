@@ -39,8 +39,8 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 | `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
 
-The URL path is not scanned, as in 1.8.0. See [URL path](#url-path). Only named query
-parameters are forwarded, each with a value shape. See [URL query](#url-query).
+The URL path and query are scanned before anything else reads them. See [URL path](#url-path).
+Only named query parameters are forwarded, each with a value shape. See [URL query](#url-query).
 
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
@@ -53,7 +53,8 @@ record named the raw session id before any scan.
 `PROXY_TRAFFIC_EVENT` is still written for every request other than POST that passes
 authentication and the key policy, refused or forwarded, as in 1.8.0. It is now written once
 the request has its answer, with the status the client got (1.8.0 wrote `200` before the
-body was read, even for a request it then refused). It names the path as 1.8.0 did.
+body was read, even for a request it then refused). It names the path the URL scan returned,
+or `[path not recorded]` for a request refused before the scan or by the URL scan itself.
 
 Before 1.9.0 three request shapes went out unscanned or failed:
 
@@ -348,6 +349,11 @@ How header values are scanned:
   The formats added in 1.9.0 (spaced SSNs, phone extensions, international phone numbers,
   the newer key prefixes, whole private keys, more dash characters) apply to text values
   only, so an id such as `20230403-010545` or `5037009x224` is handled as in 1.8.0.
+- Under that overlap rule the first match wins. In `1299 415-555-0132` a card match covers
+  both numbers and is then not acted on, so 1.8.0 forwarded the phone number. Since 1.9.0 a
+  dropped match of more than one word is read again from its second word and without its
+  last word, so the phone number is redacted (`1299 [REDACTED_PHONE]`). Use
+  `REQUEST_HEADER_SCAN_EXEMPT` for a header that must keep such a value.
 - A card number written with spaces or dashes is redacted in any scanned header. A card
   number written as bare digits is acted on only in a payment header: one whose name has a
   `card`, `cc`, `pan`, `payment` or `credit` segment (`X-Card-Number`, `x-payment-ref`,
@@ -416,14 +422,96 @@ The OpenAI, Anthropic, Gemini and Azure OpenAI SDK headers are forwarded without
 
 ## URL path
 
-The URL path is not scanned, as in 1.8.0. A path such as
-`/v1/users/bob@example.com/files` reaches the provider, the audit records that name a path
-(`PROXY_TRAFFIC_EVENT`, `PII_REDACTION_EVENT`, the unhandled-error record) and the
-server's access log as sent. The retry and failover records (`UPSTREAM_RETRY_ATTEMPT` `url`,
-`PROVIDER_FAILOVER_TRIGGERED` `fallback_url`) and the httpx `HTTP Request:` log line name
-the provider's scheme, host and port only, never the path or query. The server's access log also shows the query as sent. The
-Envoy `ext_proc` listener leaves `:path` and its query alone. Keep personal data out of
-request URLs.
+1.8.0 forwarded the URL path as sent, the Envoy `ext_proc` listener left `:path` and its
+query alone, and the server's access line, the error lines and `PROXY_TRAFFIC_EVENT` named the
+path and query as sent. Since 1.9.0 `REQUEST_PATH_PII_POLICY` (default `redact`, overridable
+per virtual key) decides, on the provider routes and on `ext_proc`.
+
+The URL is scanned once, first. Each path segment, query name and query value is
+percent-decoded and scanned on its own with the identifier rules. Pieces are never joined, so
+no match runs across two pieces. A piece of digits only is an id and is not scanned (an id
+list such as `/v1/items/4111/1111/1111/1111` is forwarded as sent), except a query value whose
+name says what it holds. A name is split into parts at `-`, `_`, `.`, `[`, `]`, spaces and
+lower-to-upper case changes; a part or the whole name without separators must match:
+
+| Name | Check on the digits | Found as |
+| :--- | :--- | :--- |
+| `card`, `cc`, `ccn`, `pan`, `payment`, `credit`, `cardnumber`, `creditcard`, `cardno` (`card_number=`, `cardNumber=`), and `REQUEST_QUERY_PAYMENT_NAMES` | 13 to 19 digits with a card prefix, a length its network uses and a valid check digit | `CREDIT_CARD` |
+| `ssn`, `tin`, `itin`, `nino`, `socialsecurity`, `socialsecuritynumber`, `nationalid` (`social_security_number=`) | 9 digits shaped like an SSN (area not 000, 666 or 9xx, group not 00, serial not 0000) | `SSN` |
+| `phone`, `mobile`, `tel`, `telephone`, `msisdn`, `cell`, `phonenumber`, `mobilenumber` | 7 to 15 digits (a leading `+` included, `tel=+14155550132`) | `PHONE` |
+
+So `card=4111111111111111` and `ssn=123456789` are redacted (or refused under `block`), and
+the same digits under `id=`, `after=` or `user=`, or as a path segment, are forwarded as ids. A number before or after
+a value in the same piece does not hide it: `1299 415-555-0132` is caught. A base64 piece
+counts only when its decoded text has a finding of its own, so a paging cursor such as
+`{"id":"batch_1","created_at":1734567890}` in base64 is forwarded as sent by `ext_proc`. On
+the provider routes `QUERY_FORWARD` still drops a query value whose base64 decodes to text a
+detector matches (bare card or SSN digits, an IP address), as before. Nothing is cached:
+a URL gets the same answer in every process.
+
+| Value | What happens |
+| :--- | :--- |
+| `redact` (default) | A piece with personal data becomes `REDACTED_<TYPE>`: `/v1/users/bob@example.com/files` is forwarded as `/v1/users/REDACTED_EMAIL/files`. On the provider routes a query pair with personal data is dropped (`QUERY_FORWARD` picks the other pairs as before). |
+| `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. The values of the signed-URL parameters listed below are not scanned and never refuse a request. |
+| `pass` | The URL is forwarded as sent. The access line, the error lines and `PROXY_TRAFFIC_EVENT` are written exactly as 1.8.0 wrote them. |
+
+Under `redact` and `block`:
+
+- a URL with more than 128 pieces (path segments, query names and query values) or more than
+  8,192 characters of path and query is refused with `HTTP 414` (`request_path_pii`) before
+  any scan. On the provider routes the path is counted after one percent-decoding and the
+  query as sent; on `ext_proc` `:path` is counted as sent. Use `pass` for a key whose clients
+  send longer URLs;
+- a detector error refuses the request with `HTTP 503` in both failure modes;
+- one `REQUEST_PATH_PII` audit record per URL part (`path`, `query`) names the route, how many
+  pieces had personal data, the first 20 indexes and the entity types, never the value.
+
+Credentials in a URL are forwarded as sent, because the upstream needs them, and written as
+`REDACTED_<TYPE>` or `REDACTED_CREDENTIAL` in log lines:
+
+- the value of a signed-URL parameter, a key or a token. A signed URL works at the signing
+  service only when each signed parameter arrives byte for byte, and a key id can be a
+  service account email, so these values are not scanned. The list is closed and compared
+  without case: GCS V4 `X-Goog-Algorithm`, `X-Goog-Credential`, `X-Goog-Date`,
+  `X-Goog-Expires`, `X-Goog-SignedHeaders`, `X-Goog-Signature`; GCS V2 and CloudFront
+  `GoogleAccessId`, `Signature`, `Expires`; S3 `X-Amz-Algorithm`, `X-Amz-Credential`,
+  `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`,
+  `X-Amz-Security-Token`; Azure SAS `sig`, `skoid`, `sktid`, `skt`, `ske`, `sks`, `skv`,
+  `sv`, `se`, `st`, `sp`, `sr`, `spr`; CloudFront `Key-Pair-Id`, `Policy`; and `key`, `token`,
+  `access_token`;
+- a key or token in any piece, also glued to a word (`file_AKIA...`): AWS key ids (`AKIA`,
+  `ASIA`), GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), Slack tokens
+  (`xoxb-` and the like), JWTs, and the provider keys `AIza`, `sk-`, `sk-proj-`, `sk-svcacct-`,
+  `sk-admin-`, `sk-ant-`, `sk-or-`, `hf_`, `gsk_`, `xai-`, `glpat-`, `r8_`, `pplx-` and Stripe
+  keys.
+
+Every other value is scanned, also under a name that looks like a credential (`session_id=`,
+`auth_email=`, `postal_code=`, `pageToken=`); such a value with no finding is written as
+`REDACTED_CREDENTIAL` in log lines. A key in another format is written as sent. This is the one difference between the forwarded
+URL and the logged one. A phone or card shape inside a longer id
+(`gen-1743464097-8jzPde0IgxLd6GncfBAe`) is part of the id and is left alone.
+
+The forwarded URL, the server's access line, the error lines, `PROXY_TRAFFIC_EVENT` and
+`PII_REDACTION_EVENT` all use the result of that one scan. The retry and failover records
+(`UPSTREAM_RETRY_ATTEMPT` `url`, `PROVIDER_FAILOVER_TRIGGERED` `fallback_url`) and the httpx
+`HTTP Request:` log line name the provider's scheme, host and port only, never the path or
+query. The access line never scans by itself: a request refused before
+the scan (a wrong key, a body over the size limit) is written as `[path not recorded]`. Fixed
+routes such as `/health` are written as sent. When every key has `pass`, lines are written as
+in 1.8.0. `ext_proc` sends a changed `:path` back to Envoy and asks it to pick the
+route again; pieces it does not change keep their bytes. The path counts toward
+`PAYLOAD_MAX_SCAN_CHARS`.
+
+Not covered (forwarded as sent):
+
+- a value glued to a word by `-`, `_` or letters (`user-415-555-0132`, `card_4111-1111-1111-1111`);
+  provider ids have the same shape;
+- a run of digits only as a path segment, or as a query value under any name other than the
+  payment, SSN and phone names above (`user=4155550132`, `id=4111111111111111`);
+- a phone number with `+` between its groups in a path segment (`415+555+0132`);
+- hex, UTF-16 base64 and three or more rounds of percent-encoding;
+- a value split over two pieces, and an email inside a JWT's claims;
+- the path part of `X-Upstream-Base-Url`, and a second `:path` entry on `ext_proc`.
 
 ## URL query
 
@@ -510,7 +598,8 @@ and is reported once per key in the log. The proxy does not read a client key fr
 either: a Gemini client that sends `?key=` must send its key in a header, as before.
 
 `QUERY_FORWARD=none` drops the whole query, as 1.8.0 did. The Envoy `ext_proc` listener,
-`/v1/mcp` and `/v1/guard/redact` are unchanged.
+`/v1/mcp` and `/v1/guard/redact` are unchanged. The query is also scanned as the
+[URL path](#url-path) section says.
 
 ## Session ids in audit records
 

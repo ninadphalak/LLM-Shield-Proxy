@@ -46,7 +46,12 @@ from llm_shield_proxy.core.config import (
     settings,
 )
 from llm_shield_proxy.engines.header_scan import _card_shaped, identifier_entities
-from llm_shield_proxy.engines.pii_engine import CompiledProfile, pii_engine, request_scan_budget
+from llm_shield_proxy.engines.pii_engine import (
+    CompiledProfile,
+    _decode_base64_candidate,
+    pii_engine,
+    request_scan_budget,
+)
 from llm_shield_proxy.observability.audit import AuditLogger
 
 logger = logging.getLogger(__name__)
@@ -67,9 +72,11 @@ _SHAPES = {name: re.compile(shape) for name, shape in QUERY_VALUE_SHAPES.items()
 # Key and token formats of Tier 1. Not the entropy tier: cursors and ids are random strings.
 _CREDENTIAL_TYPES = frozenset({"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "SSH_PRIVATE_KEY", "JWT_TOKEN"})
 # Prefixed key formats Tier 1 does not cover: Google, Anthropic OAuth and admin, OpenRouter, a
-# plain sk- key, Stripe, Hugging Face, Groq, xAI, GitLab. A cursor is told from them by the prefix.
+# plain sk- key, an OpenAI project, service-account or admin key, Stripe, Hugging Face, Groq,
+# xAI, GitLab. A cursor is told from them by the prefix.
 _KEY_PREFIXES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_\-]{30,}|sk-ant-[a-z]+\d{2}-|sk-or-v\d-|sk-[A-Za-z0-9]{20,}"
+    r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"
     r"|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}"
     r"|xai-[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,})"
 )
@@ -132,10 +139,16 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile], name: str
         keys = {span[2] for span in pii_engine.detect_spans(value, None, tier1_only=True)} & _CREDENTIAL_TYPES
         if keys or _KEY_PREFIXES.search(value):
             return "credential", sorted(keys)
-        types = set(identifier_entities(value, profile, token_bound=True))
+        # Base64 counts whenever it decodes to readable text, as in 1.8.0: a cursor holding a
+        # bare card number, SSN digits or an IP address is dropped, not forwarded.
+        types = set(identifier_entities(value, profile, token_bound=True, decoded_finding=False))
         # A card number joined to an id ("file-4111...") is still a card number.
-        types |= set(identifier_entities(value, profile)) & {"CREDIT_CARD"}
-    if any(_card_shaped(run) for run in _DIGIT_RUN.findall(value)):
+        types |= set(identifier_entities(value, profile, decoded_finding=False)) & {"CREDIT_CARD"}
+    # A card number in base64 (a bare digit run, or JSON holding one) is still a card number:
+    # the identifier rules read bare digits as an id.
+    decoded = _decode_base64_candidate(value) if len(value) >= 16 else None
+    readable = decoded.decode("utf-8", "ignore") if decoded else ""
+    if any(_card_shaped(run) for text in (value, readable) for run in _DIGIT_RUN.findall(text)):
         types.add("CREDIT_CARD")
     if types:
         return "personal_data", sorted(types)
