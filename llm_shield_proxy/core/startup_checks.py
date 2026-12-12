@@ -255,7 +255,12 @@ def _provider_key_state(settings: Any) -> str:
 
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
     specific = PROVIDER_KEY_MAP.get(host)
-    return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else "no"
+    return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else NO_PROVIDER_KEY
+
+
+# Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
+# provider key, and a proxy-mode operator still reads "no" first.
+NO_PROVIDER_KEY = "no (needed to forward requests to the provider; /v1/guard/* needs none)"
 
 
 def _open_admission(settings: Any) -> str:
