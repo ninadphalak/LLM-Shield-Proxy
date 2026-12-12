@@ -149,7 +149,7 @@ def test_an_anthropic_529_keeps_its_shape_and_headers(httpx_mock, monkeypatch, s
     assert len(httpx_mock.get_requests()) == 1
 
 
-def test_a_header_value_that_carries_the_credential_or_personal_data_is_dropped(httpx_mock, sleeps):
+def test_a_header_value_with_the_credential_an_at_sign_or_over_128_characters_is_dropped(httpx_mock, sleeps):
     httpx_mock.add_response(
         method="POST",
         url=UPSTREAM,

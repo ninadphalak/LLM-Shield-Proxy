@@ -650,8 +650,10 @@ class Settings(BaseSettings):
         description=(
             "When the provider answers 4xx/5xx, pass its error message back to the client after "
             "scrubbing it: every credential the proxy sent upstream is removed, the text goes "
-            "through the PII engine one-way, and it is cut at 512 characters. Off, the client "
-            "gets only 'Failed to communicate with upstream provider.' and the status."
+            "through the PII engine one-way, and it is cut at 512 characters. Off, the error body "
+            "holds only 'Failed to communicate with upstream provider.' and the status; the "
+            "provider's rate-limit headers are still passed on unless "
+            "HIDE_UPSTREAM_RATE_LIMIT_HEADERS is on."
         ),
     )
     UPSTREAM_ERROR_GENERIC_TYPE: bool = Field(
