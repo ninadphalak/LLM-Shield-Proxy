@@ -346,7 +346,8 @@ mapping and that the naive single-call version really does reproduce that defect
   describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
   keeps its own copy of the two limits in `litellm_guardrail_shim.py`: since 1.11.0 they are
   the Shield's defaults, 4096 and 8,000,000 (before, 256 and 1,000,000). If you raise them on
-  the Shield, raise them there as well on that wiring.
+  the Shield, raise them there as well on that wiring. When the Shield refuses a batch the
+  shim sent, the shim blocks the request with `LLM Shield returned 413; blocking the request.`
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON
