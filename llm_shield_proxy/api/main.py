@@ -1177,9 +1177,29 @@ def build_target_url(upstream_base: str, path: str) -> str:
     base = upstream_base.rstrip("/")
     p = path.lstrip("/")
     if p.startswith("v1/"):
-        if base.endswith("/v1") or "generativelanguage" in base:
+        if base.endswith("/v1"):
+            p = p[3:]
+        elif "generativelanguage" in base and not (
+            _is_gemini_native_route(p) and "openai" not in urlparse(base).path.split("/")
+        ):
+            # An OpenAI SDK sends /v1/...; Google's OpenAI-compatible endpoint has no v1/.
             p = p[3:]
     return f"{base}/{p}"
+
+
+# Gemini API methods. google-genai calls them under /v1/ by default (its api_version).
+_GEMINI_NATIVE_METHODS = frozenset(
+    {"generateContent", "streamGenerateContent", "countTokens", "embedContent", "batchEmbedContents"}
+)
+
+
+def _is_gemini_native_route(p: str) -> bool:
+    """True for a Gemini API method call or a models list or get. `p` starts with "v1/"."""
+    parts = p.split("/")
+    name, colon, method = parts[-1].rpartition(":")
+    if colon:
+        return bool(name) and method in _GEMINI_NATIVE_METHODS
+    return parts[1] == "models" and len(parts) <= 3
 
 
 _BODY_DEADLINE_DETAIL = (
