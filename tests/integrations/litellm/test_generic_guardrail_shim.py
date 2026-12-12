@@ -85,6 +85,41 @@ def test_oversized_payload_is_rejected(monkeypatch):
     assert _post(TestClient(module.app), _body(texts=texts)).status_code == 413
 
 
+def test_bounds_are_the_shields_defaults_and_never_above_them(monkeypatch):
+    """Since 1.11.0 the shim accepts what the Shield's guard routes accept by default.
+    A higher bound would only move the refusal to the Shield; a lower one refuses
+    batches the Shield would take."""
+    from llm_shield_proxy.core.config import Settings
+
+    module = _load(monkeypatch)
+    for name in ("GUARD_MAX_TEXTS_PER_REQUEST", "GUARD_MAX_TOTAL_TEXT_CHARS"):
+        monkeypatch.delenv(name, raising=False)
+    shield = Settings(_env_file=None)
+    assert module.MAX_TEXTS_PER_REQUEST == shield.GUARD_MAX_TEXTS_PER_REQUEST == 4096
+    assert module.MAX_TOTAL_TEXT_CHARS == shield.GUARD_MAX_TOTAL_TEXT_CHARS == 8_000_000
+
+
+def test_a_batch_at_the_bounds_reaches_the_shield(monkeypatch):
+    """4096 texts of 8,000,000 characters in all pass the shim; 1.10.0 refused 257."""
+    module = _load(monkeypatch)
+    seen = {}
+
+    async def fake(path, session_id, payload):
+        seen["texts"] = len(payload["texts"])
+        return {"texts": payload["texts"]}
+
+    monkeypatch.setattr(module, "_call_shield", fake)
+    per_text = module.MAX_TOTAL_TEXT_CHARS // module.MAX_TEXTS_PER_REQUEST
+    texts = ["x" * per_text] * module.MAX_TEXTS_PER_REQUEST
+    texts[0] += "x" * (module.MAX_TOTAL_TEXT_CHARS - per_text * module.MAX_TEXTS_PER_REQUEST)
+    assert sum(map(len, texts)) == module.MAX_TOTAL_TEXT_CHARS
+
+    response = _post(TestClient(module.app), _body(texts=texts))
+    assert response.status_code == 200
+    assert response.json()["action"] == "NONE"
+    assert seen["texts"] == 4096
+
+
 # --- translation ------------------------------------------------------------
 
 

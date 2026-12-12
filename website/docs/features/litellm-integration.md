@@ -344,8 +344,9 @@ mapping and that the naive single-call version really does reproduce that defect
   it and its current value. Raise `GUARD_MAX_TEXTS_PER_REQUEST` or `GUARD_MAX_TOTAL_TEXT_CHARS`
   on the Shield and restart it. The Guard API table in [Deployment Configuration](/docs/deployment)
   describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
-  keeps its own copy of the two limits (still 256 and 1,000,000) in
-  `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
+  keeps its own copy of the two limits in `litellm_guardrail_shim.py`: since 1.11.0 they are
+  the Shield's defaults, 4096 and 8,000,000 (before, 256 and 1,000,000). If you raise them on
+  the Shield, raise them there as well on that wiring.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON
