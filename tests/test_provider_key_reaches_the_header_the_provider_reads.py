@@ -127,6 +127,46 @@ def test_the_setting_brings_back_bearer_for_gemini(httpx_mock, monkeypatch, virt
 
     assert _credentials(httpx_mock.get_requests()[0]) == {"authorization": f"Bearer {GOOGLE_PROVIDER_KEY}"}
 
+
+# Gemini: a key in `?key=` is taken out of the query and used as if sent in x-goog-api-key.
+
+
+def test_gemini_query_virtual_key_is_used_and_never_forwarded(httpx_mock, monkeypatch, virtual_keys):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+
+    response = _gemini(monkeypatch, httpx_mock, {}, url_path=f"{GEMINI_PATH}?key={VIRTUAL_KEY}")
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _credentials(sent) == {"x-goog-api-key": GOOGLE_PROVIDER_KEY}
+    assert "key=" not in str(sent.url)
+
+
+def test_gemini_query_own_key_passes_through_in_the_header(httpx_mock, monkeypatch):
+    path = f"/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key={GOOGLE_CLIENT_KEY}"
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
+    sse = b'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}]}\r\n\r\n'
+    httpx_mock.add_response(method="POST", headers={"content-type": "text/event-stream"}, content=sse)
+
+    response = client.post(path, json=GEMINI_BODY)
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _credentials(sent) == {"x-goog-api-key": GOOGLE_CLIENT_KEY}
+    assert str(sent.url) == f"{GEMINI}/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+
+
+def test_a_header_key_wins_over_a_query_key(httpx_mock, monkeypatch, virtual_keys):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+
+    response = _gemini(monkeypatch, httpx_mock, {"x-goog-api-key": VIRTUAL_KEY}, url_path=f"{GEMINI_PATH}?key={WRONG_KEY}")
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _credentials(sent) == {"x-goog-api-key": GOOGLE_PROVIDER_KEY}
+    assert WRONG_KEY not in str(sent.url)
+
+
 # Azure OpenAI.
 
 
@@ -198,13 +238,14 @@ def test_a_wrong_key_is_refused_alike_in_every_header(monkeypatch, virtual_keys)
         client.post(GEMINI_PATH, headers=headers, json=GEMINI_BODY)
         for headers in ({"Authorization": f"Bearer {WRONG_KEY}"}, {"x-goog-api-key": WRONG_KEY}, {"api-key": WRONG_KEY})
     ]
+    answers.append(client.post(f"{GEMINI_PATH}?key={WRONG_KEY}", json=GEMINI_BODY))
 
     assert {a.status_code for a in answers} == {401}
     assert all(a.json() == answers[0].json() for a in answers)
     assert not any(WRONG_KEY in a.text for a in answers)
 
 
-@pytest.mark.parametrize("upstream", ["azure"])
+@pytest.mark.parametrize("upstream", ["gemini", "azure"])
 def test_no_credential_in_logs_audit_or_error_body(httpx_mock, monkeypatch, caplog, virtual_keys, upstream):
     """The provider answers 400 quoting the key it got; neither key reaches a log line or the client."""
     caplog.set_level(logging.DEBUG)

@@ -1,4 +1,4 @@
-"""The header that carries the provider key the proxy adds.
+"""The header that carries the provider key the proxy adds, and a Gemini key sent as `?key=`.
 
 The key is the one the proxy holds: a virtual key's provider key, the key
 OVERRIDE_CLIENT_AUTH injects, or FALLBACK_API_KEY on a failover. Under
@@ -19,7 +19,8 @@ UPSTREAM_KEY_HEADER=authorization sends `Authorization: Bearer` everywhere, as 1
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import unquote_plus
 
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host
 from llm_shield_proxy.core.config import settings
@@ -65,3 +66,24 @@ def put_provider_key(headers: Dict[str, Any], key: str, header: str) -> None:
         if name != header:
             headers.pop(name, None)
 
+
+def take_query_key(raw_query: bytes) -> Tuple[bytes, Optional[str]]:
+    """The query without its `key` pairs, and the first `key` value (None when there is none).
+
+    Google's API takes its key as `?key=`. A credential never travels in a forwarded query,
+    so the pairs are removed here, before the query is scanned, logged or forwarded.
+    """
+    if not raw_query:
+        return raw_query, None
+    kept = []
+    found: Optional[str] = None
+    for segment in raw_query.split(b"&"):
+        raw_name, _, raw_value = segment.partition(b"=")
+        if unquote_plus(raw_name.decode("latin-1")) == "key":
+            if found is None:
+                found = unquote_plus(raw_value.decode("latin-1"), encoding="utf-8", errors="replace").strip()
+            continue
+        kept.append(segment)
+    if found is None:
+        return raw_query, None
+    return b"&".join(kept), found

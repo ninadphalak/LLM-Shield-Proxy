@@ -355,8 +355,9 @@ class Settings(BaseSettings):
         description=(
             "The header that carries a provider key the proxy adds (for a virtual key, under "
             "OVERRIDE_CLIENT_AUTH, and FALLBACK_API_KEY on a failover). 'auto': x-goog-api-key on the "
-            "Gemini API, api-key on Azure OpenAI, Authorization: Bearer elsewhere. 'authorization': "
-            "Authorization: Bearer everywhere, as 1.9.0 did."
+            "Gemini API, api-key on Azure OpenAI, Authorization: Bearer elsewhere; a Gemini key sent as "
+            "?key= is used as if sent in x-goog-api-key. 'authorization': Authorization: Bearer everywhere "
+            "and ?key= dropped unused, as 1.9.0 did."
         ),
     )
 

@@ -46,8 +46,10 @@ from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
+    GEMINI_KEY_HEADER,
     provider_key_header,
     put_provider_key,
+    take_query_key,
 )
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
@@ -1698,6 +1700,14 @@ async def _proxy_catch_all_internal(
 
     # The header the provider reads a key from (see upstream_credential).
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
+    if key_header == GEMINI_KEY_HEADER:
+        # A Gemini key sent as `?key=` leaves the query before anything scans, logs or
+        # forwards it, and counts as sent in x-goog-api-key unless a header carries a key.
+        query, query_key = take_query_key(request.scope.get("query_string", b""))
+        if query_key is not None:
+            request.scope["query_string"] = query
+            if query_key and not any(headers.get(name) for name in _CREDENTIAL_HEADERS):
+                headers[GEMINI_KEY_HEADER] = query_key
 
     # Extract client authorization
     client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
