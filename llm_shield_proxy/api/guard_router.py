@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 import weakref
@@ -494,7 +495,46 @@ async def guard_redact(
         logger.error("guard.redact failed: %s", type(exc).__name__)
         return _error(500, "Redaction failed", "redaction_error")
 
+    audit_error = await _audit_redaction(request, x_session_id, virtual_key_id, scanned.new_values)
+    if audit_error is not None:
+        return audit_error
     return JSONResponse(content={"texts": redacted})
+
+
+async def _audit_redaction(
+    request: Request, session_id: Optional[str], virtual_key_id: str, counts: Dict[str, int]
+) -> Optional[Response]:
+    """Writes the PII_REDACTION_EVENT of a completed redact, which also counts
+    llm_shield_pii_redacted_total. Counts by entity type only, never a value.
+
+    Returns the 500 to send when a durable audit mode could not write the record: the
+    redacted text is then not handed back, as a provider request fails on an unwritten
+    record.
+    """
+    from llm_shield_proxy.observability.audit import AuditLogger
+
+    write = functools.partial(
+        AuditLogger.log_redaction_event,
+        session_id,
+        counts,
+        "v1/guard/redact",
+        virtual_key_id,
+        200,
+        getattr(request.state, "request_id", None),
+        applied_role_name=getattr(request.state, "applied_role_name", "global_env"),
+    )
+    try:
+        if AuditLogger._durability == "best_effort":
+            # Never blocks: the record is queued, or dropped and counted when the queue is full.
+            write()
+        else:
+            # A durable mode waits for the write: off the event loop.
+            await asyncio.to_thread(write)
+    except Exception as exc:
+        # Type name only: a sink error can quote the record or the path it writes to.
+        logger.error("guard.redact: audit record not written (%s)", type(exc).__name__)
+        return _error(500, "Audit record could not be written", "audit_error")
+    return None
 
 
 @guard_router.post("/v1/guard/rehydrate")

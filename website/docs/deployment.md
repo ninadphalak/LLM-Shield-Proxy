@@ -41,6 +41,8 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
 with `uvicorn` directly ignores them.
 
+At any log level, including `DEBUG` on the root logger, the proxy drops the records of the `hpack` library. At DEBUG they carry the HTTP/2 request headers of calls to the provider, among them the `:path` with a `?key=` query and the `x-goog-api-key` value.
+
 The `llm-shield-proxy` command checks the settings before it starts. A value it cannot use (a
 number that is not a number, an unknown `SHIELD_FAILURE_MODE`, an `UPSTREAM_BASE_URL`,
 `FALLBACK_BASE_URL`, `REDIS_URL` or, with `AIR_GAPPED_MODE`, `EGRESS_GATEWAY_URL` without a
@@ -181,7 +183,6 @@ settings against each other rather than as an end-to-end latency figure.
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SHIELD_ENCRYPTION_KEY` | `None` | 256-bit AES-GCM key used for `STATELESS_CRYPTO` masking and stream digest receipts. Without it no stream digest receipt is written (one warning at the first stream). Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. The proxy does not start on a key that is one byte repeated or an example published in this repository. A key shorter than 32 bytes starts with one error line at every start, and `STATELESS_CRYPTO` refuses it. |
-| `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` | `False` | Start anyway with such a key, and log an error on every start. Temporary: for an install that ran on the old `.env.example` key and must upgrade before it can change the key on every replica. Will be removed in 1.9.0. |
 | `AUDIT_DURABILITY` | `best_effort` | Durability mode (`best_effort`, `durable`, `required`). |
 | `AUDIT_DURABLE_PATH` | `None` | File path for append-only JSONL logs (required for durable modes). |
 | `AUDIT_SIGNING_KEY_FILE` | `None` | Path to Ed25519 private key for signing audit logs. |
@@ -193,6 +194,8 @@ settings against each other rather than as an end-to-end latency figure.
 | `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
 | `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
+| `SCAN_CACHE_ENABLED` | `False` | Scan a string only the first time a session sends it. On, a request to a provider route with `X-Session-ID` keeps, for each string it scanned, where the detectors found a value: the offsets and the type names, and how many values `REDACTION_ALLOW_VALUES` kept. It never keeps the text, a value or a token. When the session sends the same string again, the proxy reads the values from the request at those offsets and replaces them through the session vault as a scan would, so the provider receives the same bytes in every masking mode. The string still counts toward `PAYLOAD_MAX_SCAN_CHARS`. A change to the detector settings, the custom patterns, the key's role, the masking mode or the version means the string is scanned again. One session never uses another session's or another key's entries. Only string values of JSON request bodies use the cache. Headers, the query, object keys, strings shorter than 32 characters, plain-text bodies, requests without `X-Session-ID`, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`, `"jsonrpc": "2.0"` bodies that take the stateless branch, and the `FAIL_OPEN` fallback are always scanned in full. A `"jsonrpc": "2.0"` body under `SCRUB` or `HMAC` masking, or streamed with `ENABLE_RESPONSE_PII_REDACTION` on, takes the normal walk and uses the cache like any other JSON body. Settable per role. |
+| `SCAN_CACHE_MAX_BYTES` | `33554432` | Memory the scan cache of one process may use, in bytes (32 MiB). Past it the least recently used entries are dropped; entries unused for `SESSION_TTL_SECONDS` are dropped too. An entry takes about 400 bytes plus 20 per value found. `0` turns the cache off. Not read from a role. |
 | `ENABLE_RATE_LIMITING` | `False` | Enable Redis-backed token bucket rate limiting. |
 | `RATE_LIMIT_RPM` | `6000` | Maximum requests per minute per virtual key. |
 | `GUARD_STREAM_RATE_LIMIT_RPM` | unset | Calls per minute per virtual key to `/v1/guard/rehydrate/stream`, which a gateway makes once per streamed chunk. These calls have their own bucket and do not use up `RATE_LIMIT_RPM`. Unset means ten times `RATE_LIMIT_RPM`. In 1.8.0 each call took a request token, so a long stream was cut part-way; to hold stream calls to the request numbers again, set this and the burst below to the values of `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` (they still use their own bucket). |
@@ -257,6 +260,8 @@ role.
   `v1.7.2`) and `latest` to `ghcr.io/ninadphalak/llm-shield-proxy`. Releases after `v1.7.2`
   also publish a minor-line tag and a major-line tag (`1.7` and `1` style) that follow the
   newest release on that line. Pin `vX.Y.Z` where the image must not change under you.
+  The image is `linux/amd64` only up to the current release. The next release publishes
+  `linux/amd64` and `linux/arm64` under the same tags, and Docker picks the matching one.
 - **pip:** `pip install --upgrade llm-shield-proxy`.
 - **What changed:** each release from 1.8.0 on has a page under
   [Release notes](releases/index.md), with migration notes when it changes behaviour.

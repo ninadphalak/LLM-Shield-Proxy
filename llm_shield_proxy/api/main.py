@@ -56,6 +56,7 @@ from llm_shield_proxy.engines.pii_engine import (
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
+from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
@@ -111,6 +112,9 @@ from llm_shield_proxy.streaming.streaming import (
 logger = logging.getLogger(__name__)
 # httpx logs each provider call with its full URL; keep the origin only.
 install_httpx_url_filter()
+
+# hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
+silence_hpack_logs()
 
 APP_VERSION = "1.8.0"
 

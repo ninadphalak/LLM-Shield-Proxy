@@ -127,7 +127,7 @@ class AsyncVaultSecretProvider:
             logger.error(f"Vault HTTPError during fetch_secrets: status={status_code}")
             raise
         except Exception as e:
-            logger.error(f"Unexpected error during Vault fetch_secrets: {e}")
+            logger.error("Unexpected error during Vault fetch_secrets: error_type=%s", type(e).__name__)
             raise
 
     async def _refresh_loop(self) -> None:
@@ -142,7 +142,10 @@ class AsyncVaultSecretProvider:
                 break
             except Exception as e:
                 # Log but do not overwrite cached secrets
-                logger.error(f"Background Vault refresh failed: {e}. Retaining previously cached secrets.")
+                logger.error(
+                    "Background Vault refresh failed: error_type=%s. Retaining previously cached secrets.",
+                    type(e).__name__,
+                )
                 try:
                     from llm_shield_proxy.observability.metrics import llm_shield_vault_refresh_errors_total
 

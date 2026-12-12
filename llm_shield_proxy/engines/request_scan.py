@@ -55,7 +55,8 @@ from llm_shield_proxy.engines.pii_engine import (
     scan_budget_error_message,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, scan_query
-from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, vault_entry_limit_message
+from llm_shield_proxy.engines.scan_cache import session_scope
+from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.circuit_breaker import request_digests
 
@@ -170,6 +171,9 @@ class ScannedRequest:
     findings: List[Any] = field(default_factory=list)
     # Values replaced in the body (0 for the FAIL_OPEN fallback, which cannot count).
     entities: int = 0
+    # The guard route: values this call stored as new in the session, by type, as the
+    # store answered (distinct values of the call for vaults that store nothing).
+    new_values: Dict[str, int] = field(default_factory=dict)
     # The stateless cipher when the JSON-RPC AST path ran; the reply side needs it.
     cipher: Any = None
     # True when the body went out through FAIL_OPEN's text-level fallback pass.
@@ -364,7 +368,9 @@ def _scan_post_object(
         else:
             before = _vault_count(vault)
             try:
-                scanned.body = pii_engine.redact_payload(payload, vault, profile)
+                # The walk only: the FAIL_OPEN fallback below never uses the scan cache.
+                with session_scope(virtual_key_id, session_id, profile, masking_mode):
+                    scanned.body = pii_engine.redact_payload(payload, vault, profile)
             except UnmappedBlobError as blob_error:
                 raise _unmapped_blob_refusal(
                     blob_error,
@@ -453,6 +459,8 @@ def _scan_json_value(
     virtual_key_id: str,
     request_id: Optional[str],
     client_format: str,
+    session_id: Optional[str] = None,
+    masking_mode: Any = None,
 ) -> ScannedRequest:
     """Any JSON body outside the POST-object branch (every other method, any POST root that
     is not an object): walked, or refused, or under FAIL_OPEN the text-level fallback."""
@@ -461,7 +469,8 @@ def _scan_json_value(
     )
     before = _vault_count(vault)
     try:
-        redacted = _redact_any_json(body, vault, profile)
+        with session_scope(virtual_key_id, session_id, profile, masking_mode):
+            redacted = _redact_any_json(body, vault, profile)
     except UnmappedBlobError as blob_error:
         raise _unmapped_blob_refusal(
             blob_error, virtual_key_id, request_id, f"Uninspectable payload at '{blob_error.json_path}'."
@@ -550,7 +559,9 @@ def _scan_catch_all_body(
             scanned.breaker_digests = digests
             return scanned
         # A JSON root that is not an object: scanned like the same body on any other method.
-        return _scan_json_value(payload, method, vault, profile, virtual_key_id, request_id, client_format)
+        return _scan_json_value(
+            payload, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode
+        )
     if not raw_body.strip():
         # Nothing to scan (GET, DELETE, HEAD, most others): forwarded as received.
         return ScannedRequest(route=ROUTE_CATCH_ALL, method=method, body_kind="empty", content=raw_body)
@@ -558,7 +569,9 @@ def _scan_catch_all_body(
         body = orjson.loads(raw_body)
     except orjson.JSONDecodeError:
         return _scan_text_body(raw_body, method, vault, virtual_key_id, request_id, client_format)
-    return _scan_json_value(body, method, vault, profile, virtual_key_id, request_id, client_format)
+    return _scan_json_value(
+        body, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode
+    )
 
 
 def _scan_ext_proc_body(raw_body: bytes, vault: Any) -> ScannedRequest:
@@ -726,7 +739,9 @@ def scan_request_sync(
     """
     with request_scan_budget(separate=separate_budget):
         if route == ROUTE_GUARD:
-            return ScannedRequest(route=route, method=method, body=_scan_texts(texts or [], vault, profile), body_kind="texts")
+            with counting_new_values() as new_values:
+                redacted = _scan_texts(texts or [], vault, profile)
+            return ScannedRequest(route=route, method=method, body=redacted, body_kind="texts", new_values=dict(new_values))
         if route == ROUTE_MCP:
             walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")
