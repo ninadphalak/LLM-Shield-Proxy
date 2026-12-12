@@ -566,7 +566,10 @@ def _inside_token(start: int, end: int, text: str) -> bool:
 
 
 def _decodes_to_text(
-    span: Tuple[int, int, str, str], profile: Optional[CompiledProfile] = None, token_bound: bool = False
+    span: Tuple[int, int, str, str],
+    profile: Optional[CompiledProfile] = None,
+    token_bound: bool = False,
+    decoded_finding: bool = True,
 ) -> bool:
     """For a base64 detection in an identifier: whether the run decodes to readable text
     that has a finding of its own under the identifier rules.
@@ -578,8 +581,8 @@ def _decodes_to_text(
     whitespace (`echo value | base64` adds a line break), a byte that is not UTF-8 counting
     as unprintable. A paging cursor such as `{"id":"batch_1","created_at":1734567890}`
     decodes to text too; its numbers are ids under the identifier rules (bare digits), so it
-    is kept only when the decoded text itself has a finding. Other detections are kept as
-    they are.
+    is kept only when the decoded text itself has a finding (`decoded_finding`; without it,
+    any readable text counts, as in 1.8.0). Other detections are kept as they are.
     """
     if span[2] != "BASE64_OBFUSCATED_PII":
         return True
@@ -590,16 +593,16 @@ def _decodes_to_text(
     readable = sum(character != "\ufffd" and (character.isprintable() or character.isspace()) for character in text)
     if not text or readable < 0.9 * len(text):
         return False
-    return bool(identifier_entities(text, profile, token_bound=token_bound))
+    return not decoded_finding or bool(identifier_entities(text, profile, token_bound=token_bound))
 
 
 def _identifier_keep(
-    token_bound: bool, profile: Optional[CompiledProfile] = None
+    token_bound: bool, profile: Optional[CompiledProfile] = None, decoded_finding: bool = True
 ) -> Callable[[Tuple[int, int, str, str], str], bool]:
     def keep(span: Tuple[int, int, str, str], working: str) -> bool:
         if token_bound and span[2] in _TOKEN_BOUND_ENTITIES and _inside_token(span[0], span[1], working):
             return False
-        return _decodes_to_text(span, profile, token_bound)
+        return _decodes_to_text(span, profile, token_bound, decoded_finding)
 
     return keep
 
@@ -612,7 +615,9 @@ _IDENTIFIER_KEEP = _identifier_keep(token_bound=False)
 _TOKEN_KEEP = _identifier_keep(token_bound=True)
 
 
-def identifier_entities(text: str, profile: Optional[CompiledProfile] = None, token_bound: bool = False) -> List[str]:
+def identifier_entities(
+    text: str, profile: Optional[CompiledProfile] = None, token_bound: bool = False, decoded_finding: bool = True
+) -> List[str]:
     """Entity types in a short machine value (a session id, a tool name, a header name, a
     JSON path) under the header rules: Tier 1 and its decoders, without the detections
     `_keep` leaves alone (digit runs, UUIDs, bare-digit phone and card numbers, IP addresses),
@@ -623,9 +628,16 @@ def identifier_entities(text: str, profile: Optional[CompiledProfile] = None, to
     timestamp in `gen-1743464097-8jzPde0IgxLd6GncfBAe`. A value that is only written (a
     session id in a record) keeps it: there it is personal data.
 
+    `decoded_finding` False counts a base64 run that decodes to any readable text, as 1.8.0
+    did: for a query value the provider routes forward, where a cursor may be dropped but a
+    card or SSN in one must never pass.
+
     Charged to the request's scan budget like a header value. Raises what the detectors raise.
     """
-    keep = (_TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP) if profile is None else _identifier_keep(token_bound, profile)
+    if profile is None and decoded_finding:
+        keep = _TOKEN_KEEP if token_bound else _IDENTIFIER_KEEP
+    else:
+        keep = _identifier_keep(token_bound, profile, decoded_finding)
     return _scan_piece(text, profile, client_ip=False, also_keep=keep)[1]
 
 

@@ -184,11 +184,14 @@ def test_personal_data_under_a_credential_like_name_is_scanned(httpx_mock, vk, a
     [
         base64.urlsafe_b64encode(b"4111111111111111").decode().rstrip("="),
         base64.urlsafe_b64encode(b'{"pan": "4111111111111111"}').decode().rstrip("="),
+        base64.urlsafe_b64encode(b"123456789").decode().rstrip("="),
+        base64.urlsafe_b64encode(b"8.8.8.8").decode().rstrip("="),
     ],
-    ids=["bare-card", "json-card"],
+    ids=["bare-card", "json-card", "bare-ssn", "ipv4"],
 )
 def test_a_card_number_in_a_base64_cursor_is_dropped(httpx_mock, vk, value):
-    """The identifier rules read bare digits as an id; a cursor still never carries a card."""
+    """QUERY_FORWARD drops a base64 value that decodes to text a detector matches, as 1.8.0
+    did, though the URL scan reads bare digits and IP addresses in it as ids."""
     httpx_mock.add_response(method="GET", json={"ok": True})
 
     assert client.get(f"/v1/batches?limit=20&after={value}", headers=vk).status_code == 200

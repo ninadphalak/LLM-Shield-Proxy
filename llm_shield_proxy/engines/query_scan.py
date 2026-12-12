@@ -139,9 +139,11 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile], name: str
         keys = {span[2] for span in pii_engine.detect_spans(value, None, tier1_only=True)} & _CREDENTIAL_TYPES
         if keys or _KEY_PREFIXES.search(value):
             return "credential", sorted(keys)
-        types = set(identifier_entities(value, profile, token_bound=True))
+        # Base64 counts whenever it decodes to readable text, as in 1.8.0: a cursor holding a
+        # bare card number, SSN digits or an IP address is dropped, not forwarded.
+        types = set(identifier_entities(value, profile, token_bound=True, decoded_finding=False))
         # A card number joined to an id ("file-4111...") is still a card number.
-        types |= set(identifier_entities(value, profile)) & {"CREDIT_CARD"}
+        types |= set(identifier_entities(value, profile, decoded_finding=False)) & {"CREDIT_CARD"}
     # A card number in base64 (a bare digit run, or JSON holding one) is still a card number:
     # the identifier rules read bare digits as an id.
     decoded = _decode_base64_candidate(value) if len(value) >= 16 else None

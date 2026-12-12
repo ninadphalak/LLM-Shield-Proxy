@@ -433,7 +433,9 @@ no match runs across two pieces. A piece of digits only is an id and is not scan
 list such as `/v1/items/4111/1111/1111/1111` is forwarded as sent). A number before or after
 a value in the same piece does not hide it: `1299 415-555-0132` is caught. A base64 piece
 counts only when its decoded text has a finding of its own, so a paging cursor such as
-`{"id":"batch_1","created_at":1734567890}` in base64 is forwarded as sent. Nothing is cached:
+`{"id":"batch_1","created_at":1734567890}` in base64 is forwarded as sent by `ext_proc`. On
+the provider routes `QUERY_FORWARD` still drops a query value whose base64 decodes to text a
+detector matches (bare card or SSN digits, an IP address), as before. Nothing is cached:
 a URL gets the same answer in every process.
 
 | Value | What happens |
