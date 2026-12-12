@@ -2,14 +2,15 @@
 
 Since 1.7.3 the listener's gRPC libraries are the `ext-proc` extra (the container image has
 them). A plain `pip install` without the extra must still start, so a listener that is merely
-on by default and has no libraries is skipped with a warning. Everyone who wants the listener
+on by default and has no libraries is skipped with one start-up line. Everyone who wants the listener
 is protected another way:
 
 - any explicit ext_proc setting (ENABLE_EXT_PROC, EXT_PROC_SOCK_PATH) makes missing libraries
   a startup error that names the fix. The default socket directory existing (for example left
   by an earlier run) is named in the warning; up to 1.8.0 it also stopped the start;
 - the state is visible to machines: `/healthz`, `/readyz` (component and warning) and the
-  `llm_shield_ext_proc_listener` metric, plus one WARNING line at startup.
+  `llm_shield_ext_proc_listener` metric, plus one start-up line: INFO since 1.11.0 (a LiteLLM
+  guardrail install has no Envoy), WARNING when the default socket directory exists.
 """
 
 from __future__ import annotations
@@ -74,21 +75,27 @@ def _assert_state(client: TestClient, state: str) -> None:
 
 
 def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(ext_proc_on, without_grpc_libraries, caplog):
-    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.api.main"):
+    """Since 1.11.0 the start-up line is one INFO line that names the missing library: most
+    installs (LiteLLM's guardrail among them) have no Envoy. The machine-readable state is
+    unchanged."""
+    with caplog.at_level(logging.DEBUG):
         with TestClient(main.app) as client:
             _assert_state(client, "not_installed")
             warnings = client.get("/readyz").json()["warnings"]
             assert any(w["component"] == "ext_proc" and "llm-shield-proxy[ext-proc]" in w["detail"] for w in warnings)
-    lines = [r.getMessage() for r in caplog.records if "ext_proc" in r.getMessage()]
-    assert len(lines) == 1
-    assert "pip install 'llm-shield-proxy[ext-proc]'" in lines[0] and "ENABLE_EXT_PROC=false" in lines[0]
+    records = [r for r in caplog.records if "ext_proc" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.INFO]
+    line = records[0].getMessage()
+    assert line.startswith("Envoy ext_proc listener off: its optional library betterproto is not installed.")
+    assert "pip install 'llm-shield-proxy[ext-proc]'" in line and "ENABLE_EXT_PROC=false" in line
+    assert "NOT running" not in line
 
 
 @pytest.mark.parametrize("explicit", ["ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"])
 def test_any_explicit_ext_proc_setting_makes_missing_libraries_a_startup_error(ext_proc_on, without_grpc_libraries, explicit):
     ext_proc_on(explicit)
 
-    with pytest.raises(RuntimeError, match=r"pip install 'llm-shield-proxy\[ext-proc\]'"):
+    with pytest.raises(RuntimeError, match=r"gRPC library betterproto is not installed\. .*pip install 'llm-shield-proxy\[ext-proc\]'"):
         with TestClient(main.app):
             pass
 
@@ -110,12 +117,13 @@ def test_a_leftover_socket_directory_alone_does_not_stop_the_start(
     settings asks for the listener, so the proxy starts and names the directory once."""
     ext_proc_on()
 
-    with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.api.main"):
+    with caplog.at_level(logging.DEBUG):
         with TestClient(main.app) as client:
             _assert_state(client, "not_installed")
-    lines = [r.getMessage() for r in caplog.records if "ext_proc" in r.getMessage()]
-    assert len(lines) == 1
-    assert str(leftover_socket_dir) in lines[0] and "ENABLE_EXT_PROC=true" in lines[0]
+    records = [r for r in caplog.records if "ext_proc" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.WARNING]
+    line = records[0].getMessage()
+    assert str(leftover_socket_dir) in line and "ENABLE_EXT_PROC=true" in line and "betterproto" in line
 
 
 def test_an_explicit_setting_with_the_socket_directory_still_refuses(
