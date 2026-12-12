@@ -443,8 +443,9 @@ Under `redact` and `block`:
 - one `REQUEST_PATH_PII` audit record per URL part (`path`, `query`) names the route, how many
   pieces had personal data, the first 20 indexes and the entity types, never the value.
 
-A credential in a URL (a presigned link's key id, a JWT in `access_token=`, a GitHub token)
-is forwarded as sent, because the upstream needs it, and replaced in log lines. This is the
+A credential in a URL (a presigned link's key id, a JWT in `access_token=`, a GitHub token,
+the value of a credential query name such as `key=` or `sig=`) is forwarded as sent, because
+the upstream needs it, and replaced in log lines. This is the
 one difference between the forwarded URL and the logged one. A phone or card shape inside a
 longer id (`gen-1743464097-8jzPde0IgxLd6GncfBAe`) is part of the id and is left alone.
 

@@ -11,8 +11,9 @@ Called by `request_scan.scan_request_sync` only (the catch-all and the Envoy ext
   `redact` and `block`, before any detector call;
 - `redact` replaces a piece with personal data by `REDACTED_<TYPE>`; `block` answers 400; a
   detector error answers 503 in both failure modes; `pass` forwards and logs the URL as sent;
-- a credential (URL_CREDENTIAL_ENTITIES: a presigned link's key id, `access_token=`) is
-  forwarded as sent, since the upstream needs it, and replaced in the logged target.
+- a credential (URL_CREDENTIAL_ENTITIES: a presigned link's key id, `access_token=`; or the
+  value of a credential query name such as `key=`) is forwarded as sent, since the upstream
+  needs it, and replaced in the logged target.
 
 The result is used everywhere: the forwarded URL, the access-log line, error lines and the
 traffic record (`logged`). Log lines written outside a scanned request name PATH_NOT_RECORDED.
@@ -27,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, unquote_plus
 
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import is_credential_query_name, settings
 from llm_shield_proxy.engines.header_scan import identifier_entities
 from llm_shield_proxy.engines.pii_engine import CompiledProfile
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -138,6 +139,8 @@ def scan_url(
             name, sep, value = segment.partition("=")
             sent_name, written_name, name_types = pieces.scan(name, unquote_plus)
             sent_value, written_value, value_types = pieces.scan(value, unquote_plus)
+            if value and written_value == _log_piece(value) and is_credential_query_name(unquote_plus(name)):
+                written_value = marker(["CREDENTIAL"])  # `key=`, `sig=`: forwarded, never logged
             sent_pairs.append(sent_name + sep + sent_value)
             written_pairs.append(written_name + sep + written_value)
             if name_types or value_types:

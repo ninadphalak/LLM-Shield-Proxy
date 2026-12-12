@@ -37,6 +37,7 @@ EMAIL = "bob.smith@example.com"
 PHONE = "415-555-0132"
 GITHUB_TOKEN = "gh" + "p_" + "a1B2" * 9  # built at run time: no token-shaped literal in the source
 OPENROUTER_ID = "gen-" + "1743464097" + "-8jzPde0IgxLd6GncfBAe"
+GOOGLE_KEY = "AI" + "za" + "SyA-1234567890abcdefghijklmnopqrstu"
 
 client = TestClient(app, raise_server_exceptions=False)
 
@@ -81,12 +82,17 @@ def _sent(httpx_mock) -> str:
 
 
 @pytest.mark.parametrize("policy", ["redact", "block", "pass"])
-def test_personal_data_in_a_path_segment_follows_the_policy(httpx_mock, vk, audit, monkeypatch, policy):
+def test_personal_data_in_a_path_segment_follows_the_policy(httpx_mock, vk, audit, monkeypatch, caplog, policy):
     monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
     if policy != "block":
         httpx_mock.add_response(method="GET", json={"ok": True})
 
-    response = client.get(f"/v1/users/{EMAIL}/files", headers=vk)
+    with caplog.at_level(logging.DEBUG):
+        response = client.get(f"/v1/users/{EMAIL}/files", headers=vk)
+
+    # No proxy log line holds the value (the test client's own request line is not the proxy's).
+    logged = [r.getMessage() for r in caplog.records if "http://testserver/" not in r.getMessage()]
+    assert policy == "pass" or not [line for line in logged if EMAIL in line or quote(EMAIL) in line]
 
     if policy == "redact":
         assert response.status_code == 200
@@ -126,6 +132,14 @@ def test_personal_data_in_a_query_value_follows_the_policy(httpx_mock, vk, audit
         [event] = _url_events(audit)
         assert (event["part"], event["segment_indexes"], event["findings"]) == ("query", [1, 2], 2)
         assert event["action"] == ("BLOCKED" if policy == "block" else "REDACTED")
+
+
+def test_a_request_refused_after_the_url_scan_records_the_scanned_path(httpx_mock, vk, audit, monkeypatch):
+    monkeypatch.setattr(settings, "REQUEST_HEADER_PII_POLICY", "block")
+
+    response = client.get(f"/v1/users/{EMAIL}", headers={**vk, "X-End-User": "dan.brown@example.com"})
+
+    assert response.status_code == 400 and _traffic_path(audit) == "v1/users/REDACTED_EMAIL"
 
 
 def test_ids_and_credentials_in_the_url_reach_the_provider_unchanged(httpx_mock, vk, audit):
@@ -296,14 +310,19 @@ def access_lines(served, vk, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "target, expected",
+    "target, expected, forwarded",
     [
-        (f"/v1/logs/2024/{PHONE}", "/v1/logs/2024/REDACTED_PHONE"),
-        (f"/v1/tenants/1001/123-45-6789?limit=5&to={quote(EMAIL)}", "/v1/tenants/1001/REDACTED_SSN?limit=5&to=REDACTED_EMAIL"),
-        ("/v1/files?limit=5&token=" + GITHUB_TOKEN, "/v1/files?limit=5&token=REDACTED_GITHUB_PAT"),
+        (f"/v1/logs/2024/{PHONE}", "/v1/logs/2024/REDACTED_PHONE", "/v1/logs/2024/REDACTED_PHONE"),
+        (
+            f"/v1/tenants/1001/123-45-6789?limit=5&to={quote(EMAIL)}",
+            "/v1/tenants/1001/REDACTED_SSN?limit=5&to=REDACTED_EMAIL",
+            "/v1/tenants/1001/REDACTED_SSN?limit=5",
+        ),
+        ("/v1/files?limit=5&token=" + GITHUB_TOKEN, "/v1/files?limit=5&token=REDACTED_GITHUB_PAT", "/v1/files?limit=5"),
+        ("/v1/models?limit=5&key=" + GOOGLE_KEY, "/v1/models?limit=5&key=REDACTED_CREDENTIAL", "/v1/models?limit=5"),
     ],
 )
-def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, target, expected):
+def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, target, expected, forwarded):
     from llm_shield_proxy.engines import url_scan
 
     get, lines, stub = access_lines
@@ -314,8 +333,9 @@ def test_the_access_line_writes_the_scanned_target(access_lines, monkeypatch, ta
     assert get(target) == 200
     [line] = lines
     assert f'"GET {expected} HTTP/1.1" 200' in line
-    assert stub.requests[0]["path"] == expected.partition("?")[0] + ("?limit=5" if "?" in expected else "")
-    assert PHONE not in line and EMAIL not in line and quote(EMAIL) not in line and GITHUB_TOKEN not in line
+    assert stub.requests[0]["path"] == forwarded
+    for value in (PHONE, EMAIL, quote(EMAIL), GITHUB_TOKEN, GOOGLE_KEY):
+        assert value not in line
     # The pieces were scanned once, by the request scan; the log line added no detector call.
     assert len(calls) == len([p for p in re.split(r"[/?&=]", target) if p and not p.isdigit()])
 
@@ -422,7 +442,7 @@ def _b64url(raw: bytes) -> str:
         "/v1/realtime?access_token=" + ".".join([_b64url(b'{"alg":"HS256"}'), _b64url(b'{"sub":"1"}'), "s" + "ig" * 20]),
         "/v1/files?token=" + GITHUB_TOKEN,
         "/api/v1/generation?id=" + OPENROUTER_ID,
-        "/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse&key=AI" + "za" + "SyA-1234567890abcdefghijklmnopqrstu",
+        "/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse&key=" + GOOGLE_KEY,
     ],
     ids=["presigned-s3", "jwt-access-token", "github-token", "openrouter-id", "gemini-key"],
 )
