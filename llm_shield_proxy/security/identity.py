@@ -46,6 +46,43 @@ class DPoPReplayError(Exception):
     """Raised when a DPoP proof's (jkt, jti) pair has already been consumed."""
 
 
+class _Rejected(jwt.InvalidTokenError):
+    """A rejection raised by this module. ``reason`` is a fixed string, safe to log."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Known PyJWT exception classes mapped to fixed reasons, most specific first. The
+# exception message is never logged: it can hold the JWKS URL, a token fragment or a
+# claim value. The operator gets the stage, a fixed reason and the exception type.
+_REASONS: tuple[tuple[type, str, str], ...] = (
+    (jwt.ExpiredSignatureError, "access token expired", "DPoP proof expired"),
+    (jwt.InvalidSignatureError, "access token signature invalid", "DPoP proof signature invalid"),
+    (jwt.MissingRequiredClaimError, "required claim missing", "required claim missing"),
+    (jwt.InvalidAudienceError, "audience not allowed", "audience not allowed"),
+    (jwt.InvalidIssuerError, "issuer not allowed", "issuer not allowed"),
+    (jwt.ImmatureSignatureError, "token not yet valid", "DPoP proof not yet valid"),
+    (jwt.InvalidAlgorithmError, "algorithm not allowed", "algorithm not allowed"),
+    (jwt.DecodeError, "token malformed", "DPoP proof malformed"),
+    (jwt.PyJWKClientConnectionError, "JWKS fetch failed", "JWKS fetch failed"),
+    (jwt.PyJWKClientError, "signing key lookup failed", "signing key lookup failed"),
+    (jwt.PyJWKError, "DPoP key invalid", "DPoP key invalid"),
+    (jwt.InvalidTokenError, "token invalid", "DPoP proof invalid"),
+)
+
+
+def _failure_reason(exc: BaseException, stage: str) -> str:
+    """Return a fixed reason for ``exc``. Never includes the exception message."""
+    if isinstance(exc, _Rejected):
+        return exc.reason
+    for cls, access_reason, dpop_reason in _REASONS:
+        if isinstance(exc, cls):
+            return dpop_reason if stage == "dpop" else access_reason
+    return "unexpected error"
+
+
 
 
 def _as_str_list(value: Any) -> list[str]:
@@ -122,6 +159,7 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         )
 
     token = auth_header[7:].strip()
+    stage = "access_token"
 
     try:
         # Step 1: Decode unverified headers to find the issuer
@@ -129,12 +167,12 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
 
         issuer = unverified_claims.get("iss")
         if not issuer:
-            raise jwt.InvalidIssuerError("Missing issuer claim")
+            raise _Rejected("issuer claim missing")
 
         # Strict Default-Closed Allowlist
         allowed_issuers = tenant_policy.get("allowed_issuers", []) if tenant_policy else settings.ALLOWED_ISSUERS
         if not allowed_issuers or issuer not in allowed_issuers:
-            raise jwt.InvalidIssuerError("Unauthorized issuer")
+            raise _Rejected("issuer not allowed")
 
         # Audience binding is mandatory: a role without its own list inherits the global
         # ALLOWED_AUDIENCES, and an empty effective list fails closed like the issuer
@@ -142,11 +180,11 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         role_audiences = tenant_policy.get("allowed_audiences") if tenant_policy else None
         allowed_audiences = _as_str_list(role_audiences) or _as_str_list(settings.ALLOWED_AUDIENCES)
         if not allowed_audiences:
-            raise jwt.InvalidAudienceError("No allowed audiences configured")
+            raise _Rejected("no allowed audiences configured")
 
         # Finding 1: Check audience before fetching JWKS over network
         if not any(aud in allowed_audiences for aud in _as_str_list(unverified_claims.get("aud"))):
-            raise jwt.InvalidAudienceError("Unauthorized audience")
+            raise _Rejected("audience not allowed")
 
         # Step 2: Fetch JWKS (cached) and get signing key non-blockingly
         signing_key = await _get_signing_key(issuer, token)
@@ -171,10 +209,11 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         )
 
         # Step 4: Validate DPoP signature and claims (RFC 9449)
+        stage = "dpop"
         dpop_unverified_header = jwt.get_unverified_header(dpop_header)
         jwk_dict = dpop_unverified_header.get("jwk")
         if not jwk_dict:
-            raise jwt.InvalidTokenError("Missing jwk in DPoP header")
+            raise _Rejected("DPoP header has no jwk")
 
         dpop_jwk = jwt.PyJWK(jwk_dict)
         actual_jkt = _get_jwk_thumbprint(jwk_dict)
@@ -191,13 +230,13 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         # DPoP Expiry and Freshness with clock skew (60 seconds leeway)
         iat = dpop_claims.get("iat")
         if not iat:
-            raise jwt.InvalidTokenError("DPoP proof missing iat")
+            raise _Rejected("DPoP proof has no iat")
 
         now = time.time()
         if iat > now + _DPOP_CLOCK_SKEW_SECONDS:
-            raise jwt.InvalidTokenError("DPoP proof iat is in the future")
+            raise _Rejected("DPoP proof iat in the future")
         if now - iat > _DPOP_MAX_AGE_SECONDS + _DPOP_CLOCK_SKEW_SECONDS:
-            raise jwt.InvalidTokenError("DPoP proof expired (older than 5 minutes)")
+            raise _Rejected("DPoP proof expired")
 
         # RFC 9449 SS11.1: reject replayed proofs. A cryptographically valid, fresh
         # DPoP proof is still rejected if this exact (jkt, jti) pair was already
@@ -205,7 +244,7 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         # by an eavesdropper for the rest of its freshness window.
         jti = dpop_claims.get("jti")
         if not jti:
-            raise jwt.InvalidTokenError("DPoP proof missing jti")
+            raise _Rejected("DPoP proof has no jti")
 
         replay_key = f"{actual_jkt}:{jti}"
         async with _dpop_replay_lock:
@@ -233,9 +272,9 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
 
         if not is_dpop_valid:
             if enforce_identity == "strict":
-                raise jwt.InvalidTokenError(dpop_error_msg)
+                raise _Rejected(dpop_error_msg)
             elif enforce_identity == "lenient":
-                logger.warning(f"DPoP Validation Warning (lenient mode): {dpop_error_msg}")
+                logger.warning("DPoP Validation Warning (lenient mode): reason=%s", dpop_error_msg)
                 # For prometheus metric and admin review telemetry (and tests)
                 request.state.dpop_warning = dpop_error_msg
 
@@ -243,10 +282,10 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         cnf = decoded_token.get("cnf", {})
         expected_jkt = cnf.get("jkt")
         if not expected_jkt:
-            raise jwt.InvalidTokenError("Missing cnf.jkt in access token")
+            raise _Rejected("access token has no cnf.jkt")
 
         if actual_jkt != expected_jkt:
-            raise jwt.InvalidTokenError("DPoP jkt thumbprint mismatch")
+            raise _Rejected("DPoP jkt thumbprint mismatch")
 
         # O(1) Identity Mapping and injection
         identity_claim = decoded_token.get("sub", "unknown_agent")
@@ -257,7 +296,13 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         logger.warning("Agent Identity Enforcer blocked request: DPoP proof replayed")
         raise HTTPException(status_code=401, detail="DPoP proof replayed")
     except Exception as e:
-        logger.warning(f"Agent Identity Enforcer blocked request: {str(e)}")
+        # Type and a fixed reason only: str(e) can hold the JWKS URL, a token or a claim value.
+        logger.warning(
+            "Agent Identity Enforcer blocked request: stage=%s reason=%s error_type=%s",
+            stage,
+            _failure_reason(e, stage),
+            type(e).__name__,
+        )
         raise HTTPException(
             status_code=401,
             detail="Cryptographic verification failed. Invalid identity proof."
