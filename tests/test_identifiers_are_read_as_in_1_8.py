@@ -45,6 +45,7 @@ NEW_FORMAT_IDS = {
     "phone extension": "5037009x224",
     "international phone": "+33 1 42 68 53 07",
     "ssn with a horizontal bar": "536―22―8149",
+    "ipv6 address": "2001:db8::1",
 }
 
 
@@ -186,7 +187,7 @@ def test_no_added_format_is_scanned_on_an_identifier(monkeypatch):
         raise AssertionError("an added Tier 1 format was scanned on an identifier")
 
     monkeypatch.setattr(engine_module._Gated, "_possible", refuse)
-    text = "+44 20 7946 0958 ORD 664 54 3033 5037009x224 " + SSN + "-" + SSN + " sk-" + "proj-" + "u7x2" * 10
+    text = "+44 20 7946 0958 ORD 664 54 3033 5037009x224 " + SSN + "-" + SSN + " sk-" + "proj-" + "u7x2" * 10 + " fe80::1"
 
     engine_module.pii_engine.detect_key_spans(text)
     header_scan._scan_piece(text, None, False)

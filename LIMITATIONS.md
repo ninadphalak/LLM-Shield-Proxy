@@ -19,12 +19,23 @@ reports may add narrower constraints; none should imply a broader assurance than
   matching inside longer words and numbers is what turns hashes and ids into false positives.
   An underscore counts as a letter here, so a value joined to a word by an underscore
   (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
-  SSN split by a line break. IPv6 addresses are not detected.
+  SSN split by a line break.
   A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary. A value that could
   also start on the escape letter, such as an email, is replaced together with the escape.
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
   read as one, so a value right after it is not found, in text or in decoded text.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
+- IPv6 addresses are found in text values and replies since 1.10.0, not in JSON keys, headers
+  (an IPv6 address in a client-IP header is forwarded as before) or decoded text. An address with
+  no group of three or four hex digits (`1:2:3:4:5:6:7:8`, `10::1`) is not found, nor is one with
+  no decimal digit (`dead::beef`), nor is `::` with one or two groups of decimal digits only
+  (`2001::1`, `::1000`): such short forms are scope operators, slices (`[::100]`), passwd
+  records and ratios in code far more often than addresses. `::` and `::1` are left as they are. A zone id, a prefix
+  length and a port stay outside the stand-in.
+  An address that runs straight into more hex digits, colons or dots is not found: two addresses
+  joined by a single colon or dot (`2001:db8::1:2001:db8::2`), and an address followed by a dot and
+  a port, as tcpdump and BSD netstat print it (`2001:db8::1.443`). The whole run must parse as one
+  address; that rule is what keeps fingerprints and hex dumps from being read as addresses.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
