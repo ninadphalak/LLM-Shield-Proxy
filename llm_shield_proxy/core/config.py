@@ -350,6 +350,15 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: Optional[str] = Field(default=None, description="Centralized Google Gemini API key")
     ANTHROPIC_API_KEY: Optional[str] = Field(default=None, description="Centralized Anthropic API key")
     DEEPSEEK_API_KEY: Optional[str] = Field(default=None, description="Centralized DeepSeek API key")
+    UPSTREAM_KEY_HEADER: Literal["auto", "authorization"] = Field(
+        default="auto",
+        description=(
+            "The header that carries a provider key the proxy adds (for a virtual key, under "
+            "OVERRIDE_CLIENT_AUTH, and FALLBACK_API_KEY on a failover). 'auto': x-goog-api-key on the "
+            "Gemini API, api-key on Azure OpenAI, Authorization: Bearer elsewhere. 'authorization': "
+            "Authorization: Bearer everywhere, as 1.9.0 did."
+        ),
+    )
 
     # Egress Gateway Configuration
     AIR_GAPPED_MODE: bool = Field(default=False, description="Enable strict Zero-Internet egress gateway mode")

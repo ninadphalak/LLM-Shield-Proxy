@@ -45,6 +45,10 @@ from llm_shield_proxy.api import session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
+from llm_shield_proxy.api.upstream_credential import (
+    provider_key_header,
+    put_provider_key,
+)
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
@@ -1351,7 +1355,7 @@ def proxy_key_for_client_chosen_host(
     return None
 
 
-def _replace_upstream_credential(headers: Dict[str, Any], key: str, host: Optional[str]) -> None:
+def _replace_upstream_credential(headers: Dict[str, Any], key: str, host: Optional[str], url: str) -> None:
     """Puts `key` on a request as the ONLY credential, in the header `host` reads.
 
     A failover switches provider. Replacing only `authorization` left the first
@@ -1363,7 +1367,7 @@ def _replace_upstream_credential(headers: Dict[str, Any], key: str, host: Option
     if is_anthropic_host(host):
         headers["x-api-key"] = key
     else:
-        headers["authorization"] = f"Bearer {key}"
+        put_provider_key(headers, key, provider_key_header(host, urlparse(url).path))
 
 
 def resolve_upstream_key(hostname: str) -> Optional[str]:
@@ -1692,6 +1696,9 @@ async def _proxy_catch_all_internal(
     # Inject trace context into upstream HTTP request headers
     propagator.inject(headers)
 
+    # The header the provider reads a key from (see upstream_credential).
+    key_header = provider_key_header(upstream_host, urlparse(target_url).path)
+
     # Extract client authorization
     client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
     if not client_auth:
@@ -1792,10 +1799,7 @@ async def _proxy_catch_all_internal(
             )
 
         if resolved_key:
-            headers["authorization"] = f"Bearer {resolved_key}"
-            headers.pop("x-api-key", None)
-            headers.pop("x-goog-api-key", None)
-            headers.pop("api-key", None)
+            put_provider_key(headers, resolved_key, key_header)
         else:
             return JSONResponse(
                 status_code=500,
@@ -1814,10 +1818,7 @@ async def _proxy_catch_all_internal(
         injected = (
             _client_host_key(client_chosen_host) if client_chosen_host and not role_upstream_key else None
         )
-        headers["authorization"] = f"Bearer {injected or settings.UPSTREAM_API_KEY}"
-        headers.pop("x-api-key", None)
-        headers.pop("x-goog-api-key", None)
-        headers.pop("api-key", None)
+        put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
 
     if settings.AIR_GAPPED_MODE and not settings.FORWARD_CLIENT_AUTH:
         headers.pop("authorization", None)
@@ -2284,7 +2285,7 @@ async def _proxy_catch_all_internal(
                                 current_sni_hostname = fallback_sni_hostname
                                 fallback_host = fallback_sni_hostname or urlparse(fallback_url).hostname
                                 if fallback_key:
-                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host)
+                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
                                 elif proxy_key_in_use:
                                     # No FALLBACK_API_KEY: the fallback gets no proxy-held
                                     # credential, never the first provider's key.
@@ -2475,7 +2476,7 @@ async def _proxy_catch_all_internal(
                                 current_sni_hostname = fallback_sni_hostname
                                 fallback_host = fallback_sni_hostname or urlparse(fallback_url).hostname
                                 if fallback_key:
-                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host)
+                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
                                 elif proxy_key_in_use:
                                     # No FALLBACK_API_KEY: the fallback gets no proxy-held
                                     # credential, never the first provider's key.
