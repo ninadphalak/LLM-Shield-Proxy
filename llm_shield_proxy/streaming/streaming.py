@@ -1211,7 +1211,7 @@ async def rehydrate_sse_stream(
                                                 llm_shield_tokens_total.labels(virtual_key_id=vk_id, model=mdl, type="completion").inc(c_tok)
                                             except Exception as e:
                                                 import logging
-                                                logging.getLogger("llm_shield").error(f"Failed to record SSE token metrics: {e}")
+                                                logging.getLogger("llm_shield").error("Failed to record SSE token metrics (%s)", type(e).__name__)
                                             from llm_shield_proxy.observability.audit import AuditLogger
                                             AuditLogger.log_finops_metered(sess_id, vk_id, mdl, p_tok, c_tok, t_tok)
 

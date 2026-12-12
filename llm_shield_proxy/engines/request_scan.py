@@ -54,8 +54,9 @@ from llm_shield_proxy.engines.pii_engine import (
     request_scan_budget,
     scan_budget_error_message,
 )
-from llm_shield_proxy.engines.query_scan import QueryPair, scan_query
+from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_query
 from llm_shield_proxy.engines.scan_cache import session_scope
+from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
 from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.circuit_breaker import request_digests
@@ -85,6 +86,8 @@ class RequestRefused(Exception):
         self.status_code = status_code
         self.content = content
         self.headers = headers or {}
+        # The target logs and records name, when the URL was scanned before the refusal.
+        self.logged_target: Optional[str] = None
 
     @property
     def error_type(self) -> str:
@@ -153,8 +156,10 @@ class ScannedRequest:
 
     route: str
     method: str = ""
-    # The URL path is not scanned in this version: returned as the route passed it.
+    # The path to forward (ext_proc: `:path` with its query), as REQUEST_PATH_PII_POLICY says.
     path: Optional[str] = None
+    # The target as log lines and records name it (`url_scan`); None when no URL was scanned.
+    logged_target: Optional[str] = None
     # The query pairs that may reach the provider (`query_scan`), raw and in order.
     query: List[QueryPair] = field(default_factory=list)
     headers: Dict[str, str] = field(default_factory=dict)
@@ -704,6 +709,30 @@ def _scan_texts(texts: List[str], vault: Any, profile: Optional[CompiledProfile]
     return [pii_engine.redact_text(text, vault, active_profile=profile) for text in texts]
 
 
+# The URL.
+
+
+def _scan_url(
+    route: str,
+    path: str,
+    query: Optional[str],
+    profile: Optional[CompiledProfile],
+    virtual_key_id: str,
+    request_id: Optional[str],
+) -> UrlResult:
+    """`url_scan.scan_url` with its refusals as the routes answer them. A detector error
+    refuses the request in both failure modes: a path cannot be dropped like a header."""
+    try:
+        return scan_url(route, path, query, profile, virtual_key_id, request_id)
+    except UrlRefused as refused:
+        raise _refused(refused.status_code, refused.message, "request_path_pii") from None
+    except ScanBudgetExceeded as budget_error:
+        raise budget_refusal(budget_error, virtual_key_id, request_id) from None
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Request URL scan failed (%s): %s", settings.SHIELD_FAILURE_MODE, type(exc).__name__)
+        raise _dlp_failure() from None
+
+
 # The entry.
 
 
@@ -733,9 +762,11 @@ def scan_request_sync(
     """Scans one request (or one ext_proc phase, or one MCP call) before anything else runs.
 
     Charged to the request's scan budget (`separate_budget` opens one of its own, as the
-    ext_proc headers phase does). `query` is the raw URL query of a catch-all request; only
-    the pairs `query_scan` allows come back on `ScannedRequest.query`. Raises RequestRefused on the catch-all and ext_proc
-    routes; on the MCP and guard routes the scanners' own errors propagate.
+    ext_proc headers phase does). `path` is the catch-all's path (decoded once) or the
+    ext_proc `:path` with its query; it is scanned first (`url_scan`). `query` is the raw URL
+    query of a catch-all request; only the pairs `query_scan` allows and the URL scan did not
+    flag come back on `ScannedRequest.query`. Raises RequestRefused on the catch-all and
+    ext_proc routes; on the MCP and guard routes the scanners' own errors propagate.
     """
     with request_scan_budget(separate=separate_budget):
         if route == ROUTE_GUARD:
@@ -748,34 +779,48 @@ def scan_request_sync(
         if route == ROUTE_EXT_PROC and raw_body is not None:
             return _scan_ext_proc_body(raw_body, vault)
 
-        forwarded: Dict[str, str] = {}
-        findings: List[Any] = []
-        if headers is not None:
-            forwarded, header_findings = _scan_headers(
-                route, headers, profile, virtual_key_id, request_id, drop_hop_by_hop
-            )
-            findings.extend(header_findings)
-        if route == ROUTE_CATCH_ALL and raw_body is not None:
-            scanned = _scan_catch_all_body(
-                method,
-                raw_body,
-                vault,
-                profile,
-                virtual_key_id,
-                request_id,
-                session_id,
-                masking_mode,
-                client_format,
-                breaker_key,
-            )
-        else:
-            scanned = ScannedRequest(route=route, method=method)
+        url: Optional[UrlResult] = None
+        if path is not None and route == ROUTE_CATCH_ALL:
+            url = _scan_url(route, path, query or None, profile, virtual_key_id, request_id)
+        elif path is not None and route == ROUTE_EXT_PROC:
+            raw_path, sep, raw_query = path.partition("?")
+            url = _scan_url(route, raw_path, raw_query if sep else None, profile, virtual_key_id, request_id)
+            url.path += "" if url.query is None else "?" + url.query
+        try:
+            forwarded: Dict[str, str] = {}
+            findings: List[Any] = []
+            if headers is not None:
+                forwarded, header_findings = _scan_headers(
+                    route, headers, profile, virtual_key_id, request_id, drop_hop_by_hop
+                )
+                findings.extend(header_findings)
+            if route == ROUTE_CATCH_ALL and raw_body is not None:
+                scanned = _scan_catch_all_body(
+                    method,
+                    raw_body,
+                    vault,
+                    profile,
+                    virtual_key_id,
+                    request_id,
+                    session_id,
+                    masking_mode,
+                    client_format,
+                    breaker_key,
+                )
+            else:
+                scanned = ScannedRequest(route=route, method=method)
+        except RequestRefused as refusal:
+            # Refused after the URL scan: logs and records name the scanned target.
+            refusal.logged_target = url.logged if url is not None else None
+            raise
         scanned.route = route
         scanned.method = method
-        # Not scanned in this version: the path is returned as given.
-        scanned.path = path
+        scanned.path = url.path if url is not None else path
+        scanned.logged_target = url.logged if url is not None else None
         if route == ROUTE_CATCH_ALL:
-            scanned.query = scan_query(query, profile, virtual_key_id, request_id)
+            flagged = url.flagged if url is not None else frozenset()
+            pairs = scan_query(query, profile, virtual_key_id, request_id)
+            scanned.query = [pair for pair in pairs if query_string([pair]) not in flagged]
         scanned.headers = forwarded
         scanned.findings = findings
         scanned.session_ref = session_ref(session_id)

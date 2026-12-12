@@ -225,36 +225,56 @@ def test_request_id_is_propagated_on_a_proxied_response(httpx_mock):
     assert ok.headers["X-Request-ID"] == supplied
 
 
+class _AuditLines(logging.Handler):
+    """The audit lines that name one event, kept by the handler that waits for them.
+
+    `arrived` is set by the first of those lines that also holds every string in
+    `wanted`. Another test's record for the same event can still be on its way
+    through the audit thread, so the event name alone does not identify this
+    test's record.
+    """
+
+    def __init__(self, event: str, wanted: tuple[str, ...]) -> None:
+        super().__init__()
+        self.event = event
+        self.wanted = wanted
+        self.lines: list[str] = []
+        self.arrived = threading.Event()
+
+    def emit(self, record):
+        message = record.getMessage()
+        if self.event in message:
+            self.lines.append(message)
+            if all(part in message for part in self.wanted):
+                self.arrived.set()
+
+
 @contextlib.contextmanager
-def _audit_record_for(event):
-    """Yield an Event that is set the moment the audit thread logs `event`.
+def _audit_record_for(event, *wanted):
+    """Yield an `_AuditLines` that collects each audit line naming `event`.
 
     `AuditLogger` hands the record to a background thread, which hashes, signs
     and only then calls `audit_logger.critical`. The HTTP response returns
-    before any of that, so reading `caplog.records` straight after the request
-    finds nothing on a loaded machine. Durability here is `best_effort`, so the
-    enqueue path offers no completion event of its own to wait on.
+    before any of that, so the test waits for the write itself
+    (`arrived`). Durability here is `best_effort`, so the enqueue path offers no
+    completion event of its own to wait on.
 
-    A handler rather than a poll: the waiter wakes on the write itself, so it
-    costs nothing while waiting and does not depend on a sleep interval.
+    The test reads the lines this handler kept, never `caplog.records`. Logging
+    runs the handlers of `llm_shield.audit` (this one) before it passes the
+    record up to the root logger, where caplog listens. So `arrived` can wake
+    the test while the audit thread has not yet reached caplog, and caplog then
+    shows no record although one was written.
     """
-    arrived = threading.Event()
-
-    class _Waiter(logging.Handler):
-        def emit(self, record):
-            if event in record.getMessage():
-                arrived.set()
-
     audit_logger = logging.getLogger("llm_shield.audit")
-    handler = _Waiter()
+    handler = _AuditLines(event, wanted)
     audit_logger.addHandler(handler)
     try:
-        yield arrived
+        yield handler
     finally:
         audit_logger.removeHandler(handler)
 
 
-def test_request_id_reaches_the_audit_record_on_the_500_path(monkeypatch, caplog):
+def test_request_id_reaches_the_audit_record_on_the_500_path(monkeypatch):
     """Server-side correlation survives an unhandled exception.
 
     The client also gets the ID back on the response now
@@ -265,17 +285,15 @@ def test_request_id_reaches_the_audit_record_on_the_500_path(monkeypatch, caplog
     _break_the_proxy(monkeypatch)
     supplied = "trace-me-0002"
 
-    with caplog.at_level("CRITICAL", logger="llm_shield.audit"):
-        with _audit_record_for("UNHANDLED_EXCEPTION") as written:
-            failed = _chat({"X-Request-ID": supplied})
-            # Before waiting. Without a 500 there is no audit record coming, and
-            # waiting first would spend the timeout to report the wrong problem.
-            assert failed.status_code == 500
-            written.wait(timeout=10)
-        audit_lines = [r.getMessage() for r in caplog.records if "UNHANDLED_EXCEPTION" in r.getMessage()]
+    with _audit_record_for("UNHANDLED_EXCEPTION", f'"request_id": "{supplied}"') as written:
+        failed = _chat({"X-Request-ID": supplied})
+        # Before waiting. Without a 500 there is no audit record coming, and
+        # waiting first would spend the timeout to report the wrong problem.
+        assert failed.status_code == 500
+        arrived = written.arrived.wait(timeout=10)
 
-    assert audit_lines, "the 500 path emitted no UNHANDLED_EXCEPTION audit record"
-    assert any(f'"request_id": "{supplied}"' in line for line in audit_lines)
+    assert written.lines, "the 500 path emitted no UNHANDLED_EXCEPTION audit record"
+    assert arrived, f"no UNHANDLED_EXCEPTION audit record carries request_id {supplied}: {written.lines}"
 
 
 def test_request_id_is_returned_on_the_500_path(monkeypatch):

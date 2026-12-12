@@ -28,7 +28,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -48,7 +48,7 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
-from llm_shield_proxy.engines import query_scan, request_scan
+from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
@@ -57,6 +57,7 @@ from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
+from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
@@ -109,6 +110,8 @@ from llm_shield_proxy.streaming.streaming import (
 )
 
 logger = logging.getLogger(__name__)
+# httpx logs each provider call with its full URL; keep the origin only.
+install_httpx_url_filter()
 
 # hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
 silence_hpack_logs()
@@ -682,6 +685,42 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
                 app_state.shutdown_event.set()
 
 
+# Outermost layer: the access-log filter reads the request's scanned target from its state.
+app.add_middleware(url_scan.LogStateMiddleware)
+
+
+def _route_paths(routes: Any) -> Iterator[str]:
+    for route in routes:
+        included = getattr(route, "original_router", None)  # a router included without a prefix
+        yield from _route_paths(included.routes) if included is not None else [getattr(route, "path", "{")]
+
+
+@functools.lru_cache(maxsize=1)
+def _fixed_paths() -> frozenset:
+    """The app's route paths without a parameter (`/health`): written as sent in log lines."""
+    return frozenset(path for path in _route_paths(app.routes) if "{" not in path)
+
+
+# The ASGI server's access line names the request target as sent; it is written scanned.
+logging.getLogger("uvicorn.access").addFilter(url_scan.AccessLogPathFilter(_fixed_paths))
+
+
+def _request_state(request: Any) -> Any:
+    """The ASGI scope's state of a request; None for an object without a scope."""
+    scope = getattr(request, "scope", None)
+    return scope.get("state") if isinstance(scope, dict) else None
+
+
+def _logged_path(request: Request) -> str:
+    """The request path (no query) as a log line or record outside the scan names it. An
+    object without an ASGI scope (a handler called directly, not by the server) never went
+    through the URL scan or the access log; its path is named as given."""
+    path = str(getattr(getattr(request, "url", None), "path", ""))
+    if not isinstance(getattr(request, "scope", None), dict):
+        return path
+    return url_scan.logged_target(_request_state(request), path, _fixed_paths()).partition("?")[0]
+
+
 _TRACEBACK_FRAME_LIMIT = 20
 
 
@@ -704,17 +743,18 @@ def _format_sanitized_traceback(exc: BaseException) -> str:
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Sanitized global exception handler preventing raw PII or stack trace leaks."""
     request_id = getattr(request.state, "request_id", None) or "n/a"
+    logged_path = _logged_path(request)
     logger.error(
         "Unhandled exception on %s %s (request_id=%s, exception_type=%s)\n%s",
         request.method,
-        request.url.path,
+        logged_path,
         request_id,
         type(exc).__name__,
         _format_sanitized_traceback(exc),
     )
     AuditLogger.log_unhandled_exception(
         request_id=request_id,
-        path=request.url.path,
+        path=logged_path,
         method=request.method,
         exc=exc,
     )
@@ -738,7 +778,7 @@ if _RedisError is not None:
         """A session-store failure outside the vault load (for example the agent breaker's
         state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
         store denies when the store fails."""
-        logger.error("Session store failure on %s (%s)", request.url.path, type(exc).__name__)
+        logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
         response = JSONResponse(
             status_code=503,
             content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
@@ -1530,15 +1570,17 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
     before the body was read, always with status 200. Now it is written for the same
     requests, refused or forwarded, with the status the client got, and for a forwarded
     POST whose JSON root is not an object (1.8.0 answered that one 500). It names the path
-    as 1.8.0 did (the URL path is not scanned in this version). The session is named by its
-    reference.
+    the URL scan returned (without the leading "/" and the query, as 1.8.0 did), or
+    PATH_NOT_RECORDED for a request refused before or by the scan (see `url_scan`). The
+    session is named by its reference.
     """
     if not getattr(request.state, "traffic_due", False):
         return
     request.state.traffic_due = False
+    recorded = url_scan.logged_target(_request_state(request), "/" + path).partition("?")[0]
     AuditLogger.log_proxy_event(
         request_scan.session_ref(x_session_id),
-        path,
+        recorded[1:] if recorded.startswith("/") else recorded,
         request.method,
         getattr(request.state, "virtual_key_id", "BYOK"),
         status_code,
@@ -1882,9 +1924,13 @@ async def _proxy_catch_all_internal(
             breaker_key=breaker_key,
         )
     except request_scan.RequestRefused as refusal:
+        setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
     headers = scanned.headers
     session_ref = scanned.session_ref
+    # From here on the path is the scanned one: forwarded, retried, logged and audited.
+    path = scanned.path if scanned.path is not None else path
+    setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
     target_url = build_target_url(upstream_base, path)
 
     # Handle POST Payload Redaction
@@ -2200,8 +2246,10 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(503)
                         return _exchange_stopped_response(client_api_format(path), stopped)
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        # Type and status only: an HTTPStatusError names the URL with its query.
-                        logger.warning("Upstream streaming attempt failed (%s)", _attempt_error(err))
+                        # Type, status and origin only: the path and query can hold a value.
+                        logger.warning(
+                            "Upstream streaming attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2394,7 +2442,9 @@ async def _proxy_catch_all_internal(
                         audit_ended_by_proxy(502)
                         return _upstream_reply_too_large_response(client_api_format(path))
                     except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning("Upstream request attempt failed (%s)", _attempt_error(err))
+                        logger.warning(
+                            "Upstream request attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
                         if isinstance(err, httpx.RequestError):
                             no_reply_message = upstream_io.message_for_request_error(err)
 
@@ -2541,7 +2591,7 @@ async def _proxy_catch_all_internal(
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
                                     llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
                                 except Exception as e:
-                                    logger.error(f"Failed to record token metrics: {e}")
+                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
                             if total_tokens > 0:

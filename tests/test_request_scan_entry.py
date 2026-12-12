@@ -36,7 +36,6 @@ from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 OPENAI = "https://api.openai.com"
 EMAIL = "bob.smith@example.com"
 SESSION_EMAIL = "jane.doe@example.com"
-PATH_EMAIL = "carol.white@example.com"
 # A path segment without personal data, for tests about something other than the path.
 PATH_ID = "user-1001"
 HEADER_EMAIL = "dan.brown@example.com"
@@ -553,7 +552,8 @@ def test_a_non_post_request_over_the_size_limit_gets_a_traffic_record(httpx_mock
     assert response.status_code == 413
     [event] = _traffic(audit)
     assert event["status_code"] == 413
-    assert event["path"] == "v1/users/user-1001"
+    # Refused before the URL scan: no scanned path to name (REQUEST_PATH_PII_POLICY).
+    assert event["path"] == "[path not recorded]"
 
 
 def test_a_header_refusal_on_a_non_post_request_is_recorded(httpx_mock, vk, audit, monkeypatch):
@@ -706,42 +706,7 @@ def test_normal_traffic_is_forwarded_byte_for_byte(httpx_mock, vk, audit):
     assert not [event for event in audit if event.get("event") == "REQUEST_HEADER_PII"]
 
 
-# The URL path and query are not scanned in this version: forwarded, logged and recorded
-# as in 1.8.0. These pin that, so a change to it is a deliberate one.
-
-
-def test_the_catch_all_forwards_and_records_the_path_as_sent(httpx_mock, vk, audit):
-    httpx_mock.add_response(method="GET", json={"ok": True})
-
-    response = client.get(f"/v1/users/{PATH_EMAIL}/files", headers=vk)
-
-    assert response.status_code == 200
-    assert httpx_mock.get_requests()[0].url.path == f"/v1/users/{PATH_EMAIL}/files"
-    [event] = _traffic(audit)
-    assert event["path"] == f"v1/users/{PATH_EMAIL}/files"
-    assert not [event for event in audit if event.get("event") == "REQUEST_PATH_PII"]
-
-
-def test_ext_proc_leaves_the_path_alone():
-    from llm_shield_proxy.api.ext_proc_pb import HeaderMap, HeaderValue, HttpHeaders
-
-    target = f"/v1/users/{PATH_EMAIL}/files?to=415-555-0132"
-    headers = HeaderMap(headers=[HeaderValue(key=":path", raw_value=target.encode())])
-    stream = _Stream([ProcessingRequest(request_headers=HttpHeaders(headers=headers))])
-
-    asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
-
-    [response] = stream.responses
-    common = response.request_headers.response
-    assert common.header_mutation is None or not [
-        option for option in common.header_mutation.set_headers if option.header.key == ":path"
-    ]
-    assert not common.clear_route_cache
-
-
-def test_the_access_log_has_no_filter_from_the_proxy():
-    access = logging.getLogger("uvicorn.access")
-    assert not [item for item in access.filters if type(item).__module__.startswith("llm_shield_proxy")]
+# The URL path and query: see test_request_url_is_scanned.py.
 
 
 # Envoy ext_proc body phase (gap 2).
