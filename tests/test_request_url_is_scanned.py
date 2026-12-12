@@ -504,18 +504,6 @@ def test_under_pass_the_access_line_and_the_traffic_record_are_as_in_1_8(access_
     assert recorded == [unquote(target.partition("?")[0])[1:] for target in targets]
 
 
-def test_a_gemini_query_key_is_not_in_the_access_line_under_pass(access_lines, monkeypatch):
-    """Under `pass` the access line is written as sent, but a Gemini `?key=` has left the query first."""
-    get, lines, stub = access_lines
-    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", "pass")
-    key = settings.VALID_VIRTUAL_KEYS
-
-    assert get(f"/v1beta/models/g:generateContent?alt=json&key={key}", headers={}) == 200
-    [line] = lines
-    assert key not in line and "alt=json" in line
-    assert "key=" not in stub.requests[0]["path"]
-
-
 def test_the_access_line_of_a_request_refused_before_the_scan_names_no_path(access_lines):
     get, lines, _stub = access_lines
 
