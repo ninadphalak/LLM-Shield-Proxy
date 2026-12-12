@@ -1,0 +1,265 @@
+"""At the HTTP boundary: a value right after a JSON escape is redacted whole, and the escape and
+the JSON around it are kept; a value after a Windows path or UNC backslash is redacted whole.
+
+Tool-call `arguments` are JSON text, so a newline in a value is a backslash and "n" in the
+string the proxy scans. Before, an SSN, AWS key or IP address there reached the provider in
+clear, and an email took the "n" with it, so `arguments` was no longer valid JSON. The same
+held for the FAIL_OPEN pass over the serialized body and for streamed tool arguments in a
+reply with ENABLE_RESPONSE_PII_REDACTION. Engine-level cases: test_value_after_json_escape.py.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List
+
+import pytest
+from fastapi.testclient import TestClient
+from pytest_httpx import IteratorStream
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as pe
+
+client = TestClient(app)
+
+BS = chr(92)
+CHAT = "https://api.openai.com/v1/chat/completions"
+RESPONSES = "https://api.openai.com/v1/responses"
+# Built at run time: a key-shaped literal is not written into the repository.
+BYOK = {"Authorization": "Bearer " + "sk-" + "proj-" + "escape-test-key"}
+AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+
+# (note as the client meant it, the value that must not reach the provider, its tag)
+AFTER_AN_ESCAPE = {
+    "newline-ssn": ("SSN:\n123-45-6789", "123-45-6789", "SSN"),
+    "tab-ssn": ("SSN:\t123-45-6789", "123-45-6789", "SSN"),
+    "newline-aws-key": ("key\n" + AWS_KEY, AWS_KEY, "AWS_API_KEY"),
+    "newline-ip": ("host\n10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
+    "tab-ip": ("host\t10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
+    "newline-email": ("Hi,\njohn@example.com", "john@example.com", "EMAIL"),
+    "tab-email": ("Hi,\tjohn@example.com", "john@example.com", "EMAIL"),
+}
+
+# Plain backslashes, redacted whole before the escape-aware boundary and still.
+AFTER_A_PATH_BACKSLASH = {
+    "windows-path-ssn": ("C:" + BS + "export" + BS + "123-45-6789.pdf", "123-45-6789", "SSN"),
+    "unc-share-ip": (BS + BS + "192.168.1.20" + BS + "share", "192.168.1.20", "IP_ADDRESS"),
+}
+
+
+def _tag_mode(monkeypatch) -> None:
+    # Tags make "no character of the value is left" an exact comparison.
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+
+
+def _expected(note: str, value: str, tag: str) -> str:
+    return note.replace(value, f"[{tag}_1]")
+
+
+def _sent(httpx_mock) -> Dict[str, Any]:
+    return json.loads(httpx_mock.get_requests()[0].content.decode("utf-8"))
+
+
+def _chat_with_tool_call(note: str) -> Dict[str, Any]:
+    call = {"id": "c1", "type": "function", "function": {"name": "send", "arguments": json.dumps({"note": note})}}
+    return {
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": None, "tool_calls": [call]}],
+    }
+
+
+def _post_chat_tool_call(httpx_mock, note: str) -> str:
+    httpx_mock.add_response(method="POST", url=CHAT, json={"choices": [{"message": {"content": "ok"}}]})
+    response = client.post("/v1/chat/completions", headers=BYOK, json=_chat_with_tool_call(note))
+    assert response.status_code == 200
+    return _sent(httpx_mock)["messages"][1]["tool_calls"][0]["function"]["arguments"]
+
+
+def _post_responses_function_call(httpx_mock, note: str) -> str:
+    httpx_mock.add_response(method="POST", url=RESPONSES, json={"id": "resp_1", "output": []})
+    body = {
+        "model": "gpt-4.1",
+        "input": [
+            {"type": "function_call", "call_id": "c1", "name": "send", "arguments": json.dumps({"note": note})},
+            {"type": "function_call_output", "call_id": "c1", "output": "done"},
+        ],
+    }
+    response = client.post("/v1/responses", headers=BYOK, json=body)
+    assert response.status_code == 200
+    return _sent(httpx_mock)["input"][0]["arguments"]
+
+
+POSTERS = {"chat-function-arguments": _post_chat_tool_call, "responses-function-call-arguments": _post_responses_function_call}
+
+
+@pytest.mark.parametrize("route", list(POSTERS))
+@pytest.mark.parametrize("case", list(AFTER_AN_ESCAPE))
+def test_a_value_after_an_escape_in_tool_call_arguments_is_redacted_and_the_escape_kept(
+    httpx_mock, monkeypatch, route, case
+):
+    _tag_mode(monkeypatch)
+    note, value, tag = AFTER_AN_ESCAPE[case]
+
+    arguments = POSTERS[route](httpx_mock, note)
+
+    assert value not in arguments
+    assert json.loads(arguments) == {"note": _expected(note, value, tag)}
+
+
+@pytest.mark.parametrize("route", list(POSTERS))
+@pytest.mark.parametrize("case", ["newline-email", "tab-email", "newline-ssn"])
+def test_tool_call_arguments_stay_valid_json_with_synthetic_values(httpx_mock, monkeypatch, route, case):
+    """SYNTHETIC, the default: the stand-in must not eat the escape letter."""
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "SYNTHETIC")
+    note, value, _tag = AFTER_AN_ESCAPE[case]
+    prefix = note[: note.index(value)]
+
+    arguments = POSTERS[route](httpx_mock, note)
+
+    sent_note = json.loads(arguments)["note"]
+    assert value not in arguments
+    assert sent_note.startswith(prefix)
+    assert sent_note != note
+
+
+@pytest.mark.parametrize("route", list(POSTERS))
+@pytest.mark.parametrize("case", list(AFTER_A_PATH_BACKSLASH))
+def test_a_value_after_a_path_backslash_in_tool_call_arguments_is_redacted_whole(
+    httpx_mock, monkeypatch, route, case
+):
+    _tag_mode(monkeypatch)
+    note, value, tag = AFTER_A_PATH_BACKSLASH[case]
+
+    arguments = POSTERS[route](httpx_mock, note)
+
+    assert json.loads(arguments) == {"note": _expected(note, value, tag)}
+
+
+CONTENT = {
+    "windows-path-ssn": ("see C:" + BS + "export" + BS + "123-45-6789.pdf", "123-45-6789", "SSN"),
+    "unc-share-ip": ("share " + BS + BS + "192.168.1.20" + BS + "docs", "192.168.1.20", "IP_ADDRESS"),
+    "backslash-email": ("addr " + BS + "john@example.com", "john@example.com", "EMAIL"),
+    "windows-path-card": ("C:" + BS + "x" + BS + "4111111111111111.csv", "4111111111111111", "CREDIT_CARD"),
+    # Normal traffic: a real newline, no backslash.
+    "real-newline-email": ("Hi,\njohn@example.com", "john@example.com", "EMAIL"),
+    "plain-ssn": ("my SSN is 123-45-6789 thanks", "123-45-6789", "SSN"),
+}
+
+
+@pytest.mark.parametrize("case", list(CONTENT))
+def test_message_content_with_a_plain_backslash_is_redacted_as_before(httpx_mock, monkeypatch, case):
+    _tag_mode(monkeypatch)
+    text, value, tag = CONTENT[case]
+    httpx_mock.add_response(method="POST", url=CHAT, json={"choices": [{"message": {"content": "ok"}}]})
+
+    response = client.post(
+        "/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", "messages": [{"role": "user", "content": text}]}
+    )
+
+    assert response.status_code == 200
+    assert _sent(httpx_mock)["messages"][0]["content"] == _expected(text, value, tag)
+
+
+FAIL_OPEN = {
+    "newline-ssn": AFTER_AN_ESCAPE["newline-ssn"],
+    "newline-aws-key": AFTER_AN_ESCAPE["newline-aws-key"],
+    "newline-ip": AFTER_AN_ESCAPE["newline-ip"],
+    "newline-email": AFTER_AN_ESCAPE["newline-email"],
+    "windows-path-ssn": AFTER_A_PATH_BACKSLASH["windows-path-ssn"],
+}
+
+
+@pytest.mark.parametrize("case", list(FAIL_OPEN))
+def test_the_fail_open_pass_over_the_serialized_body_redacts_a_value_after_an_escape(httpx_mock, monkeypatch, case):
+    """FAIL_OPEN and a walk that raises: one pass over the serialized body, escapes and all."""
+    _tag_mode(monkeypatch)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+
+    def walk_fails(*_args, **_kwargs):
+        raise RuntimeError("walk failure")
+
+    monkeypatch.setattr(pe.pii_engine, "redact_payload", walk_fails)
+    note, value, tag = FAIL_OPEN[case]
+    # Optional: before the fix, the pass broke the email's escape and the request was refused.
+    httpx_mock.add_response(
+        method="POST", url=CHAT, json={"choices": [{"message": {"content": "ok"}}]}, is_optional=True
+    )
+
+    response = client.post(
+        "/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", "messages": [{"role": "user", "content": note}]}
+    )
+
+    assert response.status_code == 200
+    assert _sent(httpx_mock)["messages"][0]["content"] == _expected(note, value, tag)
+
+
+def _frame(event: Dict[str, Any]) -> bytes:
+    return f"data: {json.dumps(event)}\n\n".encode()
+
+
+def _streamed_tool_arguments(arguments: str) -> List[bytes]:
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    return [
+        _frame({"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}),
+        _frame({"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+        b"data: [DONE]\n\n",
+    ]
+
+
+def _arguments_the_client_got(text: str) -> str:
+    arguments = ""
+    for line in text.splitlines():
+        if line.startswith("data: {"):
+            for choice in json.loads(line[6:]).get("choices", []):
+                for call in (choice.get("delta") or {}).get("tool_calls") or []:
+                    arguments += (call.get("function") or {}).get("arguments") or ""
+    return arguments
+
+
+REPLY = {
+    "newline-ssn": AFTER_AN_ESCAPE["newline-ssn"],
+    "newline-email": AFTER_AN_ESCAPE["newline-email"],
+    "windows-path-ssn": AFTER_A_PATH_BACKSLASH["windows-path-ssn"],
+}
+
+
+@pytest.mark.parametrize("case", list(REPLY))
+def test_streamed_reply_tool_arguments_are_redacted_after_an_escape(httpx_mock, monkeypatch, case):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    note, value, _tag = REPLY[case]
+    httpx_mock.add_response(
+        method="POST",
+        url=CHAT,
+        stream=IteratorStream(_streamed_tool_arguments(json.dumps({"note": note}))),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers=BYOK,
+        json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    arguments = _arguments_the_client_got(response.text)
+    assert value not in arguments
+    sent_note = json.loads(arguments)["note"]
+    assert sent_note.startswith(note[: note.index(value)])
+    assert sent_note.endswith(note[note.index(value) + len(value):])
+
+
+def test_reply_content_with_a_path_backslash_is_redacted_whole(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    text = "saved to C:" + BS + "export" + BS + "123-45-6789.pdf"
+    httpx_mock.add_response(
+        method="POST", url=CHAT, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]}
+    )
+
+    response = client.post(
+        "/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}
+    )
+
+    content = response.json()["choices"][0]["message"]["content"]
+    assert "123-45-6789" not in content
+    assert content.startswith("saved to C:" + BS + "export" + BS + "[")
+    assert content.endswith("].pdf")
