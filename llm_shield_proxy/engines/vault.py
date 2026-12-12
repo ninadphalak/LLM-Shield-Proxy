@@ -169,6 +169,14 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
+def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
+    """The synthetic stand-in for `original`: an IPv6 address gets an IPv6 address, so a
+    reply that keeps it in brackets with a port ("[addr]:443") still reads as one."""
+    if entity_type == "IP_ADDRESS" and ":" in original:
+        return fake.ipv6()
+    return _synthetic_for(fake, entity_type, seed)
+
+
 class VaultEntryLimitExceeded(ValueError):
     """A session vault already holds VAULT_MAX_ENTRIES_PER_SESSION values.
 
@@ -285,7 +293,7 @@ class Vault:
                 fake = Faker()
                 _faker_ctx.set(fake)
             fake.seed_instance(retry_seed)
-            candidate = _synthetic_for(fake, entity_type, retry_seed)
+            candidate = _stand_in(fake, entity_type, retry_seed, original_val)
             if not self._token_taken(candidate):
                 return candidate
         return f"[{entity_type}_{current_count}]"
@@ -299,11 +307,11 @@ class Vault:
             _faker_ctx.set(fake)
         seed = self._synthetic_seed(original_val, entity_type)
         fake.seed_instance(seed)
-        yield _synthetic_for(fake, entity_type, seed)
+        yield _stand_in(fake, entity_type, seed, original_val)
         for attempt in range(1, 8):
             retry_seed = self._synthetic_seed(f"{original_val}\x00{attempt}", entity_type)
             fake.seed_instance(retry_seed)
-            yield _synthetic_for(fake, entity_type, retry_seed)
+            yield _stand_in(fake, entity_type, retry_seed, original_val)
 
     def _token_taken(self, token: str) -> bool:
         return token in self.token_to_original or token in self._one_way_tokens or token in self._reserved_tokens
@@ -322,7 +330,7 @@ class Vault:
                 _faker_ctx.set(fake)
 
             fake.seed_instance(seed)
-            token = _synthetic_for(fake, entity_type, seed)
+            token = _stand_in(fake, entity_type, seed, original_val)
         else:
             token = f"[{entity_type}_{current_count}]"
 

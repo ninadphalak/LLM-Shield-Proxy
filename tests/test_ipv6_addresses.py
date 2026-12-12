@@ -9,6 +9,7 @@ times, scope operators, slices, fingerprints) is forwarded unchanged.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import time
@@ -231,3 +232,15 @@ def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):
     # About 1 second here; a quadratic scan would take minutes.
     assert elapsed < 5.0, elapsed
 
+
+
+def test_an_ipv6_address_gets_an_ipv6_stand_in(httpx_mock, monkeypatch):
+    """Synthetic mode gives an IPv6 address an IPv6 stand-in, so "[addr]:443" keeps its shape."""
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", True)
+    text = FORMS["brackets and port"][0]
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+
+    stand_in = sent.removeprefix("curl [").removesuffix("]:443 failed")
+    assert stand_in != "2001:db8::1"
+    ipaddress.IPv6Address(stand_in)
