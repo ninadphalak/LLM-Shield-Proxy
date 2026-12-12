@@ -6,6 +6,8 @@
   native route now keeps the version the client sent; every other path is built as before.
 - `api-key` is a key header everywhere the other key headers are: the CORS preflight answer
   and `/v1/guard/*` authentication named only `Authorization`, `x-api-key` and `x-goog-api-key`.
+- Azure AI Foundry hosts (`*.services.ai.azure.com`) read the key from `api-key` on the Azure
+  OpenAI routes (`/openai/...`), like the other Azure OpenAI hosts.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from llm_shield_proxy.engines.header_scan import is_credential_header
 client = TestClient(app)
 
 GEMINI = "https://generativelanguage.googleapis.com"
+FOUNDRY = "https://my-foundry.services.ai.azure.com"
 GEMINI_BODY = {"contents": [{"role": "user", "parts": [{"text": "Email jane.doe@example.com today"}]}]}
 GEMINI_REPLY = {"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP", "index": 0}]}
 CHAT_BODY = {"model": "m", "messages": [{"role": "user", "content": "hello"}]}
@@ -30,6 +33,7 @@ CHAT_REPLY = {"id": "c1", "object": "chat.completion", "created": 1, "model": "m
 # Built at run time: key-shaped literals are not written into the repository.
 GOOGLE_PROVIDER_KEY = "AI" + "za" + "SyProviderHeldTestKey0123456789abcd"
 GOOGLE_CLIENT_KEY = "AI" + "za" + "SyClientOwnTestKey00123456789abcdef"
+AZURE_PROVIDER_KEY = "0f1e2d3c" + "4b5a6978" + "8796a5b4" + "c3d2e1f0"
 VIRTUAL_KEY = "vk-" + "defaults-test-key-123"
 WRONG_KEY = "vk-" + "not-a-configured-key"
 KEY_HEADERS = ("authorization", "x-api-key", "x-goog-api-key", "api-key")
@@ -203,3 +207,55 @@ def test_a_proxy_held_key_replaces_a_key_in_every_header(httpx_mock, monkeypatch
     sent = httpx_mock.get_requests()[0]
     assert _credentials(sent) == {"x-goog-api-key": GOOGLE_PROVIDER_KEY}
     assert stray not in str(sent.headers.raw)
+
+
+# 3. Azure AI Foundry hosts read the key from api-key on the Azure OpenAI routes.
+
+
+@pytest.mark.parametrize("sent_as", ["authorization", "api-key"])
+def test_foundry_openai_route_gets_the_key_in_api_key(httpx_mock, monkeypatch, virtual_keys, sent_as):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"{FOUNDRY}/openai/v1")
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
+    httpx_mock.add_response(method="POST", url=f"{FOUNDRY}/openai/v1/chat/completions", json=CHAT_REPLY)
+    value = f"Bearer {VIRTUAL_KEY}" if sent_as == "authorization" else VIRTUAL_KEY
+
+    response = client.post("/v1/chat/completions", headers={sent_as: value}, json=CHAT_BODY)
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert _credentials(sent) == {"api-key": AZURE_PROVIDER_KEY}
+    assert VIRTUAL_KEY not in str(sent.headers.raw)
+
+
+def test_foundry_other_routes_keep_bearer(httpx_mock, monkeypatch, virtual_keys):
+    """Only the /openai/ routes are known to read api-key on these hosts; the rest is as before."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", FOUNDRY)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
+    httpx_mock.add_response(method="POST", url=f"{FOUNDRY}/models/chat/completions", json=CHAT_REPLY)
+
+    response = client.post("/models/chat/completions", headers={"Authorization": f"Bearer {VIRTUAL_KEY}"}, json=CHAT_BODY)
+
+    assert response.status_code == 200, response.text
+    assert _credentials(httpx_mock.get_requests()[0]) == {"authorization": f"Bearer {AZURE_PROVIDER_KEY}"}
+
+
+@pytest.mark.parametrize("upstream", ["gemini-v1", "foundry"])
+def test_no_credential_in_logs_or_error_body(httpx_mock, monkeypatch, caplog, virtual_keys, upstream):
+    """The provider answers 400 quoting the key it got; neither key reaches a log line or the client."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", AZURE_PROVIDER_KEY)
+    provider_key = GOOGLE_PROVIDER_KEY if upstream == "gemini-v1" else AZURE_PROVIDER_KEY
+    httpx_mock.add_response(method="POST", status_code=400, json={"error": {"message": f"API key not valid: {provider_key}"}})
+    if upstream == "gemini-v1":
+        monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
+        response = client.post("/v1/models/g:generateContent", headers={"x-goog-api-key": VIRTUAL_KEY}, json=GEMINI_BODY)
+    else:
+        monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"{FOUNDRY}/openai/v1")
+        response = client.post("/v1/chat/completions", headers={"api-key": VIRTUAL_KEY}, json=CHAT_BODY)
+
+    assert response.status_code == 400
+    logged = " ".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
+    for key in (provider_key, VIRTUAL_KEY):
+        assert key not in response.text
+        assert key not in logged

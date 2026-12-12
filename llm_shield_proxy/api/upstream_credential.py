@@ -12,7 +12,8 @@ UPSTREAM_KEY_HEADER=auto (the default) it goes in:
   `generativelanguage.googleapis.com` and the forwarded path has no `openai` segment (Google's
   OpenAI-compatible endpoint reads `Authorization: Bearer`);
 - `api-key` for Azure OpenAI: the upstream host ends with `.openai.azure.com` or
-  `.cognitiveservices.azure.com`, or the forwarded path has `/openai/deployments/`;
+  `.cognitiveservices.azure.com`, or ends with `.services.ai.azure.com` (Azure AI Foundry) and
+  the forwarded path starts with `/openai/`, or the forwarded path has `/openai/deployments/`;
 - `Authorization: Bearer` everywhere else, as in 1.9.0. An Anthropic host keeps its own
   handling (the key moves to `x-api-key` later on the request path).
 
@@ -33,6 +34,9 @@ AZURE_KEY_HEADER = "api-key"
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _VERTEX_HOST_SUFFIX = "aiplatform.googleapis.com"
 _AZURE_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+# Azure AI Foundry. Its Azure OpenAI routes (/openai/...) read api-key; its project and agent
+# routes take a Microsoft Entra token as Bearer, so the rest of the host keeps Bearer.
+_FOUNDRY_HOST_SUFFIX = ".services.ai.azure.com"
 # Every header a client or the proxy puts an API key in, in the order the proxy reads a client
 # key. The request path, the failover, the error relay, AIR_GAPPED_MODE, the CORS preflight
 # answer and /v1/guard/* all use this list.
@@ -47,9 +51,11 @@ def provider_key_header(host: Optional[str], path: str) -> str:
     name = (host or "").strip().lower().rstrip(".")
     if is_anthropic_host(name):
         return BEARER
+    segments = path.strip("/").split("/")
     if name.endswith(_AZURE_HOST_SUFFIXES) or "/openai/deployments/" in path:
         return AZURE_KEY_HEADER
-    segments = path.strip("/").split("/")
+    if name.endswith(_FOUNDRY_HOST_SUFFIX) and segments[0] == "openai":
+        return AZURE_KEY_HEADER
     if name.endswith(_VERTEX_HOST_SUFFIX) or ("projects" in segments and "locations" in segments):
         return BEARER
     if name == _GEMINI_HOST:
