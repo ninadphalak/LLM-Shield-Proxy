@@ -48,8 +48,9 @@ cache does not match.
 ## What works
 
 - **OpenAI Chat Completions**, streamed and not streamed, with tool calls. Values split across
-  stream chunks are put back, and tool-call arguments still parse as JSON. This covers Aider
-  and Cline, and Continue on chat completions.
+  stream chunks are put back, and tool-call arguments still parse as JSON. Text the proxy held
+  back goes out in the chunk that carries `finish_reason`. A client that did not ask for usage
+  gets no usage chunk. This covers Aider and Cline, and Continue on chat completions.
 - **The OpenAI Responses API (`/v1/responses`)**, streamed and not streamed. This is the API
   that Codex CLI uses, and that Continue uses for o-series and gpt-5 models. Values are put back in message text,
   refusals, reasoning summaries and reasoning text, function-call arguments, which still parse
