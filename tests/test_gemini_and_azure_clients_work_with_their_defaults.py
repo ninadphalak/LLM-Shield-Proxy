@@ -77,6 +77,21 @@ def test_a_gemini_generate_call_keeps_its_version(httpx_mock, monkeypatch, virtu
     assert "jane.doe@example.com" not in sent.content.decode()
 
 
+@pytest.mark.parametrize("version", ["v1", "v1beta"])
+def test_a_client_base_url_ending_in_v1_keeps_working(httpx_mock, monkeypatch, virtual_keys, version):
+    """google-genai with base_url http://proxy/v1 sends /v1/<version>/models/...: v1/ is taken off once."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
+    upstream_path = f"/{version}/models/gemini-2.5-flash:generateContent"
+    httpx_mock.add_response(method="POST", url=f"{GEMINI}{upstream_path}", json=GEMINI_REPLY)
+
+    response = client.post(f"/v1{upstream_path}", headers={"x-goog-api-key": VIRTUAL_KEY}, json=GEMINI_BODY)
+
+    assert response.status_code == 200, response.text
+    [sent] = httpx_mock.get_requests()
+    assert str(sent.url) == f"{GEMINI}{upstream_path}"
+
+
 @pytest.mark.parametrize("http_method, path", [
     ("POST", "/v1/models/gemini-2.5-flash:countTokens"),
     ("POST", "/v1/models/text-embedding-004:embedContent"),
@@ -125,6 +140,10 @@ def test_openai_clients_on_googles_openai_endpoint_are_unchanged(httpx_mock, mon
     (GEMINI, "v1/models/g/extra", f"{GEMINI}/models/g/extra"),
     (GEMINI, "v1/models/g:unknownMethod", f"{GEMINI}/models/g:unknownMethod"),
     (GEMINI, "v1beta/models/g:generateContent", f"{GEMINI}/v1beta/models/g:generateContent"),
+    # A client base URL ending in /v1 (the OpenAI-style proxy URL) adds v1/ before the version.
+    (GEMINI, "v1/v1beta/models/g:generateContent", f"{GEMINI}/v1beta/models/g:generateContent"),
+    (GEMINI, "v1/v1/models/g:streamGenerateContent", f"{GEMINI}/v1/models/g:streamGenerateContent"),
+    (GEMINI, "v1/v1beta/models", f"{GEMINI}/v1beta/models"),
     (f"{GEMINI}/v1beta/openai", "v1/models/g:generateContent", f"{GEMINI}/v1beta/openai/models/g:generateContent"),
     (f"{GEMINI}/v1", "v1/models/g:generateContent", f"{GEMINI}/v1/models/g:generateContent"),
     (f"{GEMINI}/v1beta", "v1/models/g:generateContent", f"{GEMINI}/v1beta/models/g:generateContent"),

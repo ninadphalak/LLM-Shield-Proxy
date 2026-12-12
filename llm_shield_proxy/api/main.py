@@ -1195,8 +1195,11 @@ _GEMINI_NATIVE_METHODS = frozenset(
 
 
 def _is_gemini_native_route(p: str) -> bool:
-    """True for a Gemini API method call or a models list or get. `p` starts with "v1/"."""
+    """True for a Gemini API method call or a models list or get. `p` starts with "v1/".
+    False when a version follows v1/ (a client base URL ending in /v1): v1/ is then the proxy's."""
     parts = p.split("/")
+    if parts[1][:1] == "v" and parts[1][1:2].isdigit():
+        return False
     name, colon, method = parts[-1].rpartition(":")
     if colon:
         return bool(name) and method in _GEMINI_NATIVE_METHODS
