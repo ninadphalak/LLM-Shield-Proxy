@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.engines.pii_engine import pii_engine
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
@@ -368,10 +369,33 @@ def test_an_ipv6_address_in_a_reply_is_replaced_with_response_redaction_on(strea
 
 # --- Speed --------------------------------------------------------------------------------
 
+# Runs with two "::" or more than eight groups that do not split into two addresses.
+TWO_ADDRESS_LOOK_ALIKES = [
+    "abc::1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1::abc ",
+    "abc::1:2:3:4:5:6:abc::1:2:3:4:5:6 ",
+    "fe80::1:2:3:4:5.fe80::1:2:3:4:5.fe80::1:2 ",
+]
+
+
+@pytest.mark.parametrize("unit", TWO_ADDRESS_LOOK_ALIKES, ids=repr)
+def test_a_run_that_cannot_be_two_addresses_is_not_checked_at_every_split(unit, monkeypatch):
+    """A split whose halves cannot be addresses (two "::", more than eight colons, a dot but not
+    an IPv4 tail) is skipped before it is checked, so a run costs a few checks, not one per split."""
+    checks = []
+    check = pii_engine_module._is_ipv6_address
+    monkeypatch.setattr(pii_engine_module, "_is_ipv6_address", lambda value: checks.append(value) or check(value))
+
+    pii_engine.detect_spans(unit * 100, metered=False)
+
+    assert len(checks) <= 6 * 100, len(checks)
+
 
 @pytest.mark.parametrize(
     "unit",
-    ["a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5.", "abc:1::2:3::4 "],
+    [
+        "a:", "1:", "::", "a:b:", "f:1.2.", ":a:a:a:a:a:a:a:a.", "1111:", "2001:db8::1 ", "abc::1.", "::ffff:1.2.3.4.5.",
+        "abc:1::2:3::4 ", *TWO_ADDRESS_LOOK_ALIKES,
+    ],
     ids=repr,
 )
 def test_a_megabyte_of_colons_and_hex_digits_is_scanned_in_linear_time(unit):

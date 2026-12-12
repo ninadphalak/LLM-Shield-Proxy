@@ -732,7 +732,12 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     if whole.count("::") > 1 or whole.count(":") > 7:
         for index, character in enumerate(whole):
             if character in ":." and ":" not in (whole[index - 1 : index], whole[index + 1 : index + 2]):
-                if _is_ipv6_address(whole[:index]) and _is_ipv6_address(whole[index + 1 :]):
+                left, right = whole[:index], whole[index + 1 :]
+                # Cheap test first: an address holds at most one "::", eight colons
+                # ("1:2:3:4:5:6:7::") and no dot or the three of an IPv4 tail.
+                if any(h.count("::") > 1 or h.count(":") > 8 or h.count(".") not in (0, 3) for h in (left, right)):
+                    continue
+                if _is_ipv6_address(left) and _is_ipv6_address(right):
                     return 0, len(whole)
     return None
 
