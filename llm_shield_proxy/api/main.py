@@ -1701,8 +1701,9 @@ async def _proxy_catch_all_internal(
     # The header the provider reads a key from (see upstream_credential).
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
     if key_header == GEMINI_KEY_HEADER:
-        # A Gemini key sent as `?key=` leaves the query before anything scans, logs or
-        # forwards it, and counts as sent in x-goog-api-key unless a header carries a key.
+        # A Gemini key sent as `?key=` leaves the query before the request scan, the access
+        # line and the forwarded URL read it, and counts as sent in x-goog-api-key unless a
+        # header carries a key.
         query, query_key = take_query_key(request.scope.get("query_string", b""))
         if query_key is not None:
             request.scope["query_string"] = query

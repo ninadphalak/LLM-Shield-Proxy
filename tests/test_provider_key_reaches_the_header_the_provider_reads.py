@@ -128,6 +128,18 @@ def test_the_setting_brings_back_bearer_for_gemini(httpx_mock, monkeypatch, virt
     assert _credentials(httpx_mock.get_requests()[0]) == {"authorization": f"Bearer {GOOGLE_PROVIDER_KEY}"}
 
 
+def test_vertex_ai_keeps_bearer(httpx_mock, monkeypatch, virtual_keys):
+    """Vertex AI takes an OAuth access token as Bearer; its requests are unchanged."""
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "ya29." + "test-access-token")
+    base = "https://us-central1-aiplatform.googleapis.com"
+    path = "/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+
+    response = _gemini(monkeypatch, httpx_mock, {"Authorization": f"Bearer {VIRTUAL_KEY}"}, url_path=path, base=base)
+
+    assert response.status_code == 200, response.text
+    assert _credentials(httpx_mock.get_requests()[0]) == {"authorization": "Bearer ya29.test-access-token"}
+
+
 # Gemini: a key in `?key=` is taken out of the query and used as if sent in x-goog-api-key.
 
 
@@ -165,6 +177,14 @@ def test_a_header_key_wins_over_a_query_key(httpx_mock, monkeypatch, virtual_key
     sent = httpx_mock.get_requests()[0]
     assert _credentials(sent) == {"x-goog-api-key": GOOGLE_PROVIDER_KEY}
     assert WRONG_KEY not in str(sent.url)
+
+
+def test_the_setting_drops_a_query_key_unused_as_before(monkeypatch, virtual_keys):
+    monkeypatch.setattr(settings, "UPSTREAM_KEY_HEADER", "authorization")
+
+    response = client.post(f"{GEMINI_PATH}?key={VIRTUAL_KEY}", json=GEMINI_BODY)
+
+    assert response.status_code == 401
 
 
 # Azure OpenAI.
@@ -214,7 +234,8 @@ def test_azure_host_rule_covers_cognitiveservices_and_the_deployments_path(httpx
         assert _credentials(httpx_mock.get_requests()[-1]) == {"api-key": AZURE_PROVIDER_KEY}
 
 
-def test_failover_to_azure_puts_the_fallback_key_in_api_key(httpx_mock, monkeypatch, virtual_keys):
+@pytest.mark.parametrize("stream", [False, True])
+def test_failover_to_azure_puts_the_fallback_key_in_api_key(httpx_mock, monkeypatch, virtual_keys, stream):
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-" + "primary-test-key")
     monkeypatch.setattr(settings, "ENABLE_RETRY_FAILOVER", True)
     monkeypatch.setattr(settings, "FALLBACK_BASE_URL", AZURE)
@@ -222,9 +243,11 @@ def test_failover_to_azure_puts_the_fallback_key_in_api_key(httpx_mock, monkeypa
     monkeypatch.setattr(settings, "MAX_RETRIES", 0)
     monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://primary.example.com")
     httpx_mock.add_response(method="POST", url=f"https://primary.example.com{AZURE_PATH}", status_code=503, json={})
-    httpx_mock.add_response(method="POST", url=f"{AZURE}{AZURE_PATH}", json=CHAT_REPLY)
+    sse = b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[]}\n\ndata: [DONE]\n\n'
+    httpx_mock.add_response(method="POST", url=f"{AZURE}{AZURE_PATH}", **(
+        {"headers": {"content-type": "text/event-stream"}, "content": sse} if stream else {"json": CHAT_REPLY}))
 
-    response = client.post(AZURE_PATH, headers={"Authorization": f"Bearer {VIRTUAL_KEY}"}, json=CHAT_BODY)
+    response = client.post(AZURE_PATH, headers={"Authorization": f"Bearer {VIRTUAL_KEY}"}, json={**CHAT_BODY, "stream": stream})
 
     assert response.status_code == 200, response.text
     assert _credentials(httpx_mock.get_requests()[-1]) == {"api-key": AZURE_PROVIDER_KEY}
