@@ -646,6 +646,7 @@ class Vault:
             # A copy: another request in this session may add a token while this runs.
             sorted_tokens = list(self._sorted_tokens)
         result = text
+        escape_last_chars = _JSON_ESCAPE_LAST_CHARS  # a local: read once per glued match
 
         # One left-to-right pass per token, spliced with a piece list: O(len(text)) per
         # token rather than a full-string rebuild per occurrence (which was quadratic
@@ -674,23 +675,21 @@ class Vault:
                 end_idx = idx + token_len
 
                 # Verify word boundary to avoid substring collisions
-                adjacent = idx > 0 and idx == last and prev_out_char is not None
-                if adjacent:
+                if idx > 0 and idx == last and prev_out_char is not None:
                     before = prev_out_char
                 else:
                     before = src[idx - 1] if idx > 0 else ""
-                after = src[end_idx] if end_idx < src_len else ""
-                if not self._is_boundary_safe_chars(before, after, token):
+                if not self._is_boundary_safe_chars(before, src[end_idx] if end_idx < src_len else "", token):
                     # A JSON escape ends in a letter or a hex digit, but it is no word: the
                     # placeholder after "\n" is restored. Checked only here, so text that
                     # passes the plain check does no more work than before. Right after a
                     # value restored in this pass, the output's text is before the
                     # placeholder, not `src`: no escape is read there.
                     if (
-                        before not in _JSON_ESCAPE_LAST_CHARS
-                        or adjacent
+                        before not in escape_last_chars
+                        or (idx == last and prev_out_char is not None)
                         or not json_escape_ends_at(src, idx)
-                        or not self._is_boundary_safe_chars("", after, token)
+                        or not self._is_boundary_safe_chars("", src[end_idx] if end_idx < src_len else "", token)
                     ):
                         pos = idx + 1
                         continue
