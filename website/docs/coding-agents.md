@@ -92,9 +92,7 @@ cache does not match.
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`. A client key is read from
-  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, and on the Gemini API from
-  `?key=`, which the proxy takes out of the URL and never forwards in it. See
-  `UPSTREAM_KEY_HEADER`.
+  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`. See `UPSTREAM_KEY_HEADER`.
 - **Streams on `/v1/messages` and `/v1/responses` are not refused.** With FinOps metering on,
   the proxy adds `stream_options` only to OpenAI completions requests, so the provider does not
   reject these streams for an unknown field.
@@ -116,6 +114,9 @@ cache does not match.
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never
   sees the cursor.
+- **A Gemini key sent as `?key=` is not used.** The proxy does not read it as a key and does not
+  forward it. Send the key in the `x-goog-api-key` header. google-genai and Google's other SDKs
+  do this by default.
 - **Values in the system prompt are replaced one way.** The provider gets the stand-in, and if
   the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
   system prompt is treated as the application's own text, not the user's.
