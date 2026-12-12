@@ -501,9 +501,10 @@ class Settings(BaseSettings):
             "REDACTED_<TYPE> (on the provider routes a query pair with one is dropped) and writes "
             "one REQUEST_PATH_PII audit record per URL part. 'block' answers 400 "
             "(request_path_pii). Under both, a URL with more than 128 pieces or 8,192 characters "
-            "is answered 414 (request_path_pii) and a detector error 503. Credentials in the URL "
-            "are forwarded and hidden in logs. 'pass' forwards and logs the URL as sent, as 1.8.0 "
-            "did. Overridable per virtual key."
+            "is answered 414 (request_path_pii) and a detector error 503. Credentials (credential "
+            "query names, signing key ids, known key and token formats) are forwarded as sent and "
+            "hidden in logs. 'pass' forwards the URL as sent and logs it as 1.8.0 did. Overridable "
+            "per virtual key."
         ),
     )
     QUERY_FORWARD: Literal["allowlist", "none"] = Field(
