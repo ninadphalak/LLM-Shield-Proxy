@@ -253,6 +253,16 @@ def test_an_allowed_value_after_an_escape_in_an_encoded_run_is_still_replaced(ht
     assert sent["messages"][0]["content"] == f"{VALUES['ssn']} [BASE64_OBFUSCATED_PII_1]"
 
 
+def test_redaction_disabled_types_still_turns_off_one_encoded_type(httpx_mock, monkeypatch):
+    _tag_mode(monkeypatch)
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "BASE64_OBFUSCATED_PII")
+    run, other = _encode("base64", "id:" + BS + "n" + VALUES["ssn"]), _encode("entity", "id:" + BS + "n" + VALUES["ssn"])
+
+    sent = _post(httpx_mock, {"model": "gpt-4o", "messages": [{"role": "user", "content": f"{run} and {other}"}]})
+
+    assert sent["messages"][0]["content"] == f"{run} and [ENTITY_OBFUSCATED_PII_1]"
+
+
 NORMAL = {
     "base64-of-prose": _encode("base64", "hello from the docs team"),
     "percent-path-with-backslash": quote("C:" + BS + "Users" + BS + "docs" + BS + "notes.txt", safe=""),
