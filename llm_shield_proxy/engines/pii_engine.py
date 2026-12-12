@@ -474,26 +474,32 @@ class _Checked(_Gated):
     """A pattern whose matches must also pass `check`, a test a regex cannot make.
 
     `check` gets the matched text and returns the part to keep, as (start, end) within it,
-    or None to drop the match.
+    or None to drop the match. `gate` is a pattern every kept match contains, which a scan
+    finds quickly (it starts with a literal character): text without it is not scanned. The
+    gate is checked once per text, by _patterns_that_can_match; finditer scans as asked.
     """
 
-    __slots__ = ("full", "check")
+    __slots__ = ("full", "check", "gate")
 
     def __init__(
-        self, regex: re.Pattern[str], needs: Tuple[str, ...], check: Callable[[str], Optional[Tuple[int, int]]]
+        self,
+        regex: re.Pattern[str],
+        needs: Tuple[str, ...],
+        check: Callable[[str], Optional[Tuple[int, int]]],
+        gate: re.Pattern[str],
     ) -> None:
         super().__init__(regex, needs)
-        self.full, self.check = regex, check
+        self.full, self.check, self.gate = regex, check, gate
         self.regex = self  # type: ignore[assignment]  # scanned through finditer below
 
-    def _matches(self, text: str) -> Iterator[_Found]:
+    def _possible(self, text: str) -> bool:
+        return super()._possible(text) and self.gate.search(text) is not None
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
         for match in self.full.finditer(text):
             kept = self.check(match.group(0))
             if kept is not None:
                 yield _Found(text, match.start() + kept[0], match.start() + kept[1])
-
-    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        return self._matches(text) if self._possible(text) else iter(())
 
     def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
         return next(self.finditer(text), None)
@@ -544,7 +550,7 @@ def _escape_aware(pattern: Any) -> Any:
     if twin is None:
         if isinstance(pattern, _Checked):
             full = _escape_aware(pattern.full)
-            twin = pattern if full is pattern.full else _Checked(full, pattern.needs, pattern.check)
+            twin = pattern if full is pattern.full else _Checked(full, pattern.needs, pattern.check, pattern.gate)
         elif isinstance(pattern, _Anchored):
             full = _escape_aware(pattern.full)
             twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
@@ -572,7 +578,7 @@ def _on_an_escape(pattern: Any) -> Any:
         if pattern not in _ON_AN_ESCAPE_FORMS:
             form = _on_an_escape(pattern.full)
             _ON_AN_ESCAPE_FORMS[pattern] = None if form is None else _Checked(
-                form, pattern.needs, _checked_past_the_escape(pattern.check)
+                form, pattern.needs, _checked_past_the_escape(pattern.check), pattern.gate
             )
         return _ON_AN_ESCAPE_FORMS[pattern]
     if not isinstance(pattern, re.Pattern):
@@ -668,6 +674,13 @@ _IPV6_CANDIDATE = re.compile(
     _ASCII_LEFT_BOUNDARY
     + r"(?<![0-9A-Fa-f:.][:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:.]{2,46}+(?![0-9A-Za-z_:.])"
 )
+# What every address _ipv6_address keeps holds: "::" next to a hex digit, seven colons with a
+# group between each two, or six and an IPv4 tail. Text without it (prose, most code, logs of
+# times and MAC addresses) is not scanned.
+_IPV6_GATE = re.compile(
+    r":(?::[0-9A-Fa-f]|(?<=[0-9A-Fa-f]::)"
+    r"|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){4}:(?:[0-9A-Fa-f]{1,4}:|[0-9]{1,3}\.))"
+)
 _IPV6_HEX_GROUP = re.compile(r"[0-9A-Fa-f]{1,4}")
 
 
@@ -690,6 +703,8 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     value = run[:end]
     if len(value) > _IPV6_MAX_CHARS or not any(c.isdigit() for c in value):
         return None
+    if "::" not in value and value.count(":") != (6 if "." in value else 7):
+        return None  # a time, a MAC address: cheaper to tell here than by parsing
     if not any(len(group) >= 3 for group in _IPV6_HEX_GROUP.findall(value)):
         return None
     try:
@@ -800,7 +815,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         ),
     ),
     # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
-    ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address)),
+    ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
