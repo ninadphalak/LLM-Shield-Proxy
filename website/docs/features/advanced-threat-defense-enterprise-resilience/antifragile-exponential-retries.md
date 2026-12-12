@@ -10,7 +10,7 @@ If a client application retries immediately after a `429`, it contributes to a "
 
 1. **Jittered Backoff:** The proxy uses the `tenacity` library to implement `wait_exponential_jitter`. If the first request fails, the proxy waits ~1 second. If the second fails, it waits ~2 seconds, then ~4 seconds, up to a configurable maximum.
 2. **Randomized Jitter:** A random delay (jitter) is added to spread out retry attempts and reduce synchronized retry bursts across concurrent requests.
-3. **`Retry-After` Header Support:** If the provider's error response includes a valid `Retry-After` header, the proxy respects it and waits for the exact specified period before retrying.
+3. **Rate limits are the client's to retry.** A provider 429 or 529 is not retried by default: the client gets the provider's `retry-after`, `x-should-retry` and rate-limit headers and backs off itself. With `RETRY_ON_RATE_LIMIT=true` the proxy retries it, waits at least the provider's `retry-after`, and gives up when `retry-after` is over 60 seconds.
 
 ```mermaid
 flowchart TD
@@ -30,6 +30,7 @@ flowchart TD
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `MAX_RETRIES` | The maximum number of retry attempts before returning the error to the client (default 3). | [View in deployment.md](/docs/deployment) |
+| `RETRY_ON_RATE_LIMIT` | Retry a provider 429 or 529 inside the proxy (default false). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Non-Recoverable Errors:** The retry engine ignores client-side errors like `400 Bad Request` or `401 Unauthorized` because retrying them will never succeed. 
@@ -41,7 +42,7 @@ flowchart TD
 A: Possibly, depending on your client's timeout configuration. If you set `MAX_RETRIES=5`, the total backoff sleep time could exceed 15 seconds. Client applications connecting to the proxy should configure their `read_timeout` to at least 30 seconds to allow the proxy enough time to recover the request.
 
 **Q: Does this conflict with Provider Failover Routing?**
-A: No. The proxy executes retries *first*. Only if the `MAX_RETRIES` limit is completely exhausted will the proxy escalate the failure to the Provider Failover Routing engine to attempt a secondary provider.
+A: No. The proxy executes retries *first*. Only if the `MAX_RETRIES` limit is completely exhausted will the proxy escalate the failure to the Provider Failover Routing engine to attempt a secondary provider. A provider 429 or 529 is not retried by default, so it goes to the secondary provider at once when one is configured.
 
 ## Practical Effect
 This feature transparently shields client applications from transient network blips and API rate limits. By waiting and retrying with jitter, it improves reliability without requiring complex retry logic in downstream SDKs.
