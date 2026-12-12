@@ -188,6 +188,28 @@ def test_shield_failure_blocks_rather_than_passing_through(monkeypatch):
     assert "unreachable" in body["blocked_reason"]
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_shield_error_status_blocks_and_names_the_status(monkeypatch, caplog, streaming):
+    """A Shield that answers 413 (a batch over its guard limits) is reachable: the
+    request is blocked, and the client and the log get the status, not "unreachable"."""
+    import httpx
+
+    module = _load(monkeypatch, streaming=streaming)
+
+    async def fake(path, session_id, payload):
+        request = httpx.Request("POST", "http://shield.invalid" + path)
+        response = httpx.Response(413, request=request)
+        raise httpx.HTTPStatusError("413", request=request, response=response)
+
+    monkeypatch.setattr(module, "_call_shield", fake)
+    with caplog.at_level("WARNING", logger="llm_shield.litellm_guardrail_shim"):
+        body = _post(TestClient(module.app), _body("response" if streaming else "request")).json()
+
+    assert body["action"] == "BLOCKED"
+    assert body["blocked_reason"] == "LLM Shield returned 413; blocking the request."
+    assert "returned 413" in caplog.text
+
+
 def test_missing_call_id_blocks(monkeypatch):
     """Without a call id the reply cannot be restored, so placeholders must not be promised."""
     module = _load(monkeypatch)

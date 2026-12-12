@@ -196,6 +196,26 @@ async def _call_shield(path: str, session_id: str, payload: dict[str, Any]) -> d
     return result
 
 
+def _blocked_on_failure(exc: Exception, call: str) -> GuardrailResponse:
+    """Fail closed, and never log the payload: it is the text under inspection.
+
+    A Shield that answered with an error status (for example 413 when a batch is over
+    its guard limits) is reachable, so say which status it gave.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        logger.warning("LLM Shield shim: call to %s returned %s", call, status)
+        return GuardrailResponse(
+            action="BLOCKED",
+            blocked_reason=f"LLM Shield returned {status}; blocking the request.",
+        )
+    logger.warning("LLM Shield shim: call to %s failed", call)
+    return GuardrailResponse(
+        action="BLOCKED",
+        blocked_reason="LLM Shield is unreachable; blocking the request.",
+    )
+
+
 async def _restore_streaming(request: GuardrailRequest, session_id: str) -> GuardrailResponse:
     """Restores one round of an accumulated streaming reply.
 
@@ -222,12 +242,8 @@ async def _restore_streaming(request: GuardrailRequest, session_id: str) -> Guar
                 {"text": text, "carry": "", "final": False},
             )
             complete = await _call_shield(_REHYDRATE_PATH, session_id, {"texts": [text]})
-        except Exception:
-            logger.warning("LLM Shield shim: rehydrate call failed")
-            return GuardrailResponse(
-                action="BLOCKED",
-                blocked_reason="LLM Shield is unreachable; blocking the request.",
-            )
+        except Exception as exc:
+            return _blocked_on_failure(exc, "rehydrate")
 
         carry = carried.get("carry")
         restored_texts = complete.get("texts")
@@ -301,13 +317,8 @@ async def basic_guardrail_api(
     path = _REDACT_PATH if request.input_type == "request" else _REHYDRATE_PATH
     try:
         result = await _call_shield(path, session_id, {"texts": request.texts})
-    except Exception:
-        # Fail closed, and never log the payload: it is the text under inspection.
-        logger.warning("LLM Shield shim: call to %s failed", path)
-        return GuardrailResponse(
-            action="BLOCKED",
-            blocked_reason="LLM Shield is unreachable; blocking the request.",
-        )
+    except Exception as exc:
+        return _blocked_on_failure(exc, path)
 
     replaced = result.get("texts")
     if (
