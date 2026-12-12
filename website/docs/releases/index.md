@@ -12,11 +12,15 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
-- [1.9.0](1.9.0.md): minor release that changes behaviour. Native Anthropic, Responses, Gemini and
-  Ollama traffic goes through intact with the caller's values restored; every route scans the
-  request in one place; provider reads have time and size bounds; the proxy refuses to start on a
-  settings or custom patterns file it cannot use; named URL query parameters are forwarded; the
-  guard API limits are higher; new Tier 1 formats; new settings `REDACTION_ALLOW_VALUES`,
+- [1.9.0](1.9.0.md): minor release that changes behaviour. `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` is
+  removed; the URL path and query are scanned (`REQUEST_PATH_PII_POLICY`); a provider 429 or 529 goes
+  back to the client instead of being retried (`RETRY_ON_RATE_LIMIT`); native Anthropic, Responses,
+  Gemini and Ollama traffic goes through intact with the caller's values restored; every route scans
+  the request in one place; provider reads have time and size bounds; the proxy refuses to start on a
+  settings or custom patterns file it cannot use; named URL query parameters are forwarded; the guard
+  API limits are higher and `/v1/guard/redact` writes an audit record; new Tier 1 formats; logs no
+  longer carry provider URLs, error text or HTTP/2 header values; an optional per-session scan cache
+  (`SCAN_CACHE_ENABLED`); a smaller install; an arm64 image; new settings `REDACTION_ALLOW_VALUES`,
   `REDACTION_DISABLED_TYPES` and `SYNTAX_HASHES`; `llm-shield-proxy demo` and `redact`.
 - [1.8.0](1.8.0.md): security release. Request headers, Gemini, Cohere and Bedrock text with
   the deep walk off, and `data:` strings are scanned; the loop breaker keeps no request text;
