@@ -4,7 +4,7 @@ name: LiteLLM contract
 # from PyPI). Two kinds of test run here:
 # - test_built_in_guardrail_contract.py builds LiteLLM's own built-in `llm_shield_proxy`
 #   guardrail (LiteLLM 1.106.0 and later) from config.builtin.yaml and sends its guard calls
-#   to this checkout's /v1/guard/* routes. Most LiteLLM users run this module.
+#   to this checkout's /v1/guard/* routes. It is what `guardrail: llm_shield_proxy` runs.
 # - the other files run our two example wirings (examples/integrations/litellm/) against the
 #   installed LiteLLM's types. On 2026-10-06 LiteLLM had changed the type of one response
 #   field and the shim's streaming replies were silently truncated; nothing else in CI could

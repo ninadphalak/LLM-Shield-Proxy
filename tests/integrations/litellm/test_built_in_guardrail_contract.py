@@ -1,13 +1,13 @@
 """LiteLLM's own `llm_shield_proxy` guardrail against the Shield in this checkout.
 
-LiteLLM 1.106.0 and later ship a built-in guardrail named `llm_shield_proxy`, and that is
-what most LiteLLM users run. The other files here test our example wirings; this one
+LiteLLM 1.106.0 and later ship a built-in guardrail, `guardrail: llm_shield_proxy` in a
+LiteLLM config. The other files here test our example wirings; this one
 imports LiteLLM's module, builds it from `examples/integrations/litellm/config.builtin.yaml`
 the way LiteLLM's proxy does, and drives its hooks. Its calls to `/v1/guard/*` go through
 LiteLLM's own HTTP handler to this checkout's app, in process. The provider is a stub
 function that sees what LiteLLM would send to the model.
 
-Skipped when LiteLLM is not installed (the main suite has no LiteLLM). The
+Skipped when litellm[proxy] is not installed (the main suite has no LiteLLM). The
 `litellm-contract` workflow sets LITELLM_BUILT_IN_GUARDRAIL_REQUIRED=true, and there a
 missing module fails the run instead.
 """
