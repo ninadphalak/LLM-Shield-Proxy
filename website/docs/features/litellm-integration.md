@@ -162,8 +162,8 @@ Update the Shield on its own. LiteLLM's `config.yaml` does not change: keep
 
 4. The guard limits went up in 1.9.0, from 256 texts and 1,000,000 characters to 4096 texts and
    8,000,000 characters. See [Known limits](#known-limits).
-5. LiteLLM `azure/*` models pointed at the Shield get `401` today, because LiteLLM sends the key
-   in the `api-key` header. The fix is on `main` and will be in the next release.
+5. LiteLLM `azure/*` models pointed at the Shield get `401` on 1.9.x, because LiteLLM sends the key
+   in the `api-key` header. 1.10.0 and later accept it.
 6. Check that it runs with [Step 4](#step-4-is-it-on).
 
 ## Before you send real traffic

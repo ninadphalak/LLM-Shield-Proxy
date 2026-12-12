@@ -12,6 +12,10 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.10.0](1.10.0.md): minor release that changes behaviour. IPv6 addresses in text are replaced
+  (`DETECT_IPV6_ADDRESSES`); the provider key goes in `x-goog-api-key` on the Gemini API and in
+  `api-key` on Azure OpenAI (`UPSTREAM_KEY_HEADER`); a client key in `api-key` is accepted;
+  google-genai works with its default `api_version`.
 - [1.9.1](1.9.1.md): security fix release. A value right after a JSON escape such as `\n` is found
   in tool-call arguments, request headers, URL query values and base64, percent-encoded and
   HTML-entity text. No new settings.
