@@ -4,17 +4,14 @@ A PyJWT or PyJWKClient exception message can carry the JWKS URL, a token fragmen
 claim value. The enforcer used to write str(e) to the warning log. These tests drive
 every failure path with a JWKS URL that holds a path secret and tokens whose claims hold
 an email address, then check the log has the reason and the type but none of the values.
-No network is used: urllib's urlopen is replaced.
+No network is used: PyJWKClient.fetch_data is replaced.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import time
-import urllib.request
-from urllib.error import URLError
 
 import jwt
 import pytest
@@ -88,10 +85,12 @@ def _setup(monkeypatch):
     identity._jwks_clients.clear()
     identity._dpop_replay_cache.clear()
 
-    def _urlopen(request, *args, **kwargs):
-        return io.BytesIO(json.dumps(_JWKS).encode())
+    # PyJWT's HTTP entry point differs between versions (urlopen in 2.13, an opener in
+    # 2.15), so the fake sits on PyJWKClient.fetch_data, which every version calls.
+    def _fetch_data(self):
+        return _JWKS
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", _fetch_data)
 
 
 async def _blocked(caplog, token, dpop, method="POST"):
@@ -110,10 +109,11 @@ def _assert_clean(text, token, dpop):
 
 @pytest.mark.asyncio
 async def test_jwks_fetch_failure_logs_reason_not_url(monkeypatch, caplog):
-    def _boom(request, *args, **kwargs):
-        raise URLError(f"connection refused for {JWKS_URL}")
+    def _boom(self):
+        # What PyJWKClient raises when the fetch fails; its message quotes the URL.
+        raise jwt.PyJWKClientConnectionError(f'Fail to fetch data from the url, err: "{JWKS_URL}"')
 
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", _boom)
     token, dpop = _access_token(), _dpop()
     text = await _blocked(caplog, token, dpop)
     assert "JWKS fetch failed" in text
