@@ -3,9 +3,11 @@
 LiteLLM 1.106.0 and later ship a built-in guardrail, `guardrail: llm_shield_proxy` in a
 LiteLLM config. The other files here test our example wirings; this one
 imports LiteLLM's module, builds it from `examples/integrations/litellm/config.builtin.yaml`
-the way LiteLLM's proxy does, and drives its hooks. Its calls to `/v1/guard/*` go through
-LiteLLM's own HTTP handler to this checkout's app, in process. The provider is a stub
-function that sees what LiteLLM would send to the model.
+the way LiteLLM's proxy does, and runs its hooks. Its calls to `/v1/guard/*` go through
+LiteLLM's own HTTP handler to this checkout's app, in process. No provider is called: a test
+reads the request after the pre-call hook and hands the post-call hook a reply. Most cases
+call the guardrail's hooks directly. One goes through LiteLLM's proxy dispatch
+(`ProxyLogging`), where LiteLLM decides whether a guardrail's change is kept.
 
 Skipped when litellm[proxy] is not installed (the main suite has no LiteLLM). The
 `litellm-contract` workflow sets LITELLM_BUILT_IN_GUARDRAIL_REQUIRED=true, and there a
@@ -36,6 +38,7 @@ try:
     from litellm.proxy._types import UserAPIKeyAuth
     from litellm.proxy.guardrails.guardrail_hooks.llm_shield_proxy import LLMShieldProxyGuardrail
     from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
+    from litellm.proxy.utils import ProxyLogging
     from litellm.types.utils import Delta, ModelResponse, ModelResponseStream, StreamingChoices
 except ImportError:
     if os.environ.get("LITELLM_BUILT_IN_GUARDRAIL_REQUIRED") == "true":
@@ -150,6 +153,26 @@ async def test_pre_call_redacts_and_post_call_restores(guardrail, shield_calls):
     message = reply.choices[0].message
     assert message.content == "I will write to " + EMAIL
     assert json.loads(message.tool_calls[0].function.arguments) == {"to": EMAIL}
+    assert shield_calls == ["/v1/guard/redact", "/v1/guard/rehydrate"]
+
+
+async def test_litellm_proxy_dispatch_keeps_the_redaction_and_the_restore(guardrail, shield_calls):
+    """Through LiteLLM's proxy dispatch, as a request to the LiteLLM proxy runs the guardrail.
+    LiteLLM decides there whether the guardrail's change to the request and the reply is kept."""
+    proxy_logging = ProxyLogging(user_api_key_cache=DualCache())
+    litellm.callbacks.append(guardrail)
+    try:
+        data = request(user(PREFIX + EMAIL + SUFFIX))
+        sent = await proxy_logging.pre_call_hook(user_api_key_dict=UserAPIKeyAuth(), data=data, call_type="completion")
+        sent = sent or data
+        assert EMAIL not in json.dumps(sent, default=str)
+        placeholder = stand_in(sent)
+        reply = await proxy_logging.post_call_success_hook(
+            data=sent, response=reply_with("OK " + placeholder), user_api_key_dict=UserAPIKeyAuth()
+        )
+        assert reply.choices[0].message.content == "OK " + EMAIL
+    finally:
+        litellm.callbacks.remove(guardrail)
     assert shield_calls == ["/v1/guard/redact", "/v1/guard/rehydrate"]
 
 
