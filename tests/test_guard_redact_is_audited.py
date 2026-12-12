@@ -285,3 +285,33 @@ async def test_overlapping_redacts_on_one_session_count_only_their_own_new_value
     assert sorted(e["total_entities_redacted"] for e in events) == [1, 2, 2, 2, 2]
     assert all(set(e["entity_breakdown"]) == {"EMAIL"} for e in events)
     assert _counted() - before == 9
+
+
+async def test_a_slow_durable_audit_write_does_not_hold_up_other_requests(records, durable_audit):
+    """A durable mode waits for the record to be written. That wait runs off the event
+    loop: while one redact waits for a slow disk, another request is answered at once."""
+    real_append = durable_audit.append
+    writing = threading.Event()
+
+    def slow_append(line):
+        writing.set()
+        time.sleep(3)
+        real_append(line)
+
+    durable_audit.append = slow_append
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test", timeout=30) as http:
+        redact = asyncio.create_task(
+            http.post("/v1/guard/redact", headers={"X-Session-ID": _session()}, json={"texts": [f"to {EMAIL}"]})
+        )
+        for _ in range(500):
+            if writing.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert writing.is_set()
+        started = time.perf_counter()
+        live = await http.get("/livez")
+        assert live.status_code == 200
+        assert time.perf_counter() - started < 1.0
+        assert not redact.done()
+        assert (await redact).status_code == 200
