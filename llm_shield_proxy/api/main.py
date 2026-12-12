@@ -868,8 +868,9 @@ async def _read_error_body(upstream_res: Optional[httpx.Response]) -> Optional[b
 
 # The provider's retry signal on an error reply, so the client's own backoff sees it. An
 # allow-list: set-cookie, hop-by-hop and every other provider header stay behind. A value
-# must look like a number, a date or an id; anything else (an e-mail address, a long text)
-# is dropped, and so is a value holding a credential the proxy sent.
+# must be 1 to 128 characters of letters, digits, space and _ . , : ; = / + - (so an e-mail
+# address or a long text is dropped), and a value holding a credential the proxy sent is
+# dropped too. Values are not scanned for personal data: short free text passes.
 _UPSTREAM_RETRY_HEADERS = frozenset({"retry-after", "retry-after-ms", "x-should-retry", "request-id", "x-request-id"})
 _UPSTREAM_RETRY_HEADER_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-")
 _UPSTREAM_HEADER_VALUE = re.compile(r"[A-Za-z0-9 _.,:;=/+\-]{1,128}")
