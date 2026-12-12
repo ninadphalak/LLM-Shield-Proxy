@@ -124,6 +124,16 @@ def test_an_ipv6_address_in_tool_call_arguments_and_tool_results_is_replaced(nam
     _check_replaced(name, sent[2]["content"])
 
 
+
+def test_the_guard_api_replaces_an_ipv6_address(monkeypatch):
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    headers = {"X-Session-ID": "ipv6-guard", "Authorization": "Bearer dev-key"}
+
+    response = client.post("/v1/guard/redact", headers=headers, json={"texts": [FORMS["brackets and port"][0]]})
+
+    assert response.status_code == 200, response.text
+    _check_replaced("brackets and port", response.json()["texts"][0])
+
 @pytest.mark.parametrize("text", NOT_ADDRESSES)
 def test_text_that_only_looks_like_an_address_is_forwarded_unchanged(text, httpx_mock):
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
