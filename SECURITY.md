@@ -30,16 +30,17 @@ feed with no account, GitHub release notifications, and Dependabot alerts for pi
 
 | Distribution | Version | Supported |
 | :--- | :--- | :--- |
-| `llm-shield-proxy` | 1.9.x | Yes |
-| `llm-shield-proxy` | < 1.9 | No |
-| `pii-leak-benchmark` | 0.7.x | Yes |
-| `pii-leak-benchmark` | < 0.7 | No |
+| `llm-shield-proxy` | 1.10.x | Yes |
+| `llm-shield-proxy` | < 1.10 | No |
+| `pii-leak-benchmark` | 0.8.x | Yes |
+| `pii-leak-benchmark` | < 0.8 | No |
 
 Only the latest minor line of each distribution receives security fixes, and only its latest
 patch release carries them. Fixes are not backported to older minor lines, and there are no
-long-term support branches. If you run 1.8.x or older, upgrade to 1.9.x. The
-[1.9.0 release notes](https://llmshieldproxy.com/docs/releases/1.9.0) list each behaviour
-change and the setting that restores the old behaviour.
+long-term support branches. If you run 1.9.x or older, upgrade to 1.10.x. The
+[1.10.0 release notes](https://llmshieldproxy.com/docs/releases/1.10.0) list each behaviour
+change and the setting that restores the old behaviour. If you run 1.8.x, read the
+[1.9.0 release notes](https://llmshieldproxy.com/docs/releases/1.9.0) too.
 
 [`STABILITY.md`](STABILITY.md) says that Supported features change behaviour only in a minor
 release and never in a patch release. A patch release of your line therefore does not change
