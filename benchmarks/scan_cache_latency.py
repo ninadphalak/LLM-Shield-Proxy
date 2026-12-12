@@ -14,7 +14,7 @@ machine; the NER model is not loaded, and with it on a miss costs more.
 Usage
 -----
     python benchmarks/scan_cache_latency.py
-    python benchmarks/scan_cache_latency.py --messages 800 --out benchmarks/results/scan-cache-latency-800.json
+    python benchmarks/scan_cache_latency.py --messages 800 --out benchmarks/scan_cache_latency/results-800.json
 """
 
 from __future__ import annotations

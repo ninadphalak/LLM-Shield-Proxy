@@ -145,7 +145,7 @@ from run to run). To reproduce, run `python benchmarks/scan_cache_latency.py --m
 (or `800`). It builds a synthetic history, sends it as a growing session with the cache off and
 then on, and checks that both runs give the same bytes. Each turn adds two messages and sends
 the whole history. The figures are the median of the last ten turns of an eleven-turn run. The
-raw results are in `benchmarks/results/scan-cache-latency-200.json` and `-800.json`.
+raw results are in `benchmarks/scan_cache_latency/results-200.json` and `results-800.json`.
 
 | History | Request body | Cache off, per turn | Cache on, per turn |
 | --- | --- | --- | --- |
