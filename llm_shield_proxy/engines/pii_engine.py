@@ -132,7 +132,7 @@ _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
 # Tier 2 candidate, whose token also holds "-", "+" and "=".
 _SPACED_SSN_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_][0-8]\d{2})"
 _INTL_PHONE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_]\+)"
-_CANDIDATE_SECRET_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
+_ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 
 # JSON text writes a newline as a backslash and "n". Tool-call arguments, the FAIL_OPEN pass
 # over the serialized body and streamed tool arguments are such text. There, the letter of an
@@ -151,7 +151,7 @@ _ESCAPE_AWARE_REWRITES: Tuple[Tuple[str, str], ...] = (
     (_SPACED_SSN_LEFT_BOUNDARY, r"(?<![A-Za-z0-9_]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + r"[0-8]\d{2})"),
     (_INTL_PHONE_LEFT_BOUNDARY, r"(?<![A-Za-z0-9_]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + r"\+)"),
     (
-        _CANDIDATE_SECRET_LEFT_BOUNDARY,
+        _ENTROPY_CANDIDATE_LEFT_BOUNDARY,
         r"(?<![A-Za-z0-9_\-+=]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + ")" + _NOT_ON_AN_ESCAPE_LETTER,
     ),
 )
@@ -625,7 +625,7 @@ NER_DISABLED_WARNING = (
 # Candidate pattern for Shannon Entropy evaluation
 # Candidate pattern for Shannon Entropy evaluation.
 CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
-    _CANDIDATE_SECRET_LEFT_BOUNDARY + r"[A-Za-z0-9_\-+=]{16,}(?![A-Za-z0-9_\-+=])"
+    _ENTROPY_CANDIDATE_LEFT_BOUNDARY + r"[A-Za-z0-9_\-+=]{16,}(?![A-Za-z0-9_\-+=])"
 )
 
 # Compile the escape-aware forms now rather than on the first request with a backslash.

@@ -263,3 +263,39 @@ def test_reply_content_with_a_path_backslash_is_redacted_whole(httpx_mock, monke
     assert "123-45-6789" not in content
     assert content.startswith("saved to C:" + BS + "export" + BS + "[")
     assert content.endswith("].pdf")
+
+
+def _streamed_in_pieces(pieces: List[str]) -> List[bytes]:
+    frames = []
+    for index, piece in enumerate(pieces):
+        call: Dict[str, Any] = {"index": 0, "function": {"arguments": piece}}
+        if index == 0:
+            call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": piece}}
+        frames.append(
+            _frame({"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
+        )
+    frames.append(b"data: [DONE]\n\n")
+    return frames
+
+
+@pytest.mark.parametrize("cut", ["before-backslash", "between-backslash-and-n"])
+def test_streamed_reply_tool_arguments_split_at_the_escape_are_redacted(httpx_mock, monkeypatch, cut):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    arguments = json.dumps({"note": "SSN:\n123-45-6789"})
+    at = arguments.index(BS) + (1 if cut == "between-backslash-and-n" else 0)
+    httpx_mock.add_response(
+        method="POST",
+        url=CHAT,
+        stream=IteratorStream(_streamed_in_pieces([arguments[:at], arguments[at:]])),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers=BYOK,
+        json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    got = _arguments_the_client_got(response.text)
+    assert "123-45-6789" not in got
+    assert json.loads(got)["note"].startswith("SSN:\n")
