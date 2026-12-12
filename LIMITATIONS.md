@@ -20,7 +20,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   An underscore counts as a letter here, so a value joined to a word by an underscore
   (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
   SSN split by a line break. IPv6 addresses are not detected.
-  A JSON escape written as text (`\n`, `\t`, `é`) counts as a boundary. A value that could
+  A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary. A value that could
   also start on the escape letter, such as an email, is replaced together with the escape.
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
   read as one, so a value right after it is not found, in text or in decoded text.
