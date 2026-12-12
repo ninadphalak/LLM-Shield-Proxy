@@ -46,7 +46,12 @@ from llm_shield_proxy.core.config import (
     settings,
 )
 from llm_shield_proxy.engines.header_scan import _card_shaped, identifier_entities
-from llm_shield_proxy.engines.pii_engine import CompiledProfile, pii_engine, request_scan_budget
+from llm_shield_proxy.engines.pii_engine import (
+    CompiledProfile,
+    _decode_base64_candidate,
+    pii_engine,
+    request_scan_budget,
+)
 from llm_shield_proxy.observability.audit import AuditLogger
 
 logger = logging.getLogger(__name__)
@@ -137,7 +142,11 @@ def _value_problem(raw_value: str, profile: Optional[CompiledProfile], name: str
         types = set(identifier_entities(value, profile, token_bound=True))
         # A card number joined to an id ("file-4111...") is still a card number.
         types |= set(identifier_entities(value, profile)) & {"CREDIT_CARD"}
-    if any(_card_shaped(run) for run in _DIGIT_RUN.findall(value)):
+    # A card number in base64 (a bare digit run, or JSON holding one) is still a card number:
+    # the identifier rules read bare digits as an id.
+    decoded = _decode_base64_candidate(value) if len(value) >= 16 else None
+    readable = decoded.decode("utf-8", "ignore") if decoded else ""
+    if any(_card_shaped(run) for text in (value, readable) for run in _DIGIT_RUN.findall(text)):
         types.add("CREDIT_CARD")
     if types:
         return "personal_data", sorted(types)

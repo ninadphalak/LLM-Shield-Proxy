@@ -12,10 +12,11 @@ Called by `request_scan.scan_request_sync` only (the catch-all and the Envoy ext
 - `redact` replaces a piece with personal data by `REDACTED_<TYPE>`; `block` answers 400; a
   detector error answers 503 in both failure modes; `pass` forwards and logs the URL as sent;
 - a credential is forwarded as sent, since the upstream needs it, and replaced in the logged
-  target: the value of a credential query name (`key=`, `sig=`, `X-Goog-Credential=`) or of a
-  signed-URL key id (`GoogleAccessId=`, `skoid=`), which is not scanned at all; a detected
+  target: the value of a SIGNED_URL_PARAMETERS name, which is not scanned at all; a detected
   key or token (URL_CREDENTIAL_ENTITIES: a presigned link's key id, a JWT, a GitHub token);
-  and a prefixed provider key (`query_scan._KEY_PREFIXES`: `AIza...`, `sk-proj-...`).
+  and a key format of _LOGGED_KEY_FORMATS in any piece. The value of any other credential
+  query name (`is_credential_query_name`: `session_id=`, `auth_email=`) is scanned like any
+  value and, when clean, replaced in the logged target only.
 
 The result is used everywhere: the forwarded URL, the access-log line, error lines and the
 traffic record (`logged`). Under `pass` nothing is rewritten and they are written exactly as
@@ -50,9 +51,39 @@ LOG_TARGET_KEY = "url_log_target"
 URL_CREDENTIAL_ENTITIES = frozenset(
     {"AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "SECRET_KEY"}
 )
-# Signed-URL parameters that name the signing key (a service account email, an object id)
-# without a credential word in their name. Lower case.
-_SIGNED_URL_KEY_NAMES = frozenset({"googleaccessid", "skoid", "sktid"})
+# Query parameters whose values are forwarded without a scan (compared in lower case). A signed
+# URL works at the signing service only when every signed parameter reaches it byte for byte,
+# and a key id can be a service account email. Closed list: every other name is scanned.
+SIGNED_URL_PARAMETERS = frozenset(
+    name.lower()
+    for name in (
+        # GCS V4 signed URLs (X-Goog-Credential holds the service account email).
+        "X-Goog-Algorithm", "X-Goog-Credential", "X-Goog-Date", "X-Goog-Expires", "X-Goog-SignedHeaders",
+        "X-Goog-Signature",
+        # GCS V2 signed URLs (GoogleAccessId is the service account email); CloudFront uses
+        # Signature, Expires and Policy too.
+        "GoogleAccessId", "Signature", "Expires",
+        # S3 presigned URLs (SigV4 query signing).
+        "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders",
+        "X-Amz-Signature", "X-Amz-Security-Token",
+        # Azure SAS tokens: the signature, the signing key's object and tenant ids, its start,
+        # expiry, service and version, and the signed version, expiry, start, permissions,
+        # resource and protocol.
+        "sig", "skoid", "sktid", "skt", "ske", "sks", "skv", "sv", "se", "st", "sp", "sr", "spr",
+        # CloudFront signed URLs: the key pair and the policy.
+        "Key-Pair-Id", "Policy",
+        # API keys and bearer tokens sent in the query (Gemini key=, WebSocket access_token=).
+        "key", "token", "access_token",
+    )
+)
+# Key formats replaced in logged pieces (never in the forwarded URL): the query_scan prefixes,
+# AWS key ids, GitHub tokens, Slack tokens, JWTs, Replicate and Perplexity keys, also when
+# glued to a word (`file_AKIA...`).
+_LOGGED_KEY_FORMATS = re.compile(
+    r"(?:A(?:KIA|SIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    r"|xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}"
+    r"|r8_[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{30,})"
+)
 _CREDENTIAL_MARKER = "REDACTED_CREDENTIAL"
 _DIGITS = re.compile(r"[0-9]+")
 _MARKER_UNSAFE = re.compile(r"[^A-Z0-9_]")
@@ -101,7 +132,8 @@ class _Pieces:
             return marker(personal), marker(personal), personal
         if types:
             return raw, marker(types), []
-        return raw, _CREDENTIAL_MARKER if _KEY_PREFIXES.search(text) else _log_piece(raw), []
+        key = _KEY_PREFIXES.search(text) or _LOGGED_KEY_FORMATS.search(text)
+        return raw, _CREDENTIAL_MARKER if key else _log_piece(raw), []
 
 
 def _count(path: str, query: Optional[str]) -> int:
@@ -151,11 +183,13 @@ def scan_url(
             name, sep, value = segment.partition("=")
             sent_name, written_name, name_types = pieces.scan(name, unquote_plus)
             plain_name = unquote_plus(name)
-            if value and (is_credential_query_name(plain_name) or plain_name.lower() in _SIGNED_URL_KEY_NAMES):
-                # A key, a signature or a signing key id: the upstream needs it byte for byte.
+            if value and plain_name.lower() in SIGNED_URL_PARAMETERS:
+                # A signed parameter, a key or a token: the upstream needs it byte for byte.
                 sent_value, written_value, value_types = value, _CREDENTIAL_MARKER, []
             else:
                 sent_value, written_value, value_types = pieces.scan(value, unquote_plus)
+                if value and written_value == _log_piece(value) and is_credential_query_name(plain_name):
+                    written_value = _CREDENTIAL_MARKER  # scanned and clean; never written
             sent_pairs.append(sent_name + sep + sent_value)
             written_pairs.append(written_name + sep + written_value)
             if name_types or value_types:

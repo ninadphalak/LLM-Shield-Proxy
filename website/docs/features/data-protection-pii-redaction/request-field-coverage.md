@@ -439,7 +439,7 @@ a URL gets the same answer in every process.
 | Value | What happens |
 | :--- | :--- |
 | `redact` (default) | A piece with personal data becomes `REDACTED_<TYPE>`: `/v1/users/bob@example.com/files` is forwarded as `/v1/users/REDACTED_EMAIL/files`. On the provider routes a query pair with personal data is dropped (`QUERY_FORWARD` picks the other pairs as before). |
-| `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. |
+| `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. The values of the signed-URL parameters listed below are not scanned and never refuse a request. |
 | `pass` | The URL is forwarded as sent. The access line, the error lines and `PROXY_TRAFFIC_EVENT` are written exactly as 1.8.0 wrote them. |
 
 Under `redact` and `block`:
@@ -456,14 +456,25 @@ Under `redact` and `block`:
 Credentials in a URL are forwarded as sent, because the upstream needs them, and written as
 `REDACTED_<TYPE>` or `REDACTED_CREDENTIAL` in log lines:
 
-- the value of a credential query name (`key=`, `sig=`, `token=`, `X-Goog-Credential=`,
-  `X-Amz-Credential=`) or of a signing key id (`GoogleAccessId=`, `skoid=`, `sktid=`). It is
-  not scanned, so a GCS signed URL whose credential names a service account keeps working;
-- a key or token the detectors know (an AWS key id, a JWT, a GitHub token) and a prefixed
-  provider key (`AIza`, `sk-`, `sk-proj-`, `sk-ant-`, `sk-or-`, `hf_`, `gsk_`, `xai-`,
-  `glpat-`, Stripe keys) in any piece.
+- the value of a signed-URL parameter, a key or a token. A signed URL works at the signing
+  service only when each signed parameter arrives byte for byte, and a key id can be a
+  service account email, so these values are not scanned. The list is closed and compared
+  without case: GCS V4 `X-Goog-Algorithm`, `X-Goog-Credential`, `X-Goog-Date`,
+  `X-Goog-Expires`, `X-Goog-SignedHeaders`, `X-Goog-Signature`; GCS V2 and CloudFront
+  `GoogleAccessId`, `Signature`, `Expires`; S3 `X-Amz-Algorithm`, `X-Amz-Credential`,
+  `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`,
+  `X-Amz-Security-Token`; Azure SAS `sig`, `skoid`, `sktid`, `skt`, `ske`, `sks`, `skv`,
+  `sv`, `se`, `st`, `sp`, `sr`, `spr`; CloudFront `Key-Pair-Id`, `Policy`; and `key`, `token`,
+  `access_token`;
+- a key or token in any piece, also glued to a word (`file_AKIA...`): AWS key ids (`AKIA`,
+  `ASIA`), GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), Slack tokens
+  (`xoxb-` and the like), JWTs, and the provider keys `AIza`, `sk-`, `sk-proj-`, `sk-svcacct-`,
+  `sk-admin-`, `sk-ant-`, `sk-or-`, `hf_`, `gsk_`, `xai-`, `glpat-`, `r8_`, `pplx-` and Stripe
+  keys.
 
-A key in another format is written as sent. This is the one difference between the forwarded
+Every other value is scanned, also under a name that looks like a credential (`session_id=`,
+`auth_email=`, `postal_code=`, `pageToken=`); such a value with no finding is written as
+`REDACTED_CREDENTIAL` in log lines. A key in another format is written as sent. This is the one difference between the forwarded
 URL and the logged one. A phone or card shape inside a longer id
 (`gen-1743464097-8jzPde0IgxLd6GncfBAe`) is part of the id and is left alone.
 

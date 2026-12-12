@@ -158,6 +158,43 @@ def test_a_request_refused_after_the_url_scan_records_the_scanned_path(httpx_moc
     assert response.status_code == 400 and _traffic_path(audit) == "v1/users/REDACTED_EMAIL"
 
 
+# Names that look like credentials but are not signed-URL parameters: their values are scanned.
+CREDENTIAL_LIKE_NAMES = ["auth_email", "session_id", "postal_code", "pageToken"]
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_LIKE_NAMES)
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_personal_data_under_a_credential_like_name_is_scanned(httpx_mock, vk, audit, monkeypatch, policy, name):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+    if policy == "redact":
+        httpx_mock.add_response(method="GET", json={"ok": True})
+
+    response = client.get(f"/v1/batches?limit=20&{name}={quote(EMAIL)}", headers=vk)
+
+    [event] = _url_events(audit)
+    assert (event["part"], event["entity_types"]) == ("query", ["EMAIL"])
+    if policy == "block":
+        assert response.status_code == 400 and httpx_mock.get_requests() == []
+    else:
+        assert response.status_code == 200 and _sent(httpx_mock) == "/v1/batches?limit=20"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        base64.urlsafe_b64encode(b"4111111111111111").decode().rstrip("="),
+        base64.urlsafe_b64encode(b'{"pan": "4111111111111111"}').decode().rstrip("="),
+    ],
+    ids=["bare-card", "json-card"],
+)
+def test_a_card_number_in_a_base64_cursor_is_dropped(httpx_mock, vk, value):
+    """The identifier rules read bare digits as an id; a cursor still never carries a card."""
+    httpx_mock.add_response(method="GET", json={"ok": True})
+
+    assert client.get(f"/v1/batches?limit=20&after={value}", headers=vk).status_code == 200
+    assert _sent(httpx_mock) == "/v1/batches?limit=20"
+
+
 def test_ids_and_credentials_in_the_url_reach_the_provider_unchanged(httpx_mock, vk, audit):
     httpx_mock.add_response(json={"ok": True}, is_reusable=True)
 
@@ -373,7 +410,7 @@ def access_lines(served, vk, monkeypatch):
         ("/v1/files/" + OPENAI_KEY + "?alt=" + GOOGLE_KEY, "/v1/files/REDACTED_CREDENTIAL?alt=REDACTED_CREDENTIAL", "/v1/files/" + OPENAI_KEY),
         (
             "/b/o?GoogleAccessId=" + quote(SERVICE_ACCOUNT, safe="") + "&Expires=1704067200",
-            "/b/o?GoogleAccessId=REDACTED_CREDENTIAL&Expires=1704067200",
+            "/b/o?GoogleAccessId=REDACTED_CREDENTIAL&Expires=REDACTED_CREDENTIAL",
             "/b/o",
         ),
     ],
@@ -528,11 +565,13 @@ def _b64url(raw: bytes) -> str:
         + "&X-Goog-Date=20240101T000000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=" + "ab12" * 32,
         "/b/o.jsonl?GoogleAccessId=" + quote(SERVICE_ACCOUNT, safe="") + "&Expires=1704067200&Signature=" + quote("AbC+/=" * 10, safe=""),
         "/c/b.json?sv=2022-11-02&sr=b&sp=r&skoid=" + SERVICE_ACCOUNT + "&se=2026-12-31T00%3A00%3A00Z&sig=" + quote("Ab+/" * 11, safe=""),
+        "/d1/v.mp4?Policy=" + _b64url(b'{"Statement":[{"Condition":{"DateLessThan":{"AWS:EpochTime":1734567890}}}]}')
+        + "&Signature=" + "Ab1-~_" * 20 + "&Key-Pair-Id=K2JCJMDEHXQW5F",
         "/v1/batches?limit=20&after=" + CURSOR,
         "/v1/cursors/" + CURSOR + "?cursor=" + HUB_CURSOR,
     ],
     ids=["presigned-s3", "jwt-access-token", "github-token", "openrouter-id", "gemini-key", "gcs-v4", "gcs-v2", "azure-sas",
-         "cursor-query", "cursor-path"],
+         "cloudfront", "cursor-query", "cursor-path"],
 )
 @pytest.mark.parametrize("policy", ["redact", "block"])
 def test_ext_proc_leaves_credentials_and_ids_alone(ext_proc, audit, monkeypatch, policy, target):
@@ -543,6 +582,19 @@ def test_ext_proc_leaves_credentials_and_ids_alone(ext_proc, audit, monkeypatch,
     assert betterproto.which_one_of(response, "response")[0] == "request_headers"
     assert _new_path(response) is None
     assert _url_events(audit) == []
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_LIKE_NAMES)
+@pytest.mark.parametrize("policy", ["redact", "block"])
+def test_ext_proc_scans_personal_data_under_a_credential_like_name(ext_proc, monkeypatch, policy, name):
+    monkeypatch.setattr(settings, "REQUEST_PATH_PII_POLICY", policy)
+
+    response = _ext_proc(f"/v1/batches?limit=20&{name}={quote(EMAIL)}".encode())
+
+    if policy == "block":
+        assert response.immediate_response.status.code == 400
+    else:
+        assert _new_path(response) == f"/v1/batches?limit=20&{name}=REDACTED_EMAIL".encode()
 
 
 @pytest.mark.parametrize("value", NEIGHBOURS)
