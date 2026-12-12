@@ -40,8 +40,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`::ffff:192.0.2.1.443`) the port is replaced too, as the IPv4 rule did before. Two addresses
   joined by a single colon or dot (`2001:db8::1:2001:db8::2`) are found and replaced together, as
   one value. Still not found: an address followed by a dot and anything but one port number up to
-  65535 (`2001:db8::1.70000`, `2001:db8::1.2.3`), and a run of hex digits, colons and dots longer
-  than 46 characters (two full eight-group addresses joined by a colon). The run must parse as one
+  65535 (`2001:db8::1.70000`, `2001:db8::1.2.3`), or by a service name as tcpdump and netstat print
+  it without `-n` (`2001:db8::1.https`); an address whose last groups read as the start of an IPv4
+  tail (`2001:db8::ffff:1.443`); two joined addresses followed by a port
+  (`2001:db8::1:2001:db8::2.443`); and a run of hex digits, colons and dots longer than 46
+  characters (two addresses written with all eight groups of four digits). The run must parse as one
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
