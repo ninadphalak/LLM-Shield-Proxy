@@ -686,7 +686,8 @@ _IPV6_GATE = re.compile(
     r":(?::[0-9A-Fa-f]|(?<=[0-9A-Fa-f]::)"
     r"|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){4}:(?:[0-9A-Fa-f]{1,4}:|[0-9]{1,3}\.))"
 )
-_IPV6_HEX_GROUP = re.compile(r"[0-9A-Fa-f]{1,4}")
+_IPV6_LONG_GROUP = re.compile(r"[0-9A-Fa-f]{3}")
+_IPV6_DIGIT = re.compile(r"[0-9]")
 
 
 def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
@@ -699,22 +700,22 @@ def _ipv6_address(run: str) -> Optional[Tuple[int, int]]:
     "1::2", "a::b" and "dead::beef" (scope operators, slices, ratios) and groups of two hex
     digits only ("02:1a:2b:ff:fe:3c:4d:5e", an EUI-64 or a run of bytes) are left alone.
     """
-    if not settings.DETECT_IPV6_ADDRESSES:
-        return None
     end = len(run)
     if run.endswith("."):
         end -= 1
     if run.endswith(":", 0, end) and not run.endswith("::", 0, end):
         end -= 1
     value = run[:end]
-    head, colon, port = value.rpartition(":")
-    if colon and "." in head and port.isdigit() and len(port) <= 5:
-        value, end = head, len(head)
-    if len(value) > _IPV6_MAX_CHARS or not any(c.isdigit() for c in value):
-        return None
+    if "." in value:
+        head, _colon, port = value.rpartition(":")
+        if "." in head and port.isdigit() and len(port) <= 5:
+            value, end = head, len(head)
+    # Cheap tests first: most runs are times, MAC addresses, slices and ratios.
     if "::" not in value and value.count(":") != (6 if "." in value else 7):
-        return None  # a time, a MAC address: cheaper to tell here than by parsing
-    if not any(len(group) >= 3 for group in _IPV6_HEX_GROUP.findall(value)):
+        return None
+    if len(value) > _IPV6_MAX_CHARS or not _IPV6_LONG_GROUP.search(value) or not _IPV6_DIGIT.search(value):
+        return None
+    if not settings.DETECT_IPV6_ADDRESSES:
         return None
     try:
         ipaddress.IPv6Address(value)
