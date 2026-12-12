@@ -141,8 +141,18 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 # Any other backslash is a boundary, as above: "C:\export\123-45-6789.pdf" still holds an SSN.
 # These forms cost more per character, so they are used only on text that holds a backslash
 # (_escape_aware).
+#
+# Decoded text can hold the same characters without being JSON: "C:\temp\nancy@example.com",
+# "CORP\u1234@corp.example.com". So each pattern is also scanned in a form that matches only
+# where the pattern as it was would start on such an escape letter, and the match includes the
+# backslash (_on_an_escape). The value is then replaced whole, with the escape before it; in
+# JSON text the escape goes into the placeholder, which holds no backslash, so the JSON stays
+# valid and restoring the value puts the escape back.
 _WORD_CHAR_NOT_ENDING_AN_ESCAPE = r"(?<!(?<!\\)\\[bfnrt])(?<!(?<!\\)\\u[0-9A-Fa-f]{4})"
 _NOT_ON_AN_ESCAPE_LETTER = r"(?<!(?<!\\)\\(?=[bfnrt]|u[0-9A-Fa-f]{4}))"
+# A single backslash (the character before it is not a backslash), then an escape letter.
+# Written with the backslash first, so a scan skips ahead from one backslash to the next.
+_AT_AN_ESCAPE = r"\\(?<!\\\\)(?=[bfnrt]|u[0-9A-Fa-f]{4})"
 _ESCAPE_AWARE_REWRITES: Tuple[Tuple[str, str], ...] = (
     (
         _ASCII_LEFT_BOUNDARY,
@@ -449,6 +459,9 @@ def _patterns_that_can_match(patterns: List[Tuple[str, Any]], text: str) -> List
                 continue
             pattern = pattern.regex
         if escaped:
+            on_an_escape = _on_an_escape(pattern)
+            if on_an_escape is not None:
+                usable.append((entity_type, on_an_escape))
             pattern = _escape_aware(pattern)
         usable.append((entity_type, pattern))
     return usable
@@ -481,6 +494,37 @@ def _escape_aware(pattern: Any) -> Any:
             twin = pattern if source == pattern.pattern else re.compile(source, pattern.flags)
         _ESCAPE_AWARE_TWINS[pattern] = twin
     return twin
+
+
+# Built-in pattern -> its form that matches only from a backslash before an escape letter, or None.
+_ON_AN_ESCAPE_FORMS: Dict[Any, Any] = {}
+
+
+def _on_an_escape(pattern: Any) -> Any:
+    """The match `pattern` as it was makes when it starts on an escape letter, from the backslash.
+
+    None for a pattern that does not start with the usual left boundary (the patterns that
+    check it after a digit or "+" cannot start on a letter) and for a custom (RE2) pattern,
+    which _escape_aware leaves as written. Cached as _escape_aware is.
+    """
+    if not isinstance(pattern, re.Pattern):
+        return None
+    if pattern not in _ON_AN_ESCAPE_FORMS:
+        source = pattern.pattern
+        form = None
+        for boundary in (_ASCII_LEFT_BOUNDARY, _ENTROPY_CANDIDATE_LEFT_BOUNDARY):
+            if source.startswith(boundary):
+                form = re.compile(_AT_AN_ESCAPE + source[len(boundary):], pattern.flags)
+                break
+        _ON_AN_ESCAPE_FORMS[pattern] = form
+    return _ON_AN_ESCAPE_FORMS[pattern]
+
+
+def _without_the_escape(value: str) -> str:
+    """`value` without the escape that a match of an _on_an_escape form starts with."""
+    if value.startswith("\\u") and len(value) > 6:
+        return value[6:]
+    return value[2:] if value.startswith("\\") else value
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
@@ -633,6 +677,7 @@ CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
 # Compile the escape-aware forms now rather than on the first request with a backslash.
 for _name, _pattern in TIER1_PATTERNS + [("SECRET_KEY", CANDIDATE_SECRET_PATTERN)]:
     _escape_aware(_pattern.regex if isinstance(_pattern, _Gated) else _pattern)
+    _on_an_escape(_pattern.regex if isinstance(_pattern, _Gated) else _pattern)
 
 
 # ---------------------------------------------------------------------------
@@ -1239,7 +1284,7 @@ def _without_allowed_values(
     allowed: Counter[str] = Counter()
     for span in spans:
         start, end, entity_type, value = span
-        if entity_type in NEVER_ALLOWED_TYPES or not allow.allows(value):
+        if entity_type in NEVER_ALLOWED_TYPES or not _allows(allow, value):
             kept.append(span)
             continue
         if not starts:
@@ -1257,6 +1302,17 @@ def _without_allowed_values(
     if allowed and metered and budget is not None:
         budget.allowed.update(allowed)
     return kept
+
+
+def _allows(allow: "redaction_choices.AllowList", value: str) -> bool:
+    """Whether REDACTION_ALLOW_VALUES keeps `value`. A value matched from the backslash of an
+    escape (_on_an_escape) is also judged without the backslash, as it was matched before, and
+    without the whole escape."""
+    if allow.allows(value):
+        return True
+    if not value.startswith("\\"):
+        return False
+    return allow.allows(value[1:]) or allow.allows(_without_the_escape(value))
 
 
 def allowed_counts() -> Dict[str, int]:
@@ -2072,10 +2128,15 @@ class PIIEngine:
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
         if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
-            candidates = _escape_aware(CANDIDATE_SECRET_PATTERN) if "\\" in text else CANDIDATE_SECRET_PATTERN
+            candidates = [CANDIDATE_SECRET_PATTERN]
+            if "\\" in text:
+                candidates = [_escape_aware(CANDIDATE_SECRET_PATTERN), _on_an_escape(CANDIDATE_SECRET_PATTERN)]
             for offset, segment in scan_segments:
-                for match in candidates.finditer(segment):
+                for match in (found for candidate in candidates for found in candidate.finditer(segment)):
                     token = match.group(0)
+                    if token.startswith("\\"):
+                        # From the backslash of an escape: judged as the token was, without it.
+                        token = token[1:]
                     if len(token) >= settings.SHANNON_MIN_LENGTH:
                         entropy = calculate_shannon_entropy(token)
                         is_hex = all(c in "0123456789abcdefABCDEF" for c in token)
@@ -2088,7 +2149,7 @@ class PIIEngine:
                                     offset + match.start(),
                                     offset + match.end(),
                                     "SECRET_KEY",
-                                    token,
+                                    match.group(0),
                                 )
                             )
 

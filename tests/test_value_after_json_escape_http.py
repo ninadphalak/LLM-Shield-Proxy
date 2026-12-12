@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pytest_httpx import IteratorStream
@@ -30,21 +31,28 @@ RESPONSES = "https://api.openai.com/v1/responses"
 BYOK = {"Authorization": "Bearer " + "sk-" + "proj-" + "escape-test-key"}
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 
-# (note as the client meant it, the value that must not reach the provider, its tag)
+# (note as the client meant it, the part of it the placeholder replaces, its tag). The value
+# must not reach the provider. A value that cannot start on the escape letter is replaced alone
+# and the escape is kept. An email can start on it (in decoded text the same characters can be a
+# path, as in test_value_after_json_escape.py), so it is replaced from the backslash: the escape
+# goes into the placeholder, and the arguments stay valid JSON.
 AFTER_AN_ESCAPE = {
     "newline-ssn": ("SSN:\n123-45-6789", "123-45-6789", "SSN"),
     "tab-ssn": ("SSN:\t123-45-6789", "123-45-6789", "SSN"),
     "newline-aws-key": ("key\n" + AWS_KEY, AWS_KEY, "AWS_API_KEY"),
     "newline-ip": ("host\n10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
     "tab-ip": ("host\t10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
-    "newline-email": ("Hi,\njohn@example.com", "john@example.com", "EMAIL"),
-    "tab-email": ("Hi,\tjohn@example.com", "john@example.com", "EMAIL"),
+    "newline-email": ("Hi,\njohn@example.com", "\njohn@example.com", "EMAIL"),
+    "tab-email": ("Hi,\tjohn@example.com", "\tjohn@example.com", "EMAIL"),
 }
 
 # Plain backslashes, redacted whole before the escape-aware boundary and still.
 AFTER_A_PATH_BACKSLASH = {
     "windows-path-ssn": ("C:" + BS + "export" + BS + "123-45-6789.pdf", "123-45-6789", "SSN"),
     "unc-share-ip": (BS + BS + "192.168.1.20" + BS + "share", "192.168.1.20", "IP_ADDRESS"),
+    # In arguments these backslashes are themselves escaped, so they are no escape.
+    "domain-u-hex-email": ("login CORP" + BS + "u1234@corp.example.com", "u1234@corp.example.com", "EMAIL"),
+    "path-n-email": ("C:" + BS + "temp" + BS + "nancy@example.com", "nancy@example.com", "EMAIL"),
 }
 
 
@@ -95,7 +103,7 @@ POSTERS = {"chat-function-arguments": _post_chat_tool_call, "responses-function-
 
 @pytest.mark.parametrize("route", list(POSTERS))
 @pytest.mark.parametrize("case", list(AFTER_AN_ESCAPE))
-def test_a_value_after_an_escape_in_tool_call_arguments_is_redacted_and_the_escape_kept(
+def test_a_value_after_an_escape_in_tool_call_arguments_is_redacted_and_stays_valid_json(
     httpx_mock, monkeypatch, route, case
 ):
     _tag_mode(monkeypatch)
@@ -103,14 +111,14 @@ def test_a_value_after_an_escape_in_tool_call_arguments_is_redacted_and_the_esca
 
     arguments = POSTERS[route](httpx_mock, note)
 
-    assert value not in arguments
+    assert value.strip() not in arguments
     assert json.loads(arguments) == {"note": _expected(note, value, tag)}
 
 
 @pytest.mark.parametrize("route", list(POSTERS))
 @pytest.mark.parametrize("case", ["newline-email", "tab-email", "newline-ssn"])
 def test_tool_call_arguments_stay_valid_json_with_synthetic_values(httpx_mock, monkeypatch, route, case):
-    """SYNTHETIC, the default: the stand-in must not eat the escape letter."""
+    """SYNTHETIC, the default: the stand-in keeps the JSON valid."""
     monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "SYNTHETIC")
     note, value, _tag = AFTER_AN_ESCAPE[case]
     prefix = note[: note.index(value)]
@@ -118,7 +126,7 @@ def test_tool_call_arguments_stay_valid_json_with_synthetic_values(httpx_mock, m
     arguments = POSTERS[route](httpx_mock, note)
 
     sent_note = json.loads(arguments)["note"]
-    assert value not in arguments
+    assert value.strip() not in arguments
     assert sent_note.startswith(prefix)
     assert sent_note != note
 
@@ -141,6 +149,13 @@ CONTENT = {
     "unc-share-ip": ("share " + BS + BS + "192.168.1.20" + BS + "docs", "192.168.1.20", "IP_ADDRESS"),
     "backslash-email": ("addr " + BS + "john@example.com", "john@example.com", "EMAIL"),
     "windows-path-card": ("C:" + BS + "x" + BS + "4111111111111111.csv", "4111111111111111", "CREDIT_CARD"),
+    # Decoded text that reads like an escape: replaced whole, with the backslash.
+    "domain-u-hex-email": ("login CORP" + BS + "u1234@corp.example.com", BS + "u1234@corp.example.com", "EMAIL"),
+    "path-u-hex-email": (
+        "C:" + BS + "Users" + BS + "uface@example.com" + BS + "AppData", BS + "uface@example.com", "EMAIL"
+    ),
+    "path-u-hex-longer-email": ("H:" + BS + "u1234567@anu.edu.au", BS + "u1234567@anu.edu.au", "EMAIL"),
+    "path-n-email": ("C:" + BS + "temp" + BS + "nancy@example.com", BS + "nancy@example.com", "EMAIL"),
     # Normal traffic: a real newline, no backslash.
     "real-newline-email": ("Hi,\njohn@example.com", "john@example.com", "EMAIL"),
     "plain-ssn": ("my SSN is 123-45-6789 thanks", "123-45-6789", "SSN"),
@@ -159,6 +174,7 @@ def test_message_content_with_a_plain_backslash_is_redacted_as_before(httpx_mock
 
     assert response.status_code == 200
     assert _sent(httpx_mock)["messages"][0]["content"] == _expected(text, value, tag)
+    assert value.lstrip(BS) not in _sent(httpx_mock)["messages"][0]["content"]
 
 
 FAIL_OPEN = {
@@ -242,7 +258,7 @@ def test_streamed_reply_tool_arguments_are_redacted_after_an_escape(httpx_mock, 
     )
 
     arguments = _arguments_the_client_got(response.text)
-    assert value not in arguments
+    assert value.strip() not in arguments
     sent_note = json.loads(arguments)["note"]
     assert sent_note.startswith(note[: note.index(value)])
     assert sent_note.endswith(note[note.index(value) + len(value):])
@@ -299,3 +315,30 @@ def test_streamed_reply_tool_arguments_split_at_the_escape_are_redacted(httpx_mo
     got = _arguments_the_client_got(response.text)
     assert "123-45-6789" not in got
     assert json.loads(got)["note"].startswith("SSN:\n")
+
+
+def test_the_reply_restores_values_replaced_with_their_escape(httpx_mock, monkeypatch):
+    """The provider echoes what it received; the client gets the text it sent back."""
+    _tag_mode(monkeypatch)
+    content = "see C:" + BS + "temp" + BS + "nancy@example.com and login CORP" + BS + "u1234@corp.example.com"
+    note = "Hi," + chr(10) + "john@example.com"
+    sent: Dict[str, Any] = {}
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sent["body"] = body
+        arguments = body["messages"][1]["tool_calls"][0]["function"]["arguments"]
+        echoed = body["messages"][0]["content"] + " | " + arguments
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": echoed}}]})
+
+    httpx_mock.add_callback(echo, method="POST", url=CHAT)
+    request = _chat_with_tool_call(note)
+    request["messages"][0]["content"] = content
+
+    response = client.post("/v1/chat/completions", headers=BYOK, json=request)
+
+    provider_text = json.dumps(sent["body"])
+    for value in ("nancy@example.com", "u1234@corp.example.com", "john@example.com"):
+        assert value not in provider_text
+    assert json.loads(sent["body"]["messages"][1]["tool_calls"][0]["function"]["arguments"]) == {"note": "Hi,[EMAIL_3]"}
+    assert response.json()["choices"][0]["message"]["content"] == content + " | " + json.dumps({"note": note})
