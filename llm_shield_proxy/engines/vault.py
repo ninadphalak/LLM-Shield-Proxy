@@ -802,7 +802,7 @@ class VaultStore:
                 with self._lock:
                     self._evict_expired()
             except Exception as exc:
-                logger.error("Vault background eviction sweep failed: %s", exc)
+                logger.error("Vault background eviction sweep failed: %s", type(exc).__name__)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
             except asyncio.TimeoutError:

@@ -2334,8 +2334,8 @@ class PIIEngine:
                     # make the gap invisible.
                     logger.warning(
                         "Tier 3 ONNX inference failed; NO name (PERSON) spans were produced "
-                        "for this request and none were approximated: %s",
-                        exc,
+                        "for this request and none were approximated (%s)",
+                        type(exc).__name__,
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
 
