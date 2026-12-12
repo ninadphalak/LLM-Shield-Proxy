@@ -126,8 +126,35 @@ _DASHES_ADDED = ("\u02d7", "\u2015", "\u2043", "\u30fc")
 
 # ASCII-only boundary assertions.
 
-_ASCII_LEFT_BOUNDARY = r"(?:(?<![A-Za-z0-9_\\])|(?<=\\[A-Za-z0-9]))"
+_ASCII_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_])"
 _ASCII_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_])"
+# The two Tier 1 patterns that check the left boundary after their first characters, and the
+# Tier 2 candidate, whose token also holds "-", "+" and "=".
+_SPACED_SSN_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_][0-8]\d{2})"
+_INTL_PHONE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_]\+)"
+_CANDIDATE_SECRET_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
+
+# JSON text writes a newline as a backslash and "n". Tool-call arguments, the FAIL_OPEN pass
+# over the serialized body and streamed tool arguments are such text. There, the letter of an
+# escape (backslash + b, f, n, r or t, or backslash + u and four hex digits, the backslash not
+# itself escaped) is not a word character before a value, and a value does not start on it.
+# Any other backslash is a boundary, as above: "C:\export\123-45-6789.pdf" still holds an SSN.
+# These forms cost more per character, so they are used only on text that holds a backslash
+# (_escape_aware).
+_WORD_CHAR_NOT_ENDING_AN_ESCAPE = r"(?<!(?<!\\)\\[bfnrt])(?<!(?<!\\)\\u[0-9A-Fa-f]{4})"
+_NOT_ON_AN_ESCAPE_LETTER = r"(?<!(?<!\\)\\(?=[bfnrt]|u[0-9A-Fa-f]{4}))"
+_ESCAPE_AWARE_REWRITES: Tuple[Tuple[str, str], ...] = (
+    (
+        _ASCII_LEFT_BOUNDARY,
+        r"(?<![A-Za-z0-9_]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + ")" + _NOT_ON_AN_ESCAPE_LETTER,
+    ),
+    (_SPACED_SSN_LEFT_BOUNDARY, r"(?<![A-Za-z0-9_]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + r"[0-8]\d{2})"),
+    (_INTL_PHONE_LEFT_BOUNDARY, r"(?<![A-Za-z0-9_]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + r"\+)"),
+    (
+        _CANDIDATE_SECRET_LEFT_BOUNDARY,
+        r"(?<![A-Za-z0-9_\-+=]" + _WORD_CHAR_NOT_ENDING_AN_ESCAPE + ")" + _NOT_ON_AN_ESCAPE_LETTER,
+    ),
+)
 
 # ---------------------------------------------------------------------------
 # Structural validation of Tier 1 matches.
@@ -415,13 +442,43 @@ def _patterns_that_can_match(patterns: List[Tuple[str, Any]], text: str) -> List
     pattern that passes is scanned as the compiled pattern itself.
     """
     usable: List[Tuple[str, Any]] = []
+    escaped = "\\" in text
     for entity_type, pattern in patterns:
         if isinstance(pattern, _Gated):
             if not pattern._possible(text):
                 continue
             pattern = pattern.regex
+        if escaped:
+            pattern = _escape_aware(pattern)
         usable.append((entity_type, pattern))
     return usable
+
+
+# Built-in pattern -> the same pattern with the boundaries of _ESCAPE_AWARE_REWRITES.
+_ESCAPE_AWARE_TWINS: Dict[Any, Any] = {}
+
+
+def _escape_aware(pattern: Any) -> Any:
+    """`pattern` with the escape-aware left boundary, for text that holds a backslash.
+
+    Compiled once per pattern. A pattern without one of the rewritten boundaries is returned
+    as it is. So is a custom (RE2) pattern: it has boundaries of its own, and it is not looked
+    up in the cache, which would need it to be hashable.
+    """
+    if not isinstance(pattern, (re.Pattern, _Anchored)):
+        return pattern
+    twin = _ESCAPE_AWARE_TWINS.get(pattern)
+    if twin is None:
+        if isinstance(pattern, _Anchored):
+            full = _escape_aware(pattern.full)
+            twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
+        else:
+            source = pattern.pattern
+            for old, new in _ESCAPE_AWARE_REWRITES:
+                source = source.replace(old, new)
+            twin = pattern if source == pattern.pattern else re.compile(source, pattern.flags)
+        _ESCAPE_AWARE_TWINS[pattern] = twin
+    return twin
 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
@@ -445,7 +502,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # 0000.
     ("SSN", _Gated(
         re.compile(
-            r"[0-8]\d{2}(?<![A-Za-z0-9_][0-8]\d{2})(?<!000)(?<!666) (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
+            r"[0-8]\d{2}" + _SPACED_SSN_LEFT_BOUNDARY + r"(?<!000)(?<!666) (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY
         ),
         (" ",),
         _ASCII_LEFT_BOUNDARY + r"(?!000|666|9)\d{3} (?!00)\d{2} (?!0000)\d{4}" + _ASCII_RIGHT_BOUNDARY,
@@ -463,7 +520,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         _Gated(
             re.compile(
                 # The boundary is checked after the "+", so the scan skips ahead to each "+".
-                r"\+(?<![A-Za-z0-9_]\+)(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
+                r"\+" + _INTL_PHONE_LEFT_BOUNDARY + r"(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
                 + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
                 + r"(?:" + _PHONE_EXTENSION + r")?"
                 + _ASCII_RIGHT_BOUNDARY
@@ -568,8 +625,12 @@ NER_DISABLED_WARNING = (
 # Candidate pattern for Shannon Entropy evaluation
 # Candidate pattern for Shannon Entropy evaluation.
 CANDIDATE_SECRET_PATTERN: re.Pattern[str] = re.compile(
-    r"(?<![A-Za-z0-9_\-+=])[A-Za-z0-9_\-+=]{16,}(?![A-Za-z0-9_\-+=])"
+    _CANDIDATE_SECRET_LEFT_BOUNDARY + r"[A-Za-z0-9_\-+=]{16,}(?![A-Za-z0-9_\-+=])"
 )
+
+# Compile the escape-aware forms now rather than on the first request with a backslash.
+for _name, _pattern in TIER1_PATTERNS + [("SECRET_KEY", CANDIDATE_SECRET_PATTERN)]:
+    _escape_aware(_pattern.regex if isinstance(_pattern, _Gated) else _pattern)
 
 
 # ---------------------------------------------------------------------------
@@ -1912,7 +1973,9 @@ class PIIEngine:
                 is not personal data: request headers (ids, hashes) and the edges of an
                 encoded attachment (random base64).
             formats_of_1_8: True finds exactly what 1.8.0 found: the 1.8.0 Tier 1 patterns
-                only, and a span that overlaps an earlier one is dropped. For decisions
+                only, and a span that overlaps an earlier one is dropped. In text that holds
+                a backslash they read a value right after a JSON escape, as every Tier 1
+                pattern does there (_escape_aware). For decisions
                 about encoded data that must not change (see _handle_unmapped_blob and the
                 media-field check in redact_payload), and for identifiers: JSON object keys
                 (detect_key_spans), request headers, session ids, MCP tool names and JSON
@@ -2007,8 +2070,9 @@ class PIIEngine:
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
         if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
+            candidates = _escape_aware(CANDIDATE_SECRET_PATTERN) if "\\" in text else CANDIDATE_SECRET_PATTERN
             for offset, segment in scan_segments:
-                for match in CANDIDATE_SECRET_PATTERN.finditer(segment):
+                for match in candidates.finditer(segment):
                     token = match.group(0)
                     if len(token) >= settings.SHANNON_MIN_LENGTH:
                         entropy = calculate_shannon_entropy(token)
