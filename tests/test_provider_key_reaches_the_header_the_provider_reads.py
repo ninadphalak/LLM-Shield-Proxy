@@ -145,10 +145,12 @@ def test_vertex_ai_keeps_bearer(httpx_mock, monkeypatch, virtual_keys, base):
 # Gemini: a key in `?key=` is taken out of the query and used as if sent in x-goog-api-key.
 
 
-def test_gemini_query_virtual_key_is_used_and_never_forwarded(httpx_mock, monkeypatch, virtual_keys):
+@pytest.mark.parametrize("query", [f"key={VIRTUAL_KEY}", f"key={VIRTUAL_KEY}&key={WRONG_KEY}"])
+def test_gemini_query_virtual_key_is_used_and_never_forwarded(httpx_mock, monkeypatch, virtual_keys, query):
+    """The first `key` counts; no `key` pair is forwarded."""
     monkeypatch.setattr(settings, "GEMINI_API_KEY", GOOGLE_PROVIDER_KEY)
 
-    response = _gemini(monkeypatch, httpx_mock, {}, url_path=f"{GEMINI_PATH}?key={VIRTUAL_KEY}")
+    response = _gemini(monkeypatch, httpx_mock, {}, url_path=f"{GEMINI_PATH}?{query}")
 
     assert response.status_code == 200, response.text
     sent = httpx_mock.get_requests()[0]
