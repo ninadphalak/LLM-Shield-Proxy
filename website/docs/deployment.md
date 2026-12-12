@@ -264,9 +264,13 @@ role.
   `v1.7.2`) and `latest` to `ghcr.io/ninadphalak/llm-shield-proxy`. Releases after `v1.7.2`
   also publish a minor-line tag and a major-line tag (`1.7` and `1` style) that follow the
   newest release on that line. Pin `vX.Y.Z` where the image must not change under you.
-  The image is `linux/amd64` only up to the current release. The next release publishes
-  `linux/amd64` and `linux/arm64` under the same tags, and Docker picks the matching one.
+  From 1.9.0 the image is published for `linux/amd64` and `linux/arm64` under the same tags,
+  and Docker picks the matching one. Earlier releases are `linux/amd64` only.
 - **pip:** `pip install --upgrade llm-shield-proxy`.
+- **Pull before you run.** `docker run` does not update an image that is already on the
+  machine, even for `latest`. Run `docker pull ghcr.io/ninadphalak/llm-shield-proxy:latest`, or
+  add `--pull always` to `docker run`, then restart the container. To see the version it runs:
+  `docker exec <container> python -c "import importlib.metadata as m; print(m.version('llm-shield-proxy'))"`.
 - **What changed:** each release from 1.8.0 on has a page under
   [Release notes](releases/index.md), with migration notes when it changes behaviour.
 - **The proxy does not check for updates.** It makes no call to PyPI, GitHub or this site.

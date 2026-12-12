@@ -128,6 +128,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters of text ends the stream with an error event, as on chat completions.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
+- A tool call that is not streamed can come back with a stand-in that was not restored, when the
+  stand-in is right after a JSON escape such as `\n` in the arguments. The client then gets the
+  made-up value, with no error. Streamed tool calls are restored. This is known and not fixed.
 - Query strings are not forwarded to the provider, on any route.
 - Thinking text sent back by a client is scanned like any other text. A value the model wrote in
   its own thinking reaches the client unchanged, and is replaced when the client sends that

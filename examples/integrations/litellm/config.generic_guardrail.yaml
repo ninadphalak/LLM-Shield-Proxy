@@ -27,7 +27,7 @@ guardrails:
       # Base URL only. LiteLLM appends /beta/litellm_basic_guardrail_api itself.
       api_base: http://127.0.0.1:8100
       # Sent to the shim as the x-api-key header, not as a bearer token.
-      api_key: os.environ/LLM_SHIELD_SHIM_KEY
+      api_key: os.environ/LITELLM_GUARDRAIL_SHIM_KEY
       # A redaction guardrail must not fail open: proceeding would send the
       # provider exactly the data this guardrail exists to withhold.
       unreachable_fallback: fail_closed

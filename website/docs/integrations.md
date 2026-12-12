@@ -8,7 +8,7 @@ Below are starting-point configuration recipes for common frameworks.
 
 | Framework | Implementation Details |
 |---|---|
-| **LiteLLM** | Configure LiteLLM to point to the proxy via standard `OPENAI_API_BASE` overrides. Validates auth replacement, SSE, and tools. |
+| **LiteLLM** | Built-in guardrail `llm_shield_proxy` (LiteLLM 1.106.0 or later): LiteLLM keeps its model path and calls the Shield to redact and restore. See [Running behind LiteLLM](./features/litellm-integration.md). The other option puts the Shield in front: point LiteLLM's clients at the proxy via standard `OPENAI_API_BASE` overrides, and the proxy calls LiteLLM. Validates auth replacement, SSE, and tools. |
 | **Open WebUI** | Set `OPENAI_API_BASE_URL` in Open WebUI to point to the proxy. Verified for chat streaming and `/v1/models` passthrough. |
 | **LangChain** | Use standard `ChatOpenAI` instantiation with `openai_api_base` set to the proxy. Validates streaming, tools, and structured outputs. |
 | **LlamaIndex** | Use the OpenAI LLM adapter with overridden `api_base`. Validates streaming and RAG index calls. |

@@ -1,3 +1,6 @@
+# This file puts the Shield IN FRONT of LiteLLM: clients call the Shield, the Shield calls
+# LiteLLM. To keep LiteLLM in front and call the Shield from its guardrail, see
+# config.builtin.yaml and website/docs/features/litellm-integration.md.
 services:
   litellm:
     image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-latest}

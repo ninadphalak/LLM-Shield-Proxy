@@ -14,16 +14,38 @@ the provider unredacted. [Step 4](#step-4-is-it-on) shows how to tell, and
 
 ### Step 1: start the Shield
 
+Use llm-shield-proxy 1.9.1 or later. Earlier versions send a value that comes right after a
+JSON escape such as `\n` in tool-call arguments to the provider. With Docker:
+
 ```bash
+docker pull ghcr.io/ninadphalak/llm-shield-proxy:latest
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-shield-demo \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
+`docker run` does not update an image that is already on the machine, so run `docker pull`
+first. To check the version of the running container:
+
+```bash
+docker exec shield python -c "import importlib.metadata as m; print(m.version('llm-shield-proxy'))"
+```
+
+With pip, pass `--host 127.0.0.1`, because the default is `0.0.0.0`:
+
+```bash
+pip install -U llm-shield-proxy
+VALID_VIRTUAL_KEYS=sk-shield-demo llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+In PowerShell, set `$env:VALID_VIRTUAL_KEYS = "sk-shield-demo"` on its own line first.
+
 `VALID_VIRTUAL_KEYS` is the key LiteLLM will send. `sk-shield-demo` is a made-up value. It
 is acceptable while the Shield listens on `127.0.0.1` only, as it does above. Replace it
 before anything else can reach the port. The Shield needs no provider key on this route:
-LiteLLM makes the model call.
+LiteLLM makes the model call. A Shield that serves only this route prints a few start-up
+lines that look like a problem: a warning about `ext_proc`, `Forwarding to:
+https://api.openai.com` and `Provider key set: no`. They are expected here.
 
 Check the Shield and the key before LiteLLM is involved. This redacts one text, prints what
 the model provider would see, then restores it:
@@ -80,6 +102,10 @@ export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo
 litellm --config config.yaml
 ```
 
+Export the key in the same shell that starts LiteLLM. On Windows, when LiteLLM's output goes
+to a file or a service, set `PYTHONUTF8=1` first. Without it LiteLLM 1.113.3 can stop at
+start-up with a `UnicodeEncodeError`.
+
 ### Step 4: is it on?
 
 A reply looks the same whether the guardrail ran or not, so ask the Shield instead. Send one
@@ -88,6 +114,8 @@ request through LiteLLM the way you normally do, then within a minute:
 ```bash
 docker logs --since 1m shield 2>&1 | grep "guard/"
 ```
+
+If the Shield runs from pip, look at its console for the same two lines.
 
 ```
 INFO:     172.17.0.1:41468 - "POST /v1/guard/redact HTTP/1.1" 200 OK
@@ -102,11 +130,12 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 |---|---|---|
 | No `guard/` lines, and replies look normal | LiteLLM never called the Shield. Requests are reaching the provider unredacted. | Look for `Skipping guardrail` in LiteLLM's startup log: if it is there, LiteLLM is older than 1.106.0, see [Older LiteLLM versions](#older-litellm-versions). If it is not, add `default_on: true`. |
 | A `redact` line and no `rehydrate` line. Replies contain made-up emails or numbers. | `mode` lists `pre_call` only. | Set `mode: [pre_call, post_call]`. |
-| Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. |
+| Every request fails with `LLM Shield Proxy returned 401; blocking the request.` | The key LiteLLM sends is not in the Shield's `VALID_VIRTUAL_KEYS`. | Give `LLM_SHIELD_PROXY_API_KEY` and `VALID_VIRTUAL_KEYS` the same value. Check that the variable is exported in the shell where LiteLLM runs: LiteLLM gives no warning when it is missing. |
 | Every request fails with `LLM Shield Proxy is unreachable; blocking the request.` | LiteLLM cannot reach `api_base`. | If LiteLLM runs in a container, put both containers on one Docker network and use the Shield's container name: `api_base: http://shield:8000`. |
 | A long session fails with `LLM Shield Proxy returned 413; blocking the request.` | One request was over a Shield limit. The Shield logs a WARNING line that names the limit, the setting that raises it and its value (at most one a minute for each route and setting). | Raise that setting: see [Known limits](#known-limits). |
 | Every request fails with `LLM Shield Proxy returned 404; blocking the request.` | `api_base` ends in `/v1`, so LiteLLM calls `/v1/v1/guard/...`. Before 1.9.0 the Shield answered `500`, or passed the call to the provider when a provider key was set. | Set `api_base` to the Shield's root URL, such as `http://localhost:8000`. |
 | Some replies hold made-up emails or numbers, while `redact` and `rehydrate` lines are there | The restore reached a Shield process that does not hold the values: another worker or replica, or a restart. | Set `REDIS_URL`: see [Before you send real traffic](#before-you-send-real-traffic). |
+| A reply to a tool call that is not streamed holds a made-up email or number that was right after `\n` in the arguments | Known limit: the restore does not see a stand-in that comes right after `\n`. Streamed tool calls are restored. | See [Known limits](#known-limits). |
 | A streamed reply stops part-way with `returned 429` or `is unreachable` | The Shield refused or missed one of the per-chunk calls. | See [Before you send real traffic](#before-you-send-real-traffic). |
 
 Only the first row means data is reaching the provider. In the others the request is
@@ -115,6 +144,27 @@ redacted or blocked, or the reply is not fully restored.
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
 Running it? [Say where](../adopters.md), in one line. Anonymous is fine.
+
+## Upgrading the Shield
+
+Update the Shield on its own. LiteLLM's `config.yaml` does not change: keep
+`guardrail: llm_shield_proxy`, `mode`, `default_on` and `api_base` as they are.
+
+1. Update and restart the Shield as in [Step 1](#step-1-start-the-shield). Use 1.9.1 or later.
+2. Remove `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` from your settings. 1.9.0 and later ignore it
+   and print one line.
+3. If `SHIELD_ENCRYPTION_KEY` is an example value, such as 64 zeros, replace it. 1.9.0 and
+   later refuse to start with it and print a clear message. Make a new key:
+
+   ```bash
+   python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+4. The guard limits went up in 1.9.0, from 256 texts and 1,000,000 characters to 4096 texts and
+   8,000,000 characters. See [Known limits](#known-limits).
+5. LiteLLM `azure/*` models pointed at the Shield get `401` today, because LiteLLM sends the key
+   in the `api-key` header. The fix is on `main` and will be in the next release.
+6. Check that it runs with [Step 4](#step-4-is-it-on).
 
 ## Before you send real traffic
 
@@ -247,7 +297,7 @@ guardrails:
       guardrail: generic_guardrail_api
       mode: ["pre_call", "post_call"]
       api_base: http://127.0.0.1:8100
-      api_key: os.environ/LLM_SHIELD_PROXY_API_KEY
+      api_key: os.environ/LITELLM_GUARDRAIL_SHIM_KEY
       unreachable_fallback: fail_closed
 ```
 
@@ -297,6 +347,10 @@ mapping and that the naive single-call version really does reproduce that defect
   describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
   keeps its own copy of the two limits (still 256 and 1,000,000) in
   `litellm_guardrail_shim.py`, so raise them there as well on that wiring.
+- **A tool call that is not streamed can come back with a stand-in instead of the original.**
+  When the arguments have a stand-in right after `\n`, the restore does not see it, and the
+  client gets the made-up value with no error. Streamed tool calls are restored. This limit
+  is known and not fixed yet.
 - **A restored value inside a tool call's `arguments` is spliced into a JSON string.** The
   arguments are a JSON document, so a restored value containing a double quote, a backslash
   or a newline can leave that document unparseable by a strict parser. The Shield's own JSON
