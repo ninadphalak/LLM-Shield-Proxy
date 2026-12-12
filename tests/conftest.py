@@ -60,3 +60,20 @@ def test_environment_setup():
     from llm_shield_proxy.api.health import _readyz_cache
 
     _readyz_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_method_pinned_on_the_pii_engine():
+    """Drop a method a test left pinned on the shared pii_engine instance.
+
+    `monkeypatch.setattr(pii_engine, "detect_spans", fake)` records the bound method as the
+    old value and, on undo, writes it back as an instance attribute. The singleton then keeps
+    shadowing the class, so a later test that patches `PIIEngine.detect_spans` is bypassed.
+    This runs after the monkeypatch undo, so a patch still in force is not touched.
+    """
+    yield
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    for name, value in list(vars(pii_engine).items()):
+        if getattr(value, "__self__", None) is pii_engine and callable(getattr(type(pii_engine), name, None)):
+            del pii_engine.__dict__[name]
