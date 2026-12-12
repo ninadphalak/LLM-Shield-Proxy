@@ -634,6 +634,24 @@ class Settings(BaseSettings):
             "forwarded. 0 means no limit, the 1.7.3 behaviour. Settable per role."
         ),
     )
+    SCAN_CACHE_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Keep, per session, where the detectors found something in each request string, so a "
+            "string the session sends again is not scanned again. Applies to provider-route "
+            "requests with X-Session-ID only. Stores span offsets and type names, never text, "
+            "values or tokens; values are still minted through the session vault, so the provider "
+            "receives the same bytes. Settable per role."
+        ),
+    )
+    SCAN_CACHE_MAX_BYTES: int = Field(
+        default=33554432,
+        ge=0,
+        description=(
+            "Accounted size of the scan cache of one process, in bytes. The least recently used "
+            "entries are dropped past it. 0 turns the cache off. Not read from a role."
+        ),
+    )
 
     # Redaction & Detection Cascade Settings
     RELAY_UPSTREAM_ERROR_MESSAGES: bool = Field(
