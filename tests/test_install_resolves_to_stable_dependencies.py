@@ -12,6 +12,7 @@ operator asked for it, which stays a startup error that says what to install.
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from pathlib import Path
@@ -57,7 +58,10 @@ def without_grpc_libraries(monkeypatch):
 def test_a_default_install_without_the_extra_serves_http_and_says_why(without_grpc_libraries, monkeypatch, caplog):
     monkeypatch.setattr(main, "settings", types.SimpleNamespace(model_fields_set=set(), EXT_PROC_SOCK_PATH="/nonexistent/ext_proc.sock"))
 
-    with caplog.at_level("WARNING"):
+    # One INFO line on the server's logger since 1.11.0 (nothing asks for the listener).
+    for name in ("uvicorn", "uvicorn.error"):
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+    with caplog.at_level("INFO"):
         assert main._load_ext_proc() is None
     assert "llm-shield-proxy[ext-proc]" in caplog.text
 

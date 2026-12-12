@@ -74,17 +74,24 @@ def _assert_state(client: TestClient, state: str) -> None:
         assert _metric(name) == (1.0 if name == state else 0.0), name
 
 
-def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(ext_proc_on, without_grpc_libraries, caplog):
+def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(
+    ext_proc_on, without_grpc_libraries, caplog, monkeypatch
+):
     """Since 1.11.0 the start-up line is one INFO line that names the missing library: most
     installs (LiteLLM's guardrail among them) have no Envoy. The machine-readable state is
     unchanged."""
+    # The line goes to the server's logger; a server started earlier in this process may
+    # have stopped it from reaching the root logger that caplog reads.
+    for name in ("uvicorn", "uvicorn.error"):
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
     with caplog.at_level(logging.DEBUG):
         with TestClient(main.app) as client:
             _assert_state(client, "not_installed")
             warnings = client.get("/readyz").json()["warnings"]
             assert any(w["component"] == "ext_proc" and "llm-shield-proxy[ext-proc]" in w["detail"] for w in warnings)
     records = [r for r in caplog.records if "ext_proc" in r.getMessage()]
-    assert [r.levelno for r in records] == [logging.INFO]
+    # One line; with propagate forced on, a handler left by a server may report it twice.
+    assert {(r.levelno, r.getMessage()) for r in records} == {(logging.INFO, records[0].getMessage())}
     line = records[0].getMessage()
     assert line.startswith("Envoy ext_proc listener off: its optional library betterproto is not installed.")
     assert "pip install 'llm-shield-proxy[ext-proc]'" in line and "ENABLE_EXT_PROC=false" in line
