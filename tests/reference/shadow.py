@@ -195,8 +195,10 @@ def copy_vault(vault: Any) -> Any:
         if set(vars(vault)) - _REDIS_VAULT_FIELDS:
             raise CannotCopy("vault with extra attributes")
         server_type, client_type = _fake_redis_types()
-        if type(vault._client) is not client_type or type(vault._client.server) is not server_type:
+        if type(vault._client) is not client_type:
             raise CannotCopy(f"redis vault on {type(vault._client).__name__}")
+        if type(vault._client.server) is not server_type:
+            raise CannotCopy(f"redis vault on {type(vault._client.server).__name__}")
         source = vault._client.server
         server = server_type()
         with source.lock:
