@@ -565,6 +565,13 @@ def _live_audit(**record: Any) -> None:
     call = _live_call.get()
     if call is not None:
         call.audit.append(tuple(sorted(record.items())))
+    else:
+        # A walk compared in the reference's place that writes through the live engine (a
+        # changed copy of the live walk): its records are kept for the comparison, not written.
+        records = _reference_audit.get()
+        if records is not None:
+            records.append(tuple(sorted(record.items())))
+            return
     assert _original_audit is not None
     _original_audit.__func__(**record)
 
