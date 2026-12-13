@@ -370,3 +370,154 @@ def test_a_reply_of_many_strings_is_searched_once_per_stand_in_of_the_reply():
     assert restored["choices"][0]["message"]["content"] == "Mail real7@corp.example"
     assert restored["choices"][0]["logprobs"] == reply["choices"][0]["logprobs"]
     assert budget.calls == 1
+
+
+# A session that already holds values, so the reply can carry their stand-ins directly. The
+# detector does not take a quote or a backslash into an e-mail address, so only a stored value
+# shows that JSON text gets them escaped.
+SPECIAL = 'Ann "Q" O\\Brien\nline2\tTab \U0001F600 Zo\u00eb'
+SESSION = {"Dana Whitfield": SPECIAL, "Dana Wu": "ask Lee Parkinson", "Lee Parkinson": "lee@corp.example",
+           "Kim Hale": "k" * 200}
+GEMINI_UPSTREAM = "https://generativelanguage.googleapis.com"
+GEMINI = "/v1beta/models/gemini-2.5-flash:generateContent"
+GEMINI_KEY = {"x-goog-api-key": "AI" + "za" + "SyEveryFieldTestKey0123456789abcdef"}
+
+
+@pytest.fixture
+def session(monkeypatch):
+    async def load(store, session_id, virtual_key_id):
+        return _session_vault(SESSION)
+
+    monkeypatch.setattr(main_module.session_vaults, "load_session_vault", load)
+
+
+def answer(httpx_mock, method: str, url: str, reply: Any) -> None:
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply), method=method, url=url)
+
+
+@pytest.mark.parametrize("path, reply, read", [
+    ("/v1/chat/completions",
+     {"choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"to": "Dana Whitfield", "n": 1})}}]},
+     lambda body: body["choices"][0]["message"]["content"]),
+    ("/v1/responses",
+     {"id": "resp_1", "object": "response", "output": [
+         {"type": "custom_tool_call", "id": "ctc_1", "call_id": "c1", "name": "t", "input": json.dumps({"to": "Dana Whitfield", "n": 1})}]},
+     lambda body: body["output"][0]["input"]),
+])
+def test_json_text_parses_to_a_value_with_a_quote_a_backslash_a_line_break_and_an_emoji(httpx_mock, session, path, reply, read):
+    answer(httpx_mock, "POST", UPSTREAM + path, reply)
+
+    response = client.post(path, headers=AUTH, json={"model": "gpt-4o-mini", "input": PROMPT, "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    assert json.loads(read(response.json())) == {"to": SPECIAL, "n": 1}
+
+
+def test_the_non_post_path_escapes_json_text_for_a_stored_value(httpx_mock, session):
+    answer(httpx_mock, "PUT", UPSTREAM + "/v1/responses/resp_1", {"id": "resp_1", "output": [
+        {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "f", "arguments": json.dumps({"to": "Dana Whitfield"})}],
+        "metadata": {"as_json": json.dumps(["Dana Whitfield"]), "said": "Dana Whitfield"}})
+
+    response = client.put("/v1/responses/resp_1", headers=AUTH, json={"note": PROMPT})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert json.loads(body["output"][0]["arguments"]) == {"to": SPECIAL}
+    assert json.loads(body["metadata"]["as_json"]) == [SPECIAL]
+    assert body["metadata"]["said"] == SPECIAL
+
+
+def test_a_gemini_reply_gets_grounding_and_citations_back(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI_UPSTREAM)
+    monkeypatch.setattr(main_module, "MAX_REHYDRATED_REPLY_BYTES", 4096)
+    audio = "UklGR" + "A" * 6000
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"candidates": [{"index": 0, "finishReason": "STOP", "content": {"role": "model", "parts": [
+            {"text": f"Email {email} today"}, {"inlineData": {"mimeType": "audio/wav", "data": audio}}]},
+            "groundingMetadata": {"webSearchQueries": [f"who is {email}"],
+                                  "groundingChunks": [{"web": {"uri": "https://x.example", "title": f"About {email}"}}],
+                                  "groundingSupports": [{"segment": {"text": f"Email {email}"}, "groundingChunkIndices": [0]}]},
+            "citationMetadata": {"citations": [{"uri": "https://y.example", "title": f"Card {card}"}]}}]}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url=GEMINI_UPSTREAM + GEMINI)
+    response = client.post(GEMINI, headers=GEMINI_KEY, json={"contents": [{"role": "user", "parts": [{"text": PROMPT}]}]})
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["candidates"][0]
+    assert candidate["content"]["parts"][0]["text"] == f"Email {EMAIL} today"
+    assert candidate["content"]["parts"][1]["inlineData"]["data"] == audio
+    grounding = candidate["groundingMetadata"]
+    assert grounding["webSearchQueries"] == [f"who is {EMAIL}"]
+    assert grounding["groundingChunks"][0]["web"]["title"] == f"About {EMAIL}"
+    assert grounding["groundingSupports"][0]["segment"]["text"] == f"Email {EMAIL}"
+    assert candidate["citationMetadata"]["citations"][0]["title"] == f"Card {CARD}"
+
+
+def test_an_ollama_reply_gets_a_field_ollama_does_not_document_back(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI_UPSTREAM)
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"model": "llama3.2", "created_at": "2025-01-01T00:00:00Z", "done": True,
+                "message": {"role": "assistant", "content": f"Email {email} today"}, "x_meta": {"note": f"Card {card}"}}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url=GEMINI_UPSTREAM + "/api/chat")
+    response = client.post("/api/chat", headers=GEMINI_KEY, json={"model": "llama3.2", "stream": False,
+                                              "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["message"]["content"] == f"Email {EMAIL} today"
+    assert response.json()["x_meta"] == {"note": f"Card {CARD}"}
+
+
+def test_text_the_native_restore_put_back_is_not_restored_a_second_time(httpx_mock, monkeypatch, session):
+    # The value behind "Dana Wu" holds another stand-in, written by the caller: it stays as written.
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI_UPSTREAM)
+    answer(httpx_mock, "POST", GEMINI_UPSTREAM + GEMINI, {"candidates": [{"index": 0, "content": {"role": "model", "parts": [
+        {"text": "Dana Wu"}]}, "x_note": "Dana Wu"}]})
+
+    response = client.post(GEMINI, headers=GEMINI_KEY, json={"contents": [{"role": "user", "parts": [{"text": PROMPT}]}]})
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["candidates"][0]
+    assert candidate["content"]["parts"][0]["text"] == "ask Lee Parkinson"
+    assert candidate["x_note"] == "ask Lee Parkinson"
+
+
+def test_a_gemini_reply_draws_on_one_budget_for_its_text_and_its_other_fields(httpx_mock, monkeypatch, session):
+    # The text alone fits the budget, and so does the grounding title; together they do not.
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI_UPSTREAM)
+    monkeypatch.setattr(main_module, "MAX_REHYDRATED_REPLY_BYTES", 4096)
+    answer(httpx_mock, "POST", GEMINI_UPSTREAM + GEMINI, {"candidates": [{"index": 0, "content": {"role": "model", "parts": [
+        {"text": " ".join(["Kim Hale"] * 15)}]},
+        "groundingMetadata": {"groundingChunks": [{"web": {"title": " ".join(["Kim Hale"] * 7)}}]}}]})
+
+    response = client.post(GEMINI, headers=GEMINI_KEY, json={"contents": [{"role": "user", "parts": [{"text": PROMPT}]}]})
+
+    assert response.status_code == 502, response.text
+    assert "k" * 200 not in response.text
+
+
+def test_a_reply_nested_1000_levels_deep_is_answered_with_one_warning(httpx_mock, session, caplog):
+    def nest(depth: int, leaf: Any) -> Any:
+        for _ in range(depth):
+            leaf = {"k": leaf}
+        return leaf
+
+    answer(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions",
+           {"choices": [], "deep": nest(1000, "Lee Parkinson"), "near": nest(45, "Lee Parkinson")})
+    caplog.set_level("WARNING")
+
+    response = client.post("/v1/chat/completions", headers=AUTH,
+                           json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    near, deep = response.json()["near"], response.json()["deep"]
+    for _ in range(45):
+        near = near["k"]
+    assert near == "lee@corp.example"
+    assert "Lee Parkinson" in json.dumps(deep)  # below the bound: kept, not restored
+    warnings = [r for r in caplog.records if "nesting exceeded" in r.getMessage()]
+    assert len(warnings) == 1
