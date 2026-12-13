@@ -4,6 +4,27 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Set once the tools warning below has been logged, so it is logged once per process.
+_tools_warning_logged = False
+
+
+def _warn_once_about_tools(payload: dict) -> None:
+    """Log one WARNING per process when a converted request carries tools.
+
+    The conversion does not translate `tools`, `tool_choice` or `functions`, so the model
+    never sees them. The log names no part of the request.
+    """
+    global _tools_warning_logged
+    if _tools_warning_logged or not (payload.get("tools") or payload.get("functions")):
+        return
+    _tools_warning_logged = True
+    logger.warning(
+        "A request converted from the OpenAI format for an Anthropic upstream carried tools. "
+        "The conversion does not translate tools, so they were not sent and the model cannot "
+        "call them. To use tools with Claude, send native /v1/messages requests, or use an "
+        "OpenAI-compatible endpoint. This warning is logged once per process."
+    )
+
 
 def _extract_text(content: Any) -> str:
     if isinstance(content, str):
@@ -35,6 +56,7 @@ class AnthropicAdapter:
         - Joins consecutive messages of the same role.
         - Enforces strictly alternating roles starting with 'user'.
         """
+        _warn_once_about_tools(openai_payload)
         payload = copy.deepcopy(openai_payload)
         anthropic_payload = {}
 
