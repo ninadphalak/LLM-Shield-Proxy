@@ -321,3 +321,43 @@ def test_every_masking_mode_restores_json_text_and_unknown_keys(httpx_mock, mode
     body = response.json()
     assert json.loads(body["choices"][0]["message"]["content"]) == {"to": EMAIL, "card": CARD}
     assert body["x_note"] == PROMPT
+
+
+def _session_vault(values: Dict[str, str]):
+    from llm_shield_proxy.engines.vault import Vault
+
+    vault = Vault(synthetic=True)
+    vault.load_state({"original_to_token": {v: t for t, v in values.items()}, "token_to_original": dict(values),
+                      "one_way_original_to_token": {}, "type_counters": {"EMAIL": len(values)},
+                      "max_token_length": max(map(len, values))})
+    return vault
+
+
+class _CountingBudget:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def rehydrate(self, vault: Any, text: str) -> str:
+        self.calls += 1
+        return vault.rehydrate(text)
+
+
+def test_a_reply_of_many_strings_is_searched_once_per_stand_in_of_the_reply():
+    # A logprobs reply in a long session: thousands of short strings, hundreds of values.
+    from llm_shield_proxy.streaming.reply_restore import _stand_ins, restore_reply
+
+    vault = _session_vault({f"filler{i}@example.org": f"real{i}@corp.example" for i in range(500)})
+    tokens = [{"token": f"t{i}", "logprob": -0.1, "top_logprobs": [{"token": f"t{j}", "logprob": -1.0} for j in range(20)]}
+              for i in range(2000)]
+    reply = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "logprobs": {"content": tokens}}]}
+
+    budget = _CountingBudget()
+    assert restore_reply(reply, vault, budget) is reply
+    assert budget.calls == 0
+
+    reply["choices"][0]["message"]["content"] = "Mail filler7@example.org"
+    assert _stand_ins(reply, vault) == ("filler7@example.org",)
+    restored = restore_reply(reply, vault, budget)
+    assert restored["choices"][0]["message"]["content"] == "Mail real7@corp.example"
+    assert restored["choices"][0]["logprobs"] == reply["choices"][0]["logprobs"]
+    assert budget.calls == 1

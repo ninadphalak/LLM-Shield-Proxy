@@ -26,7 +26,7 @@ elsewhere (`streaming.py`, `responses_api.py`, `native_formats.py`).
 from __future__ import annotations
 
 import logging
-from typing import AbstractSet, Any, Dict, Optional, Protocol, Tuple
+from typing import AbstractSet, Any, Dict, List, Optional, Protocol, Tuple
 
 import orjson
 
@@ -43,6 +43,8 @@ MAX_REPLY_DEPTH = 48
 _JSON_TEXT_KEYS = frozenset({"arguments", "partial_json"})
 # Fields that hold a tool call's decoded arguments: the caller's names, never a provider seal.
 TOOL_ARGUMENT_KEYS = frozenset({"input", "args", "arguments"})
+# Strings at least this long are searched one by one, not joined into one text.
+_JOIN_BELOW = 4096
 # Values with nothing to restore, passed on without a call (an embedding is a long list of them).
 _PLAIN = frozenset({int, float, bool, type(None)})
 
@@ -67,20 +69,43 @@ def _is_json_text(value: str) -> bool:
     return True
 
 
-def _stand_ins(vault: Any) -> Optional[Tuple[str, ...]]:
-    """The vault's restorable stand-ins, or None for a vault that finds its own (STATELESS_CRYPTO)."""
+def _stand_ins(root: Any, vault: Any) -> Optional[Tuple[str, ...]]:
+    """The vault's stand-ins that occur in a string of `root`, or None for a vault that finds
+    its own (STATELESS_CRYPTO): then every string is checked.
+
+    One search of the reply's strings per stand-in, not one per string and stand-in: a reply
+    of many short strings (logprobs) in a session with many values stays fast.
+    """
     tokens = getattr(vault, "token_to_original", None)
     if not isinstance(tokens, dict):
         return None
     lock = getattr(vault, "_lock", None)
     if lock is None:
-        return tuple(tokens)
-    with lock:  # another request of the session may add a value while this runs
-        return tuple(tokens)
+        listed = tuple(tokens)
+    else:
+        with lock:  # another request of the session may add a value while this runs
+            listed = tuple(tokens)
+    if not listed:
+        return listed
+    short: List[str] = []
+    long_strings: List[str] = []
+    stack = [root]
+    while stack:  # no recursion: a reply nested past any depth is read the same way
+        node = stack.pop()
+        if isinstance(node, str):
+            (short if len(node) < _JOIN_BELOW else long_strings).append(node)
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    # Short strings are searched as one text (a match across two of them only adds a stand-in
+    # to look for, never one less); a long one (an image) is searched where it is, not copied.
+    text = "\n".join(short)
+    return tuple(token for token in listed if token in text or any(token in value for value in long_strings))
 
 
 class _Walk:
-    def __init__(self, vault: Any, budget: RestoreBudget, handled: Handled) -> None:
+    def __init__(self, vault: Any, budget: RestoreBudget, handled: Handled, stand_ins: Optional[Tuple[str, ...]]) -> None:
         self.vault = vault
         self.json_vault = json_escaped_vault(vault)
         self.budget = budget
@@ -93,7 +118,7 @@ class _Walk:
         # restore, as before; `arguments` by name keeps what it had (see json_escaped_vault).
         self.escapable = hasattr(vault, "token_to_original")
         # A string that holds none of these is passed on without a call (None: every string).
-        self.stand_ins = _stand_ins(vault)
+        self.stand_ins = stand_ins
 
     def string(self, value: str, json_text: bool) -> str:
         if not self.restorable:
@@ -148,10 +173,14 @@ class _Walk:
 
 
 def restore_reply(root: Any, vault: Any, budget: RestoreBudget, handled: Handled = frozenset()) -> Any:
-    """`root` with the caller's values restored in every string, as a new value.
+    """`root` with the caller's values restored in every string, as a new value, or `root`
+    itself when it holds no stand-in.
 
     `root` itself is not changed. `handled` names places another restorer already restored
     (the text channels of a Gemini or Ollama reply), which are passed on as they are.
     The budget raises when the restored output passes its limit.
     """
-    return _Walk(vault, budget, handled).node(root, 0)
+    stand_ins = _stand_ins(root, vault)
+    if stand_ins == ():
+        return root
+    return _Walk(vault, budget, handled, stand_ins).node(root, 0)
