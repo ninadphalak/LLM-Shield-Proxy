@@ -152,8 +152,11 @@ dates, Bedrock ARNs, Vertex paths, MCP tool names, signed image URLs): none chan
 A field that holds bytes (`data`, `file_data`, a signature, a `data:` URL) goes out unchanged
 when it is encoded binary: a known file format, or at least 128 characters of base64 whose
 bytes are not mostly printable text. Anything else there is text: `data`, `file_data` and a
-`data:` URL are scanned in full (a base64 `data:` URL is decoded, scanned and re-encoded) and
-are never refused as a blob. A file's `filename` is scanned in full.
+`data:` URL are scanned in full and are never refused as a blob. Base64 of text, plain or in
+a `data:` URL, is decoded and scanned; if a value is found, the text is encoded again in the
+same alphabet, so the field stays valid base64. Shorter base64 whose bytes are not text is
+scanned as it stands, where its random-looking characters can read as a key. A file's
+`filename` is scanned in full.
 
 `REFERENCE_FIELD_SCAN=off` (per virtual key, or globally) forwards all of these as sent, as
 1.11.0 did. Before 1.12.0 they were forwarded as sent.
