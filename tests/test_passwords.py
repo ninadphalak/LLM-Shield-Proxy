@@ -46,11 +46,13 @@ FORMS = {
     "shell export": ("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
     "MYSQL_PWD": ("MYSQL_PWD=My!sql" "pw1 mysql -u root", ["My!sql" "pw1"]),
     "letters only in an .env line": ("POSTGRES_PASSWORD=pgad" "minpw", ["pgad" "minpw"]),
-    # json.dumps writes these as "ä" and "密" in tool-call arguments.
-    ".env line, accented": ("DB_PASS=Päss" "wort1!", ["Päss" "wort1!"]),
-    ".env line, CJK first": ("DB_PASS=密码" "Abc123!", ["密码" "Abc123!"]),
-    "password=, accented": ("password=Contraseña" "99", ["Contraseña" "99"]),
+    # In tool-call arguments json.dumps writes each character past ASCII as a "\uXXXX" escape.
+    ".env line, accented": ("DB_PASS=P\u00e4ss" "wort1!", ["P\u00e4ss" "wort1!"]),
+    ".env line, CJK first": ("DB_PASS=\u5bc6\u7801" "Abc123!", ["\u5bc6\u7801" "Abc123!"]),
+    "YAML, accented": ("db:\n  password: Contrase\u00f1a" "99", ["Contrase\u00f1a" "99"]),
     "YAML": ("db:\n  password: Hunt" "er2!", ["Hunt" "er2!"]),
+    "YAML, a line after": ("db:\n  password: Hunt" "er3!\n  user: app", ["Hunt" "er3!"]),
+    ".env line, long": ("DB_PASS=" + "Lo0ng!" * 7, ["Lo0ng!" * 7]),
     "YAML environment": ("    environment:\n      POSTGRES_PASSWORD: s3cr" "etpw", ["s3cr" "etpw"]),
     "INI": ("[db]\npassword = Wint" "er2026", ["Wint" "er2026"]),
     "ADO": ("Server=db;Database=app;User Id=sa;Password=Str0ng!" "Pass;", ["Str0ng!" "Pass"]),
@@ -100,7 +102,12 @@ NOT_PASSWORDS = [
     "conn = connect(\n    user=user,\n    password=secret,\n)\nconnect(password=secret)\npassword=secret # set below",
     "def __init__(self, port, PASSWORD=None, timeout=None):\n    env = dict(POSTGRES_PASSWORD=db_password, USER=user)",
     "settings = dict(\n    DB_PASSWORD=None,\n    PASSWORD=True,\n    PGPASSWORD=password_from_env,\n)",
+    "connect(host, PASSWORD=None,timeout=5)",
     "'password' => 'required|string|min:8|confirmed',\n'password' => ['required', 'confirmed'],",
+    'postgres://u:ref_abcdefgh2345@db/x postgres://u:[REDACTED]@db/x password="ref_abcdefgh2345"',
+    "DB_PASS=pre${SUFFIX}\npassword=abc{x}def",
+    'raise ValueError("password: must be set")',
+    "parts = '://u:Secr3t!x@h'",
 ]
 
 
@@ -172,6 +179,8 @@ GROWN = {
     "pwd=1234567890" "1234567890 1234": "pwd=[LONG_DIGIT_RUN_1]",
     # A password that ends with an address grows as the address did.
     "DB_PASS=a,10.0.0.5 22": "DB_PASS=[PASSWORD_1]",
+    # A password alone does not take a digit group after a space.
+    "password=Secr3t!1 2345": "password=[PASSWORD_1] 2345",
 }
 
 
