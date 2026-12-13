@@ -12,6 +12,7 @@ import base64
 import bisect
 import contextvars
 import difflib
+import hashlib
 import html
 import ipaddress
 import logging
@@ -1286,6 +1287,13 @@ _UUID_IN_ID = re.compile(
 _reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], str]]] = contextvars.ContextVar(
     "pii_reference_memo", default=None
 )
+
+# Reference values in which the structured detectors found nothing, per pattern list (a
+# reload builds new lists): keyed digests, never the text. The ids of a conversation's history
+# come back on every turn. Bounded: a set is emptied when full.
+_CLEAN_REFERENCES: Dict[int, Tuple[List[Tuple[str, Any]], Set[bytes]]] = {}
+_CLEAN_REFERENCE_LIMIT = 16_384
+_CLEAN_REFERENCE_KEY = os.urandom(32)
 
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
@@ -3164,12 +3172,26 @@ class PIIEngine:
 
         The 1.8.0 Tier 1 patterns over the text and its confusables-folded copy, with the 1.8.0
         overlap rule. The decoders are not run: every type they report is dropped in an
-        identifier, and a dropped span could only hide a kept one.
+        identifier, and a dropped span could only hide a kept one. A value found clean before
+        with the same patterns is not scanned again (_CLEAN_REFERENCES); it is still charged to
+        the request's scan budget, so a refusal does not depend on what was seen before.
         """
         (_scan_budget.get() or _ScanBudget()).charge(len(working))
+        profile_patterns = (active_profile or self._global_strict_profile).tier1_patterns
+        clean = _CLEAN_REFERENCES.get(id(profile_patterns))
+        if clean is None or clean[0] is not profile_patterns:
+            if len(_CLEAN_REFERENCES) >= 64:
+                _CLEAN_REFERENCES.clear()
+            clean = _CLEAN_REFERENCES[id(profile_patterns)] = (profile_patterns, set())
+        digest = hashlib.blake2b(
+            working.encode("utf-8", "surrogatepass"), key=_CLEAN_REFERENCE_KEY, digest_size=16
+        ).digest()
+        if digest in clean[1]:
+            return []
+        # The types an identifier drops are not looked for: a span of theirs could only hide a kept one.
         patterns = [
-            entry for entry in (active_profile or self._global_strict_profile).tier1_patterns
-            if not isinstance(entry[1], _Gated)
+            entry for entry in profile_patterns
+            if not isinstance(entry[1], _Gated) and entry[0] not in _LOW_CONFIDENCE_KEY_ENTITIES
         ]
         raw_spans: List[_Span] = [
             (match.start(), match.end(), entity_type, match.group(0))
@@ -3184,7 +3206,12 @@ class PIIEngine:
                     for entity_type, pattern in _patterns_that_can_match(patterns, folded)
                     for match in pattern.finditer(folded)
                 ]
-        return _high_confidence(_resolve_overlaps(working, raw_spans, True)) if raw_spans else []
+        spans = _high_confidence(_resolve_overlaps(working, raw_spans, True)) if raw_spans else []
+        if not spans:
+            if len(clean[1]) >= _CLEAN_REFERENCE_LIMIT:
+                clean[1].clear()
+            clean[1].add(digest)
+        return spans
 
     def _redact_reference_field(
         self,
