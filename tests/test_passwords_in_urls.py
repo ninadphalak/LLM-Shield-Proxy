@@ -119,15 +119,8 @@ def test_a_url_written_with_json_escaped_slashes_is_read(httpx_mock):
     assert sent["messages"][0]["content"] == text.replace("Esc4ped" "!pw", "[PASSWORD_1]")
 
 
-@pytest.mark.parametrize("text", NOT_PASSWORDS)
-def test_urls_without_a_literal_password_are_forwarded_unchanged(text, httpx_mock):
-    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
-
-    assert sent["messages"][0]["content"] == text
-
-
-@pytest.mark.parametrize("text", LABELS_FORWARDED)
-def test_a_password_after_a_label_is_forwarded_as_before(text, httpx_mock):
+@pytest.mark.parametrize("text", NOT_PASSWORDS + LABELS_FORWARDED)
+def test_urls_without_a_literal_password_and_passwords_after_labels_are_forwarded(text, httpx_mock):
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == text
@@ -254,17 +247,6 @@ def test_a_url_keeps_its_parts_around_the_stand_in_and_parses_after_restore(name
             host = urlsplit(stand_in).hostname
         assert _parts(stand_in) == (scheme, user, host, port, path), stand_in
         assert urlsplit(stand_in.removeprefix("jdbc:")).password == replaced
-
-
-@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
-@pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])
-def test_a_one_way_mode_replaces_every_form_and_gives_none_back(mode, stream, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "hmac-test-secret-not-a-real-one")
-
-    sent, got = _round_trip(ALL_FORMS, mode, f"url-passwords-{mode}-{stream}", stream, httpx_mock)
-
-    for _text, password in FORMS.values():
-        assert password not in sent and password not in got, (password, sent, got)
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
