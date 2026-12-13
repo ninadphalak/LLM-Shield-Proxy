@@ -1072,6 +1072,19 @@ def normalize_and_desmuggle(text: str) -> str:
     return INVISIBLE_CHARS_PATTERN.sub("", normalized)
 
 
+def _as_written(text: str, normalized: str) -> str:
+    """Text in which nothing was found, as it is forwarded: as the client wrote it.
+
+    NFKC is for the detectors only: a full-width comma, a circled digit or a ligature in such
+    text is kept. The invisible characters are still removed (INVISIBLE_CHARS_PATTERN): they
+    can carry a value no detector reads, such as ASCII written in tag characters.
+    `normalized` is normalize_and_desmuggle(text); when it equals `text`, so does the result.
+    """
+    if normalized == text:
+        return text
+    return INVISIBLE_CHARS_PATTERN.sub("", text)
+
+
 def calculate_shannon_entropy(text: str) -> float:
     """Calculates Shannon entropy in bits per character.
 
@@ -2545,11 +2558,15 @@ class PIIEngine:
 
         For a caller that needs the count as well: detecting first and redacting after
         would scan the text, and charge the request's scan budget, twice.
+
+        The detectors read the text normalised (normalize_and_desmuggle), so a value in
+        full-width digits or with a zero-width space inside is found. Text in which nothing
+        is found goes out as written, less the invisible characters (_as_written). Text in
+        which something is found goes out normalised, with the stand-ins in it.
         """
         if not text:
             return text, 0
 
-        # De-smuggle zero-width Unicode characters and normalize NFKC
         working_text = normalize_and_desmuggle(text)
 
         if metered:
@@ -2557,7 +2574,7 @@ class PIIEngine:
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
         if not spans:
-            return working_text, 0
+            return _as_written(text, working_text), 0
         spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
@@ -3006,10 +3023,10 @@ class PIIEngine:
             return self._handle_unmapped_blob(value, json_path, active_profile)
         if unclaimed and settings.UNMAPPED_BLOB_POLICY == "block":
             raise UnmappedBlobError(json_path or "<root>", len(value))
-        redacted_prefix = self.redact_text(prefix, vault, active_profile, restorable=restorable)
+        redacted_prefix, prefix_found = self.redact_text_counted(prefix, vault, active_profile, restorable)
         redacted_text, found = self.redact_text_counted(decoded or "", vault, active_profile, restorable)
         if not found:
-            return value if redacted_prefix == normalize_and_desmuggle(prefix) else redacted_prefix + payload
+            return redacted_prefix + payload if prefix_found else value
         # Latin-1 cannot hold every character NFKC can produce (µ becomes Greek mu); those
         # become "?" in a file whose personal data was replaced anyway. UTF-16 is written
         # back with a byte order mark, in this machine's byte order.

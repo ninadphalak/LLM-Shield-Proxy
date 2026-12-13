@@ -73,4 +73,9 @@ For stateful masking (SYNTHETIC, STRUCTURAL), the proxy must remember the origin
 To prevent LLMs or attackers from bypassing detection using alternate text encodings:
 * **Zero-Width Stripping:** Removes invisible characters (`\u200B`, `\u200D`).
 * **BiDi Neutralization:** Strips Right-to-Left Overrides used for visual obfuscation.
-* **Unicode Normalization:** Converts full-width and composed glyphs into canonical forms before scanning.
+* **Unicode Normalization:** Converts full-width and composed glyphs into canonical forms (NFKC) before scanning.
+
+Normalization is for detection. What reaches the provider:
+* A text in which nothing is found is forwarded as the client wrote it, less the invisible characters above. A full-width comma, a circled digit or a ligature in it is kept.
+* A text in which something is found is forwarded in its normalized form, with the stand-ins in it.
+* The invisible characters (`INVISIBLE_CHARS_PATTERN` in `engines/pii_engine.py`) are removed from every request text, with or without a finding: they can carry a value no detector reads, such as ASCII written in Unicode tag characters. This includes a zero-width joiner inside an emoji sequence and a zero-width non-joiner in Persian text.
