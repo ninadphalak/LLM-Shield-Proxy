@@ -12,7 +12,6 @@ import base64
 import bisect
 import contextvars
 import difflib
-import hashlib
 import html
 import ipaddress
 import logging
@@ -1289,11 +1288,11 @@ _reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], st
 )
 
 # Reference values in which the structured detectors found nothing, per pattern list (a
-# reload builds new lists): keyed digests, never the text. The ids of a conversation's history
-# come back on every turn. Bounded: a set is emptied when full.
-_CLEAN_REFERENCES: Dict[int, Tuple[List[Tuple[str, Any]], Set[bytes]]] = {}
+# reload builds new lists): their string hashes (SipHash under this process's random key),
+# never the text. The ids of a conversation's history come back on every turn. Bounded: a set
+# is emptied when full.
+_CLEAN_REFERENCES: Dict[int, Tuple[List[Tuple[str, Any]], Set[int]]] = {}
 _CLEAN_REFERENCE_LIMIT = 16_384
-_CLEAN_REFERENCE_KEY = os.urandom(32)
 
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
@@ -3186,9 +3185,7 @@ class PIIEngine:
             if len(_CLEAN_REFERENCES) >= 64:
                 _CLEAN_REFERENCES.clear()
             clean = _CLEAN_REFERENCES[id(profile_patterns)] = (profile_patterns, set())
-        digest = hashlib.blake2b(
-            working.encode("utf-8", "surrogatepass"), key=_CLEAN_REFERENCE_KEY, digest_size=16
-        ).digest()
+        digest = hash(working)
         if digest in clean[1]:
             return []
         # The types an identifier drops are not looked for: a span of theirs could only hide a kept one.
