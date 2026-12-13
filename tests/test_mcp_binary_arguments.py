@@ -1,8 +1,9 @@
 """/v1/mcp: an argument that is encoded binary follows UNMAPPED_BLOB_POLICY, text is scanned.
 
 A base64 image, a PDF or a data: URI of one used to be scanned as text, and the entropy tier
-replaced it with a key-shaped stand-in: the tool received garbage. What is_binary() proves to
-be encoded binary now gets the provider routes' unmapped-blob treatment.
+replaced it with a key-shaped stand-in: the tool received garbage. A blob by the provider
+routes' rule (a data: URI of binary, encoded binary past PAYLOAD_MAX_REDACT_STRING_LENGTH),
+or bare base64 of a known file, now gets the provider routes' unmapped-blob treatment.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import random
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
@@ -33,8 +36,13 @@ PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + _RNG.randbytes(2400)
 FILES = {"png": (PNG, "image/png"), "jpeg": (JPEG, "image/jpeg"), "pdf": (PDF, "application/pdf")}
 BLOBS = [base64.b64encode(data).decode() for data, _ in FILES.values()]
 BLOBS += ["data:" + mime + ";base64," + base64.b64encode(data).decode() for data, mime in FILES.values()]
-# 100 random binary strings, 200 to 5,000 base64 characters.
-BLOBS += [base64.b64encode(_RNG.randbytes(_RNG.randint(150, 3750))).decode() for _ in range(100)]
+# 20 data: URIs of random bytes, 200 to 5,000 base64 characters.
+BLOBS += [
+    "data:application/octet-stream;base64," + base64.b64encode(_RNG.randbytes(_RNG.randint(150, 3750))).decode()
+    for _ in range(20)
+]
+# 10 random binary strings past the 8,192-character ceiling.
+BLOBS += [base64.b64encode(_RNG.randbytes(_RNG.randint(6200, 15000))).decode() for _ in range(10)]
 
 
 class _Resolver(BasePolicyResolver):
@@ -85,7 +93,7 @@ def test_binary_arguments_reach_the_tool_unchanged(mcp, monkeypatch, policy):
             assert records[0]["json_path"] == "params.arguments.file"
         else:
             assert records == []
-    assert len(sent) == len(BLOBS) == 106
+    assert len(sent) == len(BLOBS) == 36
 
 
 def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
@@ -107,11 +115,14 @@ def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
 def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
     sent, records = mcp
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    # A low ceiling: the 164-character key below is then past it, so only the Tier 1 check
+    # keeps it as text.
+    monkeypatch.setattr(settings, "PAYLOAD_MAX_REDACT_STRING_LENGTH", 128)
     record = "Customer record: " + EMAIL + " end"
     b64_text = base64.b64encode(record.encode()).decode()
     short_key = base64.b64encode(_RNG.randbytes(72)).decode()  # 96 characters, key-shaped
     aws_key = "AKIA" + "Z7Q4" + "XW2M" + "PL9K" + "R3TB"
-    # Base64-shaped and 164 characters long: is_binary() alone takes it for binary.
+    # Base64-shaped and 164 characters long: encoded binary to the blob test.
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789-_"
     project_key = "sk-" + "proj-" + "".join(random.Random(policy).choices(alphabet, k=156))
     arguments = {
@@ -131,6 +142,43 @@ def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
         assert forwarded[name] != arguments[name], name
     assert records == []
     assert reply["result"] == {"content": [{"type": "text", "text": "ok"}]}
+
+
+def _der(key) -> str:
+    raw = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return base64.b64encode(raw).decode()
+
+
+@pytest.mark.parametrize("policy", ["warn", "skip"])
+def test_base64_shaped_secrets_under_the_ceiling_are_replaced(mcp, monkeypatch, policy):
+    """Bare base64 with no file signature, under the ceiling, is text, as on the provider routes."""
+    sent, records = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    key_id = "AKIA" + "Z7Q4" + "XW2M" + "PL9K" + "R3TB"
+    arguments = {
+        "aws_then_base64": key_id + base64.b64encode(_RNG.randbytes(150)).decode(),
+        "rsa_der": _der(rsa.generate_private_key(public_exponent=65537, key_size=2048)),
+        "ec_der": _der(ec.generate_private_key(ec.SECP256R1())),
+        "random_2000": base64.b64encode(_RNG.randbytes(1500)).decode(),
+    }
+    _call(arguments)
+    forwarded = sent[-1]["arguments"]
+    assert key_id not in json.dumps(forwarded)
+    for name, value in arguments.items():
+        assert forwarded[name] != value, name
+    assert records == []
+
+
+def test_the_roles_blob_ceiling_applies(mcp, monkeypatch):
+    sent, records = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    blob = base64.b64encode(_RNG.randbytes(1500)).decode()
+    _call({"file": blob})
+    assert sent[-1]["arguments"]["file"] != blob
+    monkeypatch.setattr(settings, "_flattened_policies", {"vk-bin": {"PAYLOAD_MAX_REDACT_STRING_LENGTH": 1000}})
+    _call({"file": blob})
+    assert sent[-1]["arguments"]["file"] == blob
+    assert [r["edge_scan"] for r in records] == ["clean"]
 
 
 def test_the_roles_blob_policy_applies(mcp, monkeypatch):

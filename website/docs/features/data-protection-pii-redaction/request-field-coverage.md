@@ -87,12 +87,13 @@ does not count them, as 1.8.0 did. Overridable per virtual key. The body key rul
 high-confidence detections (emails, SSNs, formatted cards, secrets); a key that holds only a
 phone number, an IP address or a base64-encoded value still reaches the MCP server as sent.
 Nothing restores a rewritten key in the reply, so a tool that looks records up by such a key
-sees the stand-in. A string in `params` that is encoded binary (a known file format, or at
-least 128 characters of base64 that decodes to bytes that are not text, plain or in a base64
-`data:` URI) is a [blob](#blobs): `UNMAPPED_BLOB_POLICY` applies, with the path written as
-`params.arguments.file`, and under `block` the call gets a JSON-RPC `-32602` error. Base64 of
-text, and a string the structured detectors match as written (a long API key), are scanned in
-full.
+sees the stand-in. A string in `params` is a [blob](#blobs) when it would be one in a field
+no policy claims on the provider routes (a base64 `data:` URI of binary data, or base64 of
+binary longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`), and also when it is bare base64 that
+starts with a known file signature, at any length. `UNMAPPED_BLOB_POLICY` applies, with the
+path written as `params.arguments.file`, and under `block` the call gets a JSON-RPC `-32602`
+error. Base64 of text, shorter base64 with no file signature, and a string the structured
+detectors match as written (a long API key), are scanned in full.
 
 Smaller changes that come with the single scan, with no setting:
 

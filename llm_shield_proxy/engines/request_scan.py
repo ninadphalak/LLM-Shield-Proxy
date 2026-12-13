@@ -47,10 +47,14 @@ from llm_shield_proxy.engines.header_scan import (
     scan_request_headers,
 )
 from llm_shield_proxy.engines.pii_engine import (
+    _FILE_HEAD_CHARS,
     CompiledProfile,
     ScanBudgetExceeded,
     UnmappedBlobError,
-    is_binary,
+    _base64_alphabet,
+    _decode_base64,
+    _is_blob,
+    _starts_with_file_signature,
     pii_engine,
     request_scan_budget,
     scan_budget_error_message,
@@ -688,6 +692,25 @@ def _scan_mcp_call(
 
 
 
+def _mcp_is_blob(value: str) -> bool:
+    """A string of an MCP call that is a blob, not text.
+
+    The provider routes' rule for a field no policy claims (_is_blob): a base64 data: URI of
+    binary data, or encoded binary longer than PAYLOAD_MAX_REDACT_STRING_LENGTH. Also bare
+    base64 that starts with a known file signature, at any length, as a data: URI of a file
+    is. Shorter base64 with no file signature is text and is scanned in full: a DER private
+    key, or a key id followed by base64 characters, is replaced as on the provider routes.
+    """
+    if _is_blob(value, settings.PAYLOAD_MAX_REDACT_STRING_LENGTH):
+        return True
+    compact = value.replace("\r", "").replace("\n", "")
+    urlsafe = _base64_alphabet(compact)
+    if urlsafe is None:
+        return False
+    head = _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
+    return head is not None and _starts_with_file_signature(head)
+
+
 def _mcp_walk(
     value: Any,
     vault: Any,
@@ -700,15 +723,16 @@ def _mcp_walk(
     """Every string of an MCP call's params, and (`scan_keys`) every key the way request body
     keys are scanned (high-confidence detections only, identifier-shaped keys left alone).
 
-    A string that is_binary() proves to be encoded binary (a base64 image or file, a data: URI
-    of one) is a blob, as in a field no policy claims on the provider routes: it follows
-    UNMAPPED_BLOB_POLICY (_handle_unmapped_blob). Scanned as text, the entropy tier replaced it.
+    A string _mcp_is_blob() calls a blob (a base64 file or a data: URI of binary data, or
+    encoded binary past the ceiling) is treated as in a field no policy claims on the provider
+    routes: it follows UNMAPPED_BLOB_POLICY (_handle_unmapped_blob). Scanned as text, the
+    entropy tier replaced it.
     A string with a Tier 1 finding as written (a key that is base64-shaped, such as a
     164-character OpenAI project key) is text: under `skip` it would otherwise go out as sent."""
     if depth > max_depth:
         raise ValueError("Maximum payload nesting depth exceeded")
     if isinstance(value, str):
-        if is_binary(value) and all(
+        if _mcp_is_blob(value) and all(
             span[2] in ENCODED_TYPES for span in pii_engine.detect_spans(value, profile, tier1_only=True)
         ):
             return pii_engine._handle_unmapped_blob(value, json_path, profile)

@@ -836,12 +836,14 @@ async def mcp_gateway(
     # a batch goes upstream one call at a time, so a budget hit on a later call would
     # come after earlier calls had already left.
     scan_keys = _mcp_scans_keys(virtual_key, audit_id)
-    # The role's UNMAPPED_BLOB_POLICY decides for binary arguments, as on the provider routes.
-    blob_policy = _key_policy_role(virtual_key, audit_id).get("UNMAPPED_BLOB_POLICY")
-    if blob_policy is not None:
+    # The role's blob settings decide for binary arguments, as on the provider routes.
+    role = _key_policy_role(virtual_key, audit_id)
+    blob_names = ("UNMAPPED_BLOB_POLICY", "PAYLOAD_MAX_REDACT_STRING_LENGTH")
+    blob_settings = {name: role[name] for name in blob_names if name in role}
+    if blob_settings:
         from llm_shield_proxy.core.config import request_policy_ctx
 
-        request_policy_ctx.set({"UNMAPPED_BLOB_POLICY": blob_policy})
+        request_policy_ctx.set(blob_settings)
     try:
         check_scan_budget(_inbound_scan_chars(req_data, count_keys=scan_keys))
     except ScanBudgetExceeded as budget_error:
