@@ -15,6 +15,7 @@ import asyncio
 import bisect
 import contextlib
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -169,9 +170,9 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
-# Types whose stand-in never takes the shape of the original, in the order `_synthetic_for`
-# reads the type name: a name, an e-mail address, an SSN, an IP address, a card, an IBAN, a
-# place or a NINO keeps the stand-in of its type.
+# Whether a type's stand-in may take the shape of the original, read from the type name in
+# the order `_synthetic_for` reads it: a name, an e-mail address, an SSN, an IP address, a
+# card, an IBAN, a place and a NINO always get the stand-in of their type.
 _TYPE_ORDER = (
     (("PERSON", "NAME", "EMAIL", "SSN"), False),
     (("PHONE",), True),
@@ -191,6 +192,7 @@ _WRITTEN_AS_PHONE = re.compile(r"(?:1[ .-])?\d{3}[ .-]\d{3}[ .-]\d{4}")
 _SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
 
 
+@functools.lru_cache(maxsize=256)
 def _shape_kept(entity_type: str) -> bool:
     for marks, kept in _TYPE_ORDER:
         if any(mark in entity_type for mark in marks):
@@ -199,6 +201,7 @@ def _shape_kept(entity_type: str) -> bool:
 
 
 def _looks_like_card(digits: str) -> bool:
+    """13 to 19 digits with a valid Luhn check digit."""
     if not 13 <= len(digits) <= 19:
         return False
     total = 0
@@ -213,33 +216,40 @@ def _same_shape(original: str, seed: int) -> Optional[str]:
 
     A hex value (a commit hash, a digest, a trace id) gets hex digits of the same length and
     letter case. Digits with separators (a build or order number, a timestamp) get other
-    digits with each separator in place. The draw is redone when it equals the original,
-    loses a letter or a digit the original has, or reads as a card number or an SSN.
+    digits with each separator in place. Both need at least 7 digits. The draw is redone when it equals the original,
+    loses the letters or the digits the original has, or reads as a card number or an SSN.
     """
     if _DIGIT_SHAPE.fullmatch(original) and not _WRITTEN_AS_PHONE.fullmatch(original):
-        alphabet = "0123456789"
+        number = True
     elif _HEX_SHAPE.fullmatch(original):
-        letters = "abcdef" if original.islower() else "ABCDEF"
-        alphabet = ("0123456789" if any(c.isdigit() for c in original) else "") + letters
+        number = False
     else:
         return None
     rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
-    positions = [i for i, c in enumerate(original) if c.isalnum()]
+    separators = [(i, c) for i, c in enumerate(original) if not c.isdigit()] if number else []
+    size = len(original) - len(separators)
+    if size < 7:
+        # A short number could occur in the reply by chance, and would be restored there.
+        return None
     for _ in range(16):
-        chars = list(original)
-        for i in positions:
-            chars[i] = rng.choice(alphabet)
-        candidate = "".join(chars)
-        digits = "".join(chars[i] for i in positions)
-        if (
-            candidate == original
-            or any(c.isdigit() for c in digits) != any(c.isdigit() for c in original)
-            or any(c.isalpha() for c in digits) != any(c.isalpha() for c in original)
-            or (digits.isdigit() and _looks_like_card(digits))
-            or _SSN_SHAPE.fullmatch(candidate)
-        ):
-            continue
-        return candidate
+        if number:
+            drawn = f"{rng.randrange(10**size):0{size}d}"
+        else:
+            if original.isalpha():
+                drawn = "".join(rng.choices("abcdef", k=size))
+            else:
+                drawn = f"{rng.getrandbits(4 * size):0{size}x}"
+            if not original.islower():
+                drawn = drawn.upper()
+        candidate = drawn
+        for i, c in separators:
+            candidate = candidate[:i] + c + candidate[i:]
+        if number:
+            unusable = _looks_like_card(drawn) or _SSN_SHAPE.fullmatch(candidate) is not None
+        else:
+            unusable = drawn.isdigit() or (drawn.isalpha() and not original.isalpha())
+        if candidate != original and not unusable:
+            return candidate
     return None
 
 

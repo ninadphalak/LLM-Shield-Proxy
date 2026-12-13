@@ -201,3 +201,10 @@ def test_a_drawn_stand_in_is_never_a_card_number_or_an_ssn():
                 digits = re.sub(r"\D", "", stand_in)
                 assert not vault_module._looks_like_card(digits), (original, stand_in)
                 assert not re.fullmatch(r"\d{3}[ -]\d{2}[ -]\d{4}", stand_in)
+
+
+def test_a_value_with_fewer_than_seven_digits_keeps_the_stand_in_of_its_type():
+    assert vault_module._same_shape("123456", 1) is None
+    assert vault_module._same_shape("12-34.56", 1) is None
+    assert vault_module._same_shape("4bae2c", 1) is None
+    assert len(vault_module._same_shape("4bae2c7", 1) or "") == 7
