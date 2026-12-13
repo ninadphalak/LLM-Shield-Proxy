@@ -48,11 +48,12 @@ def _defaults(monkeypatch):
     monkeypatch.setattr(settings, "RETRY_ON_RATE_LIMIT", False, raising=False)
 
 
-def _chat(stream: bool):
+def _chat(stream: bool, **kwargs):
     return client.post(
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {CLIENT_KEY}"},
         json={"model": "gpt-test", "stream": stream, "messages": [{"role": "user", "content": "hello"}]},
+        **kwargs,
     )
 
 
@@ -83,6 +84,17 @@ def test_a_client_error_costs_one_provider_call(httpx_mock, sleeps, stream, stat
     assert error["message"] == f"Upstream provider answered HTTP {status}: No such model: gpt-test"
     assert len(httpx_mock.get_requests()) == 1
     assert sleeps == [] or max(sleeps) == 0
+
+
+def test_a_redirect_costs_one_provider_call(httpx_mock, sleeps):
+    httpx_mock.add_response(
+        method="POST", url=UPSTREAM, status_code=301, is_optional=True, is_reusable=True,
+        headers={"location": "https://api.openai.com/v2/chat/completions"}, json=ERROR,
+    )
+    response = _chat(False, follow_redirects=False)
+
+    assert response.status_code == 301
+    assert len(httpx_mock.get_requests()) == 1
 
 
 @STREAMS
