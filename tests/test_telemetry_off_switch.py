@@ -61,6 +61,20 @@ def _reply_sse() -> str:
     return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
 
 
+def _streamed_reply(text: str) -> str:
+    """The reply as a client reads it: the delta contents of every event, joined.
+
+    The proxy may hold back the last characters of a streamed text and send them in a later
+    event, so the reply can arrive in two or more pieces and the raw text does not hold it whole.
+    """
+    pieces = []
+    for line in text.splitlines():
+        if line.startswith("data: ") and line != "data: [DONE]":
+            for choice in json.loads(line[6:]).get("choices", []):
+                pieces.append(choice.get("delta", {}).get("content") or "")
+    return "".join(pieces)
+
+
 def _wait_for_posts(httpx_mock, expected: int) -> list:
     deadline = time.monotonic() + 3
     while len(_telemetry_posts(httpx_mock)) < expected and time.monotonic() < deadline:
@@ -80,7 +94,7 @@ def test_no_telemetry_post_when_disabled_even_with_url_set(httpx_mock, vk, monke
         plain = _chat(client, vk, stream=False)
         streamed = _chat(client, vk, stream=True)
         assert plain.status_code == 200 and REPLY in plain.text
-        assert streamed.status_code == 200 and REPLY in streamed.text
+        assert streamed.status_code == 200 and _streamed_reply(streamed.text) == REPLY
         time.sleep(0.5)
     assert _telemetry_posts(httpx_mock) == []  # after shutdown too
 
