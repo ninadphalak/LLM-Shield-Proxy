@@ -1145,6 +1145,87 @@ def test_a_tool_call_that_is_not_an_object_is_restorable_in_every_turn():
         assert state["token_to_original"] and not state["one_way_original_to_token"], name
 
 
+_RELOAD_BLOB = base64.b64encode(EMAIL.encode() + bytes((i * 37 + 11) % 256 for i in range(600))).decode()
+
+# (name, settings at the start, body, the text whose scan sets off the change, the change)
+RELOADS: List[Tuple[str, Dict[str, Any], Dict[str, Any], str, Dict[str, Any]]] = [
+    ("protect tools while messages are walked", {"PAYLOAD_PROTECTED_KEYS": ""},
+     {"messages": [{"role": "user", "content": "MARK hi"}], "tools": [{"description": "mail " + EMAIL}]},
+     "MARK", {"PAYLOAD_PROTECTED_KEYS": "tools"}),
+    ("unprotect tools and metadata while messages are walked", {"PAYLOAD_PROTECTED_KEYS": "tools,metadata"},
+     {"messages": [{"role": "user", "content": "MARK hi"}], "tools": [{"description": "mail " + EMAIL}],
+      "metadata": {"note": "mail " + EMAIL}},
+     "MARK", {"PAYLOAD_PROTECTED_KEYS": ""}),
+    ("protect user and metadata while tools are walked", {"PAYLOAD_PROTECTED_KEYS": ""},
+     {"tools": [{"description": "MARK"}], "user": "mail " + EMAIL, "metadata": {"note": "mail " + EMAIL}},
+     "MARK", {"PAYLOAD_PROTECTED_KEYS": "user,metadata"}),
+    ("ceiling lowered while user is walked", {},
+     {"user": "MARK u", "metadata": {"blob": _RELOAD_BLOB}}, "MARK", {"PAYLOAD_MAX_REDACT_STRING_LENGTH": 64}),
+    ("ceiling lowered while tools are walked", {},
+     {"tools": [{"description": "MARK"}], "user": _RELOAD_BLOB}, "MARK", {"PAYLOAD_MAX_REDACT_STRING_LENGTH": 64}),
+    ("ceiling lowered while input is walked", {},
+     {"input": "MARK", "user": _RELOAD_BLOB, "metadata": {"blob": _RELOAD_BLOB}}, "MARK",
+     {"PAYLOAD_MAX_REDACT_STRING_LENGTH": 64}),
+]
+
+
+@pytest.mark.parametrize("name, start, body, marker, change", RELOADS, ids=[r[0] for r in RELOADS])
+def test_a_settings_change_during_a_walk_is_seen_where_the_reference_sees_it(monkeypatch, name, start, body, marker,
+                                                                             change):
+    """The protected keys and the blob ceiling are read once, after `input`, as in the reference:
+    a settings reload that lands in the middle of a request gives the same result in both walks."""
+    from llm_shield_proxy.engines.pii_engine import PIIEngine
+    from llm_shield_proxy.engines.request_walk import RequestWalk
+    from tests.reference.request_shape_walk import RequestShapeWalk
+
+    original = PIIEngine.redact_text
+    names = set(start) | set(change)
+    outcomes = []
+    for walk_class in (RequestWalk, RequestShapeWalk):
+        saved = {key: getattr(_global_settings, key) for key in names}
+        fired: List[bool] = []
+
+        def patched(self: Any, text: str, *args: Any, **kwargs: Any) -> str:
+            if marker in text and not fired:
+                fired.append(True)
+                for key, value in change.items():
+                    setattr(_global_settings, key, value)
+            return original(self, text, *args, **kwargs)
+
+        monkeypatch.setattr(PIIEngine, "redact_text", patched)
+        vault = Vault(synthetic=False)
+        try:
+            with applied(FIXED_SETUP):
+                for key, value in start.items():
+                    setattr(_global_settings, key, value)
+                try:
+                    out: Any = walk_class(pii_engine).redact_payload(copy.deepcopy(body), vault)
+                except Exception as error:  # noqa: BLE001 - compared between the walks
+                    out = f"{type(error).__name__}: {error}"
+        finally:
+            monkeypatch.setattr(PIIEngine, "redact_text", original)
+            for key, value in saved.items():
+                setattr(_global_settings, key, value)
+        assert fired, (walk_class.__name__, "the change never landed")
+        outcomes.append((out, shadow.vault_state(vault)))
+    (live, live_vault), (reference, reference_vault) = outcomes
+    assert shadow.equal_exactly(live, reference), shadow.describe_differences(live, reference)
+    assert shadow.equal_exactly(live_vault, reference_vault)
+
+
+def test_a_shape_takes_unless_protected_only_after_its_settings_are_read():
+    from llm_shield_proxy.engines.request_walk import Field, Shape
+
+    with pytest.raises(ValueError, match="unless_protected"):
+        Shape("s", fields=(Field("a", unless_protected=True),))
+    with pytest.raises(ValueError, match="unless_protected"):
+        Shape("s", fields=(Field("a", unless_protected=True), Field("b")), settings_read_before="b")
+    with pytest.raises(ValueError, match="names no field"):
+        Shape("s", fields=(Field("a"),), settings_read_before="z")
+    shape = Shape("s", fields=(Field("a"), Field("b", unless_protected=True)), settings_read_before="b")
+    assert shape.handled == {"a", "b"}
+
+
 def test_generated_bodies_reach_every_shape_and_outcome():
     """The generated set is not trivially passing: it reaches every request shape, every
     setting, and every way a walk can end (output, each refusal)."""

@@ -376,6 +376,11 @@ class Shape:
     when its `role` is privileged, whatever the parent) or "inherit and role". `not_object`:
     the step for a value that is not an object. `variant`: a different shape or step for some
     objects, chosen before anything is walked.
+
+    `settings_read_before`: the key of the field before which the walk reads the protected keys
+    (PAYLOAD_PROTECTED_KEYS and the role's `payload_skip_keys`) and the blob ceiling, once for
+    this object, whether that field is present or not. The fields from that one on may be
+    `unless_protected`, and their tree steps and the request's rest use what was read.
     """
 
     name: str
@@ -384,10 +389,20 @@ class Shape:
     restorable: str = "inherit"
     not_object: Step = Value()
     variant: Optional[Union[Tagged, Holding]] = None
+    settings_read_before: Optional[str] = None
     handled: frozenset[str] = field(default=frozenset(), init=False)
     reference: frozenset[str] = field(default=frozenset(), init=False)
 
     def __post_init__(self) -> None:
+        keys = [f.key for f in self.fields]
+        read_at = len(keys)
+        if self.settings_read_before is not None:
+            if self.settings_read_before not in keys:
+                raise ValueError(f"{self.name}: settings_read_before names no field")
+            read_at = keys.index(self.settings_read_before)
+        for position, row in enumerate(self.fields):
+            if row.unless_protected and position < read_at:
+                raise ValueError(f"{self.name}.{row.key}: unless_protected needs the settings read before it")
         also = self.rest.also_handled if isinstance(self.rest, Others) else ()
         object.__setattr__(self, "handled", frozenset(f.key for f in self.fields) | frozenset(also))
         refs = self.rest.reference if isinstance(self.rest, Others) else ()
@@ -589,6 +604,7 @@ REQUEST = Shape(
         # Embeddings, moderation and Responses input. A number, boolean or null directly under
         # `input` goes out unscanned (kept on purpose).
         Field("input", string=TEXT, array=Each(INPUT_ITEMS), obj=INPUT_ITEMS, otherwise=KEEP),
+        # The protected keys and the blob ceiling are read here, once (settings_read_before).
         Field("tools", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),
         Field("functions", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),
         Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
@@ -599,6 +615,9 @@ REQUEST = Shape(
         Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=KEEP),
     ),
     rest=RequestRest(),
+    # Read after `input`, as the walk before this table did (kept on purpose): a settings
+    # reload that lands while a request is walked is seen from `tools` on, and nowhere else.
+    settings_read_before="tools",
 )
 
 NESTING_ERROR = "Maximum payload nesting depth exceeded"
@@ -613,6 +632,20 @@ _request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = conte
 )
 
 _PATH_SEGMENT = re.compile(r"[^.\[\]]+")
+
+
+@dataclass(frozen=True)
+class _ReadSettings:
+    """The settings a shape reads once (Shape.settings_read_before)."""
+
+    protected: frozenset[str]
+    ceiling: int
+
+
+def _read_settings() -> _ReadSettings:
+    return _ReadSettings(
+        settings.payload_protected_keys_set | _policy_skip_keys(), settings.PAYLOAD_MAX_REDACT_STRING_LENGTH
+    )
 
 
 def _path_scans_numbers(json_path: str) -> bool:
@@ -743,14 +776,15 @@ class RequestWalk:
         if not isinstance(payload, dict):
             return payload
         node = payload.copy()
-        protected = settings.payload_protected_keys_set | _policy_skip_keys()
-        self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", protected)
-        return self._request_rest(node, protected, vault, profile, depth, max_depth)
+        read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "")
+        assert read is not None  # REQUEST names settings_read_before
+        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth)
 
     def _request_rest(
         self,
         node: Dict[str, Any],
         protected: frozenset[str],
+        ceiling: int,
         vault: Vault,
         profile: Optional[CompiledProfile],
         depth: int,
@@ -763,7 +797,6 @@ class RequestWalk:
         reference scan (deep walk on); end-user keys and numeric settings are left alone.
         """
         engine = self.engine
-        ceiling = settings.PAYLOAD_MAX_REDACT_STRING_LENGTH
         deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
         for key in list(node):
             if key in REQUEST_SHAPE_KEYS or key == "extra_body":
@@ -803,14 +836,17 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
-        protected: Optional[frozenset[str]] = None,
-    ) -> None:
-        """The shape's Field rows, in order, on `node` in place."""
+    ) -> Optional[_ReadSettings]:
+        """The shape's Field rows, in order, on `node` in place. Returns the settings read at
+        `shape.settings_read_before` (None when the shape names no such field)."""
+        read: Optional[_ReadSettings] = None
         for row in shape.fields:
             key = row.key
+            if key == shape.settings_read_before:
+                read = _read_settings()
             if key not in node:
                 continue
-            if row.unless_protected and protected is not None and key in protected:
+            if row.unless_protected and read is not None and key in read.protected:
                 continue
             value = node[key]
             step = row.steps.step_for(value)
@@ -818,8 +854,9 @@ class RequestWalk:
                 continue
             node[key] = self._do(
                 step, value, vault, profile, depth, max_depth,
-                f"{path}.{key}" if path else key, restorable and not row.one_way, role,
+                f"{path}.{key}" if path else key, restorable and not row.one_way, role, read,
             )
+        return read
 
     def _fill(
         self,
@@ -895,8 +932,10 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
+        read: Optional[_ReadSettings] = None,
     ) -> Any:
-        """Applies one step of the table to `value`."""
+        """Applies one step of the table to `value`. `read`: the settings the enclosing shape
+        read (Shape.settings_read_before), for a tree step."""
         if isinstance(step, Text):
             return self._text(step, value, vault, profile, restorable, role)
         if isinstance(step, Enter):
@@ -922,7 +961,7 @@ class RequestWalk:
         if isinstance(step, Keep):
             return value
         if isinstance(step, Tree):
-            return self._tree_step(step, value, vault, profile, depth, max_depth, path)
+            return self._tree_step(step, value, vault, profile, depth, max_depth, path, read)
         if isinstance(step, Request):
             return self.redact_payload(value, vault, profile, depth=depth + step.deeper, max_depth=max_depth)
         if isinstance(step, EachValue):
@@ -972,16 +1011,22 @@ class RequestWalk:
         depth: int,
         max_depth: int,
         path: str,
+        read: Optional[_ReadSettings] = None,
     ) -> Any:
         rule = step.rule
         if step.restart is not None:
             depth, max_depth = step.restart, 20
         else:
             depth += step.deeper
-        protected = settings.payload_protected_keys_set | _policy_skip_keys() if rule.protected else frozenset()
+        if read is not None:
+            protected, ceiling = read.protected, read.ceiling
+        else:
+            # A tree outside the request's own fields (tool input) reads them when it starts.
+            protected = settings.payload_protected_keys_set | _policy_skip_keys() if rule.protected else frozenset()
+            ceiling = settings.PAYLOAD_MAX_REDACT_STRING_LENGTH
         return self._tree(
-            value, vault, profile, protected,
-            settings.PAYLOAD_MAX_REDACT_STRING_LENGTH if rule.blob_ceiling else None,
+            value, vault, profile, protected if rule.protected else frozenset(),
+            ceiling if rule.blob_ceiling else None,
             depth, max_depth, step.path or path,
             one_way_keys=rule.one_way_keys, restorable=rule.restorable, scan_numbers=rule.numbers,
         )
