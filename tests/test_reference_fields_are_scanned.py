@@ -409,6 +409,31 @@ def test_a_replaced_id_the_model_echoes_comes_back(httpx_mock, monkeypatch):
     assert response.json()["choices"][0]["message"]["content"] == "the call was " + EMAIL
 
 
+def test_a_value_in_a_one_way_reference_field_stays_one_way(httpx_mock, monkeypatch):
+    """The same id in `instructions` (one-way, walked first) and as a call id in `input`: the
+    model's echo of the first stand-in is not restored, the echo of the second is."""
+    value = "ref-" + EMAIL
+
+    def echo(request: httpx.Request) -> Dict[str, Any]:
+        sent = json.loads(request.content)
+        one_way, restorable = sent["instructions"][0]["id"], sent["input"][0]["call_id"]
+        assert one_way != restorable
+        return {"id": "r", "object": "response", "status": "completed", "model": "m", "output": [
+            {"type": "message", "id": "m1", "role": "assistant", "status": "completed",
+             "content": [{"type": "output_text", "text": one_way + " | " + restorable, "annotations": []}]}]}
+
+    body = {"model": "gpt-4o",
+            "instructions": [{"type": "message", "id": value, "role": "developer", "content": "be brief"}],
+            "input": [{"type": "function_call", "call_id": value, "name": "f", "arguments": "{}"},
+                      {"type": "function_call_output", "call_id": value, "output": "ok"}]}
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", OPENAI)
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=echo(request)))
+    response = client.post("/v1/responses", headers=HEADERS["responses"], json=body)
+    assert response.status_code == 200, response.text
+    one_way, restored = response.json()["output"][0]["content"][0]["text"].split(" | ")
+    assert EMAIL not in one_way and restored == value
+
+
 @pytest.mark.parametrize("separator", ["/", "-", "+"])
 def test_a_value_inside_a_long_run_is_found(httpx_mock, monkeypatch, separator):
     """The structured patterns read the whole text: a value in the middle of a path or token
