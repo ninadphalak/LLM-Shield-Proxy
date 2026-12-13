@@ -18,13 +18,14 @@ are the same for every shape.
 
 The order of the rows is the order the walk visits the fields in, and the order decides how
 stand-ins are numbered. Some rows describe behaviour that looks odd: each such row says it is
-kept on purpose. They are what 1.11 did, and changing any of them is a behaviour change, not
-part of this walk.
+kept on purpose. They are what the request walk did before this table, and changing any of
+them is a behaviour change, not part of this walk.
 
 Depth: each object shape is walked at a depth. `deeper=n` walks the child n levels below it,
 under the request's nesting limit (`max_depth`). `restart=n` starts the count again at n with
-a limit of 20, as 1.11 did for content blocks, input items, tool input and tool results: so
-the nesting limit holds per segment of the body, not for the body as a whole (kept on purpose).
+a limit of 20, as the walk before this table did for content blocks, input items, tool input
+and tool results: so the nesting limit holds per segment of the body, not for the body as a
+whole (kept on purpose).
 """
 
 from __future__ import annotations
@@ -268,7 +269,8 @@ class NestedBlocks(Step):
 
     Walked breadth first, level by level: the blocks of one level, then the blocks nested in
     them. More than `levels` levels is refused with the nesting error. The bound and the order
-    are what 1.11 did (kept on purpose): stand-ins are numbered in that order.
+    are what the walk before this table did (kept on purpose): stand-ins are numbered in that
+    order.
     """
 
     block: "Shape"
