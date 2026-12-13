@@ -270,6 +270,26 @@ def test_a_card_written_whole_or_in_groups_is_still_replaced(httpx_mock, monkeyp
     assert bare not in forwarded and CARD.replace(" ", "-") not in forwarded
 
 
+PROVIDER_KEYS = {
+    "openai project": "sk-" + "proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq2rSt5uVw8xYz1A",
+    "anthropic": "sk-" + "ant-api03-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq2rSt5uVw8xYz1AbCd-MnOpQrAA",
+}
+
+
+@pytest.mark.parametrize("name", list(PROVIDER_KEYS))
+def test_a_provider_key_in_an_id_or_signature_is_replaced(httpx_mock, monkeypatch, name):
+    """OpenAI and Anthropic keys are Tier 1 formats added after 1.8.0; ids and signatures read them too."""
+    key = PROVIDER_KEYS[name]
+    chat = _chat(_tool_call(call_id="call-" + key), {"role": "tool", "tool_call_id": "call-" + key, "content": "x"})
+    assert key not in _forwarded(httpx_mock, monkeypatch, "chat", chat)
+    anthropic = _anthropic(
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": key},
+                                          {"type": "tool_use", "id": "toolu-" + key, "name": "f", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu-" + key, "content": "ok"}]},
+    )
+    assert key not in _forwarded(httpx_mock, monkeypatch, "anthropic", anthropic)
+
+
 def test_a_token_in_a_signature_is_not_taken_for_binary(httpx_mock, monkeypatch):
     """40 characters of URL-safe base64 decode to bytes that look binary, but that is the size
     of a key, not of a signature: under 128 characters only a file signature proves binary."""

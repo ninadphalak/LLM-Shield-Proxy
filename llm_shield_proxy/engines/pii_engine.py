@@ -3141,10 +3141,11 @@ class PIIEngine:
     ) -> str:
         """An identifier, type tag, model name or signature, read by the structured detectors only.
 
-        The rule detect_key_spans applies to object keys: the 1.8.0 Tier 1 formats, high
-        confidence only, a card only with a payment IIN and a valid Luhn digit, and as a bare digit
-        run only when it is the whole value. No entropy tier, no name model. A string in which nothing is found goes
-        out byte for byte. In a URL (`url`) the values of signed query parameters and the
+        Close to the rule detect_key_spans applies to object keys: the Tier 1 formats (the ones
+        added since 1.8.0 too, see _reference_spans), high confidence only, a card only with a
+        payment IIN and a valid Luhn digit, and as a bare digit run only when it is the whole
+        value. No entropy tier, no name model. A string in which nothing is found goes out byte
+        for byte. In a URL (`url`) the values of signed query parameters and the
         credentials url_scan forwards in a request URL are left as sent, as on the request URL.
         """
         if not value:
@@ -3193,11 +3194,13 @@ class PIIEngine:
         return result
 
     def _reference_spans(self, working: str, active_profile: Optional[CompiledProfile]) -> List[_Span]:
-        """What detect_spans(tier1_only=True, formats_of_1_8=True) finds that _high_confidence keeps.
+        """The Tier 1 spans _high_confidence keeps, with the 1.8.0 overlap rule.
 
-        The 1.8.0 Tier 1 patterns over the text and its confusables-folded copy, with the 1.8.0
-        overlap rule. The decoders are not run: every type they report is dropped in an
-        identifier, and a dropped span could only hide a kept one. A value found clean before
+        Every Tier 1 pattern of the types an identifier keeps, the formats added since 1.8.0
+        included (OpenAI and Anthropic keys, GitHub app tokens): each of those is gated on its
+        prefix, so an id without it costs a substring test. Over the text and its
+        confusables-folded copy. The decoders are not run: every type they report is dropped in
+        an identifier, and a dropped span could only hide a kept one. A value found clean before
         with the same patterns is not scanned again (_CLEAN_REFERENCES); it is still charged to
         the request's scan budget, so a refusal does not depend on what was seen before.
         """
@@ -3212,10 +3215,7 @@ class PIIEngine:
         if digest in clean[1]:
             return []
         # The types an identifier drops are not looked for: a span of theirs could only hide a kept one.
-        patterns = [
-            entry for entry in profile_patterns
-            if not isinstance(entry[1], _Gated) and entry[0] not in _LOW_CONFIDENCE_KEY_ENTITIES
-        ]
+        patterns = [entry for entry in profile_patterns if entry[0] not in _LOW_CONFIDENCE_KEY_ENTITIES]
         raw_spans: List[_Span] = [
             (match.start(), match.end(), entity_type, match.group(0))
             for entity_type, pattern in _patterns_that_can_match(patterns, working)

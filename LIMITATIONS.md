@@ -51,11 +51,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
-  headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. So
-  are the identifiers, type tags, model names, signatures and media fields of a request body,
-  and there a phone number, an IP address or a digit run that is not a card number is not
-  replaced (an id is not a phone number). A card number written as a bare digit run counts
-  there only as the whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by `_` (`call_<SSN>`) is not found, as in text.
+  headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
+  identifiers, type tags, model names, signatures and media fields of a request body are read
+  with the Tier 1 formats only, without the entropy tier: a key that text finds only by its
+  entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is forwarded there. There
+  a phone number, an IP address or a digit run that is not a card number is not replaced (an
+  id is not a phone number). A card number written as a bare digit run counts there only as the
+  whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by
+  `_` (`call_<SSN>`) is not found, as in text.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
   only, and the edge check of an attachment counts the 1.8.0 formats only.
 - With synthetic masking, when two detected values touch each other and a letter or digit

@@ -129,9 +129,11 @@ receives a value its schema allows.
 Some values carry structure rather than prose. Rewriting a real one does not protect
 anybody and can break the request: a tool result stops matching its call, a schema stops
 validating, a model name stops resolving. No string is passed unscanned because of the name
-of its key, though. These are read by the structured detectors only (email, SSN, a card
-number with a payment IIN and a valid check digit, IBAN, key and token formats), the rule
-JSON object keys follow:
+of its key, though. These are read by the structured detectors only: email, SSN, a card
+number with a payment IIN and a valid check digit, IBAN, AWS key ids, OpenAI and Anthropic
+keys, GitHub and Slack tokens, JWTs and private keys. A key that text finds only by its
+entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is not looked for there. These
+fields are:
 
 - tool call and item ids (`id`, `tool_call_id`, `tool_use_id`, `call_id`, `file_id`) and tool
   names (`name` of a tool call, function or content block), at any depth for the id keys;
@@ -148,7 +150,7 @@ a digit run that is not a card number is not replaced. A card number counts when
 whole value or written in groups (`4111 1111 1111 1111`, `4111-1111-1111-1111`). A bare
 digit run inside a longer value is an id, such as a Vertex endpoint id in `model` or a
 numeric path segment of a signed URL, and is left alone, even when it passes the card
-checks. An email address, SSN, card number or key written there is replaced. Measured on
+checks. An email address, SSN, card number or one of those keys written there is replaced. Measured on
 100,000 generated values of each common id shape (OpenAI, Anthropic, UUIDs, model names with
 dates, Bedrock ARNs, Vertex paths, MCP tool names, signed image URLs): none changed.
 
