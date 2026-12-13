@@ -241,6 +241,16 @@ def test_the_next_event_of_another_field_after_a_13_digit_stand_in_is_not_redact
     assert notes == [sent, " (ms)"], notes
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+def test_a_phone_number_in_another_national_format_gets_other_digits_in_the_same_groups(stream, httpx_mock):
+    text = "call me at 020 7946 0958 today"
+    sent, response = _post(text, httpx_mock, f"shape-uk-{stream}", stream)
+
+    stand_in = _stand_in(text, "020 7946 0958", sent)
+    assert re.fullmatch(r"\d{3} \d{4} \d{4}", stand_in) and stand_in != "020 7946 0958", sent
+    assert (_streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]) == text
+
+
 def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(httpx_mock, monkeypatch, tmp_path):
     """A custom value shows neither its length nor what it is made of, even when the rule's
     name holds KEY, TOKEN, PAT (as in DISPATCH), PHONE or DIGIT."""
