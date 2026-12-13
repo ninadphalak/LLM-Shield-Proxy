@@ -247,7 +247,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   provider routes (a base64 `data:` URI of binary data, or base64 of binary longer than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH`), and also bare base64 that starts with a known file
   signature, at any length. A value base64-encoded in the middle of such a file is not found,
-  and text written after a file signature is not scanned in full.
+  and text written after a file signature is not scanned in full. Under `warn`, a PDF sent as
+  bare base64 can be replaced by `[UNMAPPED_BLOB_PII_REDACTED]`: the edge check reads the base64
+  of its cross-reference table as an encoded value. The same PDF in a
+  `data:application/pdf;base64,` URI is checked on its text only and forwarded unchanged.
 - Empty MCP allowlists deny every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY`
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,

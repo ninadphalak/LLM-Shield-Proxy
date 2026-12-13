@@ -96,6 +96,18 @@ def test_binary_arguments_reach_the_tool_unchanged(mcp, monkeypatch, policy):
     assert len(sent) == len(BLOBS) == 36
 
 
+def test_a_pdf_data_uri_with_an_xref_table_reaches_the_tool_unchanged(mcp, monkeypatch):
+    """The docs advise a data: URI for a PDF: there only the text at its ends is checked."""
+    sent, records = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    offsets = "".join(f"{offset:010d} 00000 n \n" for offset in (15, 60, 111, 200))
+    tail = "\nxref\n0 5\n0000000000 65535 f \n" + offsets + "trailer<</Size 5/Root 1 0 R>>\nstartxref\n5321\n%%EOF\n"
+    pdf = "data:application/pdf;base64," + base64.b64encode(PDF + tail.encode()).decode()
+    _call({"file": pdf})
+    assert sent[-1]["arguments"]["file"] == pdf
+    assert [r["edge_scan"] for r in records] == ["clean"]
+
+
 def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
     sent, _ = mcp
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
