@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.engines.pii_engine import pii_engine
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
@@ -57,6 +58,8 @@ FORMS = {
     "query string": ("jdbc:mysql://db:3306/app?user=root&password=Q!pa" "ss42&ssl=true", ["Q!pa" "ss42"]),
     "--password VALUE": ("mysqldump --user root --password Dump!" "pw7 app", ["Dump!" "pw7"]),
     "--password=VALUE": ("pg_dump --password=Dump!" "pw8 app", ["Dump!" "pw8"]),
+    "--dbpassword VALUE": ("tool --dbpassword Dump!" "pw9 app", ["Dump!" "pw9"]),
+    "PASS: quoted": ("PASS: 'Hunt3r!" "x'", ["Hunt3r!" "x"]),
     "JSON in text": ('payload {"username": "bob", "password": "hunt' 'er22"}', ["hunt" "er22"]),
     "Python keyword": ('conn = connect(user="bob", password="hunt' 'er2!")', ["hunt" "er2!"]),
     "Python annotation": ('    password: str = "chan' 'geme"', ["chan" "geme"]),
@@ -336,6 +339,23 @@ def test_an_allowed_password_is_kept_and_another_is_replaced(httpx_mock, monkeyp
 
 
 # --- Speed --------------------------------------------------------------------------------
+
+
+def test_test_output_and_prose_with_pass_reach_no_python_check(httpx_mock, monkeypatch):
+    calls = []
+    read_label = pii_engine_module._label_password
+    monkeypatch.setattr(
+        pii_engine_module, "_label_password", lambda text, at: (calls.append(text[at : at + 12]), read_label(text, at))[1]
+    )
+    text = (
+        "=== RUN   TestParse\n--- PASS: TestParse (0.00s)\nPASS src/Button.test.tsx (5.1 s)\n"
+        "PASS: tests/test_a.py::test_b\nWe pass the request on, and bypass the cache when the password is wrong."
+    )
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text
+    assert calls == []
 
 
 @pytest.mark.parametrize(

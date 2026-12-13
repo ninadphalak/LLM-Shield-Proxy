@@ -774,12 +774,19 @@ _KEY_MAX_CHARS = 64
 _KEY_BEFORE = re.compile(r"[A-Za-z0-9_.\-]{0,65}\Z")
 _KEY_AFTER = re.compile(r"[A-Za-z0-9_.\-]{0,65}")
 _KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
-# A password word that ends a key, followed by a separator ("=", ":"), ">" (an XML element) or a
-# space ("--password VALUE"). Found in C, so "passed" or "bypass" in prose and logs costs no
-# Python work.
+# A password word that ends a key, followed by a separator ("=", ":") or ">" (an XML element). A
+# word followed by a space ("--password VALUE") counts after "-" or "_", or after a letter when it
+# is longer than "pass" ("--dbpassword VALUE"). A whole key "pass" before ":" and no quote is
+# test output ("--- PASS: TestX"). Found in C, so "passed", "bypass ", "password is" or "PASS:"
+# in prose and logs costs no Python work. The pattern starts with "[Pp]", which keeps the scan for
+# its first character fast.
+_PASSWORD_SUFFIX = r"(?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])"
+_PASSWORD_WORD_REST = r"(?:[Aa][Ss][Ss]" + _PASSWORD_SUFFIX + r"?|[Ww][Dd])[0-9]{0,4}"
 _LABEL_ANCHOR = re.compile(
-    r"[Pp](?:[Aa][Ss][Ss](?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])?|[Ww][Dd])[0-9]{0,4}"
-    r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|[> \t])"
+    r"[Pp](?!(?<![A-Za-z0-9_.\-].)[Aa][Ss][Ss]:[ \t]*(?![ \t\\\"'`]))"
+    r"(?:" + _PASSWORD_WORD_REST + r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|>)"
+    r"|(?<=[-_].)" + _PASSWORD_WORD_REST + r"(?=[ \t])"
+    r"|(?<=[a-z].)[Aa][Ss][Ss]" + _PASSWORD_SUFFIX + r"[0-9]{0,4}(?=[ \t]))"
 )
 # "://" (or ":\/\/", as some JSON writers escape it) with an "@" before the authority ends:
 # only these are read in Python.
