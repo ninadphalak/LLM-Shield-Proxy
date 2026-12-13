@@ -131,3 +131,11 @@ def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
         assert forwarded[name] != arguments[name], name
     assert records == []
     assert reply["result"] == {"content": [{"type": "text", "text": "ok"}]}
+
+
+def test_the_roles_blob_policy_applies(mcp, monkeypatch):
+    sent, _ = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    monkeypatch.setattr(settings, "_flattened_policies", {"vk-bin": {"UNMAPPED_BLOB_POLICY": "block"}})
+    assert _call({"file": BLOBS[0]})["error"]["code"] == -32602
+    assert sent == []
