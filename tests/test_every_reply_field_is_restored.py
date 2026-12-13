@@ -1,0 +1,269 @@
+"""A non-streamed reply gets the caller's values back in every string it holds.
+
+Before, the restore followed a list of known shapes (chat choices, Anthropic blocks, Responses
+output items, Gemini and Ollama text and tool arguments). A reply from another provider kept
+the stand-ins: Cohere v2 text, tool-call arguments and citations, Bedrock Converse, any field a
+provider adds. These tests send a request through the proxy to a stub provider that answers with
+the stand-ins it received, in each of those shapes, and check what the client gets.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Callable, Dict, Tuple
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import llm_shield_proxy.api.main as main_module
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+client = TestClient(app)
+
+UPSTREAM = "https://api.openai.com"
+EMAIL = "jane.doe.4821@example.com"
+CARD = "4111111111111111"
+# A value whose restore must be escaped inside JSON text: a quote and a backslash.
+QUOTED_EMAIL = 'o"brien\\x@example.com'
+PROMPT = f"Email {EMAIL} and charge card {CARD} today"
+TEMPLATE = re.compile(r"Email (.+?) and charge card (.+?) today")
+# Built at run time: a key-shaped literal is not written into the repository.
+AUTH = {"Authorization": "Bearer " + "sk-" + "proj-" + "every-field-test-key"}
+SEALED = "Eq" + "sealed-signature-holding-[EMAIL_1]=="
+
+
+@pytest.fixture(autouse=True)
+def _defaults(monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", UPSTREAM)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", False)
+
+
+def _strings(node: Any):
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from _strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _strings(value)
+    elif isinstance(node, str):
+        yield node
+
+
+def stand_ins(request: httpx.Request) -> Tuple[str, str]:
+    """The stand-ins the provider received for EMAIL and CARD."""
+    sent = request.content.decode()
+    assert EMAIL not in sent and CARD not in sent, sent
+    for text in _strings(json.loads(sent)):
+        match = TEMPLATE.search(text)
+        if match:
+            return match.group(1), match.group(2)
+    raise AssertionError(f"no stand-ins in {sent}")
+
+
+def exchange(path: str, body: Dict[str, Any], reply: Callable[[str, str], Any], httpx_mock) -> httpx.Response:
+    """Posts `body` through the proxy; the provider answers `reply(email stand-in, card stand-in)`."""
+    httpx_mock.add_callback(
+        lambda request: httpx.Response(200, json=reply(*stand_ins(request))), method="POST", url=UPSTREAM + path
+    )
+    return client.post(path, headers=AUTH, json=body)
+
+
+def cohere_reply(email: str, card: str) -> Dict[str, Any]:
+    return {
+        "id": "c0here-1",
+        "finish_reason": "TOOL_CALL",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": f"Email {email} and charge card {card} today"}],
+            "tool_plan": f"I will mail {email}.",
+            "tool_calls": [{"id": "tc_1", "type": "function",
+                            "function": {"name": "send_email", "arguments": json.dumps({"to": email, "card": card})}}],
+            "citations": [{"start": 6, "end": 30, "text": email, "type": "TEXT_CONTENT",
+                           "sources": [{"type": "document", "id": "doc_1", "document": {"snippet": f"Owner {email}"}}]}],
+        },
+        "usage": {"billed_units": {"input_tokens": 5, "output_tokens": 9}},
+    }
+
+
+def test_a_cohere_v2_reply_gets_its_text_tool_arguments_and_citations_back(httpx_mock):
+    response = exchange("/v2/chat", {"model": "command-r-plus", "messages": [{"role": "user", "content": PROMPT}]},
+                        cohere_reply, httpx_mock)
+
+    assert response.status_code == 200, response.text
+    message = response.json()["message"]
+    assert message["content"][0]["text"] == PROMPT
+    assert message["tool_plan"] == f"I will mail {EMAIL}."
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"to": EMAIL, "card": CARD}
+    assert message["citations"][0]["text"] == EMAIL
+    assert message["citations"][0]["sources"][0]["document"]["snippet"] == f"Owner {EMAIL}"
+    # What the provider sent that holds no stand-in goes back as sent.
+    assert response.json()["usage"] == {"billed_units": {"input_tokens": 5, "output_tokens": 9}}
+    assert message["tool_calls"][0]["id"] == "tc_1"
+
+
+def test_a_bedrock_converse_reply_is_restored(httpx_mock):
+    path = "/model/anthropic.claude-3-5-sonnet-20240620-v1:0/converse"
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {
+            "output": {"message": {"role": "assistant", "content": [
+                {"text": f"Email {email} and charge card {card} today"},
+                {"toolUse": {"toolUseId": "tooluse_1", "name": "send_email", "input": {"to": email}}},
+                {"reasoningContent": {"reasoningText": {"text": f"Mail {email}", "signature": SEALED}}},
+            ]}},
+            "stopReason": "tool_use",
+            "usage": {"inputTokens": 5, "outputTokens": 9, "totalTokens": 14},
+        }
+
+    response = exchange(path, {"messages": [{"role": "user", "content": [{"text": PROMPT}]}]}, reply, httpx_mock)
+
+    assert response.status_code == 200, response.text
+    content = response.json()["output"]["message"]["content"]
+    assert content[0]["text"] == PROMPT
+    assert content[1]["toolUse"]["input"] == {"to": EMAIL}
+    assert content[2]["reasoningContent"]["reasoningText"]["text"] == f"Mail {EMAIL}"
+    assert content[2]["reasoningContent"]["reasoningText"]["signature"] == SEALED
+
+
+def test_a_value_under_a_key_no_provider_documents_is_restored(httpx_mock):
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"result": {"answer_v7": [{"said": f"Email {email} and charge card {card} today"}]},
+                "as_json": json.dumps({"who": email}), "model": "made-up-1"}
+
+    response = exchange("/v1/made-up/generate", {"model": "made-up-1", "prompt": PROMPT}, reply, httpx_mock)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["result"]["answer_v7"][0]["said"] == PROMPT
+    assert json.loads(body["as_json"]) == {"who": EMAIL}
+    assert body["model"] == "made-up-1"
+
+
+def test_json_text_stays_parseable_when_the_value_holds_a_quote_and_a_backslash(httpx_mock):
+    prompt = f"Email {QUOTED_EMAIL} and charge card {CARD} today"
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        text = json.dumps({"to": email, "card": card})
+        return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
+                "x_tool_input": text}
+
+    response = exchange("/v1/chat/completions", {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}],
+                                                  "response_format": {"type": "json_object"}}, reply, httpx_mock)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert json.loads(body["choices"][0]["message"]["content"]) == {"to": QUOTED_EMAIL, "card": CARD}
+    assert json.loads(body["x_tool_input"]) == {"to": QUOTED_EMAIL, "card": CARD}
+
+
+def test_sealed_anthropic_fields_go_back_byte_for_byte(httpx_mock, monkeypatch):
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        sealed = f"Eq{email}sealed=="
+        return {"id": "msg_1", "type": "message", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": f"Mail {email}", "signature": sealed},
+            {"type": "redacted_thinking", "data": sealed},
+            {"type": "text", "text": f"Email {email} and charge card {card} today",
+             "citations": [{"type": "char_location", "cited_text": email, "document_title": f"Card {card}",
+                            "start_char_index": 0, "end_char_index": 9}]},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+             "content": [{"type": "web_search_result", "title": f"About {email}", "url": "https://x.example",
+                          "encrypted_content": sealed}]},
+        ], "stop_reason": "end_turn"}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url="https://api.anthropic.com/v1/messages")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+    response = client.post("/v1/messages", headers={"x-api-key": "sk-" + "ant-" + "every-field-test-key",
+                                                    "anthropic-version": "2023-06-01"},
+                           json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    email = stand_ins(httpx_mock.get_requests()[0])[0]
+    sealed = f"Eq{email}sealed=="
+    thinking, redacted, text, search = response.json()["content"]
+    assert thinking == {"type": "thinking", "thinking": f"Mail {EMAIL}", "signature": sealed}
+    assert redacted["data"] == sealed
+    assert text["text"] == PROMPT
+    assert text["citations"][0]["cited_text"] == EMAIL
+    assert text["citations"][0]["document_title"] == f"Card {CARD}"
+    assert search["content"][0]["title"] == f"About {EMAIL}"
+    assert search["content"][0]["encrypted_content"] == sealed
+
+
+def test_a_one_way_value_is_not_restored_in_any_field(httpx_mock):
+    secret = "ops.lead@corp.example"
+    body = {"model": "command-r-plus", "messages": [
+        {"role": "system", "content": f"Escalate to {secret}."},
+        {"role": "user", "content": PROMPT},
+    ]}
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        system = sent["messages"][0]["content"]
+        assert secret not in system
+        email, card = stand_ins(request)
+        return httpx.Response(200, json={"message": {"content": [{"type": "text", "text": system}],
+                                                     "citations": [{"text": system}]},
+                                         "anything": {"else": system}, "said": f"Email {email} today"})
+
+    httpx_mock.add_callback(reply, method="POST", url=UPSTREAM + "/v2/chat")
+    response = client.post("/v2/chat", headers=AUTH, json=body)
+
+    assert response.status_code == 200, response.text
+    assert secret not in response.text
+    assert response.json()["said"] == f"Email {EMAIL} today"
+
+
+def test_a_reply_repeating_one_stand_in_past_the_budget_gets_a_502(httpx_mock, monkeypatch):
+    monkeypatch.setattr(main_module, "MAX_REHYDRATED_REPLY_BYTES", 4096)
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"message": {"content": [{"type": "text", "text": "ok"}]}, "unknown": [" ".join([email] * 50) for _ in range(10)]}
+
+    response = exchange("/v2/chat", {"model": "command-r-plus", "messages": [{"role": "user", "content": PROMPT}]},
+                        reply, httpx_mock)
+
+    assert response.status_code == 502, response.text
+    assert EMAIL not in response.text
+
+
+def test_the_non_post_path_keeps_sealed_fields_and_json_text(httpx_mock):
+    # A PUT body is scanned like a POST body; its reply is restored by the same walk.
+    prompt = f"Email {QUOTED_EMAIL} and charge card {CARD} today"
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        email, card = stand_ins(request)
+        return httpx.Response(200, json={"id": "resp_1", "object": "response", "output": [
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": f"gAAA+{email}+==",
+             "summary": [{"type": "summary_text", "text": card}]},
+            {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "f", "arguments": json.dumps({"to": email})},
+        ]})
+
+    httpx_mock.add_callback(reply, method="PUT", url=UPSTREAM + "/v1/responses/resp_1")
+
+    response = client.put("/v1/responses/resp_1", headers=AUTH, json={"note": prompt})
+
+    assert response.status_code == 200, response.text
+    email = stand_ins(httpx_mock.get_requests()[0])[0]
+    reasoning, call = response.json()["output"]
+    assert reasoning["encrypted_content"] == f"gAAA+{email}+=="
+    assert reasoning["summary"][0]["text"] == CARD
+    assert json.loads(call["arguments"]) == {"to": QUOTED_EMAIL}
+
+
+def test_a_reply_without_stand_ins_goes_back_unchanged(httpx_mock):
+    sent = {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini",
+            "choices": [{"index": 0, "finish_reason": "stop", "logprobs": None,
+                         "message": {"role": "assistant", "content": "{\"a\": [1, 2]}", "refusal": None}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}, "x_extra": {"n": 1.5, "ok": True}}
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=sent), method="POST", url=UPSTREAM + "/v1/chat/completions")
+
+    response = client.post("/v1/chat/completions", headers=AUTH,
+                           json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == sent
