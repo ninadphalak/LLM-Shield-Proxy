@@ -1208,6 +1208,30 @@ def test_the_session_fails_when_the_shadow_did_not_really_compare():
     assert stats.verdict() is None
 
 
+def test_the_summary_line_cannot_match_the_ci_greps_on_pytest_output():
+    """The CI step for the Redis tests greps pytest's output for '[0-9]+ passed' and
+    '[0-9]+ skipped'. The shadow line must match none of the words pytest prints after a count."""
+    import re
+    from collections import Counter
+
+    words = r"[0-9]+ (passed|skipped|failed|errors?|warnings?|xfailed|xpassed|deselected)"
+    stats = shadow.Stats()
+    assert not re.search(words, stats.summary())
+    stats.compared = 8058
+    stats.differences.append("x")
+    for reason, count in (("real Redis client", 43), ("test patched PIIEngine.detect_spans", 13)):
+        stats.skipped.update(Counter({reason: count}))
+    line = stats.summary()
+    assert not re.search(words, line), line
+    assert line == (
+        "request walk shadow: compared=8058, not compared=56 "
+        "(real Redis client: 43, test patched PIIEngine.detect_spans: 13), differences=1"
+    )
+    for text in (shadow.session_verdict(0, Counter({"a reason": 300})),
+                 shadow.session_verdict(10, Counter({"a reason": 300}))):
+        assert text and not re.search(words, text), text
+
+
 def test_each_vault_kind_is_copied_faithfully():
     """A copy of each vault kind gives what the original gives for the same next calls."""
     vaults = Vaults()

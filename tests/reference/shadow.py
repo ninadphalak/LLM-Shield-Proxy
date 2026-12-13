@@ -73,11 +73,18 @@ class Stats:
         with self.lock:
             return session_verdict(self.compared, Counter(self.skipped))
 
+    def calls(self) -> int:
+        with self.lock:
+            return self.compared + sum(self.skipped.values())
+
     def summary(self) -> str:
-        skipped = _reasons_text(self.skipped)
+        """One line for the terminal summary. The CI step for the Redis tests greps pytest's
+        output for a number followed by "passed" or "skipped", so those words never follow a
+        number here."""
         return (
-            f"request walk shadow: {self.compared} calls compared, "
-            f"{sum(self.skipped.values())} skipped ({skipped}), {len(self.differences)} differences"
+            f"request walk shadow: compared={self.compared}, "
+            f"not compared={sum(self.skipped.values())} ({_reasons_text(self.skipped)}), "
+            f"differences={len(self.differences)}"
         )
 
 

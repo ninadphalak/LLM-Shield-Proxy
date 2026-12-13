@@ -107,6 +107,8 @@ def pytest_terminal_summary(terminalreporter):
     if _shadow_on():
         from tests.reference import shadow
 
+        if shadow.stats.calls() == 0:
+            return
         terminalreporter.write_line(shadow.stats.summary())
         verdict = shadow.stats.verdict()
         if verdict:
