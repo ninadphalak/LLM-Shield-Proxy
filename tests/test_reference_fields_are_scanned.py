@@ -319,3 +319,25 @@ def test_a_uuid_id_is_not_read_as_a_card_number(httpx_mock, monkeypatch):
     ids = ["36321910-7105-4412-b8c5-85913147130e", "run_34985137-3352-4305-9ef6-9f0f859fe5ba"]
     body = _chat(*[m for call_id in ids for m in (_tool_call(call_id=call_id), {"role": "tool", "tool_call_id": call_id, "content": "x"})])
     assert json.loads(_forwarded(httpx_mock, monkeypatch, "chat", body)) == body
+
+
+def test_the_memory_of_clean_values_is_bounded(monkeypatch):
+    """Values found clean are remembered as hashes, at most _CLEAN_REFERENCE_LIMIT per pattern
+    list and _CLEAN_REFERENCE_LISTS lists; a remembered value is still charged to the budget."""
+    from llm_shield_proxy.engines import pii_engine as engine_module
+    from llm_shield_proxy.engines.pii_engine import CompiledProfile, PIIEngine, ScanBudgetExceeded, request_scan_budget
+
+    monkeypatch.setattr(engine_module, "_CLEAN_REFERENCE_LIMIT", 50)
+    monkeypatch.setattr(engine_module, "_CLEAN_REFERENCES", {})
+    engine = PIIEngine(enable_tier3=False)
+    for index in range(120):
+        assert engine._reference_spans(f"call_{index:06d}x", None) == []
+    sizes = [len(entry[1]) for entry in engine_module._CLEAN_REFERENCES.values()]
+    assert sizes and max(sizes) <= 50
+    for index in range(engine_module._CLEAN_REFERENCE_LISTS + 3):
+        profile = CompiledProfile(name=f"p{index}", tier1_patterns=list(engine._global_strict_profile.tier1_patterns))
+        engine._reference_spans("call_1", profile)
+    assert len(engine_module._CLEAN_REFERENCES) <= engine_module._CLEAN_REFERENCE_LISTS
+    engine._reference_spans("call_remembered", None)
+    with request_scan_budget(separate=True, limit=10), pytest.raises(ScanBudgetExceeded):
+        engine._reference_spans("call_remembered", None)

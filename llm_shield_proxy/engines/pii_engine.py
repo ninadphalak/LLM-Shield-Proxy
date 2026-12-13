@@ -1290,9 +1290,10 @@ _reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], st
 # Reference values in which the structured detectors found nothing, per pattern list (a
 # reload builds new lists): their string hashes (SipHash under this process's random key),
 # never the text. The ids of a conversation's history come back on every turn. Bounded: a set
-# is emptied when full.
+# is emptied when full, and all of them when more pattern lists are in use (9 MB at most, measured).
 _CLEAN_REFERENCES: Dict[int, Tuple[List[Tuple[str, Any]], Set[int]]] = {}
 _CLEAN_REFERENCE_LIMIT = 16_384
+_CLEAN_REFERENCE_LISTS = 8
 
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
@@ -3182,7 +3183,7 @@ class PIIEngine:
         profile_patterns = (active_profile or self._global_strict_profile).tier1_patterns
         clean = _CLEAN_REFERENCES.get(id(profile_patterns))
         if clean is None or clean[0] is not profile_patterns:
-            if len(_CLEAN_REFERENCES) >= 64:
+            if len(_CLEAN_REFERENCES) >= _CLEAN_REFERENCE_LISTS:
                 _CLEAN_REFERENCES.clear()
             clean = _CLEAN_REFERENCES[id(profile_patterns)] = (profile_patterns, set())
         digest = hash(working)
