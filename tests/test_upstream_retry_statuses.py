@@ -11,7 +11,9 @@ pytest-httpx; the client is the ASGI app.
 from __future__ import annotations
 
 import asyncio
+import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -48,11 +50,11 @@ def _defaults(monkeypatch):
     monkeypatch.setattr(settings, "RETRY_ON_RATE_LIMIT", False, raising=False)
 
 
-def _chat(stream: bool, **kwargs):
+def _chat(stream: bool, content: str = "hello", **kwargs):
     return client.post(
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {CLIENT_KEY}"},
-        json={"model": "gpt-test", "stream": stream, "messages": [{"role": "user", "content": "hello"}]},
+        json={"model": "gpt-test", "stream": stream, "messages": [{"role": "user", "content": content}]},
         **kwargs,
     )
 
@@ -95,6 +97,24 @@ def test_a_redirect_costs_one_provider_call(httpx_mock, sleeps):
 
     assert response.status_code == 301
     assert len(httpx_mock.get_requests()) == 1
+
+
+@STREAMS
+def test_a_client_error_that_quotes_the_request_holds_no_caller_value(httpx_mock, monkeypatch, sleeps, stream):
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    email = "jane.doe" + "@example.org"
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        quoted = json.loads(request.content)["messages"][0]["content"]
+        return httpx.Response(404, json={"error": {"message": f"bad input: {quoted}", "code": "c"}})
+
+    httpx_mock.add_callback(echo, method="POST", url=UPSTREAM)
+    response = _chat(stream, content=f"mail {email} now")
+
+    assert response.status_code == 404
+    assert [email in r.content.decode() for r in httpx_mock.get_requests()] == [False]
+    # The relay scrubs the provider's text one way in every mode: no stand-in is restored.
+    assert email not in response.text
 
 
 @STREAMS
