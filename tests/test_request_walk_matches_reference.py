@@ -1180,6 +1180,34 @@ def test_the_shadow_hook_fails_the_call_when_the_walks_differ(monkeypatch):
     assert EMAIL not in str(raised.value) and EMAIL not in recorded[0]
 
 
+def test_the_session_fails_when_the_shadow_did_not_really_compare():
+    """The session verdict: no failure for few calls, a failure for many calls and none (or
+    under half) compared, no failure when most calls were compared."""
+    from collections import Counter
+
+    verdict = shadow.session_verdict
+    # Few calls: a single test file that patches the engine stays green.
+    assert verdict(0, Counter({"test patched PIIEngine.detect_spans": 199})) is None
+    assert verdict(0, Counter()) is None
+    assert verdict(3, Counter({"test patched PIIEngine.detect_spans": 100})) is None
+    # Rule 1: enough calls and none compared.
+    line = verdict(0, Counter({"real Redis client": 150, "vault kind LegacyVault": 50}))
+    assert line is not None and "comparison did not run" in line and len(line.splitlines()) == 1
+    assert "real Redis client: 150" in line and "vault kind LegacyVault: 50" in line
+    # Rule 2: more than half of at least 200 calls not compared.
+    line = verdict(99, Counter({"real Redis client": 101}))
+    assert line is not None and "more than half" in line and "real Redis client: 101" in line
+    assert verdict(100, Counter({"real Redis client": 100})) is None  # exactly half is allowed
+    assert verdict(8058, Counter({"real Redis client": 43, "detect_spans patched": 13})) is None
+    # The same decision through the statistics object.
+    stats = shadow.Stats()
+    for _ in range(200):
+        stats.skip("a reason")
+    assert stats.verdict() is not None
+    stats.compared = 200
+    assert stats.verdict() is None
+
+
 def test_each_vault_kind_is_copied_faithfully():
     """A copy of each vault kind gives what the original gives for the same next calls."""
     vaults = Vaults()

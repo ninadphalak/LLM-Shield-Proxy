@@ -108,13 +108,16 @@ def pytest_terminal_summary(terminalreporter):
         from tests.reference import shadow
 
         terminalreporter.write_line(shadow.stats.summary())
+        verdict = shadow.stats.verdict()
+        if verdict:
+            terminalreporter.write_line(verdict, red=True)
 
 
 def pytest_sessionfinish(session, exitstatus):
     if _shadow_on() and exitstatus == 0:
         from tests.reference import shadow
 
-        if shadow.stats.differences:
+        if shadow.stats.differences or shadow.stats.verdict():
             session.exitstatus = 1
 
 

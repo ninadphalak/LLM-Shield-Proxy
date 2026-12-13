@@ -69,8 +69,12 @@ class Stats:
         with self.lock:
             self.skipped[reason] += 1
 
+    def verdict(self) -> Optional[str]:
+        with self.lock:
+            return session_verdict(self.compared, Counter(self.skipped))
+
     def summary(self) -> str:
-        skipped = ", ".join(f"{reason}: {count}" for reason, count in sorted(self.skipped.items())) or "none"
+        skipped = _reasons_text(self.skipped)
         return (
             f"request walk shadow: {self.compared} calls compared, "
             f"{sum(self.skipped.values())} skipped ({skipped}), {len(self.differences)} differences"
@@ -78,6 +82,37 @@ class Stats:
 
 
 stats = Stats()
+
+# A session with at least this many redact_payload calls must have compared most of them.
+MIN_CALLS_FOR_VERDICT = 200
+
+
+def _reasons_text(skipped: Counter) -> str:
+    return ", ".join(f"{reason}: {count}" for reason, count in sorted(skipped.items())) or "none"
+
+
+def session_verdict(compared: int, skipped: Counter) -> Optional[str]:
+    """The line that fails the session when the comparison did not really run, else None.
+
+    Fails when the shadow saw at least MIN_CALLS_FOR_VERDICT calls and compared none of them,
+    or compared fewer than half of them. Runs with fewer calls (a single test file that
+    patches the engine) are never failed here.
+    """
+    not_compared = sum(skipped.values())
+    calls = compared + not_compared
+    if calls < MIN_CALLS_FOR_VERDICT:
+        return None
+    if compared == 0:
+        return (
+            f"request walk shadow: the comparison did not run: calls={calls}, compared=0, "
+            f"not compared={not_compared} ({_reasons_text(skipped)})"
+        )
+    if not_compared * 2 > calls:
+        return (
+            f"request walk shadow: more than half of the calls were not compared: calls={calls}, "
+            f"compared={compared}, not compared={not_compared} ({_reasons_text(skipped)})"
+        )
+    return None
 
 
 # -- safe descriptions -------------------------------------------------------------------
