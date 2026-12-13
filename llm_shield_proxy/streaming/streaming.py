@@ -20,6 +20,7 @@ from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKE
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import canary_hold_length, json_holds_canary, text_holds_canary
+from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 
 logger = logging.getLogger(__name__)
@@ -1122,6 +1123,27 @@ async def rehydrate_sse_stream(
             watermark_text = ""
             return frames
 
+        def _borrowed_window() -> Optional[SSERehydrationBuffer]:
+            """Any open window, for a scan scoped to the vault; a new one only when none is open."""
+            window = next(iter(buffers.values()), None)
+            if window is None:
+                try:
+                    window = _buffer_for((0, None))
+                except ValueError:
+                    logger.warning("SSE window ceiling reached; this event was not scanned")
+            return window
+
+        def _restore_whole(text: str) -> str:
+            """A field that arrives whole in one event, restored under the stream's output bound."""
+            try:
+                if getattr(type(vault), "rehydrate", None) is Vault.rehydrate:
+                    return vault.rehydrate(text, max_output_bytes=max_output_piece_bytes)
+                return vault.rehydrate(text)
+            except ValueError as exc:
+                if "maximum safe length" in str(exc):
+                    raise StreamCapacityExceeded("Rehydrated citation exceeded maximum safe length") from exc
+                raise
+
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
         def _bounded_output(piece: bytes) -> bytes:
@@ -1514,6 +1536,22 @@ async def rehydrate_sse_stream(
                                             delta["thinking"]
                                         )
                                         line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                    elif native_anthropic and delta.get("type") == "citations_delta":
+                                        # One whole citation per event: no window. With response
+                                        # redaction on, the event is scanned first and the restored
+                                        # values are not scanned again. Scanned whole, without the
+                                        # cross-event tails: two citations are two objects, and joining
+                                        # one's text to the next read a false value at the join.
+                                        scanned_line = True
+                                        event = data_obj
+                                        if settings.ENABLE_RESPONSE_PII_REDACTION:
+                                            window = _borrowed_window()
+                                            if window is not None:
+                                                event = _redact_sibling_strings(data_obj, window, skip_content=False)
+                                        restored = restore_citation(event["delta"].get("citation"), _restore_whole)
+                                        if restored or event != data_obj:
+                                            # Unchanged events keep the provider's bytes.
+                                            line = f"data: {json.dumps(event).decode('utf-8')}"
                                     else:
                                         pass  # Skip deltas carrying neither text nor tool input
                                 # 3. Anthropic Content Block Start / Generic text delta

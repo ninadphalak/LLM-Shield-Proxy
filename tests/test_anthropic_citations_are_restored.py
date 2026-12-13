@@ -1,0 +1,159 @@
+"""Values the proxy replaced come back restored in the citations of an Anthropic reply.
+
+A request that sends documents or search results with citations enabled gets citations
+that quote them as the provider saw them: with stand-ins. The text block was restored, but
+`cited_text`, `document_title`, a search result's `title` and `source` kept the stand-in, so
+the client showed a made-up value as a quote from its own document. Streamed replies carry
+each citation whole in one `citations_delta` event.
+
+Restored: `cited_text`, `document_title`, `title`, and `source` of a search_result_location.
+Passed on as sent: `url`, `encrypted_index`, `file_id`, indices, and fields not listed.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+EMAIL = "jane.doe.4821@example.com"
+OTHER = "omar.haddad.77@example.org"
+MODEL_EMAIL = "written.by.model@example.net"
+UPSTREAM = "https://api.anthropic.com"
+# Built at run time: a provider-shaped key in the source is what secret scanners match.
+CALLER_KEY = "sk-" + "ant-" + "api03-" + "citations-test-key"
+
+client = TestClient(app)
+
+
+def _request(stream: bool) -> Dict[str, Any]:
+    return {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "stream": stream,
+        "messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": f"Invoice for {EMAIL}"},
+             "title": f"Invoice {EMAIL}", "citations": {"enabled": True}},
+            {"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": f"Contact {OTHER}"}]},
+             "title": "Contacts", "citations": {"enabled": True}},
+            {"type": "search_result", "source": f"https://crm.example.com/u/{OTHER}", "title": f"Customer {OTHER}",
+             "content": [{"type": "text", "text": f"Owner {OTHER}"}], "citations": {"enabled": True}},
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "The sky is blue."},
+             "title": "Plain", "citations": {"enabled": True}},
+            {"type": "text", "text": "Who is billed?"},
+        ]}],
+    }
+
+
+def _citations(sent: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What the provider would cite, built from what reached it."""
+    doc, custom, result, plain = sent["messages"][0]["content"][:4]
+    assert EMAIL not in json.dumps(sent) and OTHER not in json.dumps(sent)
+    stand_in = doc["source"]["data"].removeprefix("Invoice for ")
+    quoted = custom["source"]["content"][0]["text"]
+    return [
+        {"type": "char_location", "cited_text": doc["source"]["data"], "document_index": 0, "document_title": doc["title"],
+         "start_char_index": 0, "end_char_index": len(doc["source"]["data"]), "file_id": None, "x_new_field": {"note": stand_in}},
+        {"type": "page_location", "cited_text": doc["source"]["data"], "document_index": 0, "document_title": doc["title"],
+         "start_page_number": 1, "end_page_number": 2, "file_id": None},
+        {"type": "content_block_location", "cited_text": quoted, "document_index": 1, "document_title": custom["title"],
+         "start_block_index": 0, "end_block_index": 1, "file_id": None},
+        {"type": "search_result_location", "cited_text": result["content"][0]["text"], "search_result_index": 0,
+         "source": result["source"], "title": result["title"], "start_block_index": 0, "end_block_index": 1},
+        {"type": "web_search_result_location", "cited_text": f"Page about {stand_in}", "title": f"Profile {stand_in}",
+         "url": f"https://example.com/p?q={stand_in}", "encrypted_index": "Eo8BCioIAhgB"},
+        {"type": "char_location", "cited_text": plain["source"]["data"], "document_index": 3, "document_title": "Plain",
+         "start_char_index": 0, "end_char_index": 16, "file_id": None},
+        {"type": "web_search_result_location", "cited_text": f"Write to {MODEL_EMAIL}", "title": None,
+         "url": "https://example.com/m", "encrypted_index": "Eo8BCioIAhgC"},
+    ]
+
+
+def _sse(events: List[Dict[str, Any]]) -> bytes:
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def _provider(seen: List[List[Dict[str, Any]]]):
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        cites = _citations(sent)
+        seen.append(cites)
+        if not sent.get("stream"):
+            return httpx.Response(200, json={
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "See the documents.", "citations": cites}],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            })
+        events = [
+            {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub",
+                                                  "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "", "citations": []}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "See the documents."}},
+            *({"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": c}} for c in cites),
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(events))
+    return answer
+
+
+def _call(httpx_mock, monkeypatch, stream: bool, redact: bool):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", UPSTREAM)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+    seen: List[List[Dict[str, Any]]] = []
+    httpx_mock.add_callback(_provider(seen), method="POST", url=f"{UPSTREAM}/v1/messages")
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, "anthropic-version": "2023-06-01"},
+                           json=_request(stream))
+    assert response.status_code == 200, response.text
+    if not stream:
+        return response, response.json()["content"][0]["citations"], seen[0]
+    got = [
+        json.loads(line[5:])["delta"]["citation"]
+        for line in response.text.splitlines()
+        if line.startswith("data:") and '"citations_delta"' in line
+    ]
+    return response, got, seen[0]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "streamed"])
+@pytest.mark.parametrize("redact", [False, True], ids=["restore-only", "with-response-redaction"])
+def test_every_citation_type_gets_the_callers_values_back(httpx_mock, monkeypatch, stream, redact):
+    _response, got, sent = _call(httpx_mock, monkeypatch, stream, redact)
+    stand_in = sent[0]["x_new_field"]["note"]
+
+    assert len(got) == len(sent)
+    char, page, block, result, web, plain, model = got
+    for cite in (char, page):
+        assert cite["cited_text"] == f"Invoice for {EMAIL}"
+        assert cite["document_title"] == f"Invoice {EMAIL}"
+    # Two citations, two different values, each restored to its own.
+    assert block["cited_text"] == f"Contact {OTHER}"
+    assert block["document_title"] == "Contacts"
+    assert result["cited_text"] == f"Owner {OTHER}"
+    assert result["title"] == f"Customer {OTHER}"
+    assert result["source"] == f"https://crm.example.com/u/{OTHER}"
+    assert web["cited_text"] == f"Page about {EMAIL}" and web["title"] == f"Profile {EMAIL}"
+    # Addresses, opaque references, ids, indices and unknown fields go back as sent.
+    assert web["url"] == sent[4]["url"] and web["encrypted_index"] == sent[4]["encrypted_index"]
+    assert char["x_new_field"] == {"note": stand_in}
+    for mine, theirs in zip(got, sent):
+        for key in ("type", "document_index", "start_char_index", "end_char_index", "start_page_number",
+                    "end_page_number", "start_block_index", "end_block_index", "search_result_index", "file_id"):
+            assert mine.get(key) == theirs.get(key)
+    # A citation with nothing replaced in it is untouched.
+    assert plain == sent[5]
+    # Text the model wrote is scanned like the text block when response redaction is on.
+    assert (MODEL_EMAIL in model["cited_text"]) is not redact
+
+
+def test_a_streamed_citation_with_nothing_to_restore_keeps_the_providers_bytes(httpx_mock, monkeypatch):
+    response, _got, sent = _call(httpx_mock, monkeypatch, stream=True, redact=False)
+    plain_event = {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": sent[5]}}
+    assert f"event: content_block_delta\ndata: {json.dumps(plain_event)}\n\n" in response.text
