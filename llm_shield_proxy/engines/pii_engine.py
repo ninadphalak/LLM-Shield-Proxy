@@ -800,7 +800,7 @@ _ANNOTATION = re.compile(
 _BLANKS = re.compile(r"[ \t]{0,32}")
 # An unquoted value ends at a space, a quote, ";" (connection strings), "&" (query strings), ","
 # and "<"; and at a JSON escape, so "DB_PASS=x\nNEXT=y" in JSON text gives "x". A "\uXXXX" escape
-# of a character past ASCII that is no space ("Pässwort", as json.dumps writes it) is read.
+# of a character past ASCII that is no space ("P\u00e4sswort", as json.dumps writes it) is read.
 _NON_ASCII_ESCAPE = r"\\u(?!00[0-9][0-9A-Fa-f]|00[Aa]0|1680|20[02][0-9A-Fa-f]|205[Ff]|3000|[Ff][Ee][Ff][Ff])[0-9A-Fa-f]{4}"
 _UNQUOTED_VALUE = re.compile(
     r"(?:[^\s\"'`;&,<\\]|" + _NON_ASCII_ESCAPE + r"|\\(?![nrtbfu\"'/\\]))" + "{1,%d}" % (_PASSWORD_MAX_CHARS + 1)
@@ -994,8 +994,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
             literal = line_end == size or text[line_end] in "\r\n" or text.startswith("\\n", line_end)
             literal = literal or (after_an_escape and text.startswith('"', line_end))
         value = match.group(0)
-        while value and (value[-1] == ":" or value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value):
-            value = value[:-1]  # "pwd=None):" ends a signature
+        while value and (value[-1] in ":," or value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value):
+            value = value[:-1]  # "pwd=None):" ends a signature, "PASSWORD=None," an argument on its line
         options = {"quoted": False, "literal": literal}
         span = (value_start, value_start + len(value))
     found = _password_value(value, key_word=last, colon=separator == ":", after_space=separator == " ", **options)

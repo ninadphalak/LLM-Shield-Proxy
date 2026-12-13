@@ -99,6 +99,7 @@ NOT_PASSWORDS = [
     'query = "password="+pw+"&x"',
     "conn = connect(\n    user=user,\n    password=secret,\n)\nconnect(password=secret)\npassword=secret # set below",
     "def __init__(self, port, PASSWORD=None, timeout=None):\n    env = dict(POSTGRES_PASSWORD=db_password, USER=user)",
+    "settings = dict(\n    DB_PASSWORD=None,\n    PASSWORD=True,\n    PGPASSWORD=password_from_env,\n)",
     "'password' => 'required|string|min:8|confirmed',\n'password' => ['required', 'confirmed'],",
 ]
 
