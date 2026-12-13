@@ -776,7 +776,6 @@ _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
 _TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
 _MASKED = re.compile(r"[*xX\u2022#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
-_PORT_THEN_LIST = re.compile(r"\d{1,5}[,;]")  # "host:443,ops@example.com": a port, not a password
 
 
 def _url_password_value(value: str) -> bool:
@@ -785,8 +784,6 @@ def _url_password_value(value: str) -> bool:
         return False
     if value[0] in "$[" or "]" in value or "{" in value or _TEMPLATE.search(value):
         return False  # "${DB_PASS}", "$PW", "%s", "{password}", a stand-in in tags or crypto mode
-    if _PORT_THEN_LIST.match(value):
-        return False
     return not (_MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value))
 
 

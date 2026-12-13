@@ -40,6 +40,8 @@ FORMS = {
     "percent-encoded": ("postgres://admin:p%40ss" "%3Aw0rd@db:5432/x", "p%40ss" "%3Aw0rd"),
     "@ in the password": ("postgres://admin:p@ss" "!w0rd@db:5432/x", "p@ss" "!w0rd"),
     "IPv6 host": ("postgres://admin:V6!" "pass@[2001:db8::1]:5432/x", "V6!" "pass"),
+    "digits and a comma": ("postgres://admin:42,Secret" "Pw!@db.internal:5432/prod", "42,Secret" "Pw!"),
+    "digits and a semicolon": ("postgres://admin:2024;Win" "ter@db:5432/x", "2024;Win" "ter"),
 }
 _PLACEHOLDER = re.compile(r"\[PASSWORD_\d+\]")
 
@@ -164,9 +166,6 @@ KEEPS_ITS_TYPE = {
     "https://x-access-token:ghp_" + "Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4fGh7j" + "@git/o/r": (
         "https://x-access-token:[GITHUB_PAT_1]@git/o/r"
     ),
-    # A port, then "," or ";" and an address, as in a CSV row or a list: the port is no password.
-    "https://api.example.com:443,ops@example.com": "https://api.example.com:443,[EMAIL_1]",
-    "redis://cache:6379;owner=bob@corp.com": "redis://cache:6379;owner=[EMAIL_1]",
 }
 
 
@@ -302,6 +301,39 @@ def test_a_url_password_in_a_reply_is_replaced_with_response_redaction_on(stream
     assert response.status_code == 200, response.text
 
     assert _reply(response, stream) == "Use postgres://app:[PASSWORD_REDACTED]@db:5432/app first."
+
+
+# A port, then "," or ";" and an address, as in a CSV row or a list, after a scheme: the text from
+# the colon to the "@" is replaced as a URL password and the rest of the address as an e-mail
+# address. Nothing of the address is sent, and the reply gets the original text back.
+# text -> (the address, the words of it that must not be sent)
+PORT_THEN_ADDRESS = {
+    "https://api.example.com:443,ops@example.com": ("ops@example.com", ("ops",)),
+    "redis://cache:6379;owner=bob@corp.com": ("bob@corp.com", ("owner", "bob", "corp")),
+}
+
+
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+@pytest.mark.parametrize("text", sorted(PORT_THEN_ADDRESS))
+def test_an_address_after_a_port_and_a_comma_is_not_sent_and_comes_back(text, mode, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    address, words = PORT_THEN_ADDRESS[text]
+
+    sent, got = _round_trip(text, header, f"port-then-address-{mode}-{len(text)}", False, httpx_mock)
+
+    assert address not in sent, sent
+    for word in words:
+        assert word not in sent, (word, sent)
+    assert got == text
+
+
+def test_a_port_with_no_address_after_it_is_sent_as_written(httpx_mock):
+    text = "see https://api.example.com:443 and ops@example.com"
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "see https://api.example.com:443 and [EMAIL_1]"
 
 
 # --- Settings -----------------------------------------------------------------------------

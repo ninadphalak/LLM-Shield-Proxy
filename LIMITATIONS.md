@@ -59,8 +59,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
   `` ` ``, `\`, `{` or `]`, starts with `$` or `[`, holds a `%` not followed by two hex digits,
-  starts with up to five digits and `,` or `;` (read as a port), or is longer than 256
-  characters, nor when the host after the `@` does not start with a letter, a digit or `[`
+  or is longer than 256 characters, nor when the host after the `@` does not start with a letter, a digit or `[`
   (`${DB_HOST}`, `{{ host }}`, `%s`, `_db`). A
   variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
   word `password` are left alone. When the host name holds a dot followed by two or more letters
@@ -68,7 +67,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   `+` or `-` (`postgres://app:Win!ter2025@db.example.com`), the `EMAIL` rule reads that end of the
   password and the host as an address, so the host is replaced too, as before. A password made
   only of those characters is then replaced whole, with the host, as `EMAIL`. A password that is also an IP address, a phone
-  number, a key or a token keeps that type. In tags and stateless crypto mode the stand-in is
+  number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
