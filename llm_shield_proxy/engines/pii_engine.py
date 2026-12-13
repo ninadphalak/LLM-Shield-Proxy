@@ -2431,29 +2431,24 @@ class PIIEngine:
         else:
             scan_segments.append((0, text))
 
-        # Tier 1: Structured DFA Regex Scanning (including Tier 1.5 Custom Patterns)
+        # Tier 1: Structured DFA Regex Scanning (including Tier 1.5 Custom Patterns). The whole
+        # text, a long run's interior too: the ceilings above bound decoding and the entropy
+        # tier, not the structured patterns, which found nothing in the middle of a path or
+        # token list over 8,192 characters.
         with tracer.start_as_current_span("regex_tier"):
             for entity_type, pattern in _patterns_that_can_match(tier1_patterns, text):
-                for offset, segment in scan_segments:
-                    for match in pattern.finditer(segment):
-                        matched_text = match.group(0)
-                        # classify_tier1_match is deliberately NOT called here.
-                        raw_spans.append(
-                            (offset + match.start(), offset + match.end(), entity_type, matched_text)
-                        )
+                for match in pattern.finditer(text):
+                    matched_text = match.group(0)
+                    # classify_tier1_match is deliberately NOT called here.
+                    raw_spans.append((match.start(), match.end(), entity_type, matched_text))
 
         # Tier 1b: the same patterns over a confusables-folded copy.
         if not text.isascii():
             folded = text.translate(_CONFUSABLE_TRANSLATION)
             if len(folded) == len(text) and folded != text:
-                folded_patterns = _patterns_that_can_match(tier1_patterns, folded)
-                for offset, segment in scan_segments:
-                    folded_segment = folded[offset:offset + len(segment)]
-                    for entity_type, pattern in folded_patterns:
-                        for match in pattern.finditer(folded_segment):
-                            start = offset + match.start()
-                            end = offset + match.end()
-                            raw_spans.append((start, end, entity_type, text[start:end]))
+                for entity_type, pattern in _patterns_that_can_match(tier1_patterns, folded):
+                    for match in pattern.finditer(folded):
+                        raw_spans.append((match.start(), match.end(), entity_type, text[match.start():match.end()]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
         if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:

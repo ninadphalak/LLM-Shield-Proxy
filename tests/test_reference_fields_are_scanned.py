@@ -301,3 +301,21 @@ def test_a_replaced_id_the_model_echoes_comes_back(httpx_mock, monkeypatch):
     assert response.status_code == 200, response.text
     assert EMAIL not in sent[0]
     assert response.json()["choices"][0]["message"]["content"] == "the call was " + EMAIL
+
+
+@pytest.mark.parametrize("separator", ["/", "-", "+"])
+def test_a_value_inside_a_long_run_is_found(httpx_mock, monkeypatch, separator):
+    """The structured patterns read the whole text: a value in the middle of a path or token
+    list over 8,192 characters was not found, because only the run's edges were read."""
+    pad = separator.join(f"seg{index}" for index in range(1500))
+    text = pad + separator + SSN + separator + AWS + separator + pad
+    forwarded = _forwarded(httpx_mock, monkeypatch, "chat", _chat({"role": "user", "content": text}))
+    assert SSN not in forwarded and AWS not in forwarded
+    assert forwarded.count("seg1499") == 2
+
+
+def test_a_uuid_id_is_not_read_as_a_card_number(httpx_mock, monkeypatch):
+    """The first three groups of these UUIDs pass the IIN and Luhn checks."""
+    ids = ["36321910-7105-4412-b8c5-85913147130e", "run_34985137-3352-4305-9ef6-9f0f859fe5ba"]
+    body = _chat(*[m for call_id in ids for m in (_tool_call(call_id=call_id), {"role": "tool", "tool_call_id": call_id, "content": "x"})])
+    assert json.loads(_forwarded(httpx_mock, monkeypatch, "chat", body)) == body
