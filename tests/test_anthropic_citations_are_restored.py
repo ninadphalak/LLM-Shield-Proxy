@@ -157,3 +157,48 @@ def test_a_streamed_citation_with_nothing_to_restore_keeps_the_providers_bytes(h
     response, _got, sent = _call(httpx_mock, monkeypatch, stream=True, redact=False)
     plain_event = {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": sent[5]}}
     assert f"event: content_block_delta\ndata: {json.dumps(plain_event)}\n\n" in response.text
+
+
+# One value of each kind the request side replaces. Key-shaped values are built at run time.
+_KINDS = {
+    "email": EMAIL,
+    "phone": "+1 415 555 0132",
+    "ssn": "123-45-6789",
+    "card": "4111 1111 1111 1111",
+    "aws-key": "AKIA" + "QX7RT2LMNB4KD3ZP",
+    "iban": "DE89 3704 0044 0532 0130 00",
+}
+
+
+@pytest.mark.parametrize("value", list(_KINDS.values()), ids=list(_KINDS))
+def test_a_search_results_source_and_title_never_reach_the_provider_and_come_back(httpx_mock, monkeypatch, value):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", UPSTREAM)
+    seen: List[Dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        seen.append(sent)
+        result = sent["messages"][0]["content"][0]
+        cite = {"type": "search_result_location", "cited_text": result["content"][0]["text"], "search_result_index": 0,
+                "source": result["source"], "title": result["title"], "start_block_index": 0, "end_block_index": 1}
+        return httpx.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Found it.", "citations": [cite]}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    httpx_mock.add_callback(answer, method="POST", url=f"{UPSTREAM}/v1/messages")
+    source, title = f"Record source {value}", f"Record of {value}"
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, "anthropic-version": "2023-06-01"}, json={
+        "model": "claude-sonnet-4-5", "max_tokens": 64,
+        "messages": [{"role": "user", "content": [
+            {"type": "search_result", "source": source, "title": title,
+             "content": [{"type": "text", "text": f"Owner {value}"}], "citations": {"enabled": True}},
+            {"type": "text", "text": "Who owns it?"},
+        ]}],
+    })
+    assert response.status_code == 200, response.text
+    result = seen[0]["messages"][0]["content"][0]
+    assert value not in result["source"] and value not in result["title"]
+    cite = response.json()["content"][0]["citations"][0]
+    assert (cite["source"], cite["title"], cite["cited_text"]) == (source, title, f"Owner {value}")
