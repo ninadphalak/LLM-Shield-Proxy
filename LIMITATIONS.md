@@ -242,6 +242,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - `POST /v1/mcp` is a JSON-RPC gateway for selected methods. It is not currently a complete MCP
   Streamable HTTP implementation: initialization, capabilities, sessions, GET/SSE, and other
   methods are outside the route.
+- An MCP argument that is encoded binary (a base64 image or file) is not scanned as text: only
+  its edges are inspected, as for a blob on the provider routes, and it follows
+  `UNMAPPED_BLOB_POLICY`. A value base64-encoded in the middle of such a file is not found.
 - Empty MCP allowlists deny every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY`
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,

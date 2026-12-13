@@ -87,7 +87,11 @@ does not count them, as 1.8.0 did. Overridable per virtual key. The body key rul
 high-confidence detections (emails, SSNs, formatted cards, secrets); a key that holds only a
 phone number, an IP address or a base64-encoded value still reaches the MCP server as sent.
 Nothing restores a rewritten key in the reply, so a tool that looks records up by such a key
-sees the stand-in.
+sees the stand-in. A string in `params` that is encoded binary (a known file format, or at
+least 128 characters of base64 that decodes to bytes that are not text, plain or in a base64
+`data:` URI) is a [blob](#blobs): `UNMAPPED_BLOB_POLICY` applies, with the path written as
+`params.arguments.file`, and under `block` the call gets a JSON-RPC `-32602` error. Base64 of
+text is scanned in full.
 
 Smaller changes that come with the single scan, with no setting:
 
@@ -266,7 +270,7 @@ detector it flagged all of them.
 | :--- | :--- |
 | `skip` | Forwards it silently. |
 | `warn` (default) | Forwards it and writes an `UNMAPPED_BLOB_FORWARDED` audit record naming the JSON path and byte size. |
-| `block` | Rejects the request with `HTTP 413`, naming the same path in the error. |
+| `block` | Rejects the request with `HTTP 413`, naming the same path in the error. Envoy `ext_proc` answers the client with the same `HTTP 413`, and nothing goes upstream. |
 
 Roll out on `warn`, add the paths the audit trail reports to that role's
 `payload_skip_keys`, then move to `block`. Both this setting and the ceiling are
