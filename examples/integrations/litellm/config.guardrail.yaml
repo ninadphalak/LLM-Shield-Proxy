@@ -14,6 +14,9 @@ model_list:
       model: openai/gpt-4o-mini
       api_key: os.environ/OPENAI_API_KEY
 
+# LiteLLM 1.113.3 refuses to start without a master key, and refuses well-known
+# example values such as sk-1234. Export a random one before you start LiteLLM:
+#   export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 

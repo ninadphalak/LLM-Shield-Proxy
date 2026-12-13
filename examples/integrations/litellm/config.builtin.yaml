@@ -4,7 +4,13 @@
 # 1. Start the Shield (1.9.1 or later) with VALID_VIRTUAL_KEYS=<a key you choose>.
 # 2. Export the same value where LiteLLM runs:
 #      export LLM_SHIELD_PROXY_API_KEY=<that key>
-# 3. litellm --config config.builtin.yaml
+# 3. Export a random LiteLLM master key. LiteLLM 1.113.3 refuses to start without one,
+#    and refuses well-known example values such as sk-1234:
+#      export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
+#    PowerShell:
+#      $env:LITELLM_MASTER_KEY = "sk-" + (python -c "import secrets; print(secrets.token_hex(32))")
+# 4. litellm --config config.builtin.yaml
+# 5. Clients call LiteLLM with the header: Authorization: Bearer $LITELLM_MASTER_KEY
 model_list:
   - model_name: my-model
     litellm_params:

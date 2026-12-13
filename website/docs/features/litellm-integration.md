@@ -102,17 +102,36 @@ Three lines decide whether it works:
 
 ```bash
 export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo
+export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
 litellm --config config.yaml
 ```
 
-Export the key in the same shell that starts LiteLLM. On Windows, when LiteLLM's output goes
-to a file or a service, set `PYTHONUTF8=1` first. Without it LiteLLM 1.113.3 can stop at
-start-up with a `UnicodeEncodeError`.
+In PowerShell, set both on their own lines first:
+
+```powershell
+$env:LLM_SHIELD_PROXY_API_KEY = "sk-shield-demo"
+$env:LITELLM_MASTER_KEY = "sk-" + (python -c "import secrets; print(secrets.token_hex(32))")
+```
+
+Export the keys in the same shell that starts LiteLLM. The second line makes a random master
+key. LiteLLM 1.113.3 refuses to start without a master key, and it also refuses well-known
+example values such as `sk-1234`. Clients send the master key to LiteLLM, as in Step 4. On
+Windows, when LiteLLM's output goes to a file or a service, set `PYTHONUTF8=1` first. Without
+it LiteLLM 1.113.3 can stop at start-up with a `UnicodeEncodeError`.
 
 ### Step 4: is it on?
 
 A reply looks the same whether the guardrail ran or not, so ask the Shield instead. Send one
-request through LiteLLM the way you normally do, then within a minute:
+request through LiteLLM the way you normally do, or with curl from the shell of Step 3. Use a
+model name from your `model_list`:
+
+```bash
+curl -s http://localhost:4000/v1/chat/completions \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "my-model", "messages": [{"role": "user", "content": "Email sarah@example.com"}]}'
+```
+
+Then, within a minute:
 
 ```bash
 docker logs --since 1m shield 2>&1 | grep "guard/"

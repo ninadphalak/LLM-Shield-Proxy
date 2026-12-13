@@ -23,7 +23,9 @@ unless your LiteLLM is older than 1.106.0.
 guardrail itself as `guardrail: llm_shield_proxy`, so nothing is mounted. See LiteLLM's
 [LLM Shield Proxy guardrail](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy)
 page and [Running behind LiteLLM](../../website/docs/features/litellm-integration.md). Use
-llm-shield-proxy 1.9.1 or later.
+llm-shield-proxy 1.9.1 or later. Export a random `LITELLM_MASTER_KEY` before you start
+LiteLLM, as the steps in `config.builtin.yaml` show: LiteLLM 1.113.3 refuses to start without
+a master key, and refuses well-known example values such as `sk-1234`.
 
 The in-process guardrail is for LiteLLM older than 1.106.0. "In front" puts the Shield before
 LiteLLM instead, which is a different direction.
