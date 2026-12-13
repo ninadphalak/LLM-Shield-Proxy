@@ -18,7 +18,8 @@ Two groups are handled differently:
 - **Other providers' message text**, walked generically but always: Gemini `contents`,
   `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
   `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
-  `inputText`. Gemini `inlineData` parts are media and go out unchanged.
+  `inputText`. Gemini `inlineData` parts are media: see
+  [Identifiers, type tags and media](#identifiers-type-tags-and-media).
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
 
@@ -123,20 +124,57 @@ Values the model can send back as tool arguments stay restorable: `enum`, `const
 `default` and `examples`. Tool arguments are rehydrated, so the application still
 receives a value its schema allows.
 
-## What Is Never Rewritten
+## Identifiers, type tags and media
 
-Some values carry structure rather than prose. Rewriting one does not protect anybody
-and can break the request: a tool stops routing, a schema stops validating, a model
-name stops resolving.
+Some values carry structure rather than prose. Rewriting a real one does not protect
+anybody and can break the request: a tool result stops matching its call, a schema stops
+validating, a model name stops resolving. No string is passed unscanned because of the name
+of its key, though. These are read by the structured detectors only: email, SSN, a card
+number with a payment IIN and a valid check digit, IBAN, AWS key ids, OpenAI and Anthropic
+keys, GitHub and Slack tokens, JWTs and private keys. A key that text finds only by its
+entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is not looked for there. These
+fields are:
 
-Built-in protected keys: `model`, `type`, `role`, `format`, `object`, `index`,
-`finish_reason`, `$ref`, `$schema`, `mime_type`, `encoding_format`. Inside `enum`,
-`const`, `default` and `examples` these are only field names, so they are walked there.
+- tool call and item ids (`id`, `tool_call_id`, `tool_use_id`, `call_id`, `file_id`) and tool
+  names (`name` of a tool call, function or content block), at any depth for the id keys;
+- signatures (`signature`, `thought_signature`, `encrypted_content`, and Gemini's
+  `thoughtSignature` in a part of `contents`) that are not encoded binary;
+- a block's `type`, a message's `role`, a document source's `media_type`;
+- a string under a built-in structural key: `model`, `type`, `role`, `format`, `object`,
+  `index`, `finish_reason`, `$ref`, `$schema`, `mime_type`, `encoding_format`;
+- the text fields of a media payload: an image or file URL, `file_id`, `detail`, `format`,
+  `media_type`, `mimeType`. In a URL the values of signed-URL parameters and key formats are
+  forwarded as sent, as on the [request URL](#url-path).
 
-Add your own with `PAYLOAD_PROTECTED_KEYS` globally, or `payload_skip_keys` per role
-in [`policies.yaml`](/docs/policies). JSON is schemaless, so a deployment's own field
-names cannot be known in advance; naming them is how you declare them. Sibling fields
-are still walked.
+The entropy tier and the name model do not run there, and a phone number, an IP address or
+a digit run that is not a card number is not replaced. A card number counts when it is the
+whole value or written in groups (`4111 1111 1111 1111`, `4111-1111-1111-1111`). A bare
+digit run inside a longer value is an id, such as a Vertex endpoint id in `model` or a
+numeric path segment of a signed URL, and is left alone, even when it passes the card
+checks. An email address, SSN, card number or one of those keys written there is replaced.
+
+The tests send a real example of each of these shapes and check that it goes out unchanged:
+OpenAI call ids and file ids, Anthropic tool use ids, model names with dates, Bedrock ARNs,
+Vertex endpoint ids, UUIDs, MCP tool names, signed S3 and GCS image URLs, and the signatures
+of Anthropic thinking blocks and Gemini thought signatures.
+
+A field that holds bytes (`data`, `file_data`, a signature, a `data:` URL) goes out unchanged
+when it is encoded binary: a known file format, or at least 128 characters of base64 whose
+bytes are not mostly printable text. Anything else there is text: `data`, `file_data` and a
+`data:` URL are scanned in full and are never refused as a blob. Base64 of text, plain or in
+a `data:` URL, is decoded and scanned; if a value is found, the text is encoded again in the
+same alphabet, so the field stays valid base64. Shorter base64 whose bytes are not text is
+scanned as it stands, where its random-looking characters can read as a key. A file's
+`filename` is scanned in full.
+
+`REFERENCE_FIELD_SCAN=off` (per virtual key, or globally) forwards all of these as sent, as
+1.11.0 did. Before 1.12.0 they were forwarded as sent.
+
+Add your own keys with `PAYLOAD_PROTECTED_KEYS` globally, or `payload_skip_keys` per role
+in [`policies.yaml`](/docs/policies): a key listed there is skipped whole, never scanned.
+JSON is schemaless, so a deployment's own field names cannot be known in advance; naming them
+is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
+and `examples` the built-in keys are only field names, so they are scanned in full there.
 
 ## Blobs
 
@@ -211,7 +249,8 @@ are scanned in full whatever their length. A `data:` string that is not base64
 (`data:,some text`) is text too.
 
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
-`source`) goes out unchanged and is not a blob.
+`source`, Gemini `inlineData`) is not a blob. Encoded binary there goes out unchanged; see
+[Identifiers, type tags and media](#identifiers-type-tags-and-media) for the rest.
 
 The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
 and their base64, percent and HTML-entity decoding. It does not run the entropy detector or

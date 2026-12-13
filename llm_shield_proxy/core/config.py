@@ -450,6 +450,19 @@ class Settings(BaseSettings):
             "example add 'name' if a tool's function name is ever rewritten."
         ),
     )
+    REFERENCE_FIELD_SCAN: Literal["structured", "off"] = Field(
+        default="structured",
+        description=(
+            "How the request walk reads identifiers, type tags, model names, signatures and the "
+            "text fields of a media payload (tool call ids, `name`, `type`, `model`, an image URL, "
+            "a file id). 'structured' reads them with the structured detectors only (email, SSN, "
+            "card with a valid check digit, IBAN, AWS, OpenAI and Anthropic keys, GitHub and Slack "
+            "tokens, JWTs, private keys; a bare digit run inside a longer value "
+            "is an id, not a card), and a value written there is replaced; bytes that are not encoded binary are scanned as "
+            "text. 'off' forwards them as sent, as 1.11.0 did. Keys in PAYLOAD_PROTECTED_KEYS and a "
+            "virtual key's payload_skip_keys are skipped either way. Overridable per virtual key."
+        ),
+    )
     UNMAPPED_BLOB_POLICY: Literal["skip", "warn", "block"] = Field(
         default="warn",
         description=(
@@ -878,7 +891,8 @@ class Settings(BaseSettings):
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(
-            "Comma-separated values never replaced in text values and replies (a list in "
+            "Comma-separated values never replaced in text values, the fields of "
+            "REFERENCE_FIELD_SCAN (ids, model names, media URLs) and replies (a list in "
             "config.yaml or policies.yaml): a detection whose whole text equals an entry, ASCII "
             "letters compared case-insensitively. '*@example.com' keeps every address at exactly "
             "that domain, '*.internal.example.com' every host name ending in that suffix. A "
@@ -891,7 +905,8 @@ class Settings(BaseSettings):
         default="",
         description=(
             "Comma-separated entity type names (EMAIL, PHONE, IP_ADDRESS, ... and custom pattern "
-            "names) not replaced in text values and replies. An unknown name is refused at "
+            "names) not replaced in text values, the fields of REFERENCE_FIELD_SCAN and replies. "
+            "An unknown name is refused at "
             "start-up. Turning off a key or token type sends those keys to the provider, and "
             "logs a warning at start-up. Settable per role."
         ),
