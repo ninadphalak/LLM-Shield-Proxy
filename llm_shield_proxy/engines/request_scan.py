@@ -50,6 +50,7 @@ from llm_shield_proxy.engines.pii_engine import (
     CompiledProfile,
     ScanBudgetExceeded,
     UnmappedBlobError,
+    is_binary,
     pii_engine,
     request_scan_budget,
     scan_budget_error_message,
@@ -680,13 +681,25 @@ def _scan_mcp_call(
 
 
 def _mcp_walk(
-    value: Any, vault: Any, profile: Optional[CompiledProfile], depth: int, max_depth: int, scan_keys: bool = True
+    value: Any,
+    vault: Any,
+    profile: Optional[CompiledProfile],
+    depth: int,
+    max_depth: int,
+    scan_keys: bool = True,
+    json_path: str = "params",
 ) -> Any:
     """Every string of an MCP call's params, and (`scan_keys`) every key the way request body
-    keys are scanned (high-confidence detections only, identifier-shaped keys left alone)."""
+    keys are scanned (high-confidence detections only, identifier-shaped keys left alone).
+
+    A string that is_binary() proves to be encoded binary (a base64 image or file, a data: URI
+    of one) is a blob, as in a field no policy claims on the provider routes: it follows
+    UNMAPPED_BLOB_POLICY (_handle_unmapped_blob). Scanned as text, the entropy tier replaced it."""
     if depth > max_depth:
         raise ValueError("Maximum payload nesting depth exceeded")
     if isinstance(value, str):
+        if is_binary(value):
+            return pii_engine._handle_unmapped_blob(value, json_path, profile)
         return pii_engine.redact_text(value, vault, profile)
     if isinstance(value, dict):
         walked: Dict[Any, Any] = {}
@@ -694,10 +707,13 @@ def _mcp_walk(
             new_key = pii_engine._redact_key(key, vault, profile) if scan_keys and isinstance(key, str) else key
             while new_key != key and (new_key in walked or new_key in value):
                 new_key = f"{new_key}_"
-            walked[new_key] = _mcp_walk(item, vault, profile, depth + 1, max_depth, scan_keys)
+            walked[new_key] = _mcp_walk(item, vault, profile, depth + 1, max_depth, scan_keys, f"{json_path}.{key}")
         return walked
     if isinstance(value, list):
-        return [_mcp_walk(item, vault, profile, depth + 1, max_depth, scan_keys) for item in value]
+        return [
+            _mcp_walk(item, vault, profile, depth + 1, max_depth, scan_keys, f"{json_path}[{index}]")
+            for index, item in enumerate(value)
+        ]
     return value
 
 
@@ -774,7 +790,18 @@ def scan_request_sync(
                 redacted = _scan_texts(texts or [], vault, profile)
             return ScannedRequest(route=route, method=method, body=redacted, body_kind="texts", new_values=dict(new_values))
         if route == ROUTE_MCP:
-            walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
+            try:
+                walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
+            except UnmappedBlobError as blob_error:
+                refusal = _unmapped_blob_refusal(
+                    blob_error,
+                    virtual_key_id,
+                    request_id,
+                    f"Invalid params: binary data at '{blob_error.json_path}' is not forwarded "
+                    "(UNMAPPED_BLOB_POLICY=block).",
+                )
+                refusal.content["error"]["code"] = JSONRPC_INVALID_PARAMS
+                raise refusal from None
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")
         if route == ROUTE_EXT_PROC and raw_body is not None:
             return _scan_ext_proc_body(raw_body, vault)
