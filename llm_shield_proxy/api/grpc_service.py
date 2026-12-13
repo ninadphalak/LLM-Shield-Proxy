@@ -104,6 +104,10 @@ class ExtProcService(ExternalProcessorBase):
                         # Envoy answers the client itself; nothing goes upstream.
                         await stream.send_message(_scan_budget_immediate_response(budget_error))
                         break
+                    except request_scan.RequestRefused as refusal:
+                        # UNMAPPED_BLOB_POLICY=block: the HTTP route's 413, and nothing upstream.
+                        await stream.send_message(_refusal_immediate_response(refusal))
+                        break
 
                     body_mutation = BodyMutation()
                     body_mutation.body = redacted_body
@@ -167,7 +171,8 @@ class ExtProcService(ExternalProcessorBase):
         """The body to send upstream, from the request scan (runs in the thread pool).
 
         Any JSON root is scanned. A body that cannot be read or scanned is replaced by an
-        error body, never forwarded. ScanBudgetExceeded propagates: Envoy answers 413.
+        error body, never forwarded. ScanBudgetExceeded and RequestRefused (a blob under
+        UNMAPPED_BLOB_POLICY=block) propagate: Envoy answers the client with 413.
         """
         return request_scan.scan_request_sync(route=request_scan.ROUTE_EXT_PROC, raw_body=raw_body, vault=vault).content
 

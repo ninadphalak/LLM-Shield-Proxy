@@ -580,10 +580,12 @@ def _scan_catch_all_body(
     )
 
 
-def _scan_ext_proc_body(raw_body: bytes, vault: Any) -> ScannedRequest:
+def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str) -> ScannedRequest:
     """The Envoy body phase: any JSON root walked; anything unreadable replaced by an error
-    body, never forwarded. ScanBudgetExceeded propagates (Envoy answers 413)."""
+    body, never forwarded. ScanBudgetExceeded propagates (Envoy answers 413). A blob refused
+    by UNMAPPED_BLOB_POLICY=block raises RequestRefused, the HTTP route's 413."""
     scanned = ScannedRequest(route=ROUTE_EXT_PROC)
+    payload: Any = None
     try:
         payload = json.loads(raw_body.decode("utf-8"))
         redacted = _redact_any_json(payload, vault, None)
@@ -592,6 +594,11 @@ def _scan_ext_proc_body(raw_body: bytes, vault: Any) -> ScannedRequest:
         scanned.content = json.dumps(redacted).encode("utf-8")
     except ScanBudgetExceeded:
         raise
+    except UnmappedBlobError as blob_error:
+        message = f"Uninspectable payload at '{blob_error.json_path}'."
+        if isinstance(payload, dict):
+            message += " Declare it in payload_skip_keys for this key, or raise PAYLOAD_MAX_REDACT_STRING_LENGTH."
+        raise _unmapped_blob_refusal(blob_error, virtual_key_id, None, message) from None
     except json.JSONDecodeError:
         # Type name only: a decode error names a position, and some name a fragment.
         logger.error("Malformed JSON payload blocked (%s)", "JSONDecodeError")
@@ -804,7 +811,7 @@ def scan_request_sync(
                 raise refusal from None
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")
         if route == ROUTE_EXT_PROC and raw_body is not None:
-            return _scan_ext_proc_body(raw_body, vault)
+            return _scan_ext_proc_body(raw_body, vault, virtual_key_id)
 
         url: Optional[UrlResult] = None
         if path is not None and route == ROUTE_CATCH_ALL:
