@@ -141,9 +141,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Rehydration covers registered substitutions that survive in the inspected response path.
   Paraphrased, truncated, normalized, encoded, or omitted values may not match.
-- A text in which a value is found is forwarded in its normalized form (Unicode NFKC): a
-  full-width comma or a circled digit elsewhere in that text reaches the provider as `,` or `1`.
-  Zero-width and other invisible characters are removed from every request text, a zero-width
+- A text value in which something is found is forwarded in its normalized form (Unicode NFKC):
+  a full-width comma or a circled digit elsewhere in it reaches the provider as `,` or `1`.
+  Zero-width and other invisible characters are removed from every text value, a zero-width
   joiner in an emoji sequence and a zero-width non-joiner in Persian text included.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
   card-length digit run reaches the provider with that segment replaced. The end user still sees the

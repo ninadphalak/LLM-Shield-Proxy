@@ -76,6 +76,7 @@ To prevent LLMs or attackers from bypassing detection using alternate text encod
 * **Unicode Normalization:** Converts full-width and composed glyphs into canonical forms (NFKC) before scanning.
 
 Normalization is for detection. What reaches the provider:
-* A text in which nothing is found is forwarded as the client wrote it, less the invisible characters above. A full-width comma, a circled digit or a ligature in it is kept.
-* A text in which something is found is forwarded in its normalized form, with the stand-ins in it.
-* The invisible characters (`INVISIBLE_CHARS_PATTERN` in `engines/pii_engine.py`) are removed from every request text, with or without a finding: they can carry a value no detector reads, such as ASCII written in Unicode tag characters. This includes a zero-width joiner inside an emoji sequence and a zero-width non-joiner in Persian text.
+* A text value (message text, tool arguments and results, `/v1/guard/redact` texts) in which nothing is found is forwarded as the client wrote it, less the invisible characters. A full-width comma, a circled digit or a ligature in it is kept.
+* A text value in which something is found is forwarded in its normalized form, with the stand-ins in it.
+* The invisible characters (`INVISIBLE_CHARS_PATTERN` in `engines/pii_engine.py`) are removed from every text value, with or without a finding: they can carry a value no detector reads, such as ASCII written in Unicode tag characters. This includes a zero-width joiner inside an emoji sequence and a zero-width non-joiner in Persian text.
+* JSON keys, headers, the request URL and identifiers (ids, model names, signatures) in which nothing is found are forwarded byte for byte, invisible characters included.
