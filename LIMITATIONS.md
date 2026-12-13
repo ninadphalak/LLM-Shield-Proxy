@@ -62,7 +62,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   percent-encoded, as the URL standard requires; written raw, the password is not found. A value
   that reads as code is left alone: a variable, a call, an attribute, a template (`${DB_PASS}`,
   `{{ password }}`, `%s`), a type, `None`, `null`, `true`, an empty or masked value (`****`,
-  `xxxx`), and the word `password` itself. So a password of letters only, unquoted, after a
+  `xxxx`), and the word `password` itself. A label written right after a dollar sign is read as
+  a variable, and its value is not replaced (`$DB_PASS=value`, `$DB_PASS: value`, or a shell
+  prompt `$` with no space before the label, as in `user@host:~$DB_PASS=value`). With a space
+  after the prompt (`$ DB_PASS=value`, `$ export DB_PASS=value`) the value is replaced. So a password of letters only, unquoted, after a
   lowercase label is not found (`password = letmein`, YAML `password: letmein`), except on a line
   that starts with `label=` (`db.password=letmein`). Nor is a quoted password with a space in
   it, or one shorter than four characters after a label. When a URL password holds only letters,

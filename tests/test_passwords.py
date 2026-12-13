@@ -442,3 +442,20 @@ def test_a_variable_at_the_start_of_the_text_is_left_alone(text, prompt, httpx_m
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == text
+
+
+# A documented limit (LIMITATIONS.md): a label right after a dollar sign is read as a variable.
+@pytest.mark.parametrize(
+    ("text", "replaced"),
+    [
+        ("$DB_PASS=" + _SECRET, False),
+        ("$DB_PASS: " + _SECRET, False),
+        ("user@host:~$DB_PASS=" + _SECRET, False),
+        ("$ DB_PASS=" + _SECRET + " ./run.sh", True),
+        ("$ export DB_PASS=" + _SECRET, True),
+    ],
+)
+def test_a_label_right_after_a_dollar_sign_is_read_as_a_variable(text, replaced):
+    found = [(s[2], s[3]) for s in pii_engine.detect_spans(text)]
+
+    assert found == ([("PASSWORD", _SECRET)] if replaced else [])
