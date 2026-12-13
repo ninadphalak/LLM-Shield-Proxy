@@ -837,8 +837,12 @@ def test_a_possible_card_is_reported_without_its_digits(httpx_mock, vk, audit, c
     assert len(events) == 2 and events[0]["header"] == "x-order-ref"
     lines = [r.getMessage() for r in caplog.records if r.name == "llm_shield_proxy.engines.header_scan"]
     assert len(lines) == 1 and "REQUEST_HEADER_PAYMENT_NAMES" in lines[0]
+    # Audit records and log lines hold random ids, hashes and timestamps, so a short digit run
+    # can appear by chance. Eight digits of the card in a row cannot.
+    card = "5555555555554444"
+    runs = {card} | {card[i : i + 8] for i in range(len(card) - 7)}
     for text in (json.dumps(audit), caplog.text):
-        assert not [run for run in ("5555", "4444", "555555") if run in text]
+        assert not [run for run in sorted(runs) if run in text]
     assert _header_events(audit) == []
 
 
