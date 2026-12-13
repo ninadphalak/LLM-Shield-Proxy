@@ -174,7 +174,12 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
 # address, an SSN, an IP address, a card, an IBAN, a password, an encoded or a custom type,
 # whatever its name holds) gets the stand-in of its type: the shape of a password or of a
 # custom value could tell what it is made of.
-_KEPT_SHAPE = {"SECRET_KEY": "hex", "PHONE": "digits", "LONG_DIGIT_RUN": "digits", "MRN": "digits"}
+_KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
+    "SECRET_KEY": "hex",
+    "PHONE": "digits",
+    "LONG_DIGIT_RUN": "digits",
+    "MRN": "digits",
+}
 # Hex digits of one letter case, and digits with the separators of build, order and version
 # numbers, dates and times. At most 64 characters (a SHA-256 digest), because a stream keeps
 # every prefix of every stand-in in an index: a longer value keeps the stand-in of its type.
