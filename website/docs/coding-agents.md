@@ -71,8 +71,8 @@ cache does not match.
   `redacted_thinking` blocks and `metadata`. With `ENABLE_CANARY_TRIPWIRE` on, the canary is also
   added to the end of the top-level `system` prompt. The reply keeps the Anthropic shape, streamed
   and not streamed, and values are put back in text, tool-call input, thinking and citations. In a
-  citation, `cited_text`, `document_title`, `title` and the `source` of a search result are restored;
-  `url`, `encrypted_index`, `file_id` and the indices are passed on as the provider sent them. The
+  citation, `cited_text`, `document_title`, `title` and the `source` of a search result are restored.
+  In a stream, `url` and the other fields of a citation are passed on as the provider sent them. The
   character offsets (`start_char_index`, `end_char_index`) count characters of the document as the
   provider saw it, with stand-ins in it, so they may not match the agent's own text when a value in
   the document was replaced. This works with `UPSTREAM_BASE_URL=https://api.anthropic.com` and with
@@ -92,6 +92,14 @@ cache does not match.
   same, but a piece of it may arrive in a later chunk, because the proxy held it back. A stream
   that fails ends with one error the SDK raises: a Gemini error object, or an Ollama
   `{"error": ...}` line, and any held text is sent before it.
+- **Every field of a reply that is not streamed.** For every provider, Cohere and Bedrock
+  included, values are put back in every string of a successful JSON reply: citations,
+  server tool results, a field the provider adds next. A thinking `signature`,
+  `thoughtSignature`, `encrypted_content`, `redacted_thinking` data, encrypted reasoning, a
+  citation's `encrypted_index` and Bedrock's reasoning `signature` and `redactedContent` go back
+  exactly as the provider sent them; a tool argument with one of these names is restored. A
+  string that is JSON text gets the values escaped for JSON, so it still parses, except with
+  `STATELESS_CRYPTO`. [Limitations](limitations.md) lists the exceptions.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
@@ -116,14 +124,14 @@ cache does not match.
 
 ## What does not work yet
 
-- **Gemini native and Ollama native replies keep some fields as sent.** Grounding data,
-  citations, `logprobsResult` and a Gemini function call streamed in parts (`partialArgs`) are
-  passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
+- **Gemini native and Ollama native streams keep some fields as sent.** In a stream, grounding
+  data, citations, `logprobsResult` and a Gemini function call streamed in parts (`partialArgs`)
+  are passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
   replies. FinOps metering does not count them. An error the proxy answers itself on these routes
   (401, 413, 502, a provider error) has the OpenAI error shape; the SDKs still raise on its status.
-- **Some Anthropic reply blocks keep the stand-in.** The results of server tools (web search, web
-  fetch, code execution), MCP tool results, `stop_sequence`, and the input of a server or MCP tool
-  call in a reply that is not streamed are passed on as the provider sent them.
+- **Some Anthropic stream blocks keep the stand-in.** In a stream, the results of server tools (web
+  search, web fetch, code execution), MCP tool results and `stop_sequence` are passed on as the
+  provider sent them. A reply that is not streamed has them restored.
 - **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never

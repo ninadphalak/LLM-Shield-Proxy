@@ -1,4 +1,6 @@
-"""Restores the caller's values in the citations of an Anthropic Messages reply.
+"""Restores the caller's values in the citations of a streamed Anthropic Messages reply.
+
+A reply that is not streamed is restored in every string by `reply_restore.restore_reply`.
 
 A citation quotes the documents and search results the request sent, as the provider saw
 them: with stand-ins where the proxy replaced a value. These string fields are restored:
@@ -8,7 +10,7 @@ them: with stand-ins where the proxy replaced a value. These string fields are r
 - `title`: a search result's title, or a web page's title.
 - `source` of a `search_result_location`: the `source` the client gave its search result.
 
-Everything else goes back exactly as the provider sent it: `url` and `encrypted_index` of a
+In a stream, everything else goes back exactly as the provider sent it: `url` and `encrypted_index` of a
 web search result, `file_id`, `type`, the indices, and any field this list does not name.
 
 The character offsets (`start_char_index`, `end_char_index`) count characters of the document
@@ -39,15 +41,4 @@ def restore_citation(citation: Any, restore: Callable[[str], str]) -> bool:
             if restored != value:
                 citation[field] = restored
                 changed = True
-    return changed
-
-
-def restore_block_citations(block: Any, restore: Callable[[str], str]) -> bool:
-    """Restores, in place, every citation of one content block. True when one changed."""
-    citations = block.get("citations") if isinstance(block, dict) else None
-    if not isinstance(citations, list):
-        return False
-    changed = False
-    for citation in citations:
-        changed = restore_citation(citation, restore) or changed
     return changed

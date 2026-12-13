@@ -15,9 +15,11 @@ inside `functionCall.args` and `functionResponse.response`, `executableCode.code
 `codeExecutionResult.output`; Ollama `message.content`, `message.thinking`, `response`,
 `thinking`, and the strings inside `message.tool_calls[].function.arguments`. Text is an
 ordered channel (one per candidate and kind, answer or thought) and goes through the stream
-window the chat path uses, so a stand-in cut at any character comes back whole. Everything else
-passes through as sent: ids, usage, finish reasons, safety ratings, citations, grounding data,
-`thoughtSignature`, Ollama totals and `context`.
+window the chat path uses, so a stand-in cut at any character comes back whole. In a stream,
+everything else passes through as sent: ids, usage, finish reasons, safety ratings, citations,
+grounding data, `thoughtSignature`, Ollama totals and `context`. In a whole (non-streamed) reply,
+every other string is then restored by `reply_restore.restore_reply`; `thoughtSignature` is sealed
+and goes back as sent.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import logging
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote_plus
 
 import orjson as json
@@ -34,6 +36,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
+from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
@@ -139,7 +142,7 @@ class NativeRestorer:
         self._max_output_bytes = max_output_bytes
         self._canary = canary
         self._growth_limit = growth_limit
-        self._growth = 0
+        self.growth = 0
         self._tails = _SiblingPathTails()
         self._windows: Dict[Key, SSERehydrationBuffer] = {}
         self._last: Dict[Key, Tuple[Dict[str, Any], str]] = {}
@@ -150,6 +153,13 @@ class NativeRestorer:
         self._budget = max_output_bytes
         self._changed = False
         self._redact = False
+        # What a whole reply's restore handled: (id(holder), field), or (id(event), None) for a
+        # whole event. `restore_native_reply` restores every other string after it.
+        self.handled: Set[Tuple[int, Any]] = set()
+
+    def _handled(self, holder: Any, field: Any) -> None:
+        if self._growth_limit is not None:
+            self.handled.add((id(holder), field))
 
     def _slots(self, event: Dict[str, Any]) -> Tuple[List[Slot], List[Key]]:
         """The text channels of one event, in order, and the channels it closes."""
@@ -188,8 +198,8 @@ class NativeRestorer:
             if self._budget < 0:
                 raise StreamCapacityExceeded("Rehydrated native reply event exceeded maximum safe length")
             return
-        self._growth += len(after.encode("utf-8")) - len(before.encode("utf-8"))
-        if self._growth > self._growth_limit:
+        self.growth += len(after.encode("utf-8")) - len(before.encode("utf-8"))
+        if self.growth > self._growth_limit:
             raise StreamCapacityExceeded("Rehydrated native reply exceeded maximum safe length")
 
     def _whole(self, text: str) -> str:
@@ -243,11 +253,13 @@ class NativeRestorer:
                         holder = _dict(_dict(part).get(key))
                         if isinstance(holder.get(field), kind):
                             holder[field] = self._walk(holder[field])
+                            self._handled(holder, field)
             return
         for call in _list(_dict(event.get("message")).get("tool_calls")):
             function = _dict(_dict(call).get("function"))
             if isinstance(function.get("arguments"), dict):
                 function["arguments"] = self._walk(function["arguments"])
+                self._handled(function, "arguments")
 
     def _feed(self, key: Key, text: str, final: bool = False) -> str:
         """Text through its channel's window; with `final`, the window's held text too."""
@@ -278,11 +290,15 @@ class NativeRestorer:
         index, channel = key
         if self._fmt == GEMINI:
             part = {"text": tail, **({"thought": True} if channel == "thought" else {})}
-            return {"candidates": [{"content": {"parts": [part], "role": "model"}, "index": index}]}
-        field = "thinking" if channel == "thought" else ("content" if self._chat else "response")
-        if self._chat:
-            return {**self._ids, "message": {"role": "assistant", "content": "", field: tail}, "done": False}
-        return {**self._ids, "response": "", field: tail, "done": False}
+            frame = {"candidates": [{"content": {"parts": [part], "role": "model"}, "index": index}]}
+        else:
+            field = "thinking" if channel == "thought" else ("content" if self._chat else "response")
+            if self._chat:
+                frame = {**self._ids, "message": {"role": "assistant", "content": "", field: tail}, "done": False}
+            else:
+                frame = {**self._ids, "response": "", field: tail, "done": False}
+        self._handled(frame, None)
+        return frame
 
     def process(self, event: Any, redact: bool) -> Tuple[List[Dict[str, Any]], Any, bool]:
         """Events to send before `event`, `event` restored, and whether it changed.
@@ -309,6 +325,7 @@ class NativeRestorer:
             swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails) if redact else event
             try:
                 restored = self._walk(swept)
+                self._handled(restored, None)
             except (TypeError, KeyError, AttributeError):
                 restored = swept
             return frames, restored, self._changed or swept != event
@@ -322,6 +339,7 @@ class NativeRestorer:
             slots, _closing = self._slots(event)  # the same places in the scanned copy
         for (key, holder, field), text in zip(slots, texts):
             holder[field] = self._feed(key, text)
+            self._handled(holder, field)
             if self._growth_limit is not None:
                 self._last[key] = (holder, field)  # a whole reply only: a stream never looks back
         frames: List[Dict[str, Any]] = []
@@ -363,13 +381,16 @@ class NativeRestorer:
         return frames
 
 
-def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: Optional[str], limit: int) -> Any:
+def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: Optional[str], budget: Any) -> Any:
     """A whole (non-streamed) reply: one object, or (Gemini) a JSON array of stream chunks.
 
-    Restored as the stream would be, so a stand-in cut across two chunks of an array comes back
-    whole, and with `redact` scanned as the stream would be. Restoring may add at most `limit`
-    bytes; past it StreamCapacityExceeded.
+    Its text channels and whole fields are restored as the stream would restore them, so a
+    stand-in cut across two chunks of an array comes back whole, and with `redact` the reply is
+    scanned as the stream would be. Then `restore_reply` restores every other string. Both draw
+    on `budget` (`api.main._RehydrateBudget`): past it StreamCapacityExceeded or
+    RehydratedOutputTooLarge.
     """
+    limit = max(budget.remaining, 0)
     restorer = NativeRestorer(fmt, vault, limit, canary, growth_limit=limit)
     out: List[Any] = []
     for event in root if isinstance(root, list) else [root]:
@@ -377,7 +398,8 @@ def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: 
         out += frames
         out.append(restored)
     out += restorer.finish(into_last=True)
-    return out if isinstance(root, list) else out[-1]
+    budget.remaining -= max(restorer.growth, 0)
+    return restore_reply(out if isinstance(root, list) else out[-1], vault, budget, restorer.handled)
 
 
 async def rehydrate_native_stream(
