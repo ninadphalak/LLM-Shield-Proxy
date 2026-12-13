@@ -3,7 +3,7 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The **Exponential Retries** feature retries the same provider after a temporary failure, such as HTTP `502 Bad Gateway`, `503` or a connection error. The wait grows between attempts so the provider is not flooded.
+The **Exponential Retries** feature retries the same provider after a temporary failure: a connection error, a timeout, or a provider `408` or `5xx` such as `502 Bad Gateway` or `503`. The wait grows between attempts so the provider is not flooded. Any other `4xx`, such as `404`, `409`, `415` or `422`, is not retried: the same request gets the same answer, so it goes back to the client at once.
 
 A provider rate limit (HTTP `429`, or `529` from Anthropic) is not retried by default. The proxy sends it back to the client once, with the provider's `retry-after`, `x-should-retry` and rate-limit headers, and the client's own backoff decides when to try again. A configured fallback provider is still tried once first. `RETRY_ON_RATE_LIMIT=true` brings back retries on a rate limit.
 
@@ -11,6 +11,7 @@ A provider rate limit (HTTP `429`, or `529` from Anthropic) is not retried by de
 1. **Backoff:** Before retry number n (counted from 0), the proxy waits `min(5, 0.5 * 2^n)` seconds times a random factor between 0.5 and 1. The first wait is at most 0.5 seconds, the second at most 1 second, and no wait is longer than 5 seconds.
 2. **Jitter:** The random factor spreads retries from concurrent requests over time.
 3. **Rate limits go back to the client.** A provider 429 or 529 is not retried by default. Most SDKs and coding agents retry on their own and read `retry-after`; a second retry loop in the proxy would multiply the requests the provider sees. With `RETRY_ON_RATE_LIMIT=true` the proxy retries a 429 or 529 up to `MAX_RETRIES` times. Each wait is then at least the provider's `retry-after-ms` or `retry-after`, and a `retry-after` over 60 seconds ends the retries: the client gets the reply.
+4. **The provider's retry signal is followed on a 408 or 5xx.** `x-should-retry: false` stops the retries. A `retry-after-ms` or `retry-after` makes each wait at least that long, and a value over 10 seconds ends the retries: the client gets the reply with its headers, after a configured fallback provider is tried once.
 
 ```mermaid
 flowchart TD
@@ -36,7 +37,7 @@ flowchart TD
 | `RETRY_ON_RATE_LIMIT` | Retry a provider 429 or 529 inside the proxy, honouring `retry-after` up to 60 seconds (default false). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Non-Recoverable Errors:** The retry engine ignores client-side errors like `400 Bad Request` or `401 Unauthorized` because retrying them will never succeed. 
+* **Non-Recoverable Errors:** A provider `4xx` other than `408`, `429` and `529` is never retried, because retrying it will not succeed. A `400`, `401` or `403` also skips the fallback provider; any other such `4xx` still tries a configured fallback once.
 * **Stateful Tool Calls:** Retrying a text generation request is usually safe. However, retrying a state-changing tool call (e.g., `execute_sql_insert`) can cause duplicate actions if the upstream provider lacks idempotency keys. Always test retries on state-changing paths.
 
 ## FAQ

@@ -664,7 +664,15 @@ class Settings(BaseSettings):
         ),
     )
     ENABLE_RETRY_FAILOVER: bool = Field(default=True, description="Enable upstream retry and explicit failover logic")
-    MAX_RETRIES: int = Field(default=3, description="Maximum transient retry attempts")
+    MAX_RETRIES: int = Field(
+        default=3,
+        description=(
+            "Maximum retries of the same provider after a connection error, a timeout, or a "
+            "provider 408 or 5xx other than 529, unless the provider sends x-should-retry: false "
+            "or a retry-after over 10 s. 429 and 529 follow RETRY_ON_RATE_LIMIT. Any other 4xx "
+            "is not retried."
+        ),
+    )
     RETRY_ON_RATE_LIMIT: bool = Field(
         default=False,
         description=(
