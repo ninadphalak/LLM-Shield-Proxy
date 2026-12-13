@@ -265,3 +265,21 @@ def test_a_reply_without_stand_ins_goes_back_unchanged(httpx_mock):
 
     assert response.status_code == 200, response.text
     assert response.json() == sent
+
+
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG", "STATELESS_CRYPTO"])
+def test_every_masking_mode_restores_json_text_and_unknown_keys(httpx_mock, mode):
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        text = json.dumps({"to": email, "card": card})
+        return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
+                "x_note": f"Email {email} and charge card {card} today"}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url=UPSTREAM + "/v1/chat/completions")
+    response = client.post("/v1/chat/completions", headers={**AUTH, "X-Shield-Masking-Mode": mode},
+                           json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert json.loads(body["choices"][0]["message"]["content"]) == {"to": EMAIL, "card": CARD}
+    assert body["x_note"] == PROMPT

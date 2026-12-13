@@ -70,11 +70,16 @@ class _Walk:
         self.warned = False
         # A vault with no restorable value restores nothing: no string is parsed as JSON.
         self.restorable = bool(getattr(vault, "token_to_original", True))
+        # Only a vault with a token map can restore escaped. A STATELESS_CRYPTO vault decrypts
+        # its tokens as it finds them, so a string that only parses as JSON gets the plain
+        # restore, as before; `arguments` by name keeps what it had (see json_escaped_vault).
+        self.escapable = hasattr(vault, "token_to_original")
 
     def string(self, value: str, json_text: bool) -> str:
         if not self.restorable:
             return value
-        vault = self.json_vault if json_text or _is_json_text(value) else self.vault
+        json_text = json_text or (self.escapable and _is_json_text(value))
+        vault = self.json_vault if json_text else self.vault
         return self.budget.rehydrate(vault, value)
 
     def node(self, node: Any, depth: int) -> Any:
