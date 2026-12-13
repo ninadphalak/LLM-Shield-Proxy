@@ -28,10 +28,10 @@ flowchart TD
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `VAULT_ADDR` | The URL of the HashiCorp Vault cluster. | [View in deployment.md](/docs/deployment) |
-| `VAULT_AUTH_METHOD` | The authentication mechanism (`kubernetes`, `approle`, `token`). | [View in deployment.md](/docs/deployment) |
+| `VAULT_AUTH_METHOD` | The authentication mechanism (`KUBERNETES`, `APPROLE` or `TOKEN`, in capital letters; the default is `TOKEN`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Dynamic Lease Renewal:** A background task automatically attempts to renew supported Vault leases before they expire. If renewal fails, the proxy will eventually lose access when the lease expires.
+* **Periodic Refresh:** A background task reads the secret again every `VAULT_REFRESH_INTERVAL_SECONDS` (default 300). If a read fails, the proxy keeps the secrets it already loaded. It does not renew Vault leases.
 * **Startup Failure:** If Vault is unreachable or authentication fails, the proxy will fail to start. Test your deployment's behavior during Vault outages.
 * **Memory Exposure:** Secrets are not written to disk by the application, but they reside in memory. Core dumps, swap space, hypervisor snapshots, or compromised host OS access can still expose them.
 
