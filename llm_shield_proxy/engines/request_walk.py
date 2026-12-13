@@ -855,6 +855,10 @@ class RequestWalk:
         role: Any,
     ) -> Any:
         if not isinstance(value, dict):
+            if shape.restorable == "always":
+                # A tool call or function that is not an object is restorable too, whatever
+                # the role of the turn (kept on purpose, as for an object).
+                restorable = True
             return self._do(shape.not_object, value, vault, profile, depth, max_depth, path, restorable, role)
         variant = shape.variant
         if variant is not None:

@@ -1095,6 +1095,56 @@ def test_non_object_bodies_give_the_same_result_in_both_walks():
     assert not found, f"{len(found)} values differ; the first: " + " | ".join(found[:5])
 
 
+# -- fixed bodies ----------------------------------------------------------------------------
+
+# Deep walk on, no protected keys, no role, a plain vault.
+FIXED_SETUP = Setup(deep=True, blob_policy="warn", reference_scan="structured", protected="", role=None,
+                    masking="structural", scan_limit=None)
+
+
+def _fixed_problems(
+    named_bodies: List[Tuple[str, Dict[str, Any]]], setup: Setup = FIXED_SETUP, walk_class: Optional[type] = None,
+) -> List[str]:
+    """Each body through the live walk and the reference (or `walk_class`), on a new vault."""
+    found = []
+    for name, payload in named_bodies:
+        with applied(setup):
+            case = shadow.run_live(pii_engine, copy.deepcopy(payload), Vault(synthetic=False), None)
+            problems = case.check(walk_class)
+        if problems:
+            found.append(f"{name}: " + "; ".join(problems))
+    return found
+
+
+def _turns_with_a_bare_tool_call() -> Iterator[Tuple[str, Dict[str, Any]]]:
+    for role in ("system", "developer", "user", "assistant"):
+        for name, fields in (
+            ("tool_calls entry is a string", {"tool_calls": ["call " + EMAIL]}),
+            ("tool_calls is a string", {"tool_calls": "call " + EMAIL}),
+            ("tool_calls entry is a list", {"tool_calls": [["call " + EMAIL, CARD_INT]]}),
+            ("tool_calls is a number", {"tool_calls": CARD_INT}),
+            ("function_call is a string", {"function_call": "fn " + EMAIL}),
+            ("function_call is a list", {"function_call": ["fn " + EMAIL]}),
+            ("tool_calls is one object", {"tool_calls": {"custom": {"input": "mail " + EMAIL}}}),
+            ("function_call is an object", {"function_call": {"name": "f", "arguments": "mail " + EMAIL}}),
+        ):
+            yield f"{role} turn, {name}", {"messages": [{"role": role, "content": "x", **fields}]}
+
+
+def test_a_tool_call_that_is_not_an_object_is_restorable_in_every_turn():
+    """A tool call or function_call is restorable whatever the role of its turn, also when it
+    is a string, a list or a number instead of an object (as the old walk did)."""
+    bodies = list(_turns_with_a_bare_tool_call())
+    found = _fixed_problems(bodies)
+    assert not found, f"{len(found)} bodies differ; the first: " + " | ".join(found[:5])
+    for name, payload in bodies:
+        vault = Vault(synthetic=False)
+        with applied(FIXED_SETUP):
+            pii_engine.redact_payload(copy.deepcopy(payload), vault)
+        state = vault.dump_state()
+        assert state["token_to_original"] and not state["one_way_original_to_token"], name
+
+
 def test_generated_bodies_reach_every_shape_and_outcome():
     """The generated set is not trivially passing: it reaches every request shape, every
     setting, and every way a walk can end (output, each refusal)."""
