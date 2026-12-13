@@ -144,8 +144,9 @@ cache does not match.
   `invalid_request_error`, and nothing reaches the provider. Google answers an upload's first
   request with an address on its own host, and the client sends the file there directly, past
   the proxy; earlier versions passed that address on. To use a file anyway, upload it with a
-  client that connects to Google directly (the file then reaches Google unscanned) and name its
-  `uri` in the request you send through the proxy.
+  client that connects to Google directly, with an API key of the same Google project as the
+  proxy's key (the file then reaches Google unscanned), and name its `uri` in the request you
+  send through the proxy.
 - **FinOps metering does not count these agents.** Metering reads the OpenAI usage fields.
   Anthropic Messages replies and streamed Responses API replies are not counted. See
   [FinOps stream_options injection](features/ultra-low-latency-streaming-traffic-engineering/automatic-finops-stream-options-injection.md).
