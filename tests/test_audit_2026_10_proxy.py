@@ -145,7 +145,7 @@ def test_streamed_jsonrpc_with_response_redaction_takes_the_scanned_path(httpx_m
     assert "dave@example.net" not in response.text
 
 
-# pii_engine.py:PIIEngine._deep_redact:non-string-leaves-and-keys-unscanned
+# request_walk.py:RequestWalk._tree (was pii_engine.py:PIIEngine._deep_redact):non-string-leaves-and-keys-unscanned
 
 
 def test_numbers_and_keys_are_scanned_in_request_walks():

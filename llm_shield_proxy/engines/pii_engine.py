@@ -31,7 +31,9 @@ from urllib.parse import unquote
 import yaml
 from pydantic import BaseModel
 
-from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
+from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAULT_PROTECTED_PAYLOAD_KEYS
+from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
@@ -110,7 +112,8 @@ BLOB_BOUNDARY_SCAN_CHARS = 256
 # Deliberately NOT `_PERCENT_RUN_DELIMITERS`.
 _ENTITY_RUN_DELIMITERS = frozenset(" \t\r\n\f\v\"'<>{}[](),")
 
-# Indirect prompt injection override patterns in tool / retrieval contexts
+# Indirect prompt injection override patterns in tool / retrieval contexts. The request walk
+# applies it (engines/request_walk.py, INJECTION_FILTER_ROLES).
 INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
     r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
 )
@@ -1023,42 +1026,6 @@ def calculate_shannon_entropy(text: str) -> float:
     return entropy
 
 
-# Keys whose subtrees redact_payload already walks by shape. Deep redaction skips
-# them so a value is never redacted twice; redacting a synthetic placeholder would
-# mint a second token and rehydration would restore the placeholder, not the original.
-_TARGETED_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"messages", "prompt", "system", "input", "instructions", "tools", "functions"}
-)
-
-# Message text of the other provider shapes the proxy routes: Gemini (`contents`,
-# `systemInstruction`, embedding `content` and `requests`), Cohere v1 (`message`,
-# `chat_history`, `preamble`, `documents`, embed `texts`, rerank `query`) and Bedrock's
-# native Titan body (`inputText`). Walked whatever ENABLE_DEEP_PAYLOAD_REDACTION says: that
-# setting governs fields no shape claims, and these are messages. They are walked where and
-# how the deep walk walked them, so with the setting on nothing changes but one-way-ness.
-_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
-    {
-        "contents", "systemInstruction", "system_instruction", "content", "requests",
-        "message", "chat_history", "preamble", "documents", "texts", "query",
-        "inputText",
-    }
-)
-
-# The application's own instructions in those shapes, one-way like `system` and
-# `instructions`: a model that echoes a placeholder from them gets the placeholder back.
-_ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
-
-# Turns the application writes, not the caller. Their values are redacted one-way, like a
-# tool description: a caller who gets the model to echo the placeholder must receive the
-# placeholder, not the application's value.
-_PRIVILEGED_ROLES: frozenset[str] = frozenset({"system", "developer"})
-
-
-def _is_privileged_role(role: Any) -> bool:
-    """Type-safe membership: a client can send `role` as a list, which is unhashable."""
-    return isinstance(role, str) and role in _PRIVILEGED_ROLES
-
-
 # Numbers are scanned on their decimal form, because a card number sent as a JSON integer
 # is the same identifier as the string. Only structure-validated detectors apply to a
 # number (see PIIEngine.detect_number): the PHONE and digit-run patterns match any 7+ digit
@@ -1084,14 +1051,6 @@ _SCHEMA_CONTAINER_KEYS: frozenset[str] = frozenset(
     }
 )
 NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | _SCHEMA_CONTAINER_KEYS
-_PATH_SEGMENT = re.compile(r"[^.\[\]]+")
-
-
-def _path_scans_numbers(json_path: str) -> bool:
-    """False when any key along a walk label is a schema keyword or schema container."""
-    return not any(segment in NO_NUMBER_SCAN_KEYS for segment in _PATH_SEGMENT.findall(json_path))
-
-
 
 
 # Detectors trusted on an object key. A key is not prose: a numeric-string map key, a date
@@ -1115,30 +1074,10 @@ def _high_confidence(spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, 
     ]
 
 
-# Numeric request settings whose value is never an identifier, wherever they appear. A
-# random `seed` is routinely 9+ digits and would otherwise read as a phone number.
-_NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
-    {
-        "seed", "max_tokens", "max_completion_tokens", "max_output_tokens", "budget_tokens",
-        "n", "top_k", "top_logprobs", "dimensions", "created", "logprobs",
-    }
-)
-
-# Values that are token ids, not text: `logit_bias` maps token ids to weights.
-_TOKEN_ID_KEYS: frozenset[str] = frozenset({"logit_bias"})
-
 # Object keys that are plainly field names (no '@', spaces, digit runs or non-ASCII) are
 # not scanned; anything else is, because a key is forwarded just like a value.
 _STRUCTURAL_KEY_PATTERN = re.compile(r"[A-Za-z_$][A-Za-z0-9_\-.$]{0,63}")
 _KEY_DIGIT_RUN = re.compile(r"\d{4}")
-
-
-# Paths whose integer elements are token ids (legacy `prompt`, embeddings `input`).
-_TOKEN_ID_PATH = re.compile(r"(?:prompt|input)(?:\[\d+\])*")
-
-
-def _is_numeric_setting(key: Any, value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and key in _NUMERIC_SETTING_KEYS
 
 
 def _is_structural_key(key: Any) -> bool:
@@ -1146,59 +1085,6 @@ def _is_structural_key(key: Any) -> bool:
         not isinstance(key, str)
         or (_STRUCTURAL_KEY_PATTERN.fullmatch(key) is not None and _KEY_DIGIT_RUN.search(key) is None)
     )
-
-# Anthropic document sources that hold text. Base64, url and file sources hold binary or a
-# reference and pass through.
-_TEXT_DOCUMENT_SOURCES: frozenset[str] = frozenset({"text", "content"})
-
-# Tool definitions: redacted whatever ENABLE_DEEP_PAYLOAD_REDACTION says, because they are
-# a known request shape, not an unrecognised field.
-_TOOL_DEFINITION_KEYS: tuple[str, ...] = ("tools", "functions")
-
-# Identifiers the application sets for its end user. Redacted one-way whatever the deep
-# switch says: a reply that echoes the placeholder must not hand the identifier to its
-# reader.
-_END_USER_ID_KEYS: tuple[str, ...] = ("user", "safety_identifier")
-
-# Inside a tool definition, the keywords that hold caller-authored prose. Values redacted
-# out of them are one-way: the reply never gets them back. Everything else in a definition
-# stays restorable, because `enum`, `const`, `default` and `examples` hold values the model
-# sends back as tool arguments, and those are rehydrated.
-_TOOL_PROSE_KEYS: frozenset[str] = frozenset({"description", "title"})
-
-# JSON Schema keywords whose value maps names to subschemas. The keys of that map are
-# property names, not keywords, so protected keys must not match them: a tool property
-# called `type` or `format` is a subschema whose description is caller text like any
-# other, and matching it by name skipped it wholesale.
-_SCHEMA_NAME_MAPS: frozenset[str] = frozenset(
-    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
-)
-
-# JSON Schema keywords whose value is JSON data rather than schema. No key inside that data
-# is structural, so the BUILT-IN protected keys do not apply there: an enum member
-# `{"type": <email>}` is a value the model may send, and skipping its `type` would forward
-# the email. Keys an operator protected, and policy skip keys, still hold -- those are an
-# explicit promise that the value goes out unchanged, wherever it sits.
-_SCHEMA_VALUE_KEYWORDS: frozenset[str] = frozenset({"enum", "const", "examples", "default"})
-
-
-# Inside a message, content block or input item, every field the shape walk does not handle
-# is scanned in full (see _redact_remaining_fields). Two kinds of DIRECT field are scanned
-# differently; anything deeper is walked whatever its key is called, so `metadata.name` or
-# `metadata.data` is ordinary data.
-#
-# A string under one of these keys: identifiers that link a tool result to its call or name a
-# tool, and blobs the provider verifies byte for byte (a thinking `signature`,
-# `redacted_thinking` `data`, `encrypted_content`). Rewriting a real one breaks the request,
-# and their high entropy is what Tier 2 flags, so they get the reference scan
-# (_redact_reference_field): encoded binary goes out unchanged, anything else is read by the
-# structured detectors only.
-_OPAQUE_MESSAGE_KEYS: frozenset[str] = frozenset(
-    {
-        "id", "tool_call_id", "tool_use_id", "call_id", "name", "signature", "thought_signature",
-        "thoughtSignature", "data", "encrypted_content", "file_id",
-    }
-)
 
 # Media payloads, by shape (see _is_media_field): the exact fields an image, audio or file
 # part's payload has. Rewriting an image URL breaks the reference, and an inline file is a
@@ -1213,12 +1099,8 @@ _MEDIA_SHAPES: Dict[str, frozenset[str]] = {
     "inline_data": frozenset({"mime_type", "data"}),
 }
 
-# Gemini's inline media part. Unlike the other shapes it sits inside `contents`, which the
-# deep walk handles, so the deep walk recognises it too (see _deep_redact).
-_INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
-
 # Anthropic source types that hold media or a reference, and the field each must carry. A
-# `text` or `content` source is a document's text, handled by _redact_document_block.
+# `text` or `content` source is a document's text (engines/request_walk.py, DOCUMENT_SOURCE).
 _MEDIA_SOURCE_NEEDS: Dict[str, str] = {"base64": "data", "url": "url", "file": "file_id"}
 
 _MEDIA_URL_PREFIXES: tuple[str, ...] = ("data:", "http://", "https://")
@@ -1245,18 +1127,6 @@ def _looks_like_media_bytes(payload: str, has_pii: Optional[Callable[[str], bool
 # Media fields that hold the bytes themselves.
 _MEDIA_BYTES_KEYS: frozenset[str] = frozenset({"data", "file_data"})
 
-# Identifier keys whose STRING values get the reference scan at any depth of the scan, not
-# only as a direct field: an `audio.id`, an annotation's `file_id`, a nested tool `call_id`.
-# Rewriting a real one breaks the reference and a high-entropy id is what Tier 2 flags, so
-# only the structured detectors read them. `name` and `data` are not here: below a direct
-# field they are ordinary data (`metadata.name`), scanned in full.
-# `thought_signature` is Gemini's: its OpenAI-compatible API carries it in a tool call's
-# `extra_content.google`, and rejects a replayed call whose signature changed. Its own API
-# writes `thoughtSignature` in a part.
-_NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
-    {"id", "call_id", "tool_call_id", "tool_use_id", "file_id", "thought_signature", "thoughtSignature"}
-)
-
 # A Gemini part's signature in `contents`, which the deep walk reads: the reference scan,
 # not a scan as text, where the entropy tier changed real signatures.
 _THOUGHT_SIGNATURE_KEYS: frozenset[str] = frozenset({"thoughtSignature", "thought_signature"})
@@ -1267,11 +1137,6 @@ _THOUGHT_SIGNATURE_KEYS: frozenset[str] = frozenset({"thoughtSignature", "though
 _BYTES_KEYS: frozenset[str] = frozenset(
     {"data", "file_data", "signature", "thought_signature", "thoughtSignature", "encrypted_content"}
 )
-
-# Handled keys whose string value no shape walk scans: a block's `type`, a message's `role`,
-# a tool call's `id`, a function's `name`, an interpreter image's `url`, a document source's
-# `media_type`. _redact_remaining_fields gives them the reference scan.
-_REFERENCE_HANDLED_KEYS: frozenset[str] = frozenset({"role", "type", "id", "name", "url", "media_type"})
 
 # A query pair of a URL, for the signed parameters a reference scan leaves alone.
 _URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
@@ -1291,11 +1156,6 @@ _UUID_IN_ID = re.compile(
 _reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], str]]] = contextvars.ContextVar(
     "pii_reference_memo", default=None
 )
-# The keys skipped whole for the request being walked (_explicit_keys), set by redact_payload.
-_request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = contextvars.ContextVar(
-    "pii_request_explicit_keys", default=None
-)
-
 # Reference values in which the structured detectors found nothing, per pattern list (a
 # reload builds new lists): their string hashes (SipHash under this process's random key),
 # never the text. The ids of a conversation's history come back on every turn. Bounded: a set
@@ -1324,7 +1184,7 @@ def _is_media_value(field: str, item: str, has_pii: Optional[Callable[[str], boo
     if field == "url":
         return item.startswith(_MEDIA_URL_PREFIXES) and not any(ch.isspace() for ch in item)
     if field == "filename":
-        return True  # scanned separately by _redact_remaining_fields
+        return True  # scanned separately by _redact_media
     pattern = _MEDIA_FIELD_PATTERNS.get(field)
     return bool(pattern and pattern.fullmatch(item))
 
@@ -1349,102 +1209,6 @@ def _is_media_field(key: str, value: Any, has_pii: Optional[Callable[[str], bool
     if key in ("input_audio", "inlineData", "inline_data"):
         return "data" in value
     return "file_data" in value or "file_id" in value
-
-
-# Replayed model and caller text found by that scan. Scanned whole whatever its length: past
-# the blob ceiling only a string's edges are inspected, and a long reasoning trace is text,
-# not an attachment.
-_REPLAYED_TEXT_KEYS: frozenset[str] = frozenset(
-    {"reasoning_content", "reasoning", "refusal", "thinking", "transcript", "cited_text", "text"}
-)
-
-# What the message walk in redact_payload handles by shape.
-_MESSAGE_HANDLED_KEYS: frozenset[str] = frozenset(
-    {"role", "content", "name", "tool_calls", "function_call", "messages"}
-)
-
-# Handled keys whose value is a string when a client follows the API. A shape walk only
-# touches the string form, so an object or list under one of them is scanned by
-# _redact_remaining_fields instead of being skipped as handled.
-_TEXT_VALUED_HANDLED_KEYS: frozenset[str] = frozenset({"role", "type", "text", "name", "id", "title", "context", "url"})
-
-# What the message walk handles by shape inside one `tool_calls` entry, and inside its
-# `custom` object. Every other field of either is scanned.
-_TOOL_CALL_HANDLED_KEYS: frozenset[str] = frozenset({"id", "type", "function", "custom"})
-_CUSTOM_TOOL_CALL_HANDLED_KEYS: frozenset[str] = frozenset({"name", "input"})
-_FUNCTION_HANDLED_KEYS: frozenset[str] = frozenset({"name", "arguments"})
-_INTERPRETER_OUTPUT_HANDLED_KEYS: frozenset[str] = frozenset({"type", "logs", "url"})
-_DOCUMENT_SOURCE_HANDLED_KEYS: frozenset[str] = frozenset({"type", "media_type", "data", "content"})
-
-# What the content-block walks handle by shape. A document's `title` and `context` belong
-# here too; they are added for document blocks only.
-_BLOCK_HANDLED_KEYS: frozenset[str] = frozenset({"type", "text", "input", "content"})
-
-# What _redact_text_blocks handles by shape: only the text.
-_TEXT_BLOCK_HANDLED_KEYS: frozenset[str] = frozenset({"type", "text"})
-
-# What _redact_input_item handles by shape.
-_INPUT_ITEM_HANDLED_KEYS: frozenset[str] = frozenset(
-    {"role", "type", "content", "summary", "arguments", "output", "input", "code", "outputs"}
-)
-
-
-def _block_handled_keys(block: Dict[str, Any]) -> frozenset[str]:
-    """The keys of one content block the shape walk handled."""
-    if block.get("type") == "document":
-        return _BLOCK_HANDLED_KEYS | {"title", "context", "source"}
-    return _BLOCK_HANDLED_KEYS
-
-
-def _protected_inside_schema_data(protected: frozenset[str]) -> frozenset[str]:
-    """`protected` minus the built-in structural keys nobody also listed explicitly.
-
-    A built-in key an operator put in PAYLOAD_PROTECTED_KEYS, or a role put in its
-    `payload_skip_keys`, is an explicit promise and still holds.
-    """
-    explicit = settings.payload_operator_protected_keys_set | _policy_skip_keys()
-    return protected - (DEFAULT_PROTECTED_PAYLOAD_KEYS - explicit)
-
-
-def _skips_whole_value(key: Any, value: Any, protected: frozenset[str]) -> bool:
-    """True when the value under a protected key goes out unchanged, unscanned.
-
-    A built-in structural key such as `format` normally holds a word ("json", "float").
-    When it holds an object or a list instead, that is data: Anthropic's
-    `output_config.format`, the Responses API's `text.format` and Ollama's `format` hold a
-    whole JSON schema there, so it is walked like any other value. A key an operator listed
-    in PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys`, is skipped whatever it holds.
-    """
-    if key not in protected:
-        return False
-    if not isinstance(value, (dict, list)) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
-        return True
-    return key in settings.payload_operator_protected_keys_set or key in _policy_skip_keys()
-
-
-def _explicit_keys() -> frozenset[str]:
-    """The keys an operator put in PAYLOAD_PROTECTED_KEYS or a role in `payload_skip_keys`.
-
-    Read once per request (redact_payload sets _request_explicit_keys): the settings and the
-    role do not change while one request is walked.
-    """
-    cached = _request_explicit_keys.get()
-    if cached is not None:
-        return cached
-    return settings.payload_operator_protected_keys_set | _policy_skip_keys()
-
-
-def _is_named_structure(key: Any, value: Any, explicit: Optional[frozenset[str]] = None) -> bool:
-    """A string under a built-in structural key (`model`, `type`, `format`) nobody listed.
-
-    It is not skipped: it gets the reference scan (_redact_reference), so an email or key
-    written there is replaced. A key an operator put in
-    PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys` (`explicit`, read when not
-    given), is still skipped whole.
-    """
-    if not isinstance(value, str) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
-        return False
-    return key not in (_explicit_keys() if explicit is None else explicit)
 
 
 def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
@@ -2087,17 +1851,6 @@ def scan_budget_error_message(limit: int) -> str:
         f"(PAYLOAD_MAX_SCAN_CHARS={limit}). Send less text per request, or "
         "raise PAYLOAD_MAX_SCAN_CHARS for this key."
     )
-
-
-def _policy_skip_keys() -> frozenset[str]:
-    """Keys the active virtual key's policy claims, so deep redaction leaves them alone."""
-    policy = request_policy_ctx.get() or {}
-    declared = policy.get("payload_skip_keys")
-    if isinstance(declared, str):
-        declared = [part.strip() for part in declared.split(",")]
-    if not isinstance(declared, (list, tuple, set, frozenset)):
-        return frozenset()
-    return frozenset(str(key) for key in declared if str(key).strip())
 
 
 def _custom_patterns_problem(path: str, detail: str) -> str:
@@ -2811,271 +2564,30 @@ class PIIEngine:
 
         Raises:
             ScanBudgetExceeded: the request carries more text than PAYLOAD_MAX_SCAN_CHARS.
+
+        The walk and the table of request shapes it follows are in engines/request_walk.py.
         """
-        with request_scan_budget():
-            # One reference-scan result per distinct value in this request (_redact_reference).
-            memo = _reference_memo.set({}) if _reference_memo.get() is None else None
-            explicit = _request_explicit_keys.set(_explicit_keys()) if memo is not None else None
-            try:
-                return self._redact_payload(payload, vault, active_profile, depth, max_depth)
-            finally:
-                if explicit is not None:
-                    _request_explicit_keys.reset(explicit)
-                if memo is not None:
-                    _reference_memo.reset(memo)
+        return self._request_walk.redact_payload(payload, vault, active_profile, depth, max_depth)
 
-    def _redact_payload(
-        self,
-        payload: Dict[str, Any],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        depth: int,
-        max_depth: int,
-    ) -> Dict[str, Any]:
-        """The request walk behind redact_payload, inside the request's scan budget."""
-        if depth > max_depth:
-            raise ValueError("Maximum payload nesting depth exceeded")
+    def redact_json_value(
+        self, value: Any, vault: Vault, active_profile: Optional[CompiledProfile] = None
+    ) -> Any:
+        """A redacted copy of a request body that is a JSON value other than an object.
 
-        if not isinstance(payload, dict):
-            return payload
+        Strings are scanned as text, numbers are checked, and list items and object fields
+        are walked by the request walk's rules for a value of unknown type.
+        """
+        return self._request_walk.redact_value(value, vault, active_profile, 0, 20, "$")
 
-        new_payload = payload.copy()
+    @property
+    def _request_walk(self) -> Any:
+        """The request walk on this engine's detectors (engines/request_walk.py)."""
+        walk = self.__dict__.get("_request_walk_instance")
+        if walk is None:
+            from llm_shield_proxy.engines.request_walk import RequestWalk
 
-        # Redact OpenAI / Anthropic messages array
-        if "messages" in new_payload and isinstance(new_payload["messages"], list):
-            redacted_messages = []
-            for msg in new_payload["messages"]:
-                if isinstance(msg, dict):
-                    if "messages" in msg:
-                        redacted_messages.append(
-                            self.redact_payload(msg, vault, active_profile, depth=depth + 1, max_depth=max_depth)
-                        )
-                        continue
-
-                    msg_copy = msg.copy()
-                    role = msg_copy.get("role", "")
-                    restorable = not _is_privileged_role(role)
-
-                    # 1. Redact message content (string or multi-part content blocks)
-                    if "content" in msg_copy and isinstance(msg_copy["content"], str):
-                        content_str = msg_copy["content"]
-                        # Indirect Prompt Injection Defense in tool responses
-                        if role in ("tool", "function"):
-                            content_str = INDIRECT_PROMPT_INJECTION_PATTERN.sub(
-                                "[SYSTEM_OVERRIDE_BLOCKED]", content_str
-                            )
-                        msg_copy["content"] = self.redact_text(
-                            content_str, vault, active_profile, restorable=restorable
-                        )
-                    elif "content" in msg_copy and isinstance(msg_copy["content"], list):
-                        msg_copy["content"] = [
-                            self._redact_message_block(
-                                block, vault, active_profile, role, restorable, depth + 2, max_depth
-                            )
-                            for block in msg_copy["content"]
-                        ]
-                    elif isinstance(msg_copy.get("content"), dict):
-                        # One block where a list was expected. A provider rejects it, but
-                        # only after the body has arrived, so it is scanned like a block.
-                        msg_copy["content"] = self._redact_message_block(
-                            msg_copy["content"], vault, active_profile, role, restorable, depth + 2, max_depth
-                        )
-                    elif msg_copy.get("content") is not None:
-                        # A number (or other scalar) where text was expected is scanned too.
-                        msg_copy["content"] = self._redact_unexpected(
-                            msg_copy["content"], vault, active_profile, depth + 2, max_depth, "messages.content", restorable
-                        )
-
-                    # 2. Redact message participant name if present
-                    if "name" in msg_copy and isinstance(msg_copy["name"], str):
-                        raw_name = msg_copy["name"]
-                        spaced_name = raw_name.replace("_", " ")
-                        redacted_spaced = self.redact_text(
-                            spaced_name, vault, active_profile, restorable=restorable
-                        )
-                        if redacted_spaced != spaced_name:
-                            msg_copy["name"] = redacted_spaced.replace(" ", "_")
-                        elif raw_name and raw_name[0].isupper():
-                            mint = _token_minter(vault, restorable)
-                            msg_copy["name"] = mint(raw_name, "PERSON").replace(" ", "_")
-
-                    # 3. Redact OpenAI tool_calls in multi-turn agent history. `tool_calls` and
-                    # `function_call` are handled keys, so whatever shape they have is scanned
-                    # here or not at all.
-                    if "tool_calls" in msg_copy:
-                        tool_calls = msg_copy["tool_calls"]
-                        if isinstance(tool_calls, list):
-                            msg_copy["tool_calls"] = [
-                                self._redact_tool_call(tc, vault, active_profile, depth + 2, max_depth)
-                                for tc in tool_calls
-                            ]
-                        else:
-                            # One call where a list was expected, or another type.
-                            msg_copy["tool_calls"] = self._redact_tool_call(
-                                tool_calls, vault, active_profile, depth + 2, max_depth
-                            )
-
-                    # 4. Redact legacy OpenAI function_call
-                    if "function_call" in msg_copy:
-                        msg_copy["function_call"] = self._redact_function_object(
-                            msg_copy["function_call"], vault, active_profile, depth + 2, max_depth,
-                            "messages.function_call",
-                        )
-
-                    # 5. Everything else a client replays: `reasoning_content`, `refusal`,
-                    # `audio.transcript` and whatever a provider adds next.
-                    self._redact_remaining_fields(
-                        msg_copy, _MESSAGE_HANDLED_KEYS, vault, active_profile,
-                        depth + 1, max_depth, "messages", restorable, references=frozenset(),
-                    )
-
-                    redacted_messages.append(msg_copy)
-                else:
-                    redacted_messages.append(
-                        self._redact_unexpected(msg, vault, active_profile, depth + 1, max_depth, "messages")
-                    )
-            new_payload["messages"] = redacted_messages
-        elif new_payload.get("messages") is not None:
-            # `messages` is skipped by deep redaction, so a value of any other type is
-            # scanned here or not at all.
-            new_payload["messages"] = self._redact_unexpected(
-                new_payload["messages"], vault, active_profile, depth + 1, max_depth, "messages"
-            )
-
-        # Redact legacy OpenAI prompt field
-        if "prompt" in new_payload:
-            if isinstance(new_payload["prompt"], str):
-                new_payload["prompt"] = self.redact_text(new_payload["prompt"], vault, active_profile)
-            elif isinstance(new_payload["prompt"], list):
-                # Token-id lists hold only integers, which the fallback leaves alone.
-                new_payload["prompt"] = [
-                    self.redact_text(p, vault, active_profile)
-                    if isinstance(p, str)
-                    else self._redact_unexpected(p, vault, active_profile, depth + 1, max_depth, "prompt")
-                    for p in new_payload["prompt"]
-                ]
-            elif isinstance(new_payload["prompt"], dict):
-                new_payload["prompt"] = self._redact_prompt_object(
-                    new_payload["prompt"], vault, active_profile, depth + 1, max_depth
-                )
-
-        # Redact system prompt if separated at top level. One-way: see _PRIVILEGED_ROLES.
-        if "system" in new_payload:
-            if isinstance(new_payload["system"], str):
-                new_payload["system"] = self.redact_text(
-                    new_payload["system"], vault, active_profile, restorable=False
-                )
-            elif isinstance(new_payload["system"], list):
-                new_payload["system"] = self._redact_text_blocks(
-                    new_payload["system"], vault, active_profile, restorable=False
-                )
-            else:
-                new_payload["system"] = self._redact_unexpected(
-                    new_payload["system"], vault, active_profile, depth + 1, max_depth, "system", restorable=False
-                )
-
-        # Redact the Responses API instructions field, one-way like `system`.
-        if "instructions" in new_payload:
-            if isinstance(new_payload["instructions"], str):
-                new_payload["instructions"] = self.redact_text(
-                    new_payload["instructions"], vault, active_profile, restorable=False
-                )
-            elif isinstance(new_payload["instructions"], list):
-                new_payload["instructions"] = [
-                    self._redact_input_item(item, vault, active_profile, restorable=False)
-                    for item in new_payload["instructions"]
-                ]
-            else:
-                new_payload["instructions"] = self._redact_unexpected(
-                    new_payload["instructions"], vault, active_profile, depth + 1, max_depth, "instructions",
-                    restorable=False,
-                )
-
-        # Redact embeddings / moderation / responses input field
-        if "input" in new_payload:
-            if isinstance(new_payload["input"], str):
-                new_payload["input"] = self.redact_text(new_payload["input"], vault, active_profile)
-            elif isinstance(new_payload["input"], list):
-                new_payload["input"] = [
-                    self.redact_text(item, vault, active_profile)
-                    if isinstance(item, str)
-                    else self._redact_input_item(item, vault, active_profile)
-                    for item in new_payload["input"]
-                ]
-            elif isinstance(new_payload["input"], dict):
-                new_payload["input"] = self._redact_input_item(new_payload["input"], vault, active_profile)
-
-        protected = settings.payload_protected_keys_set | _policy_skip_keys()
-        ceiling = settings.PAYLOAD_MAX_REDACT_STRING_LENGTH
-
-        # Tool definitions. Their prose is redacted one-way; see _TOOL_PROSE_KEYS. No blob
-        # handling (None): it exists to skip base64 attachments, and a definition is text.
-        # With it, a description past the ceiling had only its edges scanned, and one that
-        # began "data:" was forwarded unscanned as if it were a media URI.
-        for key in _TOOL_DEFINITION_KEYS:
-            if key in new_payload and key not in protected:
-                new_payload[key] = self._deep_redact(
-                    new_payload[key],
-                    vault,
-                    active_profile,
-                    protected,
-                    None,
-                    depth + 1,
-                    max_depth,
-                    key,
-                    one_way_keys=_TOOL_PROSE_KEYS,
-                    scan_numbers=False,  # schemas: bounds, defaults and enums are not PII
-                )
-
-        # End-user identifiers; see _END_USER_ID_KEYS. Only a detected value is replaced,
-        # so an opaque id such as "user-123" goes through as sent. Nothing checks the
-        # field's type, so an object or list is walked one-way too.
-        for key in _END_USER_ID_KEYS:
-            if key in new_payload and key not in protected:
-                new_payload[key] = self._deep_redact(
-                    new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
-                    restorable=False,
-                )
-
-        # A gateway such as LiteLLM merges `extra_body` into the provider request, so it
-        # can carry the same fields as the top level, `system` and `tools` included. Walk
-        # it as a request of its own, or deep redaction would put that application text
-        # into the restorable vault.
-        if isinstance(new_payload.get("extra_body"), dict) and "extra_body" not in protected:
-            new_payload["extra_body"] = self.redact_payload(
-                new_payload["extra_body"], vault, active_profile, depth=depth + 1, max_depth=max_depth
-            )
-
-        # Everything else still reaches the provider verbatim. Walk those too: the other
-        # providers' message text always, everything else unless the deep walk is off. One
-        # loop in payload order, so token numbering is what it was with the deep walk on.
-        deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
-        for key in list(new_payload):
-            if key in _TARGETED_PAYLOAD_KEYS or key == "extra_body":
-                continue
-            if _skips_whole_value(key, new_payload[key], protected):
-                if deep and _is_named_structure(key, new_payload[key]):
-                    new_payload[key] = self._redact_reference_field(key, new_payload[key], vault, active_profile)
-                continue
-            if key in _END_USER_ID_KEYS:
-                continue
-            if not deep and key not in _PROVIDER_TEXT_KEYS:
-                continue
-            if _is_numeric_setting(key, new_payload[key]):
-                continue
-            new_payload[key] = self._deep_redact(
-                new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
-                restorable=key not in _ONE_WAY_PROVIDER_TEXT_KEYS,
-                scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
-                reference_keys=_THOUGHT_SIGNATURE_KEYS,
-            )
-        if deep:
-            # A key is forwarded like a value, so an identifier used as a key is scanned.
-            new_payload = self._rename_pii_keys(
-                new_payload, _TARGETED_PAYLOAD_KEYS | protected, vault, active_profile
-            )
-
-        return new_payload
+            walk = self.__dict__["_request_walk_instance"] = RequestWalk(self)
+        return walk
 
     def _redact_number(
         self,
@@ -3339,7 +2851,9 @@ class PIIEngine:
             elif field_name in shape and isinstance(item, str):
                 item = self._redact_reference_field(field_name, item, vault, active_profile, restorable)
             else:
-                item = self._redact_unexpected(item, vault, active_profile, 0, 20, f"{key}.{field_name}", restorable)
+                item = self._request_walk.redact_value(
+                    item, vault, active_profile, 0, 20, f"{key}.{field_name}", restorable
+                )
             redacted[field_name] = item
         return redacted
 
@@ -3371,377 +2885,6 @@ class PIIEngine:
         if _is_structural_key(key):
             return key
         return self.redact_key_text(key, vault, active_profile, restorable)[0]
-
-    def _rename_pii_keys(
-        self,
-        node: Dict[str, Any],
-        skip: frozenset[str],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        restorable: bool = True,
-    ) -> Dict[str, Any]:
-        """A copy of `node` whose keys outside `skip` are scanned; values are untouched."""
-        renamed: Dict[str, Any] = {}
-        changed = False
-        for key, value in node.items():
-            new_key = key if key in skip else self._redact_key(key, vault, active_profile, restorable)
-            if new_key != key:
-                changed = True
-                while new_key in renamed or new_key in node:
-                    new_key = f"{new_key}_"
-            renamed[new_key] = value
-        return renamed if changed else node
-
-    def _redact_unexpected(
-        self,
-        value: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        depth: int,
-        max_depth: int,
-        json_path: str,
-        restorable: bool = True,
-    ) -> Any:
-        """Scans a value the shape walk did not expect, instead of passing it through.
-
-        The shape walk owns the keys in _TARGETED_PAYLOAD_KEYS and deep redaction skips
-        them, so a value of a type the walk does not handle (a string where a block was
-        expected, an object where a list was) is scanned here or reaches the provider in
-        clear. A provider may reject the shape, but only after it has received the body.
-        """
-        if depth > max_depth:
-            raise ValueError("Maximum payload nesting depth exceeded")
-        if value is None or isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)):
-            if _TOKEN_ID_PATH.fullmatch(json_path) or not _path_scans_numbers(json_path):
-                return value  # token ids in `prompt` / embeddings `input`; schema numbers
-            return self._redact_number(value, vault, active_profile, restorable)
-        if isinstance(value, str):
-            return self.redact_text(value, vault, active_profile, restorable=restorable)
-        if isinstance(value, list):
-            return [
-                self._redact_unexpected(item, vault, active_profile, depth + 1, max_depth, f"{json_path}[{index}]", restorable)
-                for index, item in enumerate(value)
-            ]
-        if isinstance(value, dict):
-            # The same rules as any other field: media payloads by shape, opaque ids and
-            # signatures, operator- and policy-protected keys all go out unchanged.
-            copy = value.copy()
-            self._redact_remaining_fields(
-                copy, frozenset(), vault, active_profile, depth, max_depth, json_path, restorable,
-                scan_numbers=_path_scans_numbers(json_path),
-            )
-            return copy
-        return value
-
-    def _redact_function_object(
-        self,
-        function: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        depth: int,
-        max_depth: int,
-        json_path: str,
-    ) -> Any:
-        """Redacts a `function` / `function_call` object: `arguments` text, then every other field.
-
-        `arguments` is JSON text when a client follows the API, and is scanned as a string.
-        An object or list there, or a `function` that is not an object, is scanned too.
-        """
-        if not isinstance(function, dict):
-            return self._redact_unexpected(function, vault, active_profile, depth, max_depth, json_path)
-        fn_copy = function.copy()
-        arguments = fn_copy.get("arguments")
-        if isinstance(arguments, str):
-            fn_copy["arguments"] = self.redact_text(arguments, vault, active_profile)
-        elif arguments is not None:
-            fn_copy["arguments"] = self._redact_unexpected(
-                arguments, vault, active_profile, depth + 1, max_depth, f"{json_path}.arguments"
-            )
-        self._redact_remaining_fields(
-            fn_copy, _FUNCTION_HANDLED_KEYS, vault, active_profile, depth, max_depth, json_path
-        )
-        return fn_copy
-
-    def _redact_tool_call(
-        self,
-        tool_call: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        depth: int,
-        max_depth: int,
-    ) -> Any:
-        """Redacts one entry of a message's `tool_calls`, a copy of it."""
-        if not isinstance(tool_call, dict):
-            return self._redact_unexpected(tool_call, vault, active_profile, depth, max_depth, "messages.tool_calls")
-        tc_copy = tool_call.copy()
-        if "function" in tc_copy:
-            tc_copy["function"] = self._redact_function_object(
-                tc_copy["function"], vault, active_profile, depth + 1, max_depth, "messages.tool_calls.function"
-            )
-        # A custom (free-form) tool call carries its text in `custom.input`, not in
-        # `function.arguments`.
-        if "custom" in tc_copy:
-            custom = tc_copy["custom"]
-            if isinstance(custom, dict):
-                custom_copy = custom.copy()
-                if isinstance(custom_copy.get("input"), str):
-                    custom_copy["input"] = self.redact_text(custom_copy["input"], vault, active_profile)
-                elif custom_copy.get("input") is not None:
-                    custom_copy["input"] = self._redact_unexpected(
-                        custom_copy["input"], vault, active_profile, depth + 2, max_depth, "messages.tool_calls.custom.input"
-                    )
-                self._redact_remaining_fields(
-                    custom_copy, _CUSTOM_TOOL_CALL_HANDLED_KEYS, vault, active_profile,
-                    depth + 1, max_depth, "messages.tool_calls.custom",
-                )
-                tc_copy["custom"] = custom_copy
-            else:
-                tc_copy["custom"] = self._redact_unexpected(
-                    custom, vault, active_profile, depth + 1, max_depth, "messages.tool_calls.custom"
-                )
-        # Whatever kind of call comes next is scanned too.
-        self._redact_remaining_fields(
-            tc_copy, _TOOL_CALL_HANDLED_KEYS, vault, active_profile, depth, max_depth, "messages.tool_calls"
-        )
-        return tc_copy
-
-    def _redact_message_block(
-        self,
-        block: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        role: str,
-        restorable: bool,
-        depth: int,
-        max_depth: int,
-    ) -> Any:
-        """Redacts one content block of a chat message, a copy of it."""
-        if not isinstance(block, dict):
-            return self._redact_unexpected(block, vault, active_profile, depth, max_depth, "messages.content", restorable)
-        block_copy = block.copy()
-        if "text" in block_copy and isinstance(block_copy["text"], str):
-            text_val = block_copy["text"]
-            if role in ("tool", "function"):
-                text_val = INDIRECT_PROMPT_INJECTION_PATTERN.sub("[SYSTEM_OVERRIDE_BLOCKED]", text_val)
-            block_copy["text"] = self.redact_text(text_val, vault, active_profile, restorable=restorable)
-        if block_copy.get("type") == "document":
-            self._redact_document_block(block_copy, vault, active_profile, restorable)
-        # A replayed tool call carries its arguments as a JSON object in `input`: `tool_use`,
-        # and also `server_tool_use` (web search, code execution) and `mcp_tool_use`.
-        # `input` is a handled key, so every block that has one is scanned here.
-        if "input" in block_copy:
-            block_copy["input"] = self._redact_tool_input(block_copy["input"], vault, active_profile)
-        # An Anthropic tool_result nests its own content, as a string or as further blocks.
-        if "content" in block_copy:
-            block_copy["content"] = self._redact_nested_content(
-                block_copy["content"], vault, active_profile, restorable=restorable
-            )
-        self._redact_remaining_fields(
-            block_copy, _block_handled_keys(block_copy), vault, active_profile,
-            depth, max_depth, "messages.content", restorable,
-        )
-        return block_copy
-
-    def _redact_remaining_fields(
-        self,
-        node: Dict[str, Any],
-        handled: frozenset[str],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        depth: int,
-        max_depth: int,
-        json_path: str,
-        restorable: bool = True,
-        scan_numbers: bool = True,
-        references: Optional[frozenset[str]] = None,
-    ) -> None:
-        """Scans, in place, every field of `node` the shape walk did not handle.
-
-        The default is to scan, like `redact_model_originated_tree` on the reply path: a walk
-        that follows known shapes forwards whatever field a provider adds next. Skipped:
-        `handled` and operator- and policy-protected keys. Read by the structured detectors
-        only (_redact_reference_field): a string under a built-in structural key, under a
-        handled key in `references` (by default those of _REFERENCE_HANDLED_KEYS in `handled`;
-        the caller passes the ones it scanned itself), under _OPAQUE_MESSAGE_KEYS, and the
-        fields of a media payload (_redact_media). Below the direct fields every key is walked.
-        Text under _REPLAYED_TEXT_KEYS is scanned whole; anything else past the blob ceiling
-        gets the unmapped-blob treatment, as deep redaction does.
-        """
-        explicit = _explicit_keys()
-        protected = DEFAULT_PROTECTED_PAYLOAD_KEYS | explicit
-        if references is None:
-            references = handled & _REFERENCE_HANDLED_KEYS
-        for key, value in node.items():
-            if _skips_whole_value(key, value, protected):
-                if _is_named_structure(key, value, explicit):
-                    node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
-                continue
-            if _is_numeric_setting(key, value):
-                continue
-            if key in handled:
-                if key in _TEXT_VALUED_HANDLED_KEYS and isinstance(value, (dict, list)):
-                    node[key] = self._redact_unexpected(
-                        value, vault, active_profile, depth + 1, max_depth, f"{json_path}.{key}", restorable
-                    )
-                elif key in references and isinstance(value, str):
-                    node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
-                continue
-            if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True))):
-                node[key] = self._redact_media(key, value, vault, active_profile, restorable)
-                continue
-            if key in _OPAQUE_MESSAGE_KEYS and isinstance(value, str):
-                node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
-                continue
-            node[key] = self._deep_redact(
-                value,
-                vault,
-                active_profile,
-                protected,
-                None if key in _REPLAYED_TEXT_KEYS and isinstance(value, str) else settings.PAYLOAD_MAX_REDACT_STRING_LENGTH,
-                depth + 1,
-                max_depth,
-                f"{json_path}.{key}",
-                restorable=restorable,
-                text_keys=_REPLAYED_TEXT_KEYS,
-                reference_keys=_NESTED_REFERENCE_KEYS,
-                scan_numbers=scan_numbers and key not in NO_NUMBER_SCAN_KEYS,
-            )
-        # Keys are forwarded too: an identifier used as a field name is scanned.
-        renamed = self._rename_pii_keys(node, protected | handled, vault, active_profile, restorable)
-        if renamed is not node:
-            node.clear()
-            node.update(renamed)
-
-    def _deep_redact(
-        self,
-        node: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        protected: frozenset[str],
-        max_string_length: Optional[int],
-        depth: int,
-        max_depth: int,
-        json_path: str = "",
-        keys_are_names: bool = False,
-        one_way_keys: frozenset[str] = frozenset(),
-        restorable: bool = True,
-        text_keys: frozenset[str] = frozenset(),
-        reference_keys: frozenset[str] = frozenset(),
-        scan_numbers: bool = True,
-    ) -> Any:
-        """Redacts every string beneath `node`, skipping structure and opaque blobs.
-
-        `max_string_length` None means the subtree is text with no blobs in it: every
-        string is scanned in full, whatever its length or prefix. Otherwise a string
-        goes to the unmapped-blob policy only when _is_blob says it is an attachment (a
-        base64 `data:` URI, or a base64 run past `max_string_length`); text of any length
-        is scanned in full.
-
-        `keys_are_names` marks a dict whose keys are property names (the value of a
-        `_SCHEMA_NAME_MAPS` keyword) rather than keywords, so protected keys do not apply
-        to them.
-
-        Strings under a keyword in `one_way_keys` are redacted one-way (`restorable` is
-        False below it). Inside schema data (`_SCHEMA_VALUE_KEYWORDS`) no key is a
-        keyword, so none is one-way there.
-
-        A string directly under a key in `text_keys` is scanned in full, past the blob
-        ceiling too. A string directly under a key in `reference_keys` goes out unchanged;
-        an object under the same name is walked.
-
-        `scan_numbers` False (below a schema keyword or schema container, see
-        NO_NUMBER_SCAN_KEYS) leaves every number in the subtree unchanged.
-        """
-        if depth > max_depth:
-            raise ValueError("Maximum payload nesting depth exceeded")
-
-        if isinstance(node, str):
-            if _is_base64_data_uri(node):
-                return self._redact_data_uri(
-                    node, vault, active_profile, restorable, json_path, unclaimed=max_string_length is not None
-                )
-            if max_string_length is not None and _is_blob(node, max_string_length):
-                return self._handle_unmapped_blob(node, json_path, active_profile)
-            return self.redact_text(node, vault, active_profile, restorable=restorable)
-
-        if isinstance(node, dict):
-            redacted: Dict[str, Any] = {}
-            for key, value in node.items():
-                structural = not keys_are_names and _skips_whole_value(key, value, protected)
-                if structural or (key in reference_keys and isinstance(value, str)):
-                    new_value = (
-                        self._redact_reference_field(key, value, vault, active_profile, restorable)
-                        if not structural or _is_named_structure(key, value)
-                        else value
-                    )
-                elif not keys_are_names and (key in _TOKEN_ID_KEYS or _is_numeric_setting(key, value)):
-                    new_value = value
-                elif (
-                    not keys_are_names
-                    and key in _INLINE_MEDIA_KEYS
-                    and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True)))
-                ):
-                    new_value = self._redact_media(key, value, vault, active_profile, restorable)
-                else:
-                    new_value = self._deep_redact(
-                        value,
-                        vault,
-                        active_profile,
-                        (
-                            _protected_inside_schema_data(protected)
-                            if not keys_are_names and key in _SCHEMA_VALUE_KEYWORDS
-                            else protected
-                        ),
-                        None if key in text_keys and isinstance(value, str) else max_string_length,
-                        depth + 1,
-                        max_depth,
-                        f"{json_path}.{key}" if json_path else key,
-                        keys_are_names=not keys_are_names and key in _SCHEMA_NAME_MAPS,
-                        one_way_keys=(
-                            frozenset()
-                            if not keys_are_names and key in _SCHEMA_VALUE_KEYWORDS
-                            else one_way_keys
-                        ),
-                        restorable=restorable and (keys_are_names or key not in one_way_keys),
-                        text_keys=text_keys,
-                        reference_keys=reference_keys,
-                        scan_numbers=scan_numbers and (keys_are_names or key not in NO_NUMBER_SCAN_KEYS),
-                    )
-                # A key is forwarded like a value: an email or card number used as a key
-                # (or as a schema property name) is scanned. Structural keywords are not.
-                new_key = key if structural else self._redact_key(key, vault, active_profile, restorable)
-                if new_key != key:
-                    while new_key in redacted or new_key in node:
-                        new_key = f"{new_key}_"
-                redacted[new_key] = new_value
-            return redacted
-
-        if isinstance(node, list):
-            return [
-                self._deep_redact(
-                    item,
-                    vault,
-                    active_profile,
-                    protected,
-                    max_string_length,
-                    depth + 1,
-                    max_depth,
-                    f"{json_path}[{index}]",
-                    one_way_keys=one_way_keys,
-                    restorable=restorable,
-                    text_keys=text_keys,
-                    reference_keys=reference_keys,
-                    scan_numbers=scan_numbers,
-                )
-                for index, item in enumerate(node)
-            ]
-
-        if isinstance(node, (int, float)) and scan_numbers:
-            return self._redact_number(node, vault, active_profile, restorable)
-
-        return node
 
     def _redact_data_uri(
         self,
@@ -3873,287 +3016,5 @@ class PIIEngine:
             return "[UNMAPPED_BLOB_PII_REDACTED]"
 
         return blob
-
-    def _redact_nested_content(
-        self,
-        content: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        max_depth: int = 8,
-        restorable: bool = True,
-    ) -> Any:
-        """Redacts a tool_result's own content, a string or further blocks.
-
-        `restorable` is False inside a system or developer turn, for every level below it.
-
-        Nesting past `max_depth` raises rather than stopping: the blocks below the bound
-        would otherwise reach the provider unredacted. The error is the same one the
-        payload walk raises, which the API turns into a 400.
-        """
-        if isinstance(content, str):
-            return self.redact_text(content, vault, active_profile, restorable=restorable)
-        if isinstance(content, dict):
-            # One block where a list was expected: scanned as a one-block list.
-            return self._redact_nested_content([content], vault, active_profile, max_depth, restorable)[0]
-        if not isinstance(content, list):
-            return self._redact_unexpected(content, vault, active_profile, 0, 20, "tool_result.content", restorable)
-
-        root: List[Any] = [block.copy() if isinstance(block, dict) else block for block in content]
-        pending: List[Tuple[List[Any], int]] = [(root, 0)]
-        cursor = 0
-        while cursor < len(pending):
-            blocks, depth = pending[cursor]
-            cursor += 1
-            for position, block in enumerate(blocks):
-                if not isinstance(block, dict):
-                    blocks[position] = self._redact_unexpected(
-                        block, vault, active_profile, 0, 20, "tool_result.content", restorable
-                    )
-                    continue
-                if isinstance(block.get("text"), str):
-                    block["text"] = self.redact_text(block["text"], vault, active_profile, restorable=restorable)
-                if block.get("type") == "document":
-                    self._redact_document_block(block, vault, active_profile, restorable)
-                if "input" in block:
-                    block["input"] = self._redact_tool_input(block["input"], vault, active_profile)
-                self._redact_remaining_fields(
-                    block, _block_handled_keys(block), vault, active_profile, 0, 20, "tool_result.content",
-                    restorable,
-                )
-                nested = block.get("content")
-                if isinstance(nested, dict):
-                    # One block where a list was expected. Walked through a one-element
-                    # holder so the object keeps its shape; the walk edits it in place.
-                    if depth + 1 >= max_depth:
-                        raise ValueError("Maximum payload nesting depth exceeded")
-                    single = nested.copy()
-                    block["content"] = single
-                    pending.append(([single], depth + 1))
-                elif isinstance(nested, str):
-                    block["content"] = self.redact_text(nested, vault, active_profile, restorable=restorable)
-                elif isinstance(nested, list) and nested:
-                    if depth + 1 >= max_depth:
-                        raise ValueError("Maximum payload nesting depth exceeded")
-                    copied = [item.copy() if isinstance(item, dict) else item for item in nested]
-                    block["content"] = copied
-                    pending.append((copied, depth + 1))
-                blocks[position] = block
-        return root
-
-    def _redact_text_blocks(
-        self,
-        blocks: List[Any],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        restorable: bool = True,
-    ) -> List[Any]:
-        """Redacts the `text` of every content block, then the block's other fields."""
-        redacted: List[Any] = []
-        for block in blocks:
-            if not isinstance(block, dict):
-                redacted.append(self._redact_unexpected(block, vault, active_profile, 0, 20, "content", restorable))
-                continue
-            block_copy = block.copy()
-            if isinstance(block_copy.get("text"), str):
-                block_copy["text"] = self.redact_text(
-                    block_copy["text"], vault, active_profile, restorable=restorable
-                )
-            self._redact_remaining_fields(
-                block_copy, _TEXT_BLOCK_HANDLED_KEYS, vault, active_profile, 0, 20, "content", restorable
-            )
-            redacted.append(block_copy)
-        return redacted
-
-    def _redact_input_item(
-        self,
-        item: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        restorable: bool = True,
-    ) -> Any:
-        """Redacts one Responses API input item.
-
-        A system or developer item is one-way whatever `restorable` says; see
-        _PRIVILEGED_ROLES.
-        """
-        if isinstance(item, str):
-            return self.redact_text(item, vault, active_profile, restorable=restorable)
-        if not isinstance(item, dict):
-            return self._redact_unexpected(item, vault, active_profile, 0, 20, "input", restorable)
-
-        item_copy = item.copy()
-        restorable = restorable and not _is_privileged_role(item_copy.get("role"))
-        content = item_copy.get("content")
-        if isinstance(content, str):
-            item_copy["content"] = self.redact_text(content, vault, active_profile, restorable=restorable)
-        elif isinstance(content, list):
-            item_copy["content"] = self._redact_text_blocks(content, vault, active_profile, restorable)
-        elif isinstance(content, dict):
-            item_copy["content"] = self._redact_text_blocks([content], vault, active_profile, restorable)[0]
-
-        # A replayed reasoning item quotes the conversation in its summary parts.
-        summary = item_copy.get("summary")
-        if isinstance(summary, list):
-            item_copy["summary"] = self._redact_text_blocks(summary, vault, active_profile, restorable)
-        elif summary is not None:
-            item_copy["summary"] = self._redact_unexpected(summary, vault, active_profile, 0, 20, "input.summary", restorable)
-
-        # function_call / mcp_call hold `arguments`, their outputs `output`, a
-        # custom_tool_call holds its free-form `input`, and a code_interpreter_call its
-        # `code`.
-        for tool_field in ("arguments", "output", "input", "code"):
-            if isinstance(item_copy.get(tool_field), str):
-                item_copy[tool_field] = self.redact_text(
-                    item_copy[tool_field], vault, active_profile, restorable=restorable
-                )
-            elif isinstance(item_copy.get(tool_field), list) and tool_field == "output":
-                # A function_call_output can return a list of input_text / input_image parts.
-                item_copy["output"] = self._redact_text_blocks(item_copy["output"], vault, active_profile, restorable)
-            elif item_copy.get(tool_field) is not None:
-                # These are handled keys, so an object or list here is scanned or not at all.
-                item_copy[tool_field] = self._redact_unexpected(
-                    item_copy[tool_field], vault, active_profile, 0, 20, f"input.{tool_field}", restorable
-                )
-
-        # A replayed code_interpreter_call carries what its code printed.
-        outputs = item_copy.get("outputs")
-        if outputs is not None and not isinstance(outputs, list):
-            item_copy["outputs"] = self._redact_unexpected(outputs, vault, active_profile, 0, 20, "input.outputs", restorable)
-        elif isinstance(outputs, list):
-            item_copy["outputs"] = [
-                self._redact_interpreter_output(entry, vault, active_profile, restorable) for entry in outputs
-            ]
-
-        self._redact_remaining_fields(
-            item_copy, _INPUT_ITEM_HANDLED_KEYS, vault, active_profile, 0, 20, "input", restorable
-        )
-        return item_copy
-
-    def _redact_interpreter_output(
-        self,
-        entry: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile],
-        restorable: bool,
-    ) -> Any:
-        """Redacts one code interpreter output: `logs` text, then every other field.
-
-        An image output's `url` is the provider's own file reference: it gets the reference
-        scan, like an id.
-        """
-        if not isinstance(entry, dict):
-            return self._redact_unexpected(entry, vault, active_profile, 0, 20, "input.outputs", restorable)
-        entry_copy = entry.copy()
-        logs = entry_copy.get("logs")
-        if isinstance(logs, str):
-            entry_copy["logs"] = self.redact_text(logs, vault, active_profile, restorable=restorable)
-        elif logs is not None:
-            entry_copy["logs"] = self._redact_unexpected(logs, vault, active_profile, 1, 20, "input.outputs.logs", restorable)
-        self._redact_remaining_fields(
-            entry_copy, _INTERPRETER_OUTPUT_HANDLED_KEYS, vault, active_profile, 0, 20, "input.outputs", restorable
-        )
-        return entry_copy
-
-    def _redact_prompt_object(
-        self,
-        prompt: Dict[str, Any],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        depth: int = 0,
-        max_depth: int = 20,
-    ) -> Dict[str, Any]:
-        """Redacts a Responses API prompt object's `variables`, which are the caller's values.
-
-        A variable is a string or a typed part; only `input_text` parts carry text. The
-        stored prompt's `id` and `version` pass through.
-        """
-        variables = prompt.get("variables")
-        if variables is None:
-            return prompt
-        if not isinstance(variables, dict):
-            return {
-                **prompt,
-                "variables": self._redact_unexpected(variables, vault, active_profile, depth + 1, max_depth, "prompt.variables"),
-            }
-        redacted: Dict[str, Any] = {}
-        for name, value in variables.items():
-            if isinstance(value, str):
-                value = self.redact_text(value, vault, active_profile)
-            else:
-                # A typed part (`input_text`, `input_image`, `input_file`) or anything else:
-                # every field is scanned, with the media-shape and opaque-id checks, so an
-                # image URL or file id goes out unchanged and text of any shape is scanned.
-                value = self._redact_unexpected(value, vault, active_profile, depth + 1, max_depth, "prompt.variables")
-            redacted[name] = value
-        return {**prompt, "variables": redacted}
-
-    def _redact_document_block(
-        self,
-        block: Dict[str, Any],
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        restorable: bool = True,
-    ) -> None:
-        """Redacts an Anthropic document block in place: its text source, `title` and `context`.
-
-        A `text` source holds its text in `data`; a `content` source holds a string or
-        text blocks. Other sources pass through; see _TEXT_DOCUMENT_SOURCES.
-        """
-        for prose_key in ("title", "context"):
-            if isinstance(block.get(prose_key), str):
-                block[prose_key] = self.redact_text(block[prose_key], vault, active_profile, restorable=restorable)
-
-        source = block.get("source")
-        if source is None:
-            return
-        if not isinstance(source, dict):
-            block["source"] = self._redact_unexpected(source, vault, active_profile, 1, 20, "document.source", restorable)
-            return
-        if isinstance(source.get("type"), str) and source["type"] in _MEDIA_SOURCE_NEEDS:
-            # base64, url and file sources hold binary or a reference: read like media.
-            block["source"] = self._redact_media("source", source, vault, active_profile, restorable)
-            return
-        # A text or content source, or a type this walk does not know: its text is scanned.
-        source = source.copy()
-        data = source.get("data")
-        if isinstance(data, str):
-            source["data"] = self.redact_text(data, vault, active_profile, restorable=restorable)
-        elif data is not None:
-            source["data"] = self._redact_unexpected(data, vault, active_profile, 2, 20, "document.source.data", restorable)
-        content = source.get("content")
-        if isinstance(content, str):
-            source["content"] = self.redact_text(content, vault, active_profile, restorable=restorable)
-        elif isinstance(content, list):
-            source["content"] = self._redact_text_blocks(content, vault, active_profile, restorable)
-        elif isinstance(content, dict):
-            source["content"] = self._redact_text_blocks([content], vault, active_profile, restorable)[0]
-        self._redact_remaining_fields(
-            source, _DOCUMENT_SOURCE_HANDLED_KEYS, vault, active_profile, 1, 20, "document.source", restorable
-        )
-        block["source"] = source
-
-    def _redact_tool_input(
-        self,
-        tool_input: Any,
-        vault: Vault,
-        active_profile: Optional[CompiledProfile] = None,
-        max_depth: int = 20,
-    ) -> Any:
-        """Redacts every string in a tool call's JSON `input`, whatever its keys are called.
-
-        No keys are protected here. They are the tool's own argument names, so a key that
-        happens to be called `type` or `format` still holds a caller value.
-        """
-        return self._deep_redact(
-            tool_input,
-            vault,
-            active_profile,
-            frozenset(),
-            settings.PAYLOAD_MAX_REDACT_STRING_LENGTH,
-            0,
-            max_depth,
-            "tool_use.input",
-        )
-
 
 pii_engine = PIIEngine()

@@ -677,7 +677,7 @@ detection in it is written as `[key]`.
 ## Related Implementation & Tests
 
 - `llm_shield_proxy/engines/request_scan.py` (`scan_request`, `session_ref`)
-- `llm_shield_proxy/engines/pii_engine.py` (`redact_payload`, `_deep_redact`)
+- `llm_shield_proxy/engines/request_walk.py` (the table of request shapes and the walk `redact_payload` runs)
 - `tests/test_request_scan_entry.py`, `tests/test_session_id_is_not_written_raw.py`,
   `tests/test_request_header_allowlist.py`
 - `benchmarks/payload_walk_latency.py`

@@ -36,10 +36,12 @@ import orjson
 
 from llm_shield_proxy.engines import crypto_vault, scan_cache
 from llm_shield_proxy.engines import pii_engine as live_module
+from llm_shield_proxy.engines import request_walk as live_walk_module
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault, decrypt_from_token
 from llm_shield_proxy.engines.masking import HmacVault, ScrubVault
 from llm_shield_proxy.engines.pii_engine import PIIEngine, _scan_budget, _ScanBudget
+from llm_shield_proxy.engines.request_walk import RequestWalk
 from llm_shield_proxy.engines.vault import RedisVault, Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from tests.reference import request_shape_walk as reference_module
@@ -556,6 +558,7 @@ _engine_snapshot: Dict[str, Any] = {}
 _NER_STATE = ("_onnx_session", "_tokenizer")
 _ner_snapshot: Dict[str, Any] = {}
 _module_snapshot: Dict[str, Any] = {}
+_walk_snapshot: Dict[str, Any] = {}  # RequestWalk's methods and request_walk's names
 _in_flight: Dict[Any, List[_Call]] = {}
 _in_flight_lock = threading.Lock()
 _test_label: List[str] = [""]
@@ -565,6 +568,13 @@ def _live_audit(**record: Any) -> None:
     call = _live_call.get()
     if call is not None:
         call.audit.append(tuple(sorted(record.items())))
+    else:
+        # A walk compared in the reference's place that writes through the live engine (a
+        # changed copy of the live walk): its records are kept for the comparison, not written.
+        records = _reference_audit.get()
+        if records is not None:
+            records.append(tuple(sorted(record.items())))
+            return
     assert _original_audit is not None
     _original_audit.__func__(**record)
 
@@ -584,6 +594,14 @@ def _skip_reason(engine: Any) -> Optional[str]:
     for name in _WATCHED_ENGINE:
         if name in vars(engine) or getattr(type(engine), name, None) is not _engine_snapshot[name]:
             return f"test patched PIIEngine.{name}"
+    for name, value in _walk_snapshot.items():
+        kind, _, attribute = name.partition(".")
+        owner = RequestWalk if kind == "RequestWalk" else live_walk_module
+        if getattr(owner, attribute, None) is not value:
+            return f"test patched {name}"
+    walk = vars(engine).get("_request_walk_instance")
+    if walk is not None and (type(walk) is not RequestWalk or vars(walk).keys() - {"engine"}):
+        return "test patched the engine's request walk"
     for name, value in _module_snapshot.items():
         current = getattr(live_module, name, None)
         if current is not value:
@@ -672,6 +690,12 @@ def install() -> None:
         if name in WALK_MODULE_NAMES or getattr(live_module, name, None) is value:
             if name not in _UNWATCHED:
                 _module_snapshot[name] = getattr(live_module, name, None)
+    for name, value in vars(RequestWalk).items():
+        if callable(value):
+            _walk_snapshot[f"RequestWalk.{name}"] = value
+    for name, value in vars(live_walk_module).items():
+        if not name.startswith("__") and name != "logger" and not inspect.ismodule(value):
+            _walk_snapshot[f"request_walk.{name}"] = value
     _original_audit = AuditLogger.__dict__["log_unmapped_blob"]
     AuditLogger.log_unmapped_blob = _live_audit_wrapper  # type: ignore[method-assign]
     PIIEngine.redact_payload = _shadow_redact_payload  # type: ignore[method-assign]
