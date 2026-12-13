@@ -780,13 +780,13 @@ _KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
 # test output ("--- PASS: TestX"). Found in C, so "passed", "bypass ", "password is" or "PASS:"
 # in prose and logs costs no Python work. The pattern starts with "[Pp]", which keeps the scan for
 # its first character fast.
-_PASSWORD_SUFFIX = r"(?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])"
-_PASSWORD_WORD_REST = r"(?:[Aa][Ss][Ss]" + _PASSWORD_SUFFIX + r"?|[Ww][Dd])[0-9]{0,4}"
+_LABEL_WORD_SUFFIX = r"(?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])"
+_LABEL_WORD_REST = r"(?:[Aa][Ss][Ss]" + _LABEL_WORD_SUFFIX + r"?|[Ww][Dd])[0-9]{0,4}"
 _LABEL_ANCHOR = re.compile(
     r"[Pp](?!(?<![A-Za-z0-9_.\-].)[Aa][Ss][Ss]:[ \t]*(?![ \t\\\"'`]))"
-    r"(?:" + _PASSWORD_WORD_REST + r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|>)"
-    r"|(?<=[-_].)" + _PASSWORD_WORD_REST + r"(?=[ \t])"
-    r"|(?<=[a-z].)[Aa][Ss][Ss]" + _PASSWORD_SUFFIX + r"[0-9]{0,4}(?=[ \t]))"
+    r"(?:" + _LABEL_WORD_REST + r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|>)"
+    r"|(?<=[-_].)" + _LABEL_WORD_REST + r"(?=[ \t])"
+    r"|(?<=[a-z].)[Aa][Ss][Ss]" + _LABEL_WORD_SUFFIX + r"[0-9]{0,4}(?=[ \t]))"
 )
 # "://" (or ":\/\/", as some JSON writers escape it) with an "@" before the authority ends:
 # only these are read in Python.
