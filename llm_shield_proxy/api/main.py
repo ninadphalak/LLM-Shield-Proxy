@@ -985,16 +985,25 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
 
     A 429 or 529 is not retried unless RETRY_ON_RATE_LIMIT is on: the client gets the
     provider's retry headers and backs off itself. When it is on, the wait is at least the
-    provider's retry-after, and a retry-after over 60 s ends the retries. Failover to the
-    fallback provider is decided by the caller either way.
+    provider's retry-after, and a retry-after over 60 s ends the retries. Any other 4xx but
+    408 is not retried: the same request gets the same answer. A 408 or 5xx is retried
+    unless the provider sent x-should-retry: false, and each wait is at least its
+    retry-after; a retry-after over 60 s ends the retries. A connection error or timeout is
+    retried with backoff. Failover to the fallback provider is decided by the caller.
     """
     if attempt >= max_retries:
         return None
     # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
     backoff = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
-    if not isinstance(err, httpx.HTTPStatusError) or err.response.status_code not in _RATE_LIMIT_STATUSES:
+    if not isinstance(err, httpx.HTTPStatusError):
         return backoff
-    if not settings.RETRY_ON_RATE_LIMIT:
+    status = err.response.status_code
+    if status in _RATE_LIMIT_STATUSES:
+        if not settings.RETRY_ON_RATE_LIMIT:
+            return None
+    elif status < 500 and status != 408:
+        return None
+    elif err.response.headers.get("x-should-retry", "").strip().lower() == "false":
         return None
     wait = _retry_after_seconds(err.response.headers)
     if wait is None:
