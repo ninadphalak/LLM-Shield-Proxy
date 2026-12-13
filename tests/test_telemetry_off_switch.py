@@ -6,6 +6,7 @@ HTTP in, stub provider and stub telemetry endpoint out (pytest-httpx), no networ
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -120,9 +121,22 @@ def test_trace_export_follows_the_switch(tmp_path, enabled, expected):
     assert result.stdout.strip().splitlines()[-1] == expected
 
 
+def _let_the_server_logger_reach_caplog(caplog, monkeypatch) -> None:
+    """A server started earlier in this process may have set a level, turned propagation off or
+    disabled the logger the start-up line is written to. Undone after the test."""
+    for name in ("uvicorn", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "propagate", True)
+        monkeypatch.setattr(logger, "disabled", False)
+        caplog.set_level(logging.INFO, logger=name)
+
+
 def test_start_says_nothing_is_sent_when_url_set_but_disabled(vk, monkeypatch, caplog):
     monkeypatch.setattr(settings, "TELEMETRY_ENABLED", False)
+    _let_the_server_logger_reach_caplog(caplog, monkeypatch)
     with caplog.at_level("INFO"), TestClient(app):
         pass
-    lines = [r for r in caplog.records if "TELEMETRY_ENABLED is false: nothing is sent" in r.getMessage()]
-    assert [r.name for r in lines] == ["uvicorn.error"]
+    # pytest also attaches its handler to loggers that did not propagate when the test started,
+    # so one record can be captured twice once propagation is back on: count each record once.
+    found = {id(r): r for r in caplog.records if "TELEMETRY_ENABLED is false: nothing is sent" in r.getMessage()}
+    assert [r.name for r in found.values()] == ["uvicorn.error"]
