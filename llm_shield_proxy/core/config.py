@@ -1027,7 +1027,9 @@ class Settings(BaseSettings):
     METRICS_BEARER_TOKEN: Optional[str] = Field(
         default=None, description="Optional Bearer token protecting the /metrics Prometheus endpoint"
     )
-    ANONYMOUS_USAGE_TRACKING: bool = Field(default=True, description="Enable anonymous, opt-out volumetric telemetry")
+    ANONYMOUS_USAGE_TRACKING: bool = Field(
+        default=True, description="Send a usage count per reply to TELEMETRY_ENDPOINT_URL; only when TELEMETRY_ENABLED"
+    )
 
     # FinOps & Chargeback Metering
     ENABLE_FINOPS_METERING: bool = Field(default=True, description="Enable token metering and FinOps telemetry")

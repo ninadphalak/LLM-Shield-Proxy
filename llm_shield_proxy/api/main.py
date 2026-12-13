@@ -477,6 +477,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     warn_if_no_client_can_authenticate()
 
+    if settings.TELEMETRY_ENDPOINT_URL and not settings.TELEMETRY_ENABLED:
+        logger.info(
+            "TELEMETRY_ENDPOINT_URL is set but TELEMETRY_ENABLED is false: nothing is sent to it. "
+            "Set TELEMETRY_ENABLED=true to send traces and usage counts there."
+        )
+
     if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
         logger.warning(
             "\n" + "=" * 50 + "\n"
@@ -2648,7 +2654,12 @@ async def _proxy_catch_all_internal(
                             if total_tokens > 0:
                                 background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
 
-                    if settings.ANONYMOUS_USAGE_TRACKING and settings.TELEMETRY_ENDPOINT_URL:
+                    # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
+                    if (
+                        settings.TELEMETRY_ENABLED
+                        and settings.ANONYMOUS_USAGE_TRACKING
+                        and settings.TELEMETRY_ENDPOINT_URL
+                    ):
                         _usage = res_json.get("usage", {}) if isinstance(res_json, dict) else {}
                         _model = res_json.get("model", "unknown") if isinstance(res_json, dict) else "unknown"
                         _total_tokens = _usage.get("total_tokens", 0) if isinstance(_usage, dict) else 0
