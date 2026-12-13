@@ -57,7 +57,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
   label is still replaced when the key or entropy rules find it, as before. In a URL a `/`, `?`,
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
-  raw, the password is not found. A
+  raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
+  `` ` ``, `\`, `{` or `]`, starts with `$` or `[`, holds a `%` not followed by two hex digits,
+  starts with up to five digits and `,` or `;` (read as a port), or is longer than 256
+  characters, nor when the host after the `@` does not start with a letter, a digit or `[`
+  (`${DB_HOST}`, `{{ host }}`, `%s`, `_db`). A
   variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
   word `password` are left alone. When the host name holds a dot followed by two or more letters
   (`db.example.com`, `db.internal`) and the password ends in a letter, a digit or `.`, `_`, `%`,
