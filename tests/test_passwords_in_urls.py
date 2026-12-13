@@ -1,8 +1,8 @@
 """The password of a URL is replaced as PASSWORD and restored in the reply.
 
 Each test sends a request through the proxy to a stub provider and reads what the provider
-received, or what the client got back. Only the password is replaced: the scheme, the user, the
-host and the port stay as written, so a URL still reads as one. A password after a label
+received, or what the client got back. The password is replaced: the scheme, the user and the
+port stay as written, and so does the host unless the e-mail rule also reads it. A password after a label
 (DB_PASS=, password:, --password) is not looked for, and is forwarded as before. Password values
 are written in pieces, so the file holds no whole credential.
 """
@@ -236,6 +236,20 @@ def test_every_form_is_restored_in_every_restoring_mode(mode, stream, httpx_mock
     for _text, password in FORMS.values():
         assert password not in sent, (password, sent)
     assert got == ALL_FORMS, (sent, got)
+
+
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_a_password_read_with_a_dotted_host_as_an_address_is_not_sent_in_part(mode, httpx_mock, monkeypatch):
+    # The e-mail rule reads "pw@db.example.com" as an address, so the host is replaced too.
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text = "postgres://app:S3cr3t" "!pw@db.example.com:5432/prod"
+
+    sent, got = _round_trip(text, header, f"url-passwords-dotted-{mode}", False, httpx_mock)
+
+    assert "S3cr3t" not in sent and "pw@" not in sent, sent
+    assert sent.startswith("postgres://app:") and sent.endswith(":5432/prod"), sent
+    assert got == text
 
 
 def _parts(url: str):

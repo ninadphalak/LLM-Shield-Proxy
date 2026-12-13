@@ -59,10 +59,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. A
   variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
-  word `password` are left alone. When the password holds only letters, digits and `.`, `_`,
-  `%`, `+` or `-`, and the host ends in a dot and two or more letters
-  (`postgres://app:Winter2025@db.example.com`), the `EMAIL` rule reads the password and the host
-  as one address and replaces both, as before. A password that is also an IP address, a phone
+  word `password` are left alone. When the host name holds a dot followed by two or more letters
+  (`db.example.com`, `db.internal`) and the password ends in a letter, a digit or `.`, `_`, `%`,
+  `+` or `-` (`postgres://app:Win!ter2025@db.example.com`), the `EMAIL` rule reads that end of the
+  password and the host as an address, so the host is replaced too, as before. A password made
+  only of those characters is then replaced whole, with the host, as `EMAIL`. A password that is also an IP address, a phone
   number, a key or a token keeps that type. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
