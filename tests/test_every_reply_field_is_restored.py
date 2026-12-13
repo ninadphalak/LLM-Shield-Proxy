@@ -192,6 +192,25 @@ def test_sealed_anthropic_fields_go_back_byte_for_byte(httpx_mock, monkeypatch):
     assert search["content"][0]["encrypted_content"] == sealed
 
 
+def test_a_tool_argument_named_like_a_sealed_field_is_restored(httpx_mock, monkeypatch):
+    # The keys of a tool's arguments are the caller's names: nothing there is sealed.
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"id": "msg_2", "type": "message", "role": "assistant", "stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "store",
+             "input": {"encrypted_content": email, "item": {"type": "thinking", "signature": card}}},
+        ]}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url="https://api.anthropic.com/v1/messages")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+    response = client.post("/v1/messages", headers={"x-api-key": "sk-" + "ant-" + "every-field-test-key",
+                                                    "anthropic-version": "2023-06-01"},
+                           json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["content"][0]["input"] == {"encrypted_content": EMAIL, "item": {"type": "thinking", "signature": CARD}}
+
+
 def test_a_one_way_value_is_not_restored_in_any_field(httpx_mock):
     secret = "ops.lead@corp.example"
     body = {"model": "command-r-plus", "messages": [

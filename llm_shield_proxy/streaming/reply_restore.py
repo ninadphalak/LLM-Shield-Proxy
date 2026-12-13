@@ -6,7 +6,9 @@ follow a list of known shapes, so a field a provider adds is restored like the o
 
 - Every string value of any JSON root (object, array or string) is restored. Object keys are not.
 - A sealed string (a signature, encrypted reasoning, `redacted_thinking` data; see
-  `streaming.sealed_keys`) goes back exactly as the provider sent it.
+  `streaming.sealed_keys`) goes back exactly as the provider sent it. Inside a tool call's
+  decoded arguments (`input`, `args`, `arguments`) the keys are the caller's own argument names,
+  so nothing there is sealed and every string is restored, as before.
 - A string that is JSON text (`arguments` and `partial_json` by name, and any other string that
   starts with `{` or `[` and parses as JSON) is restored with the values escaped for a JSON
   string, so the client can still parse it. Every other string gets the values as they are.
@@ -37,6 +39,8 @@ MAX_REPLY_DEPTH = 48
 
 # Fields whose string value is JSON text by name, even when it does not parse yet.
 _JSON_TEXT_KEYS = frozenset({"arguments", "partial_json"})
+# Fields that hold a tool call's decoded arguments: the caller's names, never a provider seal.
+TOOL_ARGUMENT_KEYS = frozenset({"input", "args", "arguments"})
 # Values with nothing to restore, passed on without a call (an embedding is a long list of them).
 _PLAIN = frozenset({int, float, bool, type(None)})
 
@@ -82,7 +86,7 @@ class _Walk:
         vault = self.json_vault if json_text else self.vault
         return self.budget.rehydrate(vault, value)
 
-    def node(self, node: Any, depth: int) -> Any:
+    def node(self, node: Any, depth: int, in_arguments: bool = False) -> Any:
         if isinstance(node, str):
             return self.string(node, False)
         if not isinstance(node, (dict, list)):
@@ -102,13 +106,17 @@ class _Walk:
             return node
         if isinstance(node, list):
             if not handled:
-                return [item if item.__class__ in _PLAIN else self.node(item, depth + 1) for item in node]
+                return [item if item.__class__ in _PLAIN else self.node(item, depth + 1, in_arguments) for item in node]
             return [
-                item if (id(node), index) in handled else self.node(item, depth + 1) for index, item in enumerate(node)
+                item if (id(node), index) in handled else self.node(item, depth + 1, in_arguments)
+                for index, item in enumerate(node)
             ]
-        if _is_sealed_reasoning(node):
+        if in_arguments:
+            sealed: frozenset = frozenset()
+        elif _is_sealed_reasoning(node):
             return node
-        sealed = sealed_keys(node)
+        else:
+            sealed = sealed_keys(node)
         out: Dict[Any, Any] = {}
         for key, value in node.items():
             if value.__class__ in _PLAIN or _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
@@ -116,7 +124,7 @@ class _Walk:
             elif isinstance(value, str):
                 out[key] = self.string(value, key in _JSON_TEXT_KEYS)
             else:
-                out[key] = self.node(value, depth + 1)
+                out[key] = self.node(value, depth + 1, in_arguments or key in TOOL_ARGUMENT_KEYS)
         return out
 
 

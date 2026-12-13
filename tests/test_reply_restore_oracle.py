@@ -8,9 +8,10 @@ outputs must be equal leaf by leaf, except where:
 - the old restore broke a string that is JSON text (a value with a quote, a backslash or a line
   break put back unescaped) and the new one keeps it parseable;
 - a sealed string (`encrypted_content`, a thinking `signature`, encrypted reasoning, ... see
-  `streaming.sealed_keys`) that the old restore rewrote: inside a tool's arguments, where it did
-  not know the key was sealed, and on the non-POST path, which restored every string. The new
-  restore passes every sealed string on as sent (checked against the input, byte for byte).
+  `streaming.sealed_keys`) that the old restore rewrote on the non-POST path, which restored
+  every string. The new restore passes every sealed string on as sent (checked against the
+  input, byte for byte). Inside a tool call's decoded arguments nothing is sealed: those keys
+  are the caller's argument names, and both restores restore every string there.
 
 Anything else is a failure: a changed structure, a field restored before and not now, a sealed
 string that changed by one byte. The replies are those the test suite and the SDK matrix sent
@@ -32,7 +33,7 @@ import pytest
 from llm_shield_proxy.api.main import MAX_REHYDRATED_REPLY_BYTES, _rehydrate_json_response, _RehydrateBudget
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.native_formats import restore_native_reply
-from llm_shield_proxy.streaming.reply_restore import restore_reply
+from llm_shield_proxy.streaming.reply_restore import TOOL_ARGUMENT_KEYS, restore_reply
 from llm_shield_proxy.streaming.streaming import _is_sealed_reasoning, sealed_keys
 from tests.reference import shape_reply_restore as reference
 
@@ -79,7 +80,7 @@ def _label(path: Tuple[Any, ...]) -> str:
 
 
 def compare(
-    old: Any, new: Any, vault: Vault, native: bool, path: Tuple[Any, ...] = (), parent: Any = None
+    old: Any, new: Any, vault: Vault, native: bool, path: Tuple[Any, ...] = (), parent: Any = None, args: bool = False
 ) -> List[Tuple[str, str]]:
     """(category, path) for each leaf where `new` differs from `old`; category "VIOLATION" fails.
 
@@ -93,16 +94,16 @@ def compare(
     if isinstance(old, dict):
         if list(old) != list(new):
             return [("VIOLATION", _label(path) + " keys")]
-        if _is_sealed_reasoning(new):
+        if not args and _is_sealed_reasoning(new):
             return [(sealed_category, _label(path))] if old != new else []
         for key in old:
-            found += compare(old[key], new[key], vault, native, path + (key,), new)
+            found += compare(old[key], new[key], vault, native, path + (key,), new, args or key in TOOL_ARGUMENT_KEYS)
         return found
     if isinstance(old, list):
         if len(old) != len(new):
             return [("VIOLATION", _label(path) + " length")]
         for index, (a, b) in enumerate(zip(old, new)):
-            found += compare(a, b, vault, native, path + (index,), new)
+            found += compare(a, b, vault, native, path + (index,), new, args)
         return found
     if old == new:
         return found
@@ -110,7 +111,7 @@ def compare(
         return [("VIOLATION", _label(path) + " value")]
     tokens = vault.token_to_original
     key = path[-1] if path else None
-    if isinstance(parent, dict) and key in sealed_keys(parent):
+    if not args and isinstance(parent, dict) and key in sealed_keys(parent):
         return [(sealed_category, _label(path))]
     if any(token in old for token in tokens):
         return [(NEWLY_RESTORED, _label(path))]
@@ -121,18 +122,20 @@ def compare(
     return [("VIOLATION", _label(path) + " value")]
 
 
-def sealed_unchanged(source: Any, out: Any) -> bool:
+def sealed_unchanged(source: Any, out: Any, args: bool = False) -> bool:
     """Every sealed string of `source` is in `out` byte for byte (same structure)."""
     if isinstance(source, dict) and isinstance(out, dict):
-        if _is_sealed_reasoning(source):
+        if not args and _is_sealed_reasoning(source):
             return source == out
-        sealed = sealed_keys(source)
+        sealed = frozenset() if args else sealed_keys(source)
         return all(
-            (out.get(key) == value) if (key in sealed and isinstance(value, str)) else sealed_unchanged(value, out.get(key))
+            (out.get(key) == value)
+            if (key in sealed and isinstance(value, str))
+            else sealed_unchanged(value, out.get(key), args or key in TOOL_ARGUMENT_KEYS)
             for key, value in source.items()
         )
     if isinstance(source, list) and isinstance(out, list):
-        return all(sealed_unchanged(a, b) for a, b in zip(source, out))
+        return all(sealed_unchanged(a, b, args) for a, b in zip(source, out))
     return True
 
 
@@ -286,8 +289,8 @@ def test_generated_replies_match_the_old_restore_except_where_it_left_a_stand_in
                  ".result.answer", ".content[].citations[].cited_text"):
         assert any(label.endswith(path) for label in newly), path
     assert result["paths"][JSON_KEPT_PARSEABLE]
-    kept = set(result["paths"][SEALED_KEPT])
-    assert {label for label in kept if label.startswith("post")} <= {"post .content[].input.encrypted_content"}
+    # Only the non-POST path rewrote sealed strings before; inside tool arguments nothing is sealed.
+    assert all(label.startswith("get") for label in result["paths"].get(SEALED_KEPT, {})), result["paths"][SEALED_KEPT]
 
 
 def test_nothing_is_left_with_a_restorable_stand_in_outside_sealed_fields():
@@ -296,16 +299,16 @@ def test_nothing_is_left_with_a_restorable_stand_in_outside_sealed_fields():
     for record in generated_replies(300, 3):
         out = new_restore(record, vault)
 
-        def walk(node: Any, parent: Any = None, key: Any = None) -> None:
+        def walk(node: Any, parent: Any = None, key: Any = None, args: bool = False) -> None:
             if isinstance(node, dict):
-                if _is_sealed_reasoning(node):
+                if not args and _is_sealed_reasoning(node):
                     return
                 for k, v in node.items():
-                    if not (k in sealed_keys(node) and isinstance(v, str)):
-                        walk(v, node, k)
+                    if args or not (k in sealed_keys(node) and isinstance(v, str)):
+                        walk(v, node, k, args or k in TOOL_ARGUMENT_KEYS)
             elif isinstance(node, list):
                 for item in node:
-                    walk(item)
+                    walk(item, args=args)
             elif isinstance(node, str):
                 assert not any(token in node for token in restorable), (record["test"], key, node)
 
