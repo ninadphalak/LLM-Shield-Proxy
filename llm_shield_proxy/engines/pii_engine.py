@@ -1195,8 +1195,8 @@ _SCHEMA_VALUE_KEYWORDS: frozenset[str] = frozenset({"enum", "const", "examples",
 # structured detectors only.
 _OPAQUE_MESSAGE_KEYS: frozenset[str] = frozenset(
     {
-        "id", "tool_call_id", "tool_use_id", "call_id", "name", "signature", "thought_signature", "data",
-        "encrypted_content", "file_id",
+        "id", "tool_call_id", "tool_use_id", "call_id", "name", "signature", "thought_signature",
+        "thoughtSignature", "data", "encrypted_content", "file_id",
     }
 )
 
@@ -1251,16 +1251,21 @@ _MEDIA_BYTES_KEYS: frozenset[str] = frozenset({"data", "file_data"})
 # only the structured detectors read them. `name` and `data` are not here: below a direct
 # field they are ordinary data (`metadata.name`), scanned in full.
 # `thought_signature` is Gemini's: its OpenAI-compatible API carries it in a tool call's
-# `extra_content.google`, and rejects a replayed call whose signature changed.
+# `extra_content.google`, and rejects a replayed call whose signature changed. Its own API
+# writes `thoughtSignature` in a part.
 _NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
-    {"id", "call_id", "tool_call_id", "tool_use_id", "file_id", "thought_signature"}
+    {"id", "call_id", "tool_call_id", "tool_use_id", "file_id", "thought_signature", "thoughtSignature"}
 )
+
+# A Gemini part's signature in `contents`, which the deep walk reads: the reference scan,
+# not a scan as text, where the entropy tier changed real signatures.
+_THOUGHT_SIGNATURE_KEYS: frozenset[str] = frozenset({"thoughtSignature", "thought_signature"})
 
 # Fields that hold bytes. What is_binary() proves to be encoded binary goes out unchanged.
 # Anything else in `data` or `file_data` is text and is scanned in full; anything else in a
 # signature is read by the structured detectors only.
 _BYTES_KEYS: frozenset[str] = frozenset(
-    {"data", "file_data", "signature", "thought_signature", "encrypted_content"}
+    {"data", "file_data", "signature", "thought_signature", "thoughtSignature", "encrypted_content"}
 )
 
 # Handled keys whose string value no shape walk scans: a block's `type`, a message's `role`,
@@ -3061,6 +3066,7 @@ class PIIEngine:
                 new_payload[key], vault, active_profile, protected, ceiling, depth + 1, max_depth, key,
                 restorable=key not in _ONE_WAY_PROVIDER_TEXT_KEYS,
                 scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
+                reference_keys=_THOUGHT_SIGNATURE_KEYS,
             )
         if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.

@@ -137,7 +137,8 @@ fields are:
 
 - tool call and item ids (`id`, `tool_call_id`, `tool_use_id`, `call_id`, `file_id`) and tool
   names (`name` of a tool call, function or content block), at any depth for the id keys;
-- signatures (`signature`, `thought_signature`, `encrypted_content`) that are not encoded binary;
+- signatures (`signature`, `thought_signature`, `encrypted_content`, and Gemini's
+  `thoughtSignature` in a part of `contents`) that are not encoded binary;
 - a block's `type`, a message's `role`, a document source's `media_type`;
 - a string under a built-in structural key: `model`, `type`, `role`, `format`, `object`,
   `index`, `finish_reason`, `$ref`, `$schema`, `mime_type`, `encoding_format`;

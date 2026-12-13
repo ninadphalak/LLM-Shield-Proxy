@@ -237,6 +237,21 @@ def test_real_ids_signatures_and_media_go_out_byte_for_byte(httpx_mock, monkeypa
     assert json.loads(_forwarded(httpx_mock, monkeypatch, "anthropic", anthropic)) == anthropic
 
 
+def test_a_gemini_thought_signature_in_a_model_turn_goes_out_unchanged(httpx_mock, monkeypatch):
+    """Gemini's own API writes `thoughtSignature` in a part. It was read as text, and the
+    entropy tier changed real signatures, so the replayed function call lost its signature."""
+    signature = base64.b64encode(random.Random(3).randbytes(600)).decode()
+    body = {"contents": [
+        {"role": "user", "parts": [{"text": "weather in Paris?"}]},
+        {"role": "model", "parts": [{"functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+                                     "thoughtSignature": signature}]},
+        {"role": "user", "parts": [{"functionResponse": {"name": "get_weather", "response": {"t": 20}}}]},
+    ]}
+    assert json.loads(_forwarded(httpx_mock, monkeypatch, "gemini", body)) == body
+    body["contents"][1]["parts"][0]["thoughtSignature"] = AWS
+    assert AWS not in _forwarded(httpx_mock, monkeypatch, "gemini", body)
+
+
 # Numeric ids that pass a payment IIN and the Luhn check, as about 3% of random ones do.
 ENDPOINT_ID = "51051051" + "05105100"
 PATH_ID = "46697726" + "09687288"
