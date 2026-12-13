@@ -1161,6 +1161,22 @@ def test_the_shadow_hook_compares_and_reports_without_values():
     assert paths == ["$.{key #0}.a: str differs (length 11 vs 12)", "$.b[0]: int vs float"]
 
 
+def test_the_shadow_hook_fails_the_call_when_the_walks_differ(monkeypatch):
+    """Through PIIEngine.redact_payload itself: the installed hook raises, and records it."""
+    if shadow._original_redact_payload is None:
+        pytest.skip("the shadow is off (SHADOW_REQUEST_WALK=0)")
+    module = _mutated(*MUTATIONS[1])
+    monkeypatch.setattr(shadow.reference_module, "RequestShapeWalk", module.RequestShapeWalk)
+    before = len(shadow.stats.differences)
+    body = {"model": "m", "system": "write to " + EMAIL, "messages": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(AssertionError) as raised:
+        pii_engine.redact_payload(body, Vault(synthetic=False))
+    recorded = shadow.stats.differences[before:]
+    del shadow.stats.differences[before:]  # this test made the difference on purpose
+    assert len(recorded) == 1 and "vault" in str(raised.value)
+    assert EMAIL not in str(raised.value) and EMAIL not in recorded[0]
+
+
 def test_each_vault_kind_is_copied_faithfully():
     """A copy of each vault kind gives what the original gives for the same next calls."""
     vaults = Vaults()

@@ -328,6 +328,10 @@ class _ReferenceAudit:
             records.append(tuple(sorted(record.items())))
 
 
+# The copy never writes an audit record of its own, with or without the hook installed.
+reference_module.AuditLogger = _ReferenceAudit  # type: ignore[attr-defined]
+
+
 class _DropInReference(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         return _reference_audit.get() is None
@@ -505,6 +509,8 @@ _original_redact_payload: Optional[Callable[..., Any]] = None
 _original_audit: Optional[Any] = None
 _signature: Optional[inspect.Signature] = None
 _engine_snapshot: Dict[str, Any] = {}
+_NER_STATE = ("_onnx_session", "_tokenizer")
+_ner_snapshot: Dict[str, Any] = {}
 _module_snapshot: Dict[str, Any] = {}
 _in_flight: Dict[Any, List[_Call]] = {}
 _in_flight_lock = threading.Lock()
@@ -526,6 +532,11 @@ def _skip_reason(engine: Any) -> Optional[str]:
     """Why this call cannot be compared faithfully, or None."""
     if not isinstance(engine, PIIEngine):
         return "engine is not a PIIEngine"
+    for name in _NER_STATE:
+        if getattr(engine, name, None) is not _ner_snapshot.get(name):
+            # A test's stand-in model can keep state between calls (fail once, count runs):
+            # the live and the reference walk would not see the same detector.
+            return "test replaced the NER model"
     for name in _WATCHED_ENGINE:
         if name in vars(engine) or getattr(type(engine), name, None) is not _engine_snapshot[name]:
             return f"test patched PIIEngine.{name}"
@@ -610,12 +621,13 @@ def install() -> None:
     for name in _WATCHED_ENGINE:
         _engine_snapshot[name] = getattr(PIIEngine, name, None)
     _engine_snapshot["redact_payload"] = _shadow_redact_payload
+    for name in _NER_STATE:
+        _ner_snapshot[name] = getattr(live_module.pii_engine, name, None)
     for name in dir(reference_module):
         value = getattr(reference_module, name)
         if name in WALK_MODULE_NAMES or getattr(live_module, name, None) is value:
             if name not in _UNWATCHED:
                 _module_snapshot[name] = getattr(live_module, name, None)
-    reference_module.AuditLogger = _ReferenceAudit  # type: ignore[attr-defined]
     _original_audit = AuditLogger.__dict__["log_unmapped_blob"]
     AuditLogger.log_unmapped_blob = _live_audit_wrapper  # type: ignore[method-assign]
     PIIEngine.redact_payload = _shadow_redact_payload  # type: ignore[method-assign]
