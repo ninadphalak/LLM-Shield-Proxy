@@ -521,3 +521,22 @@ def test_a_reply_nested_1000_levels_deep_is_answered_with_one_warning(httpx_mock
     assert "Lee Parkinson" in json.dumps(deep)  # below the bound: kept, not restored
     warnings = [r for r in caplog.records if "nesting exceeded" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_a_chat_request_sent_to_anthropic_as_messages_gets_its_values_back(httpx_mock, monkeypatch):
+    # The OpenAI request goes up in the Messages format; the restored reply is turned back.
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"id": "msg_3", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "stop_reason": "end_turn",
+                "content": [{"type": "thinking", "thinking": f"Mail {email}", "signature": "Eq" + "sig=="},
+                            {"type": "text", "text": f"Email {email} and charge card {card} today"}],
+                "usage": {"input_tokens": 5, "output_tokens": 9}}
+
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json=reply(*stand_ins(request))),
+                            method="POST", url="https://api.anthropic.com/v1/messages")
+    response = client.post("/v1/chat/completions", headers=AUTH,
+                           json={"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": PROMPT}]})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"] == PROMPT
