@@ -200,7 +200,7 @@ def test_a_password_in_an_anthropic_request_is_replaced(httpx_mock, monkeypatch)
     )
     url_form, label_form = FORMS["postgres URL"], FORMS[".env line"]
     body = {
-        "model": "claude-x",
+        "model": "messages-model-1",
         "max_tokens": 10,
         "system": label_form[0],
         "messages": [
