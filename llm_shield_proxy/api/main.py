@@ -93,6 +93,7 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.citations import restore_block_citations
 from llm_shield_proxy.streaming.native_formats import (
     native_reply_format,
     native_reply_shaped,
@@ -3041,7 +3042,8 @@ def _rehydrate_json_response(
     This is shape-specific, not a general walk: anything outside the fields
     enumerated below is returned unchanged. That includes the model's reasoning
     (`reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`,
-    Anthropic `thinking`), but never sealed reasoning or signatures. Every restored field draws on one
+    Anthropic `thinking`, and the text fields of Anthropic citations, see
+    `streaming.citations`), but never sealed reasoning or signatures. Every restored field draws on one
     `budget` (MAX_REHYDRATED_REPLY_BYTES); RehydratedOutputTooLarge past it.
     """
     if not isinstance(res_json, dict):
@@ -3109,6 +3111,8 @@ def _rehydrate_json_response(
                 # entirely and handed the caller a placeholder as a tool argument. Its
                 # `input` is a decoded object, so its leaves are restored in place.
                 block["input"] = _rehydrate_decoded_leaves(block.get("input"), vault, 0, budget)
+            # A citation quotes the request's documents as the provider saw them.
+            restore_block_citations(block, functools.partial(budget.rehydrate, vault))
 
     # 3. OpenAI Responses API output items, and its output_text field
     if isinstance(res_copy.get("output"), list):

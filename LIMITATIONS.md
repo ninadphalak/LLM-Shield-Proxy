@@ -135,6 +135,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   added to these replies (1.8.0 appended one to an Ollama stream in a shape the ollama client
   cannot read). FinOps metering does not count them. An error the proxy answers itself on these
   routes keeps the OpenAI error shape.
+- On the Anthropic Messages API, values are restored in text, tool-call input, thinking and
+  citations (`cited_text`, `document_title`, `title`, and the `source` of a search result). The
+  character offsets of a citation (`start_char_index`, `end_char_index`) are passed on as the
+  provider sent them. They count characters of the document the provider saw, so they may not
+  match the client's own text when a value in the document was replaced by a stand-in of another
+  length. The results of server tools (web search, web fetch, code execution), MCP tool results,
+  `stop_sequence`, and the input of a server or MCP tool call in a reply that is not streamed are
+  passed on as the provider sent them.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. Values in other output items, such as the queries of a web or file search
