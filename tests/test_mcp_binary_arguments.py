@@ -36,6 +36,9 @@ PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + _RNG.randbytes(2400)
 FILES = {"png": (PNG, "image/png"), "jpeg": (JPEG, "image/jpeg"), "pdf": (PDF, "application/pdf")}
 BLOBS = [base64.b64encode(data).decode() for data, _ in FILES.values()]
 BLOBS += ["data:" + mime + ";base64," + base64.b64encode(data).decode() for data, mime in FILES.values()]
+# A PDF that ends in a cross-reference table, as a data: URI (the form the MCP guide advises).
+_XREF = "".join(f"{offset:010d} 00000 n \n" for offset in (0, 15, 60, 111, 200)) + "trailer<</Size 5>>\n%%EOF\n"
+BLOBS.append("data:application/pdf;base64," + base64.b64encode(PDF + b"\nxref\n0 5\n" + _XREF.encode()).decode())
 # 20 data: URIs of random bytes, 200 to 5,000 base64 characters.
 BLOBS += [
     "data:application/octet-stream;base64," + base64.b64encode(_RNG.randbytes(_RNG.randint(150, 3750))).decode()
@@ -93,19 +96,7 @@ def test_binary_arguments_reach_the_tool_unchanged(mcp, monkeypatch, policy):
             assert records[0]["json_path"] == "params.arguments.file"
         else:
             assert records == []
-    assert len(sent) == len(BLOBS) == 36
-
-
-def test_a_pdf_data_uri_with_an_xref_table_reaches_the_tool_unchanged(mcp, monkeypatch):
-    """The docs advise a data: URI for a PDF: there only the text at its ends is checked."""
-    sent, records = mcp
-    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
-    offsets = "".join(f"{offset:010d} 00000 n \n" for offset in (15, 60, 111, 200))
-    tail = "\nxref\n0 5\n0000000000 65535 f \n" + offsets + "trailer<</Size 5/Root 1 0 R>>\nstartxref\n5321\n%%EOF\n"
-    pdf = "data:application/pdf;base64," + base64.b64encode(PDF + tail.encode()).decode()
-    _call({"file": pdf})
-    assert sent[-1]["arguments"]["file"] == pdf
-    assert [r["edge_scan"] for r in records] == ["clean"]
+    assert len(sent) == len(BLOBS) == 37
 
 
 def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
@@ -157,8 +148,8 @@ def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
 
 
 def _der(key) -> str:
-    raw = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    return base64.b64encode(raw).decode()
+    der = serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    return base64.b64encode(key.private_bytes(*der)).decode()
 
 
 @pytest.mark.parametrize("policy", ["warn", "skip"])
@@ -181,7 +172,7 @@ def test_base64_shaped_secrets_under_the_ceiling_are_replaced(mcp, monkeypatch, 
     assert records == []
 
 
-def test_the_roles_blob_ceiling_applies(mcp, monkeypatch):
+def test_the_roles_blob_settings_apply(mcp, monkeypatch):
     sent, records = mcp
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
     blob = base64.b64encode(_RNG.randbytes(1500)).decode()
@@ -191,11 +182,6 @@ def test_the_roles_blob_ceiling_applies(mcp, monkeypatch):
     _call({"file": blob})
     assert sent[-1]["arguments"]["file"] == blob
     assert [r["edge_scan"] for r in records] == ["clean"]
-
-
-def test_the_roles_blob_policy_applies(mcp, monkeypatch):
-    sent, _ = mcp
-    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
     monkeypatch.setattr(settings, "_flattened_policies", {"vk-bin": {"UNMAPPED_BLOB_POLICY": "block"}})
     assert _call({"file": BLOBS[0]})["error"]["code"] == -32602
-    assert sent == []
+    assert len(sent) == 2

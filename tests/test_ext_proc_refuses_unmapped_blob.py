@@ -56,13 +56,10 @@ def test_block_answers_413_and_sends_nothing_upstream(monkeypatch):
 @pytest.mark.parametrize("payload", [BODY, [{"role": "user", "content": "describe it", "att": BLOB}]], ids=["object", "list"])
 def test_the_413_body_is_the_http_routes(monkeypatch, httpx_mock, payload):
     """Same JSON as /v1/chat/completions: with the payload_skip_keys hint for an object root only."""
-    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
-    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
-    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-ext"}))
-    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", False)
-    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", False)
-    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", True)
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-" + "test" * 8, raising=False)
+    for name, value in (("UNMAPPED_BLOB_POLICY", "block"), ("UPSTREAM_BASE_URL", "https://api.openai.com"),
+                        ("_valid_virtual_keys_set", frozenset({"vk-ext"})), ("OVERRIDE_CLIENT_AUTH", False),
+                        ("ENABLE_RATE_LIMITING", False), ("OPENAI_API_KEY", "sk-" + "test" * 8)):
+        monkeypatch.setattr(settings, name, value)
     [(_, immediate)] = _body_phase(payload)
     response = TestClient(app).post(
         "/v1/chat/completions",

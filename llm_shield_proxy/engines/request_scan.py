@@ -695,14 +695,9 @@ def _scan_mcp_call(
 
 
 def _mcp_is_blob(value: str) -> bool:
-    """A string of an MCP call that is a blob, not text.
-
-    The provider routes' rule for a field no policy claims (_is_blob): a base64 data: URI of
-    binary data, or encoded binary longer than PAYLOAD_MAX_REDACT_STRING_LENGTH. Also bare
-    base64 that starts with a known file signature, at any length, as a data: URI of a file
-    is. Shorter base64 with no file signature is text and is scanned in full: a DER private
-    key, or a key id followed by base64 characters, is replaced as on the provider routes.
-    """
+    """A blob by the provider routes' rule for a field no policy claims (_is_blob), or bare
+    base64 that starts with a known file signature, at any length. Shorter base64 with no file
+    signature is text, as there: a DER private key is scanned in full and replaced."""
     if _is_blob(value, settings.PAYLOAD_MAX_REDACT_STRING_LENGTH):
         return True
     compact = value.replace("\r", "").replace("\n", "")
