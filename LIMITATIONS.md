@@ -123,8 +123,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   tests.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
-- In a reply that is not streamed, values are restored in every string, on every route and for
-  every provider: Cohere, Bedrock and a provider this proxy does not know included. Sealed values
+- In a reply that is not streamed, values are restored in every string, for every provider:
+  Cohere, Bedrock and a provider this proxy does not know included. On a method other than POST,
+  the reply is restored only when the request body carried values, as before. Sealed values
   go back exactly as the provider sent them: signatures, `thoughtSignature`, `encrypted_content`,
   `redacted_thinking` data and encrypted reasoning. Object keys are not restored. A string that is
   JSON text gets the values escaped for JSON, so it still parses. A streamed reply is restored in

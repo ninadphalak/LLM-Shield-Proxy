@@ -92,8 +92,8 @@ cache does not match.
   same, but a piece of it may arrive in a later chunk, because the proxy held it back. A stream
   that fails ends with one error the SDK raises: a Gemini error object, or an Ollama
   `{"error": ...}` line, and any held text is sent before it.
-- **Every field of a reply that is not streamed.** On every route and for every provider,
-  Cohere and Bedrock included, values are put back in every string of the reply: citations,
+- **Every field of a reply that is not streamed.** For every provider, Cohere and Bedrock
+  included, values are put back in every string of the reply: citations,
   server tool results, a field the provider adds next. Signatures, `thoughtSignature`,
   `encrypted_content`, `redacted_thinking` data and encrypted reasoning go back exactly as the
   provider sent them. A string that is JSON text gets the values escaped for JSON, so it still

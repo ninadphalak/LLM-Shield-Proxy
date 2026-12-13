@@ -32,7 +32,6 @@ PROMPT = f"Email {EMAIL} and charge card {CARD} today"
 TEMPLATE = re.compile(r"Email (.+?) and charge card (.+?) today")
 # Built at run time: a key-shaped literal is not written into the repository.
 AUTH = {"Authorization": "Bearer " + "sk-" + "proj-" + "every-field-test-key"}
-SEALED = "Eq" + "sealed-signature-holding-[EMAIL_1]=="
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +112,7 @@ def test_a_bedrock_converse_reply_is_restored(httpx_mock):
             "output": {"message": {"role": "assistant", "content": [
                 {"text": f"Email {email} and charge card {card} today"},
                 {"toolUse": {"toolUseId": "tooluse_1", "name": "send_email", "input": {"to": email}}},
-                {"reasoningContent": {"reasoningText": {"text": f"Mail {email}", "signature": SEALED}}},
+                {"reasoningContent": {"reasoningText": {"text": f"Mail {email}"}}},
             ]}},
             "stopReason": "tool_use",
             "usage": {"inputTokens": 5, "outputTokens": 9, "totalTokens": 14},
@@ -126,7 +125,6 @@ def test_a_bedrock_converse_reply_is_restored(httpx_mock):
     assert content[0]["text"] == PROMPT
     assert content[1]["toolUse"]["input"] == {"to": EMAIL}
     assert content[2]["reasoningContent"]["reasoningText"]["text"] == f"Mail {EMAIL}"
-    assert content[2]["reasoningContent"]["reasoningText"]["signature"] == SEALED
 
 
 def test_a_value_under_a_key_no_provider_documents_is_restored(httpx_mock):

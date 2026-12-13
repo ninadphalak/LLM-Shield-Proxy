@@ -68,8 +68,12 @@ class _Walk:
         self.budget = budget
         self.handled = handled
         self.warned = False
+        # A vault with no restorable value restores nothing: no string is parsed as JSON.
+        self.restorable = bool(getattr(vault, "token_to_original", True))
 
     def string(self, value: str, json_text: bool) -> str:
+        if not self.restorable:
+            return value
         vault = self.json_vault if json_text or _is_json_text(value) else self.vault
         return self.budget.rehydrate(vault, value)
 
