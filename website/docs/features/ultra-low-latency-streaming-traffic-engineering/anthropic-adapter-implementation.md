@@ -40,7 +40,7 @@ The adapter engages automatically when the proxy detects an Anthropic target URL
 ## FAQ
 
 **Q: Can I use Claude 3.5 Sonnet directly from my existing OpenAI SDK?**
-A: Yes, for text. Tools and images are not translated (see above). Test streaming and error handling too: the adapter is not a 1:1 compatibility layer.
+A: Yes, for text in non-streamed requests. Tools and images are not translated (see above). A streamed reply passes some Anthropic events through as they are, so test streaming with your client. Test error handling too: the adapter is not a 1:1 compatibility layer.
 
 **Q: Does Anthropic's SSE stream break the sliding-window buffer?**
 A: No. The adapter normalizes the incoming Anthropic events into a standard structure *before* they hit the rehydration buffer, ensuring PII redaction rules still apply correctly.
