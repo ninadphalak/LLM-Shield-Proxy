@@ -10,6 +10,7 @@ Text in which something is found is sent in its normalised form, as before.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, Dict
 
@@ -146,3 +147,34 @@ def test_a_participant_name_in_fullwidth_letters_is_not_forwarded_folded(httpx_m
     assert response.status_code == 200
     name = json.loads(httpx_mock.get_requests()[0].content.decode("utf-8"))["messages"][0]["name"]
     assert name not in ("John", "Ｊｏｈｎ")
+
+
+# A base64 data URI of text with nothing found in the decoded text: only its prefix can change.
+# `metadata` is a field with blob handling, where a data URI is classified before it is scanned.
+CLEAN_PAYLOAD = base64.b64encode("hello there, nothing here".encode()).decode()
+
+
+def _metadata_note(httpx_mock, value: str) -> str:
+    httpx_mock.add_response(method="POST", url=CHAT, json={"choices": [{"message": {"content": "ok"}}]})
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "metadata": {"note": value}}
+    response = client.post("/v1/chat/completions", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[0].content.decode("utf-8"))["metadata"]["note"]
+
+
+def test_a_data_uri_with_a_value_in_its_prefix_has_the_value_replaced(httpx_mock, monkeypatch):
+    _tag_mode(monkeypatch)
+    email = "john.doe" + "@example.com"
+
+    forwarded = _metadata_note(httpx_mock, "data:text/plain;name=" + email + ";base64," + CLEAN_PAYLOAD)
+
+    assert email not in forwarded
+    assert forwarded == "data:text/plain;name=[EMAIL_1];base64," + CLEAN_PAYLOAD
+
+
+def test_a_data_uri_with_nothing_found_is_forwarded_byte_for_byte(httpx_mock, monkeypatch):
+    """A zero-width space in the prefix: nothing is found, so the URI is not rebuilt without it."""
+    _tag_mode(monkeypatch)
+    value = "data:text/plain;name=note" + ZWSP + ".txt;base64," + CLEAN_PAYLOAD
+
+    assert _metadata_note(httpx_mock, value) == value
