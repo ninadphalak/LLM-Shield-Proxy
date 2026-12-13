@@ -47,6 +47,7 @@ NOT_PASSWORDS = [
     "https://user@host/x and git@githost:org/repo.git and ssh://git@host/repo",
     "mailto:a@b and Contact:bob@host and http://[::1]:8080/ and mysql://root:@localhost/x",
     "postgres://u:${DB_PASS}@db/x postgres://u:$DB_PASS@db/x postgres://%s:%s@%s/%s",
+    "postgres://admin:%s@db/x and postgres://admin:%(password)s@db/x",
     "f'postgres://{user}:{password}@{host}/db' and postgres://u:****@db/x and postgres://u:xxxx@db/x",
     "postgresql://user:password@localhost/db and postgres://u:{{ pw }}@db/x",
     "docker://python:3.12@sha256:" + "ab" * 32,
