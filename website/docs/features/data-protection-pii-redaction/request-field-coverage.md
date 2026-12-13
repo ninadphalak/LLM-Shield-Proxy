@@ -91,7 +91,8 @@ sees the stand-in. A string in `params` that is encoded binary (a known file for
 least 128 characters of base64 that decodes to bytes that are not text, plain or in a base64
 `data:` URI) is a [blob](#blobs): `UNMAPPED_BLOB_POLICY` applies, with the path written as
 `params.arguments.file`, and under `block` the call gets a JSON-RPC `-32602` error. Base64 of
-text is scanned in full.
+text, and a string the structured detectors match as written (a long API key), are scanned in
+full.
 
 Smaller changes that come with the single scan, with no setting:
 
