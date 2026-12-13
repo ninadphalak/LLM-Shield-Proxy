@@ -163,7 +163,25 @@ def check_before_serving(settings: Any) -> None:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def report_unknown_setting_names(settings: Any, log: Any) -> None:
+    """One warning for each name in a settings file that is not a setting. Never the value.
+
+    Never stops start-up: if the scan fails, nothing is logged.
+    """
+    try:
+        from llm_shield_proxy.core.config import unknown_setting_names
+
+        for path, name, close in unknown_setting_names(settings.settings_files_read):
+            hint = f" Did you mean {close}?" if close else ""
+            log.warning(
+                "%s sets %s, which is not a setting of this version, so it is ignored.%s", path, name, hint
+            )
+    except Exception:  # nosec B110 noqa: S110 - a failed scan must not stop start-up
+        pass
 
 
 def redaction_choices_check(settings: Any, engine: Any) -> Tuple[str, str]:

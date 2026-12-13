@@ -236,6 +236,53 @@ def _names_given_a_value(path: str) -> set[str]:
         return set()
 
 
+# Names that .env.example and docker-compose.yml put in a settings file for other programs:
+# docker compose reads SHIELD_VIRTUAL_KEY from .env to fill VALID_VIRTUAL_KEYS, and the
+# Kubernetes example reads K8S_SIDECAR_IMAGE. They are not settings of the proxy and are not
+# reported as unknown. Every other name those two files use is a field of Settings.
+NAMES_FOR_OTHER_PROGRAMS = frozenset({"SHIELD_VIRTUAL_KEY", "K8S_SIDECAR_IMAGE"})
+
+# Closest-name cutoff for "did you mean" (difflib ratio, 0 to 1).
+_SUGGESTION_CUTOFF = 0.85
+
+
+def _names_in_file(path: str) -> list[str]:
+    """Every setting name a .env file or config.yaml holds, as written. No value is kept."""
+    if os.path.basename(path) == "config.yaml":
+        import yaml
+
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        return [str(key) for key in data] if isinstance(data, dict) else []
+    from dotenv import dotenv_values
+
+    return [str(key) for key in dotenv_values(path, encoding="utf-8")]
+
+
+def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
+    """(file, name, closest setting or "") for each name in `paths` that is not a setting.
+
+    Only files are read, never the process environment. Names compare in upper case, as
+    pydantic-settings does. Never raises: a file that cannot be read names nothing.
+    """
+    import difflib
+
+    fields = {name.upper() for name in Settings.model_fields}
+    found: list[tuple[str, str, str]] = []
+    for path in paths:
+        try:
+            names = _names_in_file(path)
+        except Exception:  # nosec B112 noqa: S112 - an unreadable file is reported elsewhere
+            continue
+        for name in dict.fromkeys(names):
+            upper = name.upper()
+            if upper in fields or upper in NAMES_FOR_OTHER_PROGRAMS:
+                continue
+            close = difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
+            found.append((str(path), name, close[0] if close else ""))
+    return found
+
+
 def removed_settings_text(paths: Any) -> str:
     """One sentence per removed setting still given a value, naming every place: the
     environment and each of `paths` (.env files, config.yaml). Empty when none is set."""

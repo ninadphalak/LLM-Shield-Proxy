@@ -26,6 +26,8 @@ At startup the proxy warns if no client could authenticate. Every other setting 
 
 ## Complete Configuration Reference
 
+A name in a `.env` file or `config.yaml` that is not a setting of this version (a misspelt name, or a setting only a newer version has) is ignored. At start-up the proxy logs one warning for it, with the file and the name, and a close setting name when there is one. It never logs the value. Names set as environment variables are not checked.
+
 ### Core Proxy Settings
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
