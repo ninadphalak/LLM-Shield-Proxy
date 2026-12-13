@@ -351,7 +351,7 @@ def _scan_post_object(
     masking_mode: Any,
     client_format: str,
 ) -> ScannedRequest:
-    """A provider-route POST with a JSON object body: the shape walk or the stateless branch."""
+    """A provider-route POST with a JSON object body: the request walk or the stateless branch."""
     from llm_shield_proxy.engines.masking import MaskingMode
 
     scanned = ScannedRequest(route=ROUTE_CATCH_ALL, method="POST", body_kind="json-object")
