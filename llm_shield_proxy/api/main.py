@@ -93,7 +93,6 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
-from llm_shield_proxy.streaming.citations import restore_block_citations
 from llm_shield_proxy.streaming.native_formats import (
     native_reply_format,
     native_reply_shaped,
@@ -101,14 +100,10 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
-from llm_shield_proxy.streaming.responses_api import restore_response_object
+from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.streaming import (
-    _REASONING_DELTA_KEYS,
-    _REASONING_DETAIL_TEXT_KEYS,
     CanaryTripped,
     StreamCapacityExceeded,
-    _is_sealed_reasoning,
-    json_escaped_vault,
     redact_model_originated_text,
     redact_model_originated_tree,
     rehydrate_sse_stream,
@@ -2638,7 +2633,7 @@ async def _proxy_catch_all_internal(
                             rehydrated_res = await asyncio.to_thread(
                                 restore_native_reply, native_shaped, res_json, vault,
                                 settings.ENABLE_RESPONSE_PII_REDACTION,
-                                settings.CANARY_TOKEN if enable_canary_tripwire else None, MAX_REHYDRATED_REPLY_BYTES,
+                                settings.CANARY_TOKEN if enable_canary_tripwire else None, _RehydrateBudget(),
                             )
                         elif converted_to_anthropic:
                             rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
@@ -2869,7 +2864,7 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
     if redact:
         parsed = _redact_model_originated_json_response(parsed, vault)
     if rehydrate:
-        parsed = _rehydrate_decoded_leaves(parsed, vault)
+        parsed = restore_reply(parsed, vault, _RehydrateBudget())
     return orjson.dumps(parsed)
 
 
@@ -2905,12 +2900,8 @@ def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:
                 return
 
 
-# Matches the ceiling `NonStreamingRehydrator` already applies to decoded payloads. The
-# bound exists to stop a crafted reply becoming an unbounded walk, not to describe a real
-# schema: tool inputs nest a handful deep, so it should never be reached. It was 8 first,
-# which sits inside the range a legitimate payload can occupy -- and truncating here hands
-# the caller a placeholder, the exact failure this function exists to prevent, so the
-# cheap bound was the expensive choice.
+# Matches the ceiling `NonStreamingRehydrator` already applies to decoded payloads: the
+# response scan of the stateless branch stops a crafted reply here.
 _MAX_TOOL_INPUT_DEPTH = 40
 
 
@@ -2987,149 +2978,19 @@ def _upstream_reply_too_large_response(client_format: str) -> JSONResponse:
     )
 
 
-def _rehydrate_decoded_leaves(node: Any, vault: Any, depth: int = 0, budget: Optional[_RehydrateBudget] = None) -> Any:
-    """Rehydrates every string leaf of an already-decoded JSON value.
+def _rehydrate_json_response(res_json: Any, vault: Any, budget: Optional[_RehydrateBudget] = None) -> Any:
+    """A whole JSON reply with the caller's values restored in every string (see `restore_reply`).
 
-    Anthropic carries tool input as a decoded object rather than as JSON text, so the
-    leaves are restored in place and the serializer escapes them on the way out. That
-    is why this needs no `json_escaped_vault`, unlike the OpenAI `arguments` string,
-    which the model hands over already serialised.
-
-    Bounded rather than trusting the payload's own nesting to terminate. Reaching the
-    bound is logged rather than passed over quietly: everything below it keeps its
-    placeholders, and a caller holding one cannot tell it from a value.
+    Every restored field draws on one `budget` (MAX_REHYDRATED_REPLY_BYTES);
+    RehydratedOutputTooLarge past it.
     """
-    if depth > _MAX_TOOL_INPUT_DEPTH:
-        # The message names no node content. Invariant 4 holds in log records too.
-        logger.warning(
-            "Tool input nesting exceeded %d levels; leaves below that depth keep their "
-            "placeholders and were not restored.",
-            _MAX_TOOL_INPUT_DEPTH,
-        )
-        return node
-    if budget is None:
-        budget = _RehydrateBudget()
-    if isinstance(node, dict):
-        return {key: _rehydrate_decoded_leaves(value, vault, depth + 1, budget) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_rehydrate_decoded_leaves(item, vault, depth + 1, budget) for item in node]
-    if isinstance(node, str):
-        return budget.rehydrate(vault, node)
-    return node
-
-
-def _rehydrate_reasoning_fields(message: Dict[str, Any], vault: Any, budget: _RehydrateBudget) -> None:
-    """Restores, in place, the caller's values in a message's reasoning text."""
-    for key in _REASONING_DELTA_KEYS:
-        if isinstance(message.get(key), str):
-            message[key] = budget.rehydrate(vault, message[key])
-    details = message.get("reasoning_details")
-    if not isinstance(details, list):
-        return
-    for entry in details:
-        if not isinstance(entry, dict) or _is_sealed_reasoning(entry):
-            continue
-        for key in _REASONING_DETAIL_TEXT_KEYS:
-            if isinstance(entry.get(key), str):
-                entry[key] = budget.rehydrate(vault, entry[key])
-
-
-def _rehydrate_json_response(
-    res_json: Dict[str, Any], vault: Any, budget: Optional[_RehydrateBudget] = None
-) -> Dict[str, Any]:
-    """Rehydrates tokens in the known OpenAI and Anthropic response shapes.
-
-    This is shape-specific, not a general walk: anything outside the fields
-    enumerated below is returned unchanged. That includes the model's reasoning
-    (`reasoning_content`, `reasoning`, `reasoning_details[].text` and `.summary`,
-    Anthropic `thinking`, and the text fields of Anthropic citations, see
-    `streaming.citations`), but never sealed reasoning or signatures. Every restored field draws on one
-    `budget` (MAX_REHYDRATED_REPLY_BYTES); RehydratedOutputTooLarge past it.
-    """
-    if not isinstance(res_json, dict):
-        return res_json
-    if budget is None:
-        budget = _RehydrateBudget()
-
-    import copy
-
-    res_copy = copy.deepcopy(res_json)
-    # OpenAI `arguments` is JSON *text*, so a restored value carrying a quote,
-    # backslash or control character would leave the document unparseable. Built once
-    # per response: the escaped mapping is rebuilt whenever the vault grows.
-    json_vault = json_escaped_vault(vault)
-
-    # 1. OpenAI Chat Completion choices
-    if "choices" in res_copy and isinstance(res_copy["choices"], list):
-        for choice in res_copy["choices"]:
-            if isinstance(choice, dict):
-                message = choice.get("message", {})
-                if isinstance(message, dict):
-                    if "content" in message and isinstance(message["content"], str):
-                        message["content"] = budget.rehydrate(vault, message["content"])
-
-                    # The model's reasoning quotes the same values as its answer.
-                    _rehydrate_reasoning_fields(message, vault, budget)
-
-                    # Rehydrate tool_calls function arguments if generated by LLM
-                    if "tool_calls" in message and isinstance(message["tool_calls"], list):
-                        for tc in message["tool_calls"]:
-                            if isinstance(tc, dict) and "function" in tc and isinstance(tc["function"], dict):
-                                fn = tc["function"]
-                                if "arguments" in fn and isinstance(fn["arguments"], str):
-                                    fn["arguments"] = budget.rehydrate(json_vault, fn["arguments"])
-
-                    # Rehydrate legacy function_call arguments
-                    if "function_call" in message and isinstance(message["function_call"], dict):
-                        fn = message["function_call"]
-                        if "arguments" in fn and isinstance(fn["arguments"], str):
-                            fn["arguments"] = budget.rehydrate(json_vault, fn["arguments"])
-
-                delta = choice.get("delta", {})
-                if isinstance(delta, dict) and "content" in delta and isinstance(delta["content"], str):
-                    delta["content"] = budget.rehydrate(vault, delta["content"])
-                if isinstance(delta, dict):
-                    _rehydrate_reasoning_fields(delta, vault, budget)
-
-                # Legacy /v1/completions carries the reply in `choice.text`.
-                if isinstance(choice.get("text"), str):
-                    choice["text"] = budget.rehydrate(vault, choice["text"])
-
-    # 2. Anthropic Claude top-level content blocks
-    if "content" in res_copy and isinstance(res_copy["content"], list):
-        for block in res_copy["content"]:
-            if not isinstance(block, dict):
-                continue
-            if "text" in block and isinstance(block["text"], str):
-                block["text"] = budget.rehydrate(vault, block["text"])
-            elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
-                # Only the thinking text. Its `signature`, and a `redacted_thinking`
-                # block's `data`, are sealed and go back exactly as the provider sent them.
-                block["thinking"] = budget.rehydrate(vault, block["thinking"])
-            elif block.get("type") == "tool_use":
-                # A tool_use block has no `text`, so a walk keyed on that field skipped it
-                # entirely and handed the caller a placeholder as a tool argument. Its
-                # `input` is a decoded object, so its leaves are restored in place.
-                block["input"] = _rehydrate_decoded_leaves(block.get("input"), vault, 0, budget)
-            # A citation quotes the request's documents as the provider saw them.
-            restore_block_citations(block, functools.partial(budget.rehydrate, vault))
-
-    # 3. OpenAI Responses API output items, and its output_text field
-    if isinstance(res_copy.get("output"), list):
-        restore_response_object(
-            res_copy, functools.partial(budget.rehydrate, vault), functools.partial(budget.rehydrate, json_vault)
-        )
-
-    return res_copy
+    return restore_reply(res_json, vault, _RehydrateBudget() if budget is None else budget)
 
 
 def _redact_model_originated_json_response(res_json: Any, vault: Any) -> Any:
     """Redact model-originated PII anywhere in a non-streaming response.
 
-    This deliberately does NOT mirror `_rehydrate_json_response`'s shape walk. Rehydration
-    may be narrow: it only has to find this session's own tokens, which it put there.
-    Redaction may not, because it has to find text the MODEL chose to emit, and the model
-    chooses the field. An earlier version of this function walked exactly the rehydration
+    Every string, not a list of shapes: the model chooses the field it writes in. An earlier version of this function walked exactly the rehydration
     shapes and so skipped list-valued content parts, `refusal`, `reasoning_content`, and
     Anthropic `thinking` / `tool_use` inputs -- all model-generated text, all forwarded
     unscanned with `ENABLE_RESPONSE_PII_REDACTION` on.

@@ -1,0 +1,121 @@
+"""Restores the caller's values in a whole (non-streamed) JSON reply, in every string it holds.
+
+One walk for every provider: OpenAI chat and Responses, Anthropic, Cohere, Bedrock, Mistral, a
+retrieval on the non-POST path, and a provider or field this proxy does not know. It does not
+follow a list of known shapes, so a field a provider adds is restored like the others.
+
+- Every string value of any JSON root (object, array or string) is restored. Object keys are not.
+- A sealed string (a signature, encrypted reasoning, `redacted_thinking` data; see
+  `streaming.sealed_keys`) goes back exactly as the provider sent it.
+- A string that is JSON text (`arguments` and `partial_json` by name, and any other string that
+  starts with `{` or `[` and parses as JSON) is restored with the values escaped for a JSON
+  string, so the client can still parse it. Every other string gets the values as they are.
+- Every restore draws on one budget, so a reply that repeats one short stand-in cannot grow
+  without bound. Past it the budget raises and the caller answers 502.
+- Nesting deeper than MAX_REPLY_DEPTH is passed on as sent, with a warning in the log.
+
+Response redaction (ENABLE_RESPONSE_PII_REDACTION) runs before this walk, so a restored value
+is never scanned as the model's own text. Streamed replies are restored event by event
+elsewhere (`streaming.py`, `responses_api.py`, `native_formats.py`).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import AbstractSet, Any, Dict, List, Protocol, Tuple
+
+import orjson
+
+from llm_shield_proxy.streaming.streaming import _is_sealed, _is_sealed_reasoning, json_escaped_vault, sealed_keys
+
+logger = logging.getLogger(__name__)
+
+# Bounds the walk so a crafted reply cannot make it unbounded. The walk counts from the root:
+# an Anthropic tool input sits three levels down, and the walk that restored it before counted
+# 40 levels below that, so this bound restores everything that one did.
+MAX_REPLY_DEPTH = 48
+
+# Fields whose string value is JSON text by name, even when it does not parse yet.
+_JSON_TEXT_KEYS = frozenset({"arguments", "partial_json"})
+
+# (id of a container, key or index) pairs another restorer already handled; key None marks the
+# whole container. Read only while the containers are alive, so an id cannot be reused.
+Handled = AbstractSet[Tuple[int, Any]]
+
+
+class RestoreBudget(Protocol):
+    """What the walk needs from the reply's output budget (`api.main._RehydrateBudget`)."""
+
+    def rehydrate(self, vault: Any, text: str) -> str: ...
+
+
+def _is_json_text(value: str) -> bool:
+    if value.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        orjson.loads(value)
+    except orjson.JSONDecodeError:
+        return False
+    return True
+
+
+class _Walk:
+    def __init__(self, vault: Any, budget: RestoreBudget, handled: Handled) -> None:
+        self.vault = vault
+        self.json_vault = json_escaped_vault(vault)
+        self.budget = budget
+        self.handled = handled
+        self.warned = False
+
+    def string(self, value: str, json_text: bool) -> str:
+        vault = self.json_vault if json_text or _is_json_text(value) else self.vault
+        return self.budget.rehydrate(vault, value)
+
+    def node(self, node: Any, depth: int) -> Any:
+        if isinstance(node, str):
+            return self.string(node, False)
+        if not isinstance(node, (dict, list)):
+            return node
+        if depth > MAX_REPLY_DEPTH:
+            if not self.warned:
+                self.warned = True
+                # The message names no node content.
+                logger.warning(
+                    "Tool input nesting exceeded %d levels; leaves below that depth keep their "
+                    "placeholders and were not restored.",
+                    MAX_REPLY_DEPTH,
+                )
+            return node
+        handled = self.handled
+        if handled and (id(node), None) in handled:
+            return node
+        if isinstance(node, list):
+            out_list: List[Any] = []
+            for index, item in enumerate(node):
+                if handled and (id(node), index) in handled:
+                    out_list.append(item)
+                else:
+                    out_list.append(self.node(item, depth + 1))
+            return out_list
+        if _is_sealed_reasoning(node):
+            return node
+        sealed = sealed_keys(node)
+        out: Dict[Any, Any] = {}
+        for key, value in node.items():
+            if _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
+                out[key] = value
+            elif isinstance(value, str):
+                out[key] = self.string(value, key in _JSON_TEXT_KEYS)
+            else:
+                out[key] = self.node(value, depth + 1)
+        return out
+
+
+def restore_reply(root: Any, vault: Any, budget: RestoreBudget, handled: Handled = frozenset()) -> Any:
+    """`root` with the caller's values restored in every string, as a new value.
+
+    `root` itself is not changed. `handled` names places another restorer already restored
+    (the text channels of a Gemini or Ollama reply), which are passed on as they are.
+    The budget raises when the restored output passes its limit.
+    """
+    return _Walk(vault, budget, handled).node(root, 0)
