@@ -27,9 +27,11 @@ Security posture. This endpoint sits on the request path and speaks about PII, s
 - **The shim key is mandatory.** With it unset every request is refused rather than
   the app running open.
 - **Bounds mirror the Shield's default** guard-API ceilings: 4096 texts and 8,000,000
-  characters. Before 1.11.0 the shim used 256 and 1,000,000. If you raise
-  ``GUARD_MAX_TEXTS_PER_REQUEST`` or ``GUARD_MAX_TOTAL_TEXT_CHARS`` on the Shield, raise
-  the two constants below to the same values; never set them above the Shield's.
+  characters. On the request side each tool call counts as one entry, with arguments or
+  without, and its arguments count toward the characters. Before 1.11.0 the shim used 256
+  and 1,000,000. If you raise ``GUARD_MAX_TEXTS_PER_REQUEST`` or
+  ``GUARD_MAX_TOTAL_TEXT_CHARS`` on the Shield, raise the two constants below to the same
+  values; never set them above the Shield's.
   Invariant 1 applies to this surface exactly as it does to the proxy.
 - **No request or response body is ever logged**, and no text is echoed into an
   error message. Invariant 4.
@@ -42,6 +44,15 @@ Security posture. This endpoint sits on the request path and speaks about PII, s
   fall back to ``litellm-<call id>``, which is as strong as the call id is secret.
   Use a **dedicated** Shield virtual key for the shim, and treat the shim key as
   equivalent in power to that Shield key.
+
+Tool calls. On the request side the shim redacts the ``arguments`` of every tool call it
+receives, in the same batch as the texts. If no argument holds a value the Shield redacts,
+the answer is the same as without tool calls. If one does, the shim answers ``BLOCKED`` by
+default: LiteLLM 1.105.0 and older ignore tool calls a guardrail returns, and the shim
+cannot know whether the LiteLLM and the route that call it write them back. Set
+``SHIM_TOOL_CALL_WRITE_BACK=true`` only on a LiteLLM that writes them back (1.113.3 does on
+``/v1/chat/completions``); the shim then returns the redacted ``tool_calls``. On the reply
+side tool calls are not touched: their arguments reach the client as the model wrote them.
 
 Streaming restoration is available, and off unless you ask for it. Set
 ``SHIM_STREAMING_REHYDRATION=true`` -- and only if LiteLLM's guardrail config also
@@ -101,6 +112,17 @@ _REHYDRATE_STREAM_PATH = "/v1/guard/rehydrate/stream"
 # inferred, only configured alongside `streaming_transform_mode: incremental_diff`.
 STREAMING_REHYDRATION: bool = os.environ.get("SHIM_STREAMING_REHYDRATION", "false").strip().lower() == "true"
 
+# Opt-in. With it off, a request whose tool-call arguments hold a redactable value is
+# blocked, because an older LiteLLM drops returned tool_calls and sends the originals.
+TOOL_CALL_WRITE_BACK: bool = os.environ.get("SHIM_TOOL_CALL_WRITE_BACK", "false").strip().lower() == "true"
+
+_TOOL_CALL_BLOCKED_REASON = (
+    "LLM Shield: a tool call in this request has a value to redact in its arguments, and this "
+    "LiteLLM wiring may send the arguments unredacted. Blocking the request. For tool calls use "
+    "LiteLLM's built-in llm_shield_proxy guardrail (LiteLLM 1.106.0 and later) or the in-process "
+    "guardrail litellm_guardrail.py (older LiteLLM)."
+)
+
 # Mirror llm_shield_proxy.api.guard_router's ceilings. Duplicated deliberately: a
 # bound that lives only in the thing being called is not a bound on the caller.
 MAX_TEXTS_PER_REQUEST = 4096
@@ -114,12 +136,13 @@ _TIMEOUT_SECONDS = 10.0
 class GuardrailRequest(BaseModel):
     """The subset of LiteLLM's request this shim acts on.
 
-    Extra fields (``images``, ``tools``, ``tool_calls``, ``request_headers``, ...)
-    are accepted and ignored, matching LiteLLM's own lenient parsing. ``texts`` is
-    the only channel LiteLLM restores from, so it is the only one translated.
+    Extra fields (``images``, ``tools``, ``request_headers``, ...) are accepted and
+    ignored, matching LiteLLM's own lenient parsing. ``tool_calls`` is read on the
+    request side only: see the module docstring.
     """
 
     texts: list[str] = Field(default_factory=list)
+    tool_calls: Optional[list[Any]] = None
     input_type: Literal["request", "response"]
     litellm_call_id: Optional[str] = None
     # LiteLLM's caller metadata (user_api_key_hash, team id, ...). Only the key hash is
@@ -135,9 +158,38 @@ class GuardrailResponse(BaseModel):
     # (`GenericGuardrailAPIResponse.stream_holdback_chars: list[int]`) and drops any other
     # shape, which then emits the stream with no holdback at all.
     stream_holdback_chars: Optional[list[int]] = None
+    # The request's tool calls, in order, with redacted arguments. LiteLLM 1.113.3 writes
+    # them back; older versions ignore the field.
+    tool_calls: Optional[list[Any]] = None
 
 
 app = FastAPI(title="LLM Shield Proxy - LiteLLM generic guardrail shim")
+
+
+def _tool_call_arguments(tool_calls: Optional[list[Any]]) -> Optional[list[Optional[str]]]:
+    """The ``function.arguments`` string of each tool call, None where a call has none.
+
+    Returns None when an ``arguments`` value is not a string: it cannot be redacted as
+    text, so the caller blocks rather than let it through unread.
+    """
+    found: list[Optional[str]] = []
+    for call in tool_calls or []:
+        function = call.get("function") if isinstance(call, dict) else None
+        arguments = function.get("arguments") if isinstance(function, dict) else None
+        if arguments is not None and not isinstance(arguments, str):
+            return None
+        found.append(arguments)
+    return found
+
+
+def _with_arguments(tool_calls: list[Any], arguments: list[Optional[str]]) -> list[Any]:
+    """Each tool call as sent, with its ``function.arguments`` replaced where it had one."""
+    rewritten: list[Any] = []
+    for call, value in zip(tool_calls, arguments):
+        if value is not None:
+            call = {**call, "function": {**call["function"], "arguments": value}}
+        rewritten.append(call)
+    return rewritten
 
 
 def _authorized(candidate: Optional[str]) -> bool:
@@ -286,13 +338,33 @@ async def basic_guardrail_api(
     if not _authorized(x_api_key):
         return JSONResponse(status_code=401, content={"detail": "Invalid API key"})
 
-    # Bounds before the payload is copied, forwarded, or used to build a header.
+    # Bounds before the payload is copied, forwarded, or used to build a header. The
+    # request's tool calls are read only on the request side, and each one counts as an
+    # entry, with arguments or without, before any of them is walked or copied. The same
+    # count bounds the tool_calls returned with SHIM_TOOL_CALL_WRITE_BACK on: the shim
+    # returns the calls it was sent, one for one.
+    tool_calls = (request.tool_calls or []) if request.input_type == "request" else []
     if len(request.texts) > MAX_TEXTS_PER_REQUEST:
         return JSONResponse(
             status_code=413,
             content={"detail": f"texts exceeds {MAX_TEXTS_PER_REQUEST} entries"},
         )
-    if sum(len(text) for text in request.texts) > MAX_TOTAL_TEXT_CHARS:
+    if len(request.texts) + len(tool_calls) > MAX_TEXTS_PER_REQUEST:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"texts and tool_calls together exceed {MAX_TEXTS_PER_REQUEST} entries"},
+        )
+
+    # Tool-call arguments travel in the request's redact batch, after the texts.
+    arguments = _tool_call_arguments(tool_calls)
+    if arguments is None:
+        logger.warning("LLM Shield shim: a tool call has arguments that are not a string")
+        return GuardrailResponse(
+            action="BLOCKED",
+            blocked_reason="LLM Shield: a tool call's arguments are not a string; blocking the request.",
+        )
+    batch = request.texts + [value for value in arguments if value is not None]
+    if sum(len(text) for text in batch) > MAX_TOTAL_TEXT_CHARS:
         return JSONResponse(
             status_code=413,
             content={"detail": f"texts exceeds {MAX_TOTAL_TEXT_CHARS} characters"},
@@ -316,14 +388,14 @@ async def basic_guardrail_api(
 
     path = _REDACT_PATH if request.input_type == "request" else _REHYDRATE_PATH
     try:
-        result = await _call_shield(path, session_id, {"texts": request.texts})
+        result = await _call_shield(path, session_id, {"texts": batch})
     except Exception as exc:
         return _blocked_on_failure(exc, path)
 
     replaced = result.get("texts")
     if (
         not isinstance(replaced, list)
-        or len(replaced) != len(request.texts)
+        or len(replaced) != len(batch)
         or not all(isinstance(item, str) for item in replaced)
     ):
         # LiteLLM replaces `texts` wholesale, so a length or type change has no
@@ -334,12 +406,25 @@ async def basic_guardrail_api(
             blocked_reason="LLM Shield returned an unexpected payload; blocking the request.",
         )
 
-    if replaced == request.texts:
+    texts_out = replaced[: len(request.texts)]
+    if replaced[len(request.texts) :] != batch[len(request.texts) :]:
+        if not TOOL_CALL_WRITE_BACK:
+            logger.warning("LLM Shield shim: blocked a request with a value to redact in tool-call arguments")
+            return GuardrailResponse(action="BLOCKED", blocked_reason=_TOOL_CALL_BLOCKED_REASON)
+        redacted = iter(replaced[len(request.texts) :])
+        new_arguments = [None if value is None else next(redacted) for value in arguments]
+        return GuardrailResponse(
+            action="GUARDRAIL_INTERVENED",
+            texts=texts_out,
+            tool_calls=_with_arguments(tool_calls, new_arguments),
+        )
+
+    if texts_out == request.texts:
         # Nothing moved. NONE keeps LiteLLM's logs honest about whether the
         # guardrail actually intervened.
         return GuardrailResponse(action="NONE")
 
-    return GuardrailResponse(action="GUARDRAIL_INTERVENED", texts=replaced)
+    return GuardrailResponse(action="GUARDRAIL_INTERVENED", texts=texts_out)
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience entry point only

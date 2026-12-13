@@ -102,17 +102,36 @@ Three lines decide whether it works:
 
 ```bash
 export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo
+export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
 litellm --config config.yaml
 ```
 
-Export the key in the same shell that starts LiteLLM. On Windows, when LiteLLM's output goes
-to a file or a service, set `PYTHONUTF8=1` first. Without it LiteLLM 1.113.3 can stop at
-start-up with a `UnicodeEncodeError`.
+In PowerShell, set both on their own lines first:
+
+```powershell
+$env:LLM_SHIELD_PROXY_API_KEY = "sk-shield-demo"
+$env:LITELLM_MASTER_KEY = "sk-" + (python -c "import secrets; print(secrets.token_hex(32))")
+```
+
+Export the keys in the same shell that starts LiteLLM. The second line makes a random master
+key. LiteLLM 1.113.3 refuses to start without a master key, and it also refuses well-known
+example values such as `sk-1234`. Clients send the master key to LiteLLM, as in Step 4. On
+Windows, when LiteLLM's output goes to a file or a service, set `PYTHONUTF8=1` first. Without
+it LiteLLM 1.113.3 can stop at start-up with a `UnicodeEncodeError`.
 
 ### Step 4: is it on?
 
 A reply looks the same whether the guardrail ran or not, so ask the Shield instead. Send one
-request through LiteLLM the way you normally do, then within a minute:
+request through LiteLLM the way you normally do, or with curl from the shell of Step 3. Use a
+model name from your `model_list`:
+
+```bash
+curl -s http://localhost:4000/v1/chat/completions \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "my-model", "messages": [{"role": "user", "content": "Email sarah@example.com"}]}'
+```
+
+Then, within a minute:
 
 ```bash
 docker logs --since 1m shield 2>&1 | grep "guard/"
@@ -244,7 +263,7 @@ repository.
 | Guardrails dashboard card | yes | no | no |
 | Listed in LiteLLM's docs | yes | no | no |
 | Streaming restoration | yes | yes | yes, opt-in on both sides |
-| Tool-call arguments restored | yes | yes | no: LiteLLM's response contract has no field for them |
+| Tool-call arguments | redacted and restored | redacted and restored | request blocked when they hold a value to redact (see below); not restored in the reply |
 
 ## In-process guardrail
 
@@ -309,12 +328,24 @@ session isolation rests on LiteLLM's per-call id. Keep the shim on loopback or a
 private interface, and treat its key as equivalent in power to the Shield key it
 uses. See `examples/integrations/litellm/config.generic_guardrail.yaml`.
 
-One thing this path cannot do: LiteLLM's generic-guardrail contract carries `tool_calls`
-**in** but has no field to carry them back, so a tool call's arguments come back holding
-placeholders and nothing raises. There is no shim-side fix: the value has nowhere to go.
-`GENERIC_GUARDRAIL_CONTRACT.md` records the source-level reason. If your workload calls
-tools whose arguments carry redactable text, use the in-process guardrail, which restores
-them.
+Tool calls on this path:
+
+- **In the request.** The shim checks the arguments of every tool call in the request,
+  such as an earlier assistant turn. If none holds a value to redact, the request goes on
+  as before. If one does, the shim blocks the request with a message that names the
+  built-in and the in-process guardrail. It blocks on every LiteLLM version, because
+  LiteLLM 1.105.0 and older ignore the tool calls a guardrail returns, and the shim cannot
+  tell which version calls it. Before 1.12.0 the shim did not check them, and they reached the provider as written.
+- **`SHIM_TOOL_CALL_WRITE_BACK=true`** makes the shim return the redacted tool calls
+  instead of blocking. Set it only on a LiteLLM that writes them back: 1.113.3 does on
+  `/v1/chat/completions`. On an older LiteLLM it sends the original arguments to the
+  provider, with no error.
+- **In the reply.** The shim does not restore tool-call arguments. A stand-in the model
+  writes into them reaches the client as a stand-in, with no error.
+
+`GENERIC_GUARDRAIL_CONTRACT.md` records the source-level reasons. If your workload calls
+tools whose arguments carry redactable text, use the built-in or the in-process guardrail,
+which restore them.
 
 ## Streaming
 
@@ -349,8 +380,11 @@ mapping and that the naive single-call version really does reproduce that defect
   describes both. 1.8.0 used 256 texts and 1,000,000 characters. The generic guardrail shim
   keeps its own copy of the two limits in `litellm_guardrail_shim.py`: since 1.11.0 they are
   the Shield's defaults, 4096 and 8,000,000 (before, 256 and 1,000,000). If you raise them on
-  the Shield, raise them there as well on that wiring. When the Shield refuses a batch the
-  shim sent, the shim blocks the request with `LLM Shield returned 413; blocking the request.`
+  the Shield, raise them there as well on that wiring. On the shim each tool call in the
+  request counts as one entry toward the 4096, with arguments or without, and its arguments
+  count toward the 8,000,000 characters; over either limit the shim answers `HTTP 413` itself.
+  When the Shield refuses a batch the shim sent, the shim blocks the request with
+  `LLM Shield returned 413; blocking the request.`
 - **Do not set `scan_raw_request` or `run_in_parallel` on the `llm_shield_proxy` guardrail.**
   With `scan_raw_request: true`, LiteLLM throws the redaction away and sends the original
   request to the provider. It logs only a WARNING line. With `run_in_parallel: true`, the
@@ -363,7 +397,8 @@ mapping and that the naive single-call version really does reproduce that defect
   streamed fragment is an arbitrary slice of a JSON document, so the code cannot tell whether
   the position it writes is inside a string literal, and escaping unconditionally would
   corrupt the values that are not.
-- **The generic guardrail API path cannot restore tool arguments at all**, see above.
+- **The generic guardrail API path blocks a request whose tool-call arguments hold a value
+  to redact, and does not restore tool-call arguments in a reply**, see above.
 - **LiteLLM's `incremental_diff` mode covers string `delta.content` only**, so streamed
   tool-argument restoration through that path is out of scope upstream. The in-process
   guardrail restores them per tool call.

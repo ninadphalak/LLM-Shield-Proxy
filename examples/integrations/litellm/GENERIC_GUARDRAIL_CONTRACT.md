@@ -53,6 +53,7 @@ relevant one is *"You want to be featured as a built-in provider."*
   "blocked_reason": null,              // only meaningful for BLOCKED
   "texts": null,                       // replacement texts, when intervening
   "images": null,
+  "tool_calls": null,                  // LiteLLM 1.113.3 only, see Tool calls below
   "stream_holdback_chars": null        // see Streaming below
 }
 ```
@@ -64,28 +65,36 @@ Behaviour, from `apply_guardrail` / `_build_guardrail_return_inputs`:
   list must be the same length and order as what you were sent.
 - `stream_holdback_chars` is forwarded into the streaming driver.
 
-### There is no return channel for tool calls
+### Tool calls: a return channel only in newer LiteLLM
 
-The request body carries `tool_calls`, but the response has no field to hand them back, so
-this path cannot restore what a tool call is invoked with:
+The request body carries `tool_calls`. Whether LiteLLM uses tool calls a guardrail hands back
+depends on the version:
 
-- `GenericGuardrailAPIResponse` is `{action, blocked_reason, texts, images,
-  stream_holdback_chars}` — there is no `tool_calls` in it.
-- `_build_guardrail_return_inputs` never sets `return_inputs["tool_calls"]`, so
-  `guardrailed_inputs.get("tool_calls")` is `None` in the OpenAI handler and it falls back to
-  the **unmodified originals** (`llm/llms/openai/chat/guardrail_translation/handler.py`).
-- On the streaming side, `streaming_transform_mode: incremental_diff` is documented as string
-  `delta.content` only, so streamed tool arguments are out of scope here outright.
+- LiteLLM 1.81.0 and 1.105.0 (read in their code): `GenericGuardrailAPIResponse` has no
+  `tool_calls`, and `_build_guardrail_return_inputs` never sets `return_inputs["tool_calls"]`.
+  The OpenAI handler then keeps the **unmodified originals**.
+- LiteLLM 1.113.3: the response may carry `tool_calls`, one per tool call sent, in the same
+  order, each with `function.name` and `function.arguments`. `tool_calls_to_write_back` puts
+  them back into the request. A different count raises, and the request fails.
+- On the streaming side, `streaming_transform_mode: incremental_diff` covers string
+  `delta.content` only, so streamed tool arguments in a reply are out of scope here.
 
-There is no shim-side fix: the field has nowhere to go. A route that redacts tool arguments
-therefore gets the placeholders back in the arguments, and nothing raises. When a workload
-calls tools whose arguments carry redactable text, use the in-process guardrail
-(`litellm_guardrail.py`) — it restores them on the OpenAI non-streaming path, on the
-Anthropic `tool_use` path, on the Responses API path, and per tool call within a stream.
+What the shim does, on the request side: it sends the `arguments` of every tool call to the
+Shield in the same redact batch as the texts. If none holds a value to redact, it answers as
+if there were no tool calls. If one does, it answers `BLOCKED` with a reason that names the
+built-in guardrail (LiteLLM 1.106.0 and later) and the in-process guardrail. It blocks on every
+version, because it cannot know whether the LiteLLM and the route that call it write tool
+calls back. With `SHIM_TOOL_CALL_WRITE_BACK=true` it returns the redacted `tool_calls`
+instead. Set that only on a LiteLLM that writes them back (measured: 1.113.3 on
+`/v1/chat/completions`). On an older LiteLLM the setting sends the original arguments to the
+provider, with no error.
 
-Offering LiteLLM the upstream change is small and separable from the guardrail itself: add
-`tool_calls` to `GenericGuardrailAPIResponse` and thread it through
-`_build_guardrail_return_inputs`.
+On the reply side the shim does not touch tool calls: their arguments reach the client as the
+model wrote them. A stand-in the model copies into a tool call's arguments stays a stand-in.
+When a workload calls tools whose arguments carry redactable text, use the built-in or the
+in-process guardrail (`litellm_guardrail.py`). The in-process guardrail restores them on the
+OpenAI non-streaming path, on the Anthropic `tool_use` path, on the Responses API path, and
+per tool call within a stream.
 
 ## Config knobs
 
