@@ -31,6 +31,8 @@ from urllib.parse import unquote
 import yaml
 from pydantic import BaseModel
 
+from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAULT_PROTECTED_PAYLOAD_KEYS
+from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import redaction_choices, scan_cache, syntax_hashes
@@ -109,6 +111,12 @@ ENTITY_BOUNDARY_SCAN_CHARS = 256
 BLOB_BOUNDARY_SCAN_CHARS = 256
 # Deliberately NOT `_PERCENT_RUN_DELIMITERS`.
 _ENTITY_RUN_DELIMITERS = frozenset(" \t\r\n\f\v\"'<>{}[](),")
+
+# Indirect prompt injection override patterns in tool / retrieval contexts. The request walk
+# applies it (engines/request_walk.py, INJECTION_FILTER_ROLES).
+INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
+)
 
 # Characters written as the dash in a number: hyphen-minus, the Unicode hyphens and dashes
 # U+2010 to U+2015, modifier-letter minus, hyphen bullet, minus sign, and the katakana

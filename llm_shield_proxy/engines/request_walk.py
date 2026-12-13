@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
+    INDIRECT_PROMPT_INJECTION_PATTERN,
     NO_NUMBER_SCAN_KEYS,
     CompiledProfile,
     _is_base64_data_uri,
@@ -52,12 +53,10 @@ from llm_shield_proxy.engines.vault import Vault
 # The table, part 1: key sets the rows and the generic rules use.
 # ---------------------------------------------------------------------------------------------
 
-# Indirect prompt injection markers, replaced in tool output before it is scanned. Applied to
-# the text of a message whose role is `tool` or `function` only (INJECTION_FILTER_ROLES). An
-# Anthropic `tool_result` block arrives in a `user` turn and is not filtered: kept on purpose.
-INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
-    r"(?i)\b(?:system\s+override|ignore\s+all\s+previous\s+instructions|<\|im_start\|>system|<\|im_end\|>)\b"
-)
+# Indirect prompt injection markers (pii_engine.INDIRECT_PROMPT_INJECTION_PATTERN), replaced in
+# tool output before it is scanned. Applied to the text of a message whose role is `tool` or
+# `function` only (INJECTION_FILTER_ROLES). An Anthropic `tool_result` block arrives in a
+# `user` turn and is not filtered: kept on purpose.
 INJECTION_FILTER_ROLES: Tuple[str, ...] = ("tool", "function")
 INJECTION_FILTER_MARK = "[SYSTEM_OVERRIDE_BLOCKED]"
 
