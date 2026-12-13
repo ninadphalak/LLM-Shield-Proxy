@@ -1543,15 +1543,19 @@ async def rehydrate_sse_stream(
                                         # cross-event tails: two citations are two objects, and joining
                                         # one's text to the next read a false value at the join.
                                         scanned_line = True
-                                        event = data_obj
+                                        citation_event = data_obj
                                         if settings.ENABLE_RESPONSE_PII_REDACTION:
-                                            window = _borrowed_window()
-                                            if window is not None:
-                                                event = _redact_sibling_strings(data_obj, window, skip_content=False)
-                                        restored = restore_citation(event["delta"].get("citation"), _restore_whole)
-                                        if restored or event != data_obj:
+                                            scan_window = _borrowed_window()
+                                            if scan_window is not None:
+                                                citation_event = _redact_sibling_strings(
+                                                    data_obj, scan_window, skip_content=False
+                                                )
+                                        citation_changed = restore_citation(
+                                            citation_event["delta"].get("citation"), _restore_whole
+                                        )
+                                        if citation_changed or citation_event != data_obj:
                                             # Unchanged events keep the provider's bytes.
-                                            line = f"data: {json.dumps(event).decode('utf-8')}"
+                                            line = f"data: {json.dumps(citation_event).decode('utf-8')}"
                                     else:
                                         pass  # Skip deltas carrying neither text nor tool input
                                 # 3. Anthropic Content Block Start / Generic text delta
