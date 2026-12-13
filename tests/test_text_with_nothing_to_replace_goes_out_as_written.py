@@ -178,3 +178,41 @@ def test_a_data_uri_with_nothing_found_is_forwarded_byte_for_byte(httpx_mock, mo
     value = "data:text/plain;name=note" + ZWSP + ".txt;base64," + CLEAN_PAYLOAD
 
     assert _metadata_note(httpx_mock, value) == value
+
+
+# The same on the OpenAI Responses and Gemini routes, through a virtual key.
+ROUTES = {
+    "responses": ("https://api.openai.com", "/v1/responses", lambda t: {"model": "gpt-4o", "input": t}, lambda b: b["input"]),
+    "gemini": (
+        "https://generativelanguage.googleapis.com",
+        "/v1beta/models/gemini-2.0-flash:generateContent",
+        lambda t: {"contents": [{"role": "user", "parts": [{"text": t}]}]},
+        lambda b: b["contents"][0]["parts"][0]["text"],
+    ),
+}
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (NOTHING_TO_REPLACE["chinese-fullwidth-comma"], NOTHING_TO_REPLACE["chinese-fullwidth-comma"]),
+        ("a" + ZWSP + "b ①", "ab ①"),
+        ("mail john＠example.com ①", "mail [EMAIL_1] 1"),
+    ],
+    ids=["nothing-found", "invisible-character", "value-found"],
+)
+def test_responses_and_gemini_routes_forward_text_the_same_way(httpx_mock, monkeypatch, route, text, expected):
+    _tag_mode(monkeypatch)
+    base, path, build, forwarded = ROUTES[route]
+    key = "vk-as-written-" + route
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", base)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "provider-key-for-tests")
+    httpx_mock.add_response(method="POST", url=base + path, json={"ok": True})
+
+    response = client.post(path, headers={"Authorization": "Bearer " + key}, json=build(text))
+
+    assert response.status_code == 200, response.text
+    assert forwarded(json.loads(httpx_mock.get_requests()[0].content.decode("utf-8"))) == expected
