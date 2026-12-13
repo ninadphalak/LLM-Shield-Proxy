@@ -1280,6 +1280,13 @@ _UUID_IN_ID = re.compile(
     r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])"
 )
 
+# The reference-scan results of the request being walked, by (value, restorable, url): a role,
+# a type tag or a tool call id repeats on every turn of a history. Set by redact_payload for
+# one request; the same value in the same vault always gets the same stand-in.
+_reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], str]]] = contextvars.ContextVar(
+    "pii_reference_memo", default=None
+)
+
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "format": re.compile(r"[A-Za-z0-9]{1,10}"),
@@ -2777,7 +2784,13 @@ class PIIEngine:
             ScanBudgetExceeded: the request carries more text than PAYLOAD_MAX_SCAN_CHARS.
         """
         with request_scan_budget():
-            return self._redact_payload(payload, vault, active_profile, depth, max_depth)
+            # One reference-scan result per distinct value in this request (_redact_reference).
+            memo = _reference_memo.set({}) if _reference_memo.get() is None else None
+            try:
+                return self._redact_payload(payload, vault, active_profile, depth, max_depth)
+            finally:
+                if memo is not None:
+                    _reference_memo.reset(memo)
 
     def _redact_payload(
         self,
@@ -3111,8 +3124,11 @@ class PIIEngine:
         """
         if not value:
             return value
+        memo = _reference_memo.get()
+        if memo is not None and (value, restorable, url) in memo:
+            return memo[(value, restorable, url)]
         working = normalize_and_desmuggle(value)
-        spans = _high_confidence(self.detect_spans(working, active_profile, tier1_only=True, formats_of_1_8=True))
+        spans = self._reference_spans(working, active_profile)
         if spans and "-" in working:
             uuids = [
                 match.span() for match in _UUID_IN_ID.finditer(working) if not match.group(0).replace("-", "").isdigit()
@@ -3133,13 +3149,42 @@ class PIIEngine:
                 if span[2] not in URL_CREDENTIAL_ENTITIES
                 and not any(start < span[1] and span[0] < end for start, end in signed)
             ]
-        if not spans:
-            return value
-        mint = _token_minter(vault, restorable)
-        result = working
-        for start, end, entity_type, matched_text in reversed(spans):
-            result = result[:start] + mint(matched_text, entity_type) + result[end:]
+        result = value
+        if spans:
+            mint = _token_minter(vault, restorable)
+            result = working
+            for start, end, entity_type, matched_text in reversed(spans):
+                result = result[:start] + mint(matched_text, entity_type) + result[end:]
+        if memo is not None:
+            memo[(value, restorable, url)] = result
         return result
+
+    def _reference_spans(self, working: str, active_profile: Optional[CompiledProfile]) -> List[_Span]:
+        """What detect_spans(tier1_only=True, formats_of_1_8=True) finds that _high_confidence keeps.
+
+        The 1.8.0 Tier 1 patterns over the text and its confusables-folded copy, with the 1.8.0
+        overlap rule. The decoders are not run: every type they report is dropped in an
+        identifier, and a dropped span could only hide a kept one.
+        """
+        (_scan_budget.get() or _ScanBudget()).charge(len(working))
+        patterns = [
+            entry for entry in (active_profile or self._global_strict_profile).tier1_patterns
+            if not isinstance(entry[1], _Gated)
+        ]
+        raw_spans: List[_Span] = [
+            (match.start(), match.end(), entity_type, match.group(0))
+            for entity_type, pattern in _patterns_that_can_match(patterns, working)
+            for match in pattern.finditer(working)
+        ]
+        if not working.isascii():
+            folded = working.translate(_CONFUSABLE_TRANSLATION)
+            if len(folded) == len(working) and folded != working:
+                raw_spans += [
+                    (match.start(), match.end(), entity_type, working[match.start():match.end()])
+                    for entity_type, pattern in _patterns_that_can_match(patterns, folded)
+                    for match in pattern.finditer(folded)
+                ]
+        return _high_confidence(_resolve_overlaps(working, raw_spans, True)) if raw_spans else []
 
     def _redact_reference_field(
         self,
