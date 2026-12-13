@@ -171,8 +171,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
 
 
 # Whether a type's stand-in may take the shape of the original, read from the type name in
-# the order `_synthetic_for` reads it: a name, an e-mail address, an SSN, an IP address, a
-# card, an IBAN, a place and a NINO always get the stand-in of their type.
+# the order `_synthetic_for` reads it. Names, e-mail addresses, SSNs, IP addresses, cards,
+# IBANs, places and NINOs always get the stand-in of their type.
 _TYPE_ORDER = (
     (("PERSON", "NAME", "EMAIL", "SSN"), False),
     (("PHONE",), True),
@@ -181,9 +181,8 @@ _TYPE_ORDER = (
     (("GPE", "LOC", "NINO"), False),
 )
 # Hex digits of one letter case, and digits with the separators of build, order and version
-# numbers, dates and times. Up to 64 characters (a SHA-256 digest): a streamed reply is
-# checked against every prefix of every stand-in, and that index grows with the square of
-# the length. A longer value keeps the stand-in of its type.
+# numbers, dates and times. At most 64 characters (a SHA-256 digest), because a stream keeps
+# every prefix of every stand-in in an index: a longer value keeps the stand-in of its type.
 _HEX_SHAPE = re.compile(r"[0-9a-f]{7,64}|[0-9A-F]{7,64}")
 _DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
 # Written as a phone number ("555-0132", "415-555-0132", "1 415 555 0132"): keeps the phone
@@ -216,31 +215,26 @@ def _same_shape(original: str, seed: int) -> Optional[str]:
 
     A hex value (a commit hash, a digest, a trace id) gets hex digits of the same length and
     letter case. Digits with separators (a build or order number, a timestamp) get other
-    digits with each separator in place. Both need at least 7 digits. The draw is redone when it equals the original,
-    loses the letters or the digits the original has, or reads as a card number or an SSN.
+    digits with each separator in place. Both need at least 7 digits: a short number could
+    occur in the reply by chance and be restored there. The draw is redone when it equals the
+    original, loses the letters or the digits the original has, or reads as a card or an SSN.
     """
-    if _DIGIT_SHAPE.fullmatch(original) and not _WRITTEN_AS_PHONE.fullmatch(original):
-        number = True
-    elif _HEX_SHAPE.fullmatch(original):
-        number = False
-    else:
+    number = bool(_DIGIT_SHAPE.fullmatch(original)) and not _WRITTEN_AS_PHONE.fullmatch(original)
+    if not number and not _HEX_SHAPE.fullmatch(original):
         return None
-    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
     separators = [(i, c) for i, c in enumerate(original) if not c.isdigit()] if number else []
     size = len(original) - len(separators)
     if size < 7:
-        # A short number could occur in the reply by chance, and would be restored there.
         return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    case = "x" if original.islower() else "X"
     for _ in range(16):
         if number:
             drawn = f"{rng.randrange(10**size):0{size}d}"
+        elif original.isalpha():
+            drawn = "".join(rng.choices("abcdef" if case == "x" else "ABCDEF", k=size))
         else:
-            if original.isalpha():
-                drawn = "".join(rng.choices("abcdef", k=size))
-            else:
-                drawn = f"{rng.getrandbits(4 * size):0{size}x}"
-            if not original.islower():
-                drawn = drawn.upper()
+            drawn = f"{rng.getrandbits(4 * size):0{size}{case}}"
         candidate = drawn
         for i, c in separators:
             candidate = candidate[:i] + c + candidate[i:]
