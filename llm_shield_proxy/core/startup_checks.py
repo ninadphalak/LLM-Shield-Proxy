@@ -163,7 +163,48 @@ def check_before_serving(settings: Any) -> None:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+# Most names listed in the one INFO line for a file.
+_MOST_NAMES_LISTED = 8
+
+
+def report_unknown_setting_names(settings: Any, log: Any) -> None:
+    """Report the names in a settings file that are not settings. Never the value.
+
+    A name close to a setting (a likely misspelling) gets one warning with the suggestion.
+    The other names of a file, often a shared .env with other programs' names, get one INFO
+    line per file. Never stops start-up: if the scan fails, nothing is logged.
+    """
+    try:
+        from llm_shield_proxy.core.config import unknown_setting_names
+
+        others: dict[str, list[str]] = {}
+        for path, name, close in unknown_setting_names(settings.settings_files_read):
+            if close:
+                log.warning(
+                    "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?",
+                    path,
+                    name,
+                    close,
+                )
+            else:
+                others.setdefault(path, []).append(name)
+        for path, names in others.items():
+            shown = ", ".join(names[:_MOST_NAMES_LISTED])
+            more = len(names) - _MOST_NAMES_LISTED
+            tail = f" and {more} more" if more > 0 else ""
+            log.info(
+                "%s also sets %d names that are not settings of this version and are ignored: %s%s.",
+                path,
+                len(names),
+                shown,
+                tail,
+            )
+    except Exception:  # nosec B110 noqa: S110 - a failed scan must not stop start-up
+        pass
 
 
 def redaction_choices_check(settings: Any, engine: Any) -> Tuple[str, str]:

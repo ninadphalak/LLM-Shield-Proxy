@@ -72,19 +72,23 @@ def stateless_key(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "value",
-    ["contact alice​@example.com", "contact alice＠example.com", "ssn 123​-45-6789"],
+    "value, originals",
+    [
+        ("contact alice​@example.com", ("alice",)),
+        ("contact alice＠example.com", ("alice",)),
+        # The whole original value and its digits: a stand-in SSN is random and can hold "123".
+        ("ssn 123​-45-6789", ("123-45-6789", "123456789")),
+    ],
 )
-def test_ast_mutator_detects_on_normalized_text(value):
+def test_ast_mutator_detects_on_normalized_text(value, originals):
     visitor = StatelessASTVisitor(StatelessPIICipher(key=os.urandom(32), session_id="s"))
     body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"arguments": {"q": value}}}
     out, count = asyncio.run(visitor.mutate_counted(orjson.dumps(body)))
     args = orjson.loads(out)["params"]["arguments"]
     assert count >= 1
     assert "_ctx_hash_q" in args
-    for fragment in ("alice", "123"):
-        if fragment in value:
-            assert fragment not in args["q"]
+    for original in originals:
+        assert original not in args["q"]
 
 
 # main.py:_proxy_catch_all_internal:client-selected-jsonrpc-branch-skips-key-controls

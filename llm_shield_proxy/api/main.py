@@ -460,17 +460,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         tier3_status = "OFF - no model loaded, names are NOT redacted"
 
-    print(
-        f"--- LLM-Shield Proxy Startup Diagnostics ---\n"
-        f"  PII Engine (Tier 1, 2): Active\n"
-        f"  Tier 3 NER (name redaction): {tier3_status}\n"
-        f"  FIPS 140-3 Self-Test: {'Enforced (Passed)' if settings.FIPS_STRICT_MODE else 'Permissive'}\n"
-        f"  Vault Provider: {'Enabled' if settings.ENABLE_VAULT_SECRETS else 'Disabled'}\n"
-        f"  Rate Limiter: {'Redis' if settings.REDIS_URL else 'In-Memory'}\n"
-        f"  Failure Mode: {settings.SHIELD_FAILURE_MODE}\n"
-        f"--------------------------------------------"
-    )
-
     warn_if_no_client_can_authenticate()
 
     if settings.TELEMETRY_ENDPOINT_URL and not settings.TELEMETRY_ENABLED:
@@ -576,6 +565,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
 
     _watch_for_shutdown_signals(asyncio.get_running_loop())
+
+    # Printed last, after every check that can refuse the start (the encryption key, Vault, the
+    # ext_proc listener), so a refused start ends with the refusal and not with "Active". Flushed
+    # because stdout is buffered when it is a file or a pipe, and would come out after the
+    # server's own lines.
+    print(
+        f"--- LLM-Shield Proxy Startup Diagnostics ---\n"
+        f"  PII Engine (Tier 1, 2): Active\n"
+        f"  Tier 3 NER (name redaction): {tier3_status}\n"
+        f"  FIPS 140-3 Self-Test: {'Enforced (Passed)' if settings.FIPS_STRICT_MODE else 'Permissive'}\n"
+        f"  Vault Provider: {'Enabled' if settings.ENABLE_VAULT_SECRETS else 'Disabled'}\n"
+        f"  Rate Limiter: {'Redis' if settings.REDIS_URL else 'In-Memory'}\n"
+        f"  Failure Mode: {settings.SHIELD_FAILURE_MODE}\n"
+        f"--------------------------------------------",
+        flush=True,
+    )
 
     yield
 
