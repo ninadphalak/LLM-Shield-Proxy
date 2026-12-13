@@ -85,6 +85,60 @@ async def test_an_upload_request_is_answered_400_and_nothing_goes_upstream(path,
     assert "File uploads to the Gemini API are refused" in error["message"]
 
 
+# Envoy passes the path as the client sent it. The provider may decode it more than once, so an
+# `upload` segment encoded once, twice or three times, in upper- or lower-case hex, is refused.
+ENCODED_UPLOAD_PATHS = [
+    "/%75pload/v1beta/files?uploadType=media",
+    "/up%6Coad/v1beta/files?uploadType=media",
+    "/up%6coad/v1beta/files?uploadType=media",
+    "/%2575pload/v1beta/files?uploadType=media",
+    "/up%256Coad/v1beta/files?uploadType=media",
+    "/up%256coad/v1beta/files?uploadType=media",
+    "/upload%252Fv1beta/files?uploadType=media",
+    "/upload%252fv1beta/files?uploadType=media",
+    "/%252575pload/v1beta/files?uploadType=media",
+    "/up%25256Coad/v1beta/files?uploadType=media",
+    "/up%25256coad/v1beta/files?uploadType=media",
+    # Still changing after five rounds of decoding.
+    "/%" + "25" * 5 + "75pload/v1beta/files?uploadType=media",
+]
+ENCODED_IDS = ["1x", "1x-upper", "1x-lower", "2x", "2x-upper", "2x-lower", "2x-slash-upper", "2x-slash-lower",
+               "3x", "3x-upper", "3x-lower", "over-limit"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_headers", [False, True], ids=["no-upload-headers", "upload-headers"])
+@pytest.mark.parametrize("path", ENCODED_UPLOAD_PATHS, ids=ENCODED_IDS)
+async def test_a_percent_encoded_upload_segment_is_answered_400(path, with_headers):
+    headers = {":path": path, ":method": "POST", "content-type": "application/json", **(START if with_headers else {})}
+    body = ProcessingRequest(request_body=HttpBody(body=b'{"note": "jane.doe.4821@example.com"}', end_of_stream=True))
+
+    [response] = await _run([_headers("request_headers", headers), body])
+
+    phase, immediate = betterproto.which_one_of(response, "response")
+    assert phase == "immediate_response"
+    assert immediate.status.code == 400
+    error = json.loads(immediate.body)["error"]
+    assert error["type"] == "invalid_request_error"
+    assert "File uploads to the Gemini API are refused" in error["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1beta/models/gemini-2.5-flash%3AgenerateContent",
+        "/v1beta/models/gemini-2.5-flash%3acountTokens",
+        "/v1beta/files/report%252D2026",
+    ],
+    ids=["colon-upper", "colon-lower", "double-encoded-dash"],
+)
+async def test_an_ordinary_path_with_a_percent_encoded_character_is_forwarded(path):
+    responses = await _run([_headers("request_headers", {":path": path, ":method": "POST", "content-type": "application/json"})])
+
+    assert [betterproto.which_one_of(r, "response")[0] for r in responses] == ["request_headers"]
+
+
 @pytest.mark.asyncio
 async def test_no_reply_passes_on_a_provider_upload_address():
     responses = await _run(

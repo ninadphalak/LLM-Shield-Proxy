@@ -7,7 +7,6 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
-from urllib.parse import unquote
 
 import betterproto
 import grpclib
@@ -237,8 +236,9 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
         names.setdefault(entry.key.lower(), []).append(value)
     headers = {name: ", ".join(values) for name, values in names.items()}
 
-    # A Gemini file upload is refused, as on the HTTP listener (see file_upload).
-    if file_upload.is_gemini_upload(unquote((path or "").partition("?")[0]), headers):
+    # A Gemini file upload is refused, as on the HTTP listener (see file_upload). The path
+    # is percent-decoded there.
+    if file_upload.is_gemini_upload((path or "").partition("?")[0], headers):
         return _immediate_json(400, "invalid_request_error", file_upload.UPLOAD_REFUSED_MESSAGE)
 
     try:

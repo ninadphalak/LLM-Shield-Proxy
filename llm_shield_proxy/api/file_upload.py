@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
+from urllib.parse import unquote
 
 from fastapi.responses import JSONResponse
 
@@ -19,6 +20,11 @@ from fastapi.responses import JSONResponse
 # after a prefix the client's base URL added (`v1/upload/v1beta/files`), and with repeated
 # slashes (`upload//v1beta/files`).
 _UPLOAD_PATH = re.compile(r"(?:^|/)upload/+v\d", re.IGNORECASE)
+
+# A path is percent-decoded until it stops changing, at most this many times, before it is
+# matched: the provider may decode a path again after the proxy has, so `%2575pload` reaches
+# its `upload` endpoint. A path that still changes after this many rounds is refused.
+_MAX_DECODE_ROUNDS = 5
 
 # The requests of Google's resumable upload carry headers with this prefix, on any path.
 _UPLOAD_REQUEST_HEADER_PREFIX = "x-goog-upload-"
@@ -36,9 +42,21 @@ UPLOAD_REFUSED_MESSAGE = (
 
 
 def is_gemini_upload(path: str, headers: Mapping[str, Any]) -> bool:
-    """True for any request of a Gemini file upload: by its path, or by its upload headers."""
-    if _UPLOAD_PATH.search(path):
-        return True
+    """True for any request of a Gemini file upload: by its path, or by its upload headers.
+
+    The path is matched after each round of percent-decoding, so an `upload` segment encoded
+    once or several times counts. A path still encoded after the last round counts too.
+    """
+    for _ in range(_MAX_DECODE_ROUNDS):
+        if _UPLOAD_PATH.search(path):
+            return True
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    else:
+        if _UPLOAD_PATH.search(path) or unquote(path) != path:
+            return True
     return any(name.lower().startswith(_UPLOAD_REQUEST_HEADER_PREFIX) for name in headers)
 
 

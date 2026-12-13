@@ -148,3 +148,79 @@ def test_file_list_get_and_delete_are_forwarded_as_before(httpx_mock, method, pa
     [sent] = httpx_mock.get_requests()
     assert str(sent.url) == f"{GEMINI}{path}"
     assert sent.headers["x-goog-api-key"] == GOOGLE_PROVIDER_KEY
+
+
+# The provider may percent-decode a path again after the proxy has, so an `upload` segment
+# encoded once, twice or three times, in upper- or lower-case hex, still reaches its upload
+# endpoint. The server decodes the path once before the proxy reads it.
+
+
+def _as_sent(path: str) -> str:
+    """The path the test client must send for the app to see what a server gives it for `path`.
+
+    A server such as uvicorn percent-decodes the path once; the test client decodes it twice,
+    so one more layer of `%` encoding is added here.
+    """
+    return path.replace("%", "%25")
+
+
+ENCODED_UPLOAD_PATHS = [
+    "/%75pload/v1beta/files?uploadType=media",
+    "/up%6Coad/v1beta/files?uploadType=media",
+    "/up%6coad/v1beta/files?uploadType=media",
+    "/%2575pload/v1beta/files?uploadType=media",
+    "/up%256Coad/v1beta/files?uploadType=media",
+    "/up%256coad/v1beta/files?uploadType=media",
+    "/upload%252Fv1beta/files?uploadType=media",
+    "/upload%252fv1beta/files?uploadType=media",
+    "/%252575pload/v1beta/files?uploadType=media",
+    "/up%25256Coad/v1beta/files?uploadType=media",
+    "/up%25256coad/v1beta/files?uploadType=media",
+]
+ENCODED_IDS = ["1x", "1x-upper", "1x-lower", "2x", "2x-upper", "2x-lower", "2x-slash-upper", "2x-slash-lower",
+               "3x", "3x-upper", "3x-lower"]
+
+
+@pytest.mark.parametrize("with_headers", [False, True], ids=["no-upload-headers", "upload-headers"])
+@pytest.mark.parametrize("path", ENCODED_UPLOAD_PATHS, ids=ENCODED_IDS)
+def test_a_percent_encoded_upload_segment_is_refused(httpx_mock, path, with_headers):
+    headers = {"x-goog-api-key": VIRTUAL_KEY, **(START if with_headers else {})}
+
+    response = client.post(_as_sent(path), headers=headers, content=b'{"note": "jane.doe.4821@example.com"}')
+
+    assert response.status_code == 400, response.text
+    error = response.json()["error"]
+    assert error["type"] == "invalid_request_error"
+    assert "File uploads to the Gemini API are refused" in error["message"]
+    assert httpx_mock.get_requests() == []
+
+
+def test_a_path_still_encoded_after_five_decoding_rounds_is_refused(httpx_mock):
+    # Seven layers: the server takes off one, and five more still leave the path changing.
+    path = "/%" + "25" * 6 + "75pload/v1beta/files?uploadType=media"
+
+    response = client.post(_as_sent(path), headers={"x-goog-api-key": VIRTUAL_KEY}, content=b'{"note": "x"}')
+
+    assert response.status_code == 400, response.text
+    assert "File uploads to the Gemini API are refused" in response.json()["error"]["message"]
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/v1beta/models/gemini-2.5-flash%3AgenerateContent",
+         b'{"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}'),
+        ("POST", "/v1beta/models/gemini-2.5-flash%3acountTokens",
+         b'{"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}'),
+        ("GET", "/v1beta/files/report%252D2026", b""),
+    ],
+    ids=["colon-upper", "colon-lower", "double-encoded-dash"],
+)
+def test_an_ordinary_path_with_a_percent_encoded_character_is_forwarded(httpx_mock, method, path, body):
+    httpx_mock.add_response(method=method, json={"name": "files/abc"})
+
+    response = client.request(method, _as_sent(path), headers={"x-goog-api-key": VIRTUAL_KEY}, content=body)
+
+    assert response.status_code == 200, response.text
+    assert len(httpx_mock.get_requests()) == 1
