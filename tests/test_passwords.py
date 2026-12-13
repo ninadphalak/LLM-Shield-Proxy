@@ -193,6 +193,34 @@ def test_a_value_of_another_type_after_a_label_keeps_its_type_and_its_digits(tex
     assert sent["messages"][0]["content"] == GROWN[text]
 
 
+def test_a_password_in_an_anthropic_request_is_replaced(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+    httpx_mock.add_response(
+        method="POST", url="https://api.anthropic.com/v1/messages", json={"content": [{"type": "text", "text": "ok"}]}
+    )
+    url_form, label_form = FORMS["postgres URL"], FORMS[".env line"]
+    body = {
+        "model": "claude-x",
+        "max_tokens": 10,
+        "system": label_form[0],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": url_form[0]}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "psql " + url_form[0]}},
+            ]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": label_form[0]}]},
+        ],
+    }
+
+    response = client.post("/v1/messages", headers={"x-api-key": "sk-ant-" "api03-test"}, json=body)
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[-1].content.decode()
+    for password in url_form[1] + label_form[1]:
+        assert password not in sent, sent
+    assert sent.count("[PASSWORD_") == 4, sent
+
+
 # --- Restore ------------------------------------------------------------------------------
 
 RESTORING_MODES = {
