@@ -92,8 +92,10 @@ no policy claims on the provider routes (a base64 `data:` URI of binary data, or
 binary longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`), and also when it is bare base64 that
 starts with a known file signature, at any length. `UNMAPPED_BLOB_POLICY` applies, with the
 path written as `params.arguments.file`, and under `block` the call gets a JSON-RPC `-32602`
-error. Base64 of text, shorter base64 with no file signature, and a string the structured
-detectors match as written (a long API key), are scanned in full.
+error. A string is a blob here by the same rule as an unknown field on the provider routes,
+and by nothing else. The edges of a blob are checked. Base64 of text and shorter base64 with
+no file signature are scanned in full. An operator who lowers `PAYLOAD_MAX_REDACT_STRING_LENGTH`
+makes shorter base64-shaped strings, such as a long API key, count as blobs on both.
 
 Smaller changes that come with the single scan, with no setting:
 

@@ -118,14 +118,16 @@ def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
 def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
     sent, records = mcp
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
-    # A low ceiling: the 164-character key below is then past it, so only the Tier 1 check
-    # keeps it as text.
+    # A low ceiling: the 164-character key below is then encoded binary past it, a blob by the
+    # provider routes' rule. The MCP route follows that rule: the key goes through
+    # UNMAPPED_BLOB_POLICY like an unknown field of a chat request, and under warn and skip
+    # it is forwarded as sent. Everything shorter is still text.
     monkeypatch.setattr(settings, "PAYLOAD_MAX_REDACT_STRING_LENGTH", 128)
     record = "Customer record: " + EMAIL + " end"
     b64_text = base64.b64encode(record.encode()).decode()
     short_key = base64.b64encode(_RNG.randbytes(72)).decode()  # 96 characters, key-shaped
     aws_key = "AKIA" + "Z7Q4" + "XW2M" + "PL9K" + "R3TB"
-    # Base64-shaped and 164 characters long: encoded binary to the blob test.
+    # Base64-shaped and 164 characters long.
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789-_"
     project_key = "sk-" + "proj-" + "".join(random.Random(policy).choices(alphabet, k=156))
     arguments = {
@@ -140,10 +142,11 @@ def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
     reply = _call(arguments)
     forwarded = sent[-1]["arguments"]
     assert EMAIL not in json.dumps(forwarded)
-    assert project_key[8:] not in json.dumps(forwarded)
+    assert forwarded["project_key"] == project_key
     for name in arguments:
-        assert forwarded[name] != arguments[name], name
-    assert records == []
+        if name != "project_key":
+            assert forwarded[name] != arguments[name], name
+    assert [r["edge_scan"] for r in records] == (["clean"] if policy == "warn" else [])
     assert reply["result"] == {"content": [{"type": "text", "text": "ok"}]}
 
 
@@ -185,3 +188,40 @@ def test_the_roles_blob_settings_apply(mcp, monkeypatch):
     monkeypatch.setattr(settings, "_flattened_policies", {"vk-bin": {"UNMAPPED_BLOB_POLICY": "block"}})
     assert _call({"file": BLOBS[0]})["error"]["code"] == -32602
     assert len(sent) == 2
+
+
+def _project_key(seed: str) -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789-_"
+    return "sk-" + "proj-" + "".join(random.Random(seed).choices(alphabet, k=156))
+
+
+@pytest.mark.parametrize("policy", ["warn", "skip", "block"])
+def test_a_key_under_the_default_ceiling_is_replaced_as_text(mcp, monkeypatch, policy):
+    sent, records = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    key = _project_key("default-ceiling")
+    assert "result" in _call({"key": key})
+    assert key[8:] not in json.dumps(sent[-1])
+    assert records == []
+
+
+@pytest.mark.parametrize("policy", ["warn", "skip"])
+def test_a_random_file_with_digits_next_to_a_plus_is_not_scanned_as_text(mcp, monkeypatch, policy):
+    """A run of digits before '+' matches a structured pattern, but the string is a blob."""
+    sent, records = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    value = "1" * 20 + "++++" + base64.b64encode(_RNG.randbytes(8001)).decode()
+    assert "result" in _call({"file": value})
+    forwarded = sent[-1]["arguments"]["file"]
+    assert forwarded in (value, "[UNMAPPED_BLOB_PII_REDACTED]")
+    assert len(records) == (1 if policy == "warn" else 0)
+
+
+def test_a_random_file_with_digits_next_to_a_plus_is_refused_under_block(mcp, monkeypatch):
+    sent, _ = mcp
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    value = "1" * 20 + "++++" + base64.b64encode(_RNG.randbytes(8001)).decode()
+    reply = _call({"file": value})
+    assert reply["error"]["code"] == -32602
+    assert "params.arguments.file" in reply["error"]["message"]
+    assert sent == []

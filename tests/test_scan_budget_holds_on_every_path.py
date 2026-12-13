@@ -394,7 +394,6 @@ CALLERS = {
     ("engines/request_scan.py", "_redact_any_json", "redact_json_value"): "charged: JSON body of another type",
     ("engines/request_scan.py", "_fail_open_text", "redact_text"): "charged: FAIL_OPEN fallback, own budget",
     ("engines/request_scan.py", "_mcp_walk", "redact_text"): "charged: MCP params",
-    ("engines/request_scan.py", "_mcp_walk", "detect_spans"): "charged: MCP params, key check on a binary string",
     ("engines/request_scan.py", "_scan_texts", "redact_text"): "charged: /v1/guard/redact texts[]",
     ("api/main.py", "_scrub_provider_text", "redact_text"): "exempt: provider error text, 2048 chars",
     ("api/mcp_router.py", "_sanitize_json", "redact_text"): "exempt: upstream MCP result (metered=False)",
