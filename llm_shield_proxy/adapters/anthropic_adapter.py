@@ -21,8 +21,10 @@ def _warn_once_about_tools(payload: dict) -> None:
     logger.warning(
         "A request converted into the Anthropic Messages format carried tools. "
         "The conversion does not translate tools, so they were not sent and the model cannot "
-        "call them. To use tools with Claude, send native /v1/messages requests, or use an "
-        "OpenAI-compatible endpoint. This warning is logged once per process."
+        "call them. To use tools with Claude, send native /v1/messages requests with "
+        "ANTHROPIC_ADAPTER_ALL_ROUTES off, or send the request unconverted to an "
+        "OpenAI-compatible endpoint (see the Anthropic adapter page). "
+        "This warning is logged once per process."
     )
 
 

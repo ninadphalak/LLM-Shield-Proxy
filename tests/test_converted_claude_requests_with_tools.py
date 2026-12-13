@@ -136,6 +136,10 @@ def test_a_converted_request_with_tools_logs_one_warning_without_request_text(ht
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
     message = warnings[0].getMessage()
     assert "tools" in message and "/v1/messages" in message
+    # The advice must not point back at what was just converted: /v1/messages helps only with
+    # every-route conversion off, and an OpenAI-compatible endpoint only when not converted.
+    assert "ANTHROPIC_ADAPTER_ALL_ROUTES off" in message
+    assert "unconverted" in message
     for request_text in (EMAIL, TOOL_NAME, TOOL_DESCRIPTION, "Look up", "[EMAIL_"):
         assert request_text not in message
 
