@@ -27,9 +27,11 @@ Security posture. This endpoint sits on the request path and speaks about PII, s
 - **The shim key is mandatory.** With it unset every request is refused rather than
   the app running open.
 - **Bounds mirror the Shield's default** guard-API ceilings: 4096 texts and 8,000,000
-  characters. Before 1.11.0 the shim used 256 and 1,000,000. If you raise
-  ``GUARD_MAX_TEXTS_PER_REQUEST`` or ``GUARD_MAX_TOTAL_TEXT_CHARS`` on the Shield, raise
-  the two constants below to the same values; never set them above the Shield's.
+  characters. On the request side each tool call counts as one entry, with arguments or
+  without, and its arguments count toward the characters. Before 1.11.0 the shim used 256
+  and 1,000,000. If you raise ``GUARD_MAX_TEXTS_PER_REQUEST`` or
+  ``GUARD_MAX_TOTAL_TEXT_CHARS`` on the Shield, raise the two constants below to the same
+  values; never set them above the Shield's.
   Invariant 1 applies to this surface exactly as it does to the proxy.
 - **No request or response body is ever logged**, and no text is echoed into an
   error message. Invariant 4.
@@ -336,8 +338,25 @@ async def basic_guardrail_api(
     if not _authorized(x_api_key):
         return JSONResponse(status_code=401, content={"detail": "Invalid API key"})
 
+    # Bounds before the payload is copied, forwarded, or used to build a header. The
+    # request's tool calls are read only on the request side, and each one counts as an
+    # entry, with arguments or without, before any of them is walked or copied. The same
+    # count bounds the tool_calls returned with SHIM_TOOL_CALL_WRITE_BACK on: the shim
+    # returns the calls it was sent, one for one.
+    tool_calls = (request.tool_calls or []) if request.input_type == "request" else []
+    if len(request.texts) > MAX_TEXTS_PER_REQUEST:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"texts exceeds {MAX_TEXTS_PER_REQUEST} entries"},
+        )
+    if len(request.texts) + len(tool_calls) > MAX_TEXTS_PER_REQUEST:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"texts and tool_calls together exceed {MAX_TEXTS_PER_REQUEST} entries"},
+        )
+
     # Tool-call arguments travel in the request's redact batch, after the texts.
-    arguments = _tool_call_arguments(request.tool_calls) if request.input_type == "request" else []
+    arguments = _tool_call_arguments(tool_calls)
     if arguments is None:
         logger.warning("LLM Shield shim: a tool call has arguments that are not a string")
         return GuardrailResponse(
@@ -345,13 +364,6 @@ async def basic_guardrail_api(
             blocked_reason="LLM Shield: a tool call's arguments are not a string; blocking the request.",
         )
     batch = request.texts + [value for value in arguments if value is not None]
-
-    # Bounds before the payload is copied, forwarded, or used to build a header.
-    if len(batch) > MAX_TEXTS_PER_REQUEST:
-        return JSONResponse(
-            status_code=413,
-            content={"detail": f"texts exceeds {MAX_TEXTS_PER_REQUEST} entries"},
-        )
     if sum(len(text) for text in batch) > MAX_TOTAL_TEXT_CHARS:
         return JSONResponse(
             status_code=413,
@@ -404,7 +416,7 @@ async def basic_guardrail_api(
         return GuardrailResponse(
             action="GUARDRAIL_INTERVENED",
             texts=texts_out,
-            tool_calls=_with_arguments(request.tool_calls or [], new_arguments),
+            tool_calls=_with_arguments(tool_calls, new_arguments),
         )
 
     if texts_out == request.texts:

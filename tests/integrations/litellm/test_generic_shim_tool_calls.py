@@ -137,3 +137,66 @@ def test_the_bounds_count_tool_call_arguments(monkeypatch):
         json={"texts": ["hi"], "input_type": "request", "litellm_call_id": "c-1", "tool_calls": [_call("x" * 20)]},
     )
     assert response.status_code == 413
+
+
+def _post_raw(client, texts, tool_calls):
+    body = {"texts": texts, "input_type": "request", "litellm_call_id": "c-1", "tool_calls": tool_calls}
+    return client.post(ENDPOINT, headers={"x-api-key": SHIM_KEY}, json=body)
+
+
+def _count_shield_calls(monkeypatch, module) -> list:
+    calls = []
+    real = module._call_shield
+
+    async def counting(path, session_id, payload):
+        calls.append(path)
+        return await real(path, session_id, payload)
+
+    monkeypatch.setattr(module, "_call_shield", counting)
+    return calls
+
+
+def test_every_tool_call_counts_toward_the_entry_bound(monkeypatch):
+    """Tool calls without arguments count too, and the Shield is not called."""
+    client = _client(monkeypatch, write_back=True)
+    module = sys.modules["litellm_guardrail_shim_tool_calls"]
+    calls = _count_shield_calls(monkeypatch, module)
+    sent = [_call(None, f"call_{n}") for n in range(module.MAX_TEXTS_PER_REQUEST + 1)]
+    response = _post_raw(client, [], sent)
+    assert response.status_code == 413
+    assert "tool_calls" in response.json()["detail"]
+    assert calls == []
+
+
+def test_texts_and_tool_calls_just_over_the_entry_bound_are_refused(monkeypatch):
+    client = _client(monkeypatch, write_back=True)
+    module = sys.modules["litellm_guardrail_shim_tool_calls"]
+    calls = _count_shield_calls(monkeypatch, module)
+    texts = ["hello"] * (module.MAX_TEXTS_PER_REQUEST - 10)
+    sent = [_call('{"city": "Paris"}', f"call_{n}") for n in range(6)] + [_call(None, f"none_{n}") for n in range(5)]
+    response = _post_raw(client, texts, sent)
+    assert response.status_code == 413
+    assert "tool_calls" in response.json()["detail"]
+    assert calls == []
+
+
+def test_texts_and_tool_calls_exactly_at_the_entry_bound_pass(monkeypatch):
+    client = _client(monkeypatch, write_back=True)
+    module = sys.modules["litellm_guardrail_shim_tool_calls"]
+    texts = ["hello"] * (module.MAX_TEXTS_PER_REQUEST - 10)
+    sent = [_call('{"city": "Paris"}', f"call_{n}") for n in range(5)] + [_call(None, f"none_{n}") for n in range(5)]
+    response = _post_raw(client, texts, sent)
+    assert response.status_code == 200
+    assert response.json()["action"] == "NONE"
+
+
+def test_the_character_bound_still_counts_tool_call_arguments(monkeypatch):
+    client = _client(monkeypatch, write_back=True)
+    module = sys.modules["litellm_guardrail_shim_tool_calls"]
+    calls = _count_shield_calls(monkeypatch, module)
+    monkeypatch.setattr(module, "MAX_TOTAL_TEXT_CHARS", 10)
+    response = _post_raw(client, ["hi"], [_call(None), _call("x" * 9, "call_2")])
+    assert response.status_code == 413
+    assert "characters" in response.json()["detail"]
+    assert calls == []
+    assert _post_raw(client, ["hi"], [_call(None), _call("x" * 8, "call_2")]).status_code == 200
