@@ -411,3 +411,34 @@ def test_a_megabyte_of_label_and_url_pieces_is_scanned_in_linear_time(unit):
     elapsed = time.perf_counter() - started
 
     assert elapsed < 10, elapsed
+
+
+# A label at the start of the text, or one or two characters in, is read the same whether or not
+# the text ends in "$" (a shell prompt). "${NAME...}" before a label is a variable at any place.
+_SECRET = "hunt" "er2Secret"
+LABEL_AT_THE_START = {
+    "at 0": f"DB_PASS={_SECRET}\nuser@host:~",
+    "at 1, after {": "{DB_PASS=" + _SECRET + "}\nuser@host:~",
+    "at 2, after {": " {DB_PASS=" + _SECRET + "}\nuser@host:~",
+    "at 2, after a space": "x DB_PASS=" + _SECRET + "\nuser@host:~",
+}
+
+
+@pytest.mark.parametrize("prompt", ["$", ""], ids=["ends in $", "ends in ~"])
+@pytest.mark.parametrize("name", sorted(LABEL_AT_THE_START))
+def test_a_label_at_the_start_of_the_text_is_read_whatever_the_text_ends_with(name, prompt, httpx_mock):
+    text = LABEL_AT_THE_START[name] + prompt
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text.replace(_SECRET, "[PASSWORD_1]")
+
+
+@pytest.mark.parametrize("prompt", ["$", ""], ids=["ends in $", "ends in ~"])
+@pytest.mark.parametrize("text", ["${DB_PASSWORD:-" + _SECRET + "}", " ${DB_PASSWORD:-" + _SECRET + "}"], ids=["at 0", "at 1"])
+def test_a_variable_at_the_start_of_the_text_is_left_alone(text, prompt, httpx_mock):
+    text = text + "\nuser@host:~" + prompt
+
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == text

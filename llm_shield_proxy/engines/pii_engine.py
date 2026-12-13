@@ -914,7 +914,7 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     if last not in _PASSWORD_WORDS and not lowered.endswith(("password", "passwd")):
         return None, end
     before = text[start - 1] if start else ""
-    if before == "$" or (before == "{" and text.startswith("$", start - 2)):
+    if before == "$" or (before == "{" and start >= 2 and text[start - 2] == "$"):
         return None, end  # a variable: "$DB_PASS", "${DB_PASSWORD:-x}"
     index = end
     in_string = False
