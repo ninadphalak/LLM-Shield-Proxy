@@ -3236,8 +3236,36 @@ class PIIEngine:
         if key in _MEDIA_BYTES_KEYS or data_url:
             if _is_base64_data_uri(value):
                 return self._redact_data_uri(value, vault, active_profile, restorable, key, unclaimed=False)
-            return self.redact_text(value, vault, active_profile, restorable=restorable)
+            return self._redact_bytes_text(value, vault, active_profile, restorable)
         return self._redact_reference(value, vault, active_profile, restorable, url=key == "url")
+
+    def _redact_bytes_text(
+        self,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool,
+    ) -> str:
+        """`data` or `file_data` that is not encoded binary: text, as it stands or in base64.
+
+        Base64 of UTF-8 text (a text/plain inline file) is decoded and scanned in full; what is
+        found is replaced and the text encoded again in the same alphabet, so the field stays
+        valid base64. A value written as it stands (a card number, a key) is found first by the
+        structured detectors. Anything else is scanned in full as it stands.
+        """
+        compact = value.replace("\r", "").replace("\n", "")
+        urlsafe = _base64_alphabet(compact)
+        if urlsafe is not None:
+            kind, decoded, _ = _classify_data_uri("data:application/octet-stream;base64,", compact)
+            if kind == "text" and decoded:
+                as_written = self._redact_reference(value, vault, active_profile, restorable)
+                if as_written != value:
+                    return as_written
+                redacted, found = self.redact_text_counted(decoded, vault, active_profile, restorable)
+                if not found:
+                    return value
+                return base64.b64encode(redacted.encode("utf-8"), altchars=b"-_" if urlsafe else None).decode("ascii")
+        return self.redact_text(value, vault, active_profile, restorable=restorable)
 
     def _redact_media(
         self,

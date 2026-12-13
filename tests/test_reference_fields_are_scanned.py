@@ -277,6 +277,30 @@ def test_text_bytes_are_scanned_not_refused_under_block(httpx_mock, monkeypatch)
     assert url.startswith("data:text/plain;base64,")
 
 
+@pytest.mark.parametrize("urlsafe", [False, True])
+def test_base64_text_in_a_data_field_stays_valid_base64(httpx_mock, monkeypatch, urlsafe):
+    """Base64 of text in a bytes field (a text/plain inline file): the value inside is
+    replaced and the field is still base64, in the alphabet it was written in."""
+    raw = ("Notes for the March invoice. Contact " + EMAIL + " with questions. ~~~???").encode()
+    if urlsafe:
+        data = base64.urlsafe_b64encode(raw).decode()
+        body = _anthropic(
+            {"role": "assistant", "content": [{"type": "redacted_thinking", "data": data}, {"type": "text", "text": "ok"}]},
+            {"role": "user", "content": "go"},
+        )
+        forwarded = json.loads(_forwarded(httpx_mock, monkeypatch, "anthropic", body))
+        sent = forwarded["messages"][1]["content"][0]["data"]
+    else:
+        data = base64.b64encode(raw).decode()
+        body = {"contents": [{"role": "user", "parts": [
+            {"inlineData": {"mimeType": "text/plain", "data": data}}, {"text": "summarise"}]}]}
+        forwarded = json.loads(_forwarded(httpx_mock, monkeypatch, "gemini", body))
+        sent = forwarded["contents"][0]["parts"][0]["inlineData"]["data"]
+    text = base64.b64decode(sent, altchars=b"-_" if urlsafe else None, validate=True).decode("utf-8")
+    assert EMAIL not in text
+    assert text.startswith("Notes for the March invoice. Contact ") and text.endswith(" with questions. ~~~???")
+
+
 def test_a_replaced_id_the_model_echoes_comes_back(httpx_mock, monkeypatch):
     """The stand-in the provider saw in a tool call id is restored in the reply."""
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
