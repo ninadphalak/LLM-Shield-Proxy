@@ -1123,14 +1123,15 @@ async def rehydrate_sse_stream(
             watermark_text = ""
             return frames
 
-        def _borrowed_window() -> Optional[SSERehydrationBuffer]:
-            """Any open window, for a scan scoped to the vault; a new one only when none is open."""
+        def _borrowed_window() -> SSERehydrationBuffer:
+            """Any open window, for a scan scoped to the vault; a new one only when none is open.
+
+            Past the window ceiling `_buffer_for` raises StreamCapacityExceeded: the stream
+            ends rather than pass on an event that was not scanned.
+            """
             window = next(iter(buffers.values()), None)
             if window is None:
-                try:
-                    window = _buffer_for((0, None))
-                except ValueError:
-                    logger.warning("SSE window ceiling reached; this event was not scanned")
+                window = _buffer_for((0, None))
             return window
 
         def _restore_whole(text: str) -> str:
@@ -1545,11 +1546,9 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         citation_event = data_obj
                                         if settings.ENABLE_RESPONSE_PII_REDACTION:
-                                            scan_window = _borrowed_window()
-                                            if scan_window is not None:
-                                                citation_event = _redact_sibling_strings(
-                                                    data_obj, scan_window, skip_content=False
-                                                )
+                                            citation_event = _redact_sibling_strings(
+                                                data_obj, _borrowed_window(), skip_content=False
+                                            )
                                         citation_changed = restore_citation(
                                             citation_event["delta"].get("citation"), _restore_whole
                                         )

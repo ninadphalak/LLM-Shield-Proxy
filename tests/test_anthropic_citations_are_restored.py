@@ -242,3 +242,68 @@ def test_citations_inside_a_streamed_block_start_keep_the_stream_whole(httpx_moc
     assert text == f"Invoice for {EMAIL}"
     [cite] = start["citations"]
     assert (cite["type"], cite["document_index"], cite["start_char_index"]) == ("char_location", 0, 0)
+
+
+def _stream_with_only_a_citation(httpx_mock, monkeypatch, redact: bool):
+    """A streamed reply whose first content is a citation, with the stream's window ceiling at 0.
+
+    Windows are never closed during a stream, so a citation finds no open window to scan with
+    only when none was opened before it and the ceiling allows no new one.
+    """
+    from llm_shield_proxy.streaming import streaming
+
+    monkeypatch.setattr(streaming, "MAX_STREAM_WINDOWS", 0)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", UPSTREAM)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+    stand_ins: List[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        data = json.loads(request.content)["messages"][0]["content"][0]["source"]["data"]
+        stand_ins.append(data)
+        cite = {"type": "char_location", "cited_text": f"{data}; write to {MODEL_EMAIL}", "document_index": 0,
+                "document_title": "T", "start_char_index": 0, "end_char_index": len(data), "file_id": None}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse([
+            {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub",
+                                                  "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": cite}},
+            {"type": "message_stop"},
+        ]))
+
+    httpx_mock.add_callback(answer, method="POST", url=f"{UPSTREAM}/v1/messages")
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, "anthropic-version": "2023-06-01"}, json={
+        "model": "claude-sonnet-4-5", "max_tokens": 64, "stream": True,
+        "messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": f"Invoice for {EMAIL}"},
+             "citations": {"enabled": True}},
+            {"type": "text", "text": "Who is billed?"},
+        ]}],
+    })
+    assert response.status_code == 200, response.text
+    return response, stand_ins[0]
+
+
+def test_a_citation_that_cannot_be_scanned_ends_the_stream(httpx_mock, monkeypatch):
+    """With response redaction on, a citation past the window ceiling is never passed on unscanned."""
+    response, stand_in = _stream_with_only_a_citation(httpx_mock, monkeypatch, redact=True)
+
+    data = [line[5:].strip() for line in response.text.splitlines() if line.startswith("data:")]
+    # The error every stream capacity limit ends with.
+    assert data[-1] == "[DONE]"
+    error = json.loads(data[-2])["error"]
+    assert (error["type"], error["code"]) == ("shield_stream_aborted", "stream_aborted")
+    assert "citations_delta" not in response.text
+    for value in (MODEL_EMAIL, EMAIL, stand_in):
+        assert value not in response.text
+
+
+def test_without_response_redaction_the_same_citation_is_restored(httpx_mock, monkeypatch):
+    response, stand_in = _stream_with_only_a_citation(httpx_mock, monkeypatch, redact=False)
+
+    [cite] = [
+        json.loads(line[5:])["delta"]["citation"]
+        for line in response.text.splitlines()
+        if line.startswith("data:") and '"citations_delta"' in line
+    ]
+    assert cite["cited_text"] == f"Invoice for {EMAIL}; write to {MODEL_EMAIL}"
+    assert stand_in not in response.text
+    assert "stream_aborted" not in response.text
