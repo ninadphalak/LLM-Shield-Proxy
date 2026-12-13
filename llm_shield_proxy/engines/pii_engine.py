@@ -858,11 +858,11 @@ def _starts_an_entry(text: str, index: int) -> bool:
     return index >= 2 and text[index - 2] == "\\" and text[index - 1] in "nrt"
 
 
-def _after_a_comma(text: str, index: int) -> bool:
-    """Whether a comma comes before `index`, spaces aside."""
+def _after_one_of(text: str, index: int, characters: str) -> bool:
+    """Whether one of `characters` comes before `index`, spaces aside."""
     while index and text[index - 1] in " \t":
         index -= 1
-    return index > 0 and text[index - 1] == ","
+    return index > 0 and text[index - 1] in characters
 
 
 def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]:
@@ -940,7 +940,7 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         return None, end  # "PASS: test_x" in test output
     if lowered == "pwd" and separator != "=":
         return None, end  # "pwd" alone is the working directory, but in "Pwd=" of a connection string
-    if two[:1] == "=" and two != "=>" and gap and _after_a_comma(text, start - len(quote)):
+    if two[:1] == "=" and two != "=>" and gap and _after_one_of(text, start - len(quote), ","):
         return None, end  # tuple assignment: "user, password = 'u', 'p'"
     if separator == " " and text.startswith("-", value_start):
         return None, end  # the next option
@@ -964,6 +964,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         at_line_start = not start or text[start - 1] in "\r\n" or after_an_escape
         env_line = (upper_key or at_line_start) and separator == "=" and not gap and value_start == index
         env_line = env_line and not (in_string or dashes or before in (";", "?", "&"))
+        # An argument of a call or a signature ("f(PASSWORD=None, x=1)") ends at its comma.
+        env_line = env_line and not _after_one_of(text, start, "(,")
         match = (_ENV_VALUE if env_line else _UNQUOTED_VALUE).match(text, value_start)
         if match is None:
             return None, end
