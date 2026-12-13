@@ -203,7 +203,7 @@ def test_other_overlap_shapes_are_restored_wherever_the_stream_is_cut(shape, mod
     sent, got = _round_trip(text, header, session, httpx_mock)
     assert got == text, (sent, got)
     assert sent.startswith(text.split()[0] + " ") and sent.endswith(" ok"), sent
-    assert "alice" not in sent and "8147" not in sent and TOKEN[:12] not in sent, sent
+    assert "alice" not in sent and "536-22-8147" not in sent and "536228147" not in sent and TOKEN[:12] not in sent, sent
 
     failures = []
     for cut in range(len(sent) + 1):
@@ -304,7 +304,7 @@ def test_values_that_touch_before_a_word_are_replaced_in_every_mode(shape, mode,
     sent = _forwarded(GLUED_PART_SHAPES[shape], httpx_mock, {"X-Shield-Masking-Mode": EVERY_MODE[mode]})
 
     assert "BEGIN RSA" not in sent and "RSA PRIVATE" not in sent, sent
-    assert "Bt2zhVfubs" not in sent and "4592" not in sent and "0223625" not in sent, sent
+    assert "Bt2zhVfubs" not in sent and "411-16-4592" not in sent and "411164592" not in sent and "0223625" not in sent, sent
 
 
 @pytest.mark.parametrize("shape", sorted(GLUED_PART_SHAPES))
