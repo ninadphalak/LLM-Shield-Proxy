@@ -133,13 +133,13 @@ def test_x_should_retry_false_is_followed(httpx_mock, sleeps, stream, status):
 
 @STREAMS
 def test_a_5xx_retry_waits_for_retry_after(httpx_mock, sleeps, stream):
-    httpx_mock.add_response(method="POST", url=UPSTREAM, status_code=503, headers={"retry-after": "7"}, json=ERROR)
+    httpx_mock.add_response(method="POST", url=UPSTREAM, status_code=503, headers={"retry-after": "10"}, json=ERROR)
     _ok(httpx_mock, UPSTREAM, stream)
     response = _chat(stream)
 
     assert response.status_code == 200
     assert len(httpx_mock.get_requests()) == 2
-    assert 7 <= max(sleeps) < 8
+    assert max(sleeps) == 10.0
 
 
 @STREAMS
