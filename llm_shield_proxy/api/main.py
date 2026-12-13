@@ -41,7 +41,7 @@ from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import session_vaults, upstream_io
+from llm_shield_proxy.api import file_upload, session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -1909,6 +1909,10 @@ async def _proxy_catch_all_internal(
     # From here on every non-POST request leaves a PROXY_TRAFFIC_EVENT (see _record_traffic).
     request.state.traffic_due = request.method != "POST"
 
+    # A Gemini file upload is refused before its body is read (see file_upload).
+    if file_upload.is_gemini_upload(path, request.headers):
+        return file_upload.upload_refused_response()
+
     # The body is read, not parsed or inspected: that is the scan's job.
     try:
         body_bytes = await read_body_with_limit(request)
@@ -2855,11 +2859,13 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
 # httpx asks for gzip itself) and the proxy re-frames what it returns. The provider's
 # framing headers describe bytes the client never receives.
 _FRAMING_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+# A provider upload address would send the client's file around the proxy (see file_upload).
+_DROPPED_REPLY_HEADERS = _FRAMING_HEADERS | file_upload.PROVIDER_UPLOAD_URL_HEADERS
 
 
 def _without_framing_headers(upstream_headers: Any) -> Dict[str, str]:
-    """The provider's response headers minus the ones that describe its wire encoding."""
-    return {name: value for name, value in upstream_headers.items() if name.lower() not in _FRAMING_HEADERS}
+    """The provider's response headers minus its wire encoding and any upload address."""
+    return {name: value for name, value in upstream_headers.items() if name.lower() not in _DROPPED_REPLY_HEADERS}
 
 
 def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:

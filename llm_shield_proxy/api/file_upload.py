@@ -1,0 +1,47 @@
+"""Gemini file uploads are refused: the proxy cannot scan a file, and must not be bypassed.
+
+Gemini's resumable upload starts with a request that carries only the file's metadata. The
+provider answers it with `x-goog-upload-url`, an absolute address on its own host, and the
+client then sends the file's bytes there. Passed on, that header sends the file to the
+provider directly, past the proxy, so nothing in it is scanned. The proxy cannot scan file
+bytes sent in chunks either, so it refuses the upload as it refuses a multipart upload: HTTP
+400, nothing sent to the provider.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping
+
+from fastapi.responses import JSONResponse
+
+# A Gemini upload path: `upload/` and an API version (`upload/v1beta/files`).
+_UPLOAD_PATH = re.compile(r"upload/v\d", re.IGNORECASE)
+
+# Every request of Google's upload protocols carries one of these headers.
+_UPLOAD_REQUEST_HEADER_PREFIX = "x-goog-upload-"
+
+# Reply headers that hold an absolute provider address the client sends the file to, or
+# controls the upload at. They are never passed on.
+PROVIDER_UPLOAD_URL_HEADERS = frozenset({"x-goog-upload-url", "x-goog-upload-control-url"})
+
+UPLOAD_REFUSED_MESSAGE = (
+    "File uploads to the Gemini API are refused by the proxy. The proxy cannot scan the contents "
+    "of a file, and the provider's upload step would send the file to the provider directly, past "
+    "the proxy. Put the text in the request itself, or upload the file with a client that connects "
+    "to the provider directly."
+)
+
+
+def is_gemini_upload(path: str, headers: Mapping[str, Any]) -> bool:
+    """True for any request of a Gemini file upload: by its path, or by its upload headers."""
+    if _UPLOAD_PATH.match(path.lstrip("/")):
+        return True
+    return any(name.lower().startswith(_UPLOAD_REQUEST_HEADER_PREFIX) for name in headers)
+
+
+def upload_refused_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={"error": {"message": UPLOAD_REFUSED_MESSAGE, "type": "invalid_request_error"}},
+    )
