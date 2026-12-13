@@ -83,6 +83,10 @@ NOT_PASSWORDS = [
     '{"password": "Passwort"}\n{"password": "string", "username": "string"}\npassword: hashedPassword',
     "{password: e, user: t}\npassword = pw\nif password == 'x':\npassword != other",
     "const password = req.body.password;\npassword: string;\npassword => $request->password,",
+    "request: row.sentN === 0 ? 'pass' : 'fail',",
+    'A hash after a label ("alice:sha256:...", "DB_PASS=md5:...") is a credential.',
+    "def read(self, name, pwd=None):\n    def __init__(self, passwd=None):\n    'pwd': 'pwd#module-pwd',",
+    'user, password = "wile", "coyote"',
 ]
 
 

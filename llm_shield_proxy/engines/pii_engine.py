@@ -806,6 +806,8 @@ def _password_value(value: str, *, quoted: bool, literal: bool, key_word: str, c
         return False
     if _MASKED.fullmatch(value) or (value[0] == "!" and value[1:].isalpha()):  # masked, or a YAML tag
         return False
+    if "..." in value or "\u2026" in value:  # elided in an example: "md5:..."
+        return False
     if quoted:
         # One capitalized word is a field label ("Passwort", "Senha"), not a password.
         return not (value.isalpha() and value[0].isupper() and value[1:].islower())
@@ -831,6 +833,23 @@ def _quote_at(text: str, index: int) -> str:
     if text.startswith(("\\\"", "\\'"), index) and not text.startswith("\\", index - 1):
         return text[index : index + 2]
     return text[index] if index < len(text) and text[index] in "\"'`" else ""
+
+
+def _starts_an_entry(text: str, index: int) -> bool:
+    """Whether `index` starts a key of an object or a line: after "{", ",", "(", "[", a line
+    break or a JSON escape ("\n" written as text), spaces aside, or at the start of the text."""
+    while index and text[index - 1] in " \t":
+        index -= 1
+    if not index or text[index - 1] in "{,([\r\n":
+        return True
+    return index >= 2 and text[index - 2] == "\\" and text[index - 1] in "nrt"
+
+
+def _after_a_comma(text: str, index: int) -> bool:
+    """Whether a comma comes before `index`, spaces aside."""
+    while index and text[index - 1] in " \t":
+        index -= 1
+    return index > 0 and text[index - 1] == ","
 
 
 def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]:
@@ -897,6 +916,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         return None, end
     if in_string and (separator != "=" or gap):
         return None, end
+    if quote and not in_string and separator == ":" and not _starts_an_entry(text, start - len(quote)):
+        return None, end  # a quoted word before ":" that is no key: "x ? 'pass' : 'fail'"
     value_start = _BLANKS.match(text, index).end()  # type: ignore[union-attr]
     upper_key = core.upper() == core and any(c.isalpha() for c in core)
     literal = (
@@ -907,6 +928,10 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     )
     if core.lower() == "pass" and separator == ":" and not _quote_at(text, value_start):
         return None, end  # "PASS: test_x" in test output
+    if core.lower() == "pwd" and separator != "=":
+        return None, end  # "pwd" alone is the working directory, but in "Pwd=" of a connection string
+    if two[:1] == "=" and two != "=>" and gap and _after_a_comma(text, start - len(quote)):
+        return None, end  # tuple assignment: "user, password = 'u', 'p'"
     if separator == " " and text.startswith("-", value_start):
         return None, end  # the next option
     prefix = value_start
@@ -926,8 +951,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         if match is None:
             return None, end
         value = match.group(0)
-        while value and value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value:
-            value = value[:-1]
+        while value and (value[-1] == ":" or value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value):
+            value = value[:-1]  # "pwd=None):" ends a signature
         options = {"quoted": False, "literal": literal}
         span = (value_start, value_start + len(value))
     found = _password_value(value, key_word=last, colon=separator == ":", after_space=separator == " ", **options)
