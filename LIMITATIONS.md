@@ -64,9 +64,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   `{{ password }}`, `%s`), a type, `None`, `null`, `true`, an empty or masked value (`****`,
   `xxxx`), and the word `password` itself. So a password of letters only after a lowercase
   label in code (`password = letmein`), a quoted password with a space in it, and one shorter
-  than four characters after a label are not found. When the password is followed by `@` and a
-  host with a dot and holds no punctuation (`postgres://app:Winter2025@db.example.com`), the
-  `EMAIL` rule reads the password and the host as one address and replaces both, as before. In
+  than four characters after a label are not found. When a URL password holds only letters,
+  digits and `.`, `_`, `%`, `+` or `-`, and the host has a dot
+  (`postgres://app:Winter2025@db.example.com`), the `EMAIL` rule reads the password and the host
+  as one address and replaces both, as before. In
   tags and stateless crypto mode the stand-in is written in brackets, which Python's
   `urllib.parse` refuses in a URL; synthetic mode gives plain URL text.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request

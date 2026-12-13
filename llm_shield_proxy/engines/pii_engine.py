@@ -786,12 +786,14 @@ _URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
 _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
 # A Python type annotation before the value: "password: str = ...", "password: Optional[str] = ...".
 _ANNOTATION = re.compile(
-    r"[ \t]*[A-Za-z_][A-Za-z0-9_.]*(?:\[[^\]\n]{0,64}\])?(?:[ \t]*\|[ \t]*[A-Za-z_][A-Za-z0-9_.]*){0,3}[ \t]+=(?!=)"
+    r"[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}(?:\[[^\]\n]{0,64}\])?(?:[ \t]*\|[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}){0,3}[ \t]+=(?!=)"
 )
 _BLANKS = re.compile(r"[ \t]{0,32}")
 # An unquoted value ends at a space, a quote, ";" (connection strings), "&" (query strings), ","
 # and "<"; and at a JSON escape, so "DB_PASS=x\nNEXT=y" in JSON text gives "x".
 _UNQUOTED_VALUE = re.compile(r"(?:[^\s\"'`;&,<\\]|\\(?![nrtbfu\"'/\\]))" + "{1,%d}" % (_PASSWORD_MAX_CHARS + 1))
+# In an .env line ("DB_PASS=a,b;c") the value runs to the end of the line or a space.
+_ENV_VALUE = re.compile(r"(?:[^\s\"'`\\]|\\(?![nrtbfu\"'/\\]))" + "{1,%d}" % (_PASSWORD_MAX_CHARS + 1))
 _TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
 _MASKED = re.compile(r"[*xX•#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
@@ -839,7 +841,7 @@ def _password_value(value: str, *, quoted: bool, literal: bool, key_word: str, c
 
 def _quote_at(text: str, index: int) -> str:
     """The quote that starts at `index`, written as is or JSON-escaped ('\\"'), or ""."""
-    if text.startswith(("\\\"", "\\'"), index) and not text.startswith("\\", index - 1):
+    if text.startswith(("\\\"", "\\'"), index) and not (index and text[index - 1] == "\\"):
         return text[index : index + 2]
     return text[index] if index < len(text) and text[index] in "\"'`" else ""
 
@@ -878,7 +880,7 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     if at - start > _KEY_MAX_CHARS or end - at > _KEY_MAX_CHARS:
         return None, end
     # "\nDB_PASS=..." in JSON text: the "n" belongs to the escape, not to the key.
-    if start and text[start - 1] == "\\" and text[start] in "nrtbf" and not text.startswith("\\", start - 2):
+    if start and text[start - 1] == "\\" and text[start] in "nrtbf" and not (start >= 2 and text[start - 2] == "\\"):
         start += 1
     while end > at and text[end - 1] in ".-":
         end -= 1
@@ -947,6 +949,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     while prefix < size and prefix - value_start < 2 and text[prefix] in "rbuRBU":
         prefix += 1
     value_quote = _quote_at(text, prefix)
+    if in_string and value_quote == quote:
+        return None, end  # the string ends here: "password=" + pw
     if value_quote:
         open_end = prefix + len(value_quote)
         close = text.find(value_quote, open_end, open_end + _PASSWORD_MAX_CHARS + 1)
@@ -956,7 +960,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         options = {"quoted": True, "literal": literal}
         span = (open_end, close)
     else:
-        match = _UNQUOTED_VALUE.match(text, value_start)
+        env_line = upper_key and separator == "=" and value_start == index and not (in_string or dashes or before in (";", "?", "&"))
+        match = (_ENV_VALUE if env_line else _UNQUOTED_VALUE).match(text, value_start)
         if match is None:
             return None, end
         value = match.group(0)

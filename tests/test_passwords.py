@@ -40,7 +40,8 @@ FORMS = {
     "@ in the password": ("postgres://admin:p@ss" "!w0rd@db:5432/x", ["p@ss" "!w0rd"]),
     ".env line": ("DB_PASS=Wint" "er2025!", ["Wint" "er2025!"]),
     "password=": ("password=Wint" "er2025?", ["Wint" "er2025?"]),
-    "shell export": ("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
+    ".env line with a comma and a semicolon": ("SMTP_PASSWORD=ab,cd" ";e9", ["ab,cd" ";e9"]),
+    "shell export":("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
     "MYSQL_PWD": ("MYSQL_PWD=My!sql" "pw1 mysql -u root", ["My!sql" "pw1"]),
     "letters only in an .env line": ("POSTGRES_PASSWORD=pgad" "minpw", ["pgad" "minpw"]),
     "YAML": ("db:\n  password: Hunt" "er2!", ["Hunt" "er2!"]),
@@ -87,6 +88,7 @@ NOT_PASSWORDS = [
     'A hash after a label ("alice:sha256:...", "DB_PASS=md5:...") is a credential.',
     "def read(self, name, pwd=None):\n    def __init__(self, passwd=None):\n    'pwd': 'pwd#module-pwd',",
     'user, password = "wile", "coyote"',
+    'query = "password="+pw+"&x"',
 ]
 
 
