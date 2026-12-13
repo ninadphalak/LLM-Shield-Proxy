@@ -190,16 +190,18 @@ def _round_trip(text: str, mode: str, session: str, stream: bool, httpx_mock) ->
         "/v1/chat/completions", headers={**BYOK, "X-Session-ID": session, "X-Shield-Masking-Mode": mode}, json=body
     )
     assert response.status_code == 200, response.text
-    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
+    return json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"], _reply(response, stream)
+
+
+def _reply(response, stream: bool) -> str:
     if not stream:
-        return sent, response.json()["choices"][0]["message"]["content"]
-    got = "".join(
+        return response.json()["choices"][0]["message"]["content"]
+    return "".join(
         (choice.get("delta") or {}).get("content") or ""
         for line in response.text.splitlines()
         if line.startswith("data: {")
         for choice in json.loads(line[6:]).get("choices", [])
     )
-    return sent, got
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
@@ -271,15 +273,7 @@ def test_a_password_in_a_reply_is_replaced_with_response_redaction_on(stream, ht
     body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": "which URL?"}], "stream": stream}
     response = client.post("/v1/chat/completions", headers=BYOK, json=body)
     assert response.status_code == 200, response.text
-    if stream:
-        got = "".join(
-            (choice.get("delta") or {}).get("content") or ""
-            for line in response.text.splitlines()
-            if line.startswith("data: {")
-            for choice in json.loads(line[6:]).get("choices", [])
-        )
-    else:
-        got = response.json()["choices"][0]["message"]["content"]
+    got = _reply(response, stream)
 
     assert "Rep1y" not in got, got
     assert got == "Use postgres://app:[PASSWORD_REDACTED]@db:5432/app or set DB_PASS=[PASSWORD_REDACTED] first.", got
