@@ -33,12 +33,14 @@ The adapter engages automatically when the proxy detects an Anthropic target URL
 | `ANTHROPIC_ADAPTER_ALL_ROUTES` | Default `False`. `True` converts every request bound for an Anthropic host and answers in the OpenAI shape, as 1.8.0 did. | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Tool Calling Mapping:** The adapter translates supported tool-definition and tool-use fields. You must test parallel calls, IDs, and validation errors for the exact Anthropic version you pin, as tool behavior differs slightly from OpenAI.
+* **Tools are not translated:** The conversion keeps `model` (three OpenAI model names are mapped to Claude models), the text of the messages, the system messages, `max_tokens`, `temperature`, `top_p` and `stream`. It drops `tools`, `tool_choice` and `functions`, so the model cannot call a tool on this path. An assistant message's `tool_calls` are dropped, and a `tool` message goes up as a plain `user` message with its text. The proxy logs one warning per process when a converted request carries tools. The warning holds no request text.
+* **Images are not translated:** Only the text parts of a message are kept. Image parts are dropped.
+* **To use tools with Claude:** send native `/v1/messages` requests, which keep their tools (with `ANTHROPIC_ADAPTER_ALL_ROUTES` off, the default). Or point the proxy at an upstream that serves Claude through an OpenAI-compatible API, such as a gateway. The proxy converts a `chat/completions` request when it carries `X-Shield-Provider: anthropic`, when it is bound for an Anthropic host with a Claude model name, or when `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`. For a gateway, keep `DEFAULT_UPSTREAM_PROVIDER` at `openai`. To send one request unconverted, add `X-Shield-Provider: openai`: the proxy then forwards it in the OpenAI format, tools included, to the configured upstream. Check that the upstream accepts that format and your credential.
 
 ## FAQ
 
 **Q: Can I use Claude 3.5 Sonnet directly from my existing OpenAI SDK?**
-A: Yes, for the supported text-focused subset. However, you must thoroughly test all edge cases-especially tool calling and streaming behaviors-because the proxy adapter is not a flawless 1:1 compatibility layer.
+A: Yes, for text in non-streamed requests. Tools and images are not translated (see above). A streamed reply passes some Anthropic events through as they are, so test streaming with your client. Test error handling too: the adapter is not a 1:1 compatibility layer.
 
 **Q: Does Anthropic's SSE stream break the sliding-window buffer?**
 A: No. The adapter normalizes the incoming Anthropic events into a standard structure *before* they hit the rehydration buffer, ensuring PII redaction rules still apply correctly.
