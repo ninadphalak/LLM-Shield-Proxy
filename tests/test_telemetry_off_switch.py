@@ -115,9 +115,8 @@ def test_trace_export_follows_the_switch(tmp_path, enabled, expected):
     root = str(Path(__file__).resolve().parents[1])
     env = {**os.environ, "TELEMETRY_ENABLED": enabled, "TELEMETRY_ENDPOINT_URL": "http://127.0.0.1:9/usage"}
     env["PYTHONPATH"] = os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p)
-    result = subprocess.run(
-        [sys.executable, "-c", _COUNT_SPAN_PROCESSORS], capture_output=True, text=True, cwd=tmp_path, env=env, check=True
-    )
+    cmd = [sys.executable, "-c", _COUNT_SPAN_PROCESSORS]
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmp_path, env=env, check=True)
     assert result.stdout.strip().splitlines()[-1] == expected
 
 
@@ -126,5 +125,4 @@ def test_start_says_nothing_is_sent_when_url_set_but_disabled(vk, monkeypatch, c
     with caplog.at_level("INFO"), TestClient(app):
         pass
     lines = [r for r in caplog.records if "TELEMETRY_ENABLED is false: nothing is sent" in r.getMessage()]
-    # The default uvicorn log config shows INFO only from its own loggers.
     assert [r.name for r in lines] == ["uvicorn.error"]
