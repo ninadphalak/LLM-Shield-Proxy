@@ -134,10 +134,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   A string that is JSON text gets the values escaped for JSON, so it still parses; JSON text
   inside JSON text is escaped once, so the inner text may not parse. With `STATELESS_CRYPTO`,
   a field named `arguments` is not restored, and other JSON text gets the values as they are,
-  so a value with a double quote can leave it unparseable. Strings nested more than 48 levels
-  deep keep their stand-ins, with a warning in the log. An error reply (status 400 or above)
-  keeps its stand-ins. A streamed reply is restored in the known fields of its format only; the
-  items below list them for the native and Responses routes.
+  so a value with a double quote can leave it unparseable. A reply that nests objects or arrays
+  more than 48 levels deep is restored as raw text instead, with a warning in the log: every
+  value comes back, but a value with a double quote can leave the reply unparseable, and on the
+  Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
+  error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
+  known fields of its format only; the items below list them for the native and Responses routes.
 - On the Gemini native routes (`:generateContent`, `:streamGenerateContent`) and the Ollama
   native routes (`/api/chat`, `/api/generate`), values are restored in Gemini candidate text and
   thought text, the strings in `functionCall.args` and `functionResponse.response`,

@@ -14,6 +14,7 @@ import re
 from typing import Any, Callable, Dict, Tuple
 
 import httpx
+import orjson
 import pytest
 from fastapi.testclient import TestClient
 
@@ -500,27 +501,131 @@ def test_a_gemini_reply_draws_on_one_budget_for_its_text_and_its_other_fields(ht
     assert "k" * 200 not in response.text
 
 
-def test_a_reply_nested_1000_levels_deep_is_answered_with_one_warning(httpx_mock, session, caplog):
-    def nest(depth: int, leaf: Any) -> Any:
-        for _ in range(depth):
-            leaf = {"k": leaf}
-        return leaf
+def nested(depth: int, leaf: str) -> str:
+    """JSON text of `depth` objects, one inside the other, around `leaf`. Built as text: Python
+    3.11's json module cannot encode a value nested 1,000 levels deep."""
+    return '{"k": ' * depth + json.dumps(leaf) + "}" * depth
 
-    answer(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions",
-           {"choices": [], "deep": nest(1000, "Lee Parkinson"), "near": nest(45, "Lee Parkinson")})
+
+def dig(node: Any, depth: int) -> Any:
+    for _ in range(depth):
+        node = node["k"]
+    return node
+
+
+def answer_text(httpx_mock, method: str, url: str, body: str) -> None:
+    httpx_mock.add_callback(lambda request: httpx.Response(200, content=body.encode(), headers={"content-type": "application/json"}),
+                            method=method, url=url)
+
+
+def fallback_warnings(caplog) -> list:
+    return [r for r in caplog.records if r.levelname == "WARNING" and "raw-text fallback" in r.getMessage()]
+
+
+def assert_no_unhandled_error(caplog) -> None:
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")], [r.getMessage() for r in caplog.records]
+
+
+def post_chat() -> httpx.Response:
+    return client.post("/v1/chat/completions", headers=AUTH,
+                       json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": PROMPT}]})
+
+
+@pytest.mark.parametrize("depth", [49, 60, 1000])
+def test_a_reply_nested_past_the_bound_is_restored_as_raw_text_with_one_warning(httpx_mock, session, caplog, depth):
+    # The reply's root holds "deep", so its innermost object sits `depth` levels below the root.
+    answer_text(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions",
+                '{"choices": [], "deep": ' + nested(depth, "Lee Parkinson") + ', "near": ' + nested(45, "Lee Parkinson") + "}")
     caplog.set_level("WARNING")
 
-    response = client.post("/v1/chat/completions", headers=AUTH,
-                           json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": PROMPT}]})
+    response = post_chat()
 
     assert response.status_code == 200, response.text
-    near, deep = response.json()["near"], response.json()["deep"]
-    for _ in range(45):
-        near = near["k"]
-    assert near == "lee@corp.example"
-    assert "Lee Parkinson" in json.dumps(deep)  # below the bound: kept, not restored
-    warnings = [r for r in caplog.records if "nesting exceeded" in r.getMessage()]
+    body = orjson.loads(response.content)  # json.loads cannot read 1,000 levels on Python 3.11
+    assert dig(body["deep"], depth) == "lee@corp.example"
+    assert dig(body["near"], 45) == "lee@corp.example"
+    assert "Lee Parkinson" not in response.text
+    warnings = fallback_warnings(caplog)
     assert len(warnings) == 1
+    # On Python 3.11 the json module itself stops at about 1,000 levels; the same fallback follows.
+    assert "ReplyTooDeep" in warnings[0].getMessage() or (depth == 1000 and "RecursionError" in warnings[0].getMessage())
+    assert_no_unhandled_error(caplog)
+
+
+def test_a_reply_nested_exactly_to_the_bound_is_restored_by_the_walk(httpx_mock, session, caplog):
+    # A JSON text leaf shows the walk ran: the raw-text fallback would not escape the quote.
+    leaf = json.dumps({"to": "Dana Whitfield"})
+    answer_text(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions", '{"choices": [], "deep": ' + nested(48, leaf) + "}")
+    caplog.set_level("WARNING")
+
+    response = post_chat()
+
+    assert response.status_code == 200, response.text
+    assert json.loads(dig(response.json()["deep"], 48)) == {"to": SPECIAL}
+    assert fallback_warnings(caplog) == []
+    assert_no_unhandled_error(caplog)
+
+
+def test_a_reply_nested_past_the_bound_and_past_the_budget_gets_a_502(httpx_mock, session, monkeypatch):
+    monkeypatch.setattr(main_module, "MAX_REHYDRATED_REPLY_BYTES", 4096)
+    answer_text(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions",
+                '{"choices": [], "deep": ' + nested(60, " ".join(["Kim Hale"] * 30)) + "}")
+
+    response = post_chat()
+
+    assert response.status_code == 502, response.text
+    assert "k" * 200 not in response.text
+
+
+def test_a_reply_nested_past_the_bound_is_scanned_before_it_is_restored(httpx_mock, session, monkeypatch, caplog):
+    # With response redaction on, the raw text is scanned first: the model's own address is
+    # replaced, and the caller's value is still restored.
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    model_email = "bob.model.77@example.net"
+    answer_text(httpx_mock, "POST", UPSTREAM + "/v1/chat/completions",
+                '{"choices": [], "deep": ' + nested(60, f"Lee Parkinson wrote to {model_email}") + "}")
+    caplog.set_level("WARNING")
+
+    response = post_chat()
+
+    assert response.status_code == 200, response.text
+    deep = dig(response.json()["deep"], 60)
+    assert deep.startswith("lee@corp.example wrote to ")
+    assert model_email not in response.text
+    assert len(fallback_warnings(caplog)) == 1
+    assert_no_unhandled_error(caplog)
+
+
+def test_a_gemini_reply_nested_past_the_bound_is_restored_as_raw_text(httpx_mock, monkeypatch, session, caplog):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", GEMINI_UPSTREAM)
+    answer_text(httpx_mock, "POST", GEMINI_UPSTREAM + GEMINI,
+                '{"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Lee Parkinson"}]}, "x_deep": '
+                + nested(60, "Lee Parkinson") + "}]}")
+    caplog.set_level("WARNING")
+
+    response = client.post(GEMINI, headers=GEMINI_KEY, json={"contents": [{"role": "user", "parts": [{"text": PROMPT}]}]})
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["candidates"][0]
+    assert candidate["content"]["parts"][0]["text"] == "lee@corp.example"
+    assert dig(candidate["x_deep"], 60) == "lee@corp.example"
+    assert len(fallback_warnings(caplog)) == 1
+    assert_no_unhandled_error(caplog)
+
+
+@pytest.mark.parametrize("depth, redact", [(60, False), (1000, True)])
+def test_a_non_post_reply_nested_past_the_bound_is_restored_as_text(httpx_mock, monkeypatch, session, caplog, depth, redact):
+    # orjson cannot encode past 255 levels, and the redaction walk has no bound: neither runs.
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+    answer_text(httpx_mock, "PUT", UPSTREAM + "/v1/responses/resp_1", '{"id": "resp_1", "deep": ' + nested(depth, "Lee Parkinson") + "}")
+    caplog.set_level("WARNING")
+
+    response = client.put("/v1/responses/resp_1", headers=AUTH, json={"note": PROMPT})
+
+    assert response.status_code == 200, response.text
+    assert dig(orjson.loads(response.content)["deep"], depth) == "lee@corp.example"
+    assert len(fallback_warnings(caplog)) == 1
+    assert_no_unhandled_error(caplog)
 
 
 def test_a_chat_request_sent_to_anthropic_as_messages_gets_its_values_back(httpx_mock, monkeypatch):

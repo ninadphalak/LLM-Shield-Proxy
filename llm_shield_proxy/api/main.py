@@ -100,7 +100,7 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
-from llm_shield_proxy.streaming.reply_restore import restore_reply
+from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
 from llm_shield_proxy.streaming.streaming import (
     CanaryTripped,
     StreamCapacityExceeded,
@@ -2846,12 +2846,17 @@ def _tripwire_response(
 def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrate: bool) -> bytes:
     """A non-POST reply, with model-originated PII redacted and the caller's values restored.
 
-    JSON is walked (any root type); other UTF-8 text is scanned as text. Bytes that are
+    JSON is walked (any root type); other UTF-8 text is scanned as text, and so is JSON nested
+    deeper than the walk's bound (as the POST route's raw-text fallback does). Bytes that are
     not UTF-8 (a binary file download) cannot be scanned and are returned as they are.
     """
     try:
         parsed = orjson.loads(content)
-    except orjson.JSONDecodeError:
+        # Before the redaction walk, which has no bound of its own.
+        check_reply_depth(parsed)
+    except (orjson.JSONDecodeError, ReplyTooDeep) as exc:
+        if isinstance(exc, ReplyTooDeep):
+            logger.warning("Structured response rehydration failed (%s), using raw-text fallback", type(exc).__name__)
         try:
             text = content.decode("utf-8")
         except UnicodeDecodeError:
