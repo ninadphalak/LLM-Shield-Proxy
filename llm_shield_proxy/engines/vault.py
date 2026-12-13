@@ -454,7 +454,15 @@ class Vault:
             yield _stand_in(fake, entity_type, retry_seed, original_val)
 
     def _token_taken(self, token: str) -> bool:
-        return token in self.token_to_original or token in self._one_way_tokens or token in self._reserved_tokens
+        # Another value of the session is refused too: the provider would receive it as a
+        # stand-in, and the reply would restore it as the wrong value.
+        return (
+            token in self.token_to_original
+            or token in self._one_way_tokens
+            or token in self._reserved_tokens
+            or token in self.original_to_token
+            or token in self.one_way_original_to_token
+        )
 
     def _mint_token(self, original_val: str, entity_type: str) -> str:
         """A fresh token for `original_val`. Caller holds the lock."""

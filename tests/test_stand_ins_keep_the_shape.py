@@ -198,6 +198,24 @@ def test_the_provider_never_gets_the_original_when_the_first_draw_equals_it(stre
     assert (_streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]) == f"build #{original} green"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("b_first", [False, True], ids=["A left of B", "B left of A"])
+def test_a_stand_in_is_never_another_value_of_the_session(b_first, stream, httpx_mock, monkeypatch):
+    """B's first draw is A, another order number of the same request. Values are minted from
+    the right: when A is minted first, B gets another stand-in. When B is minted first, A is
+    not known yet and reaches the provider as B's stand-in; both still come back right."""
+    a, b = f"{random.Random(7).randrange(10**7):07d}", "4815162"
+    seeds = {b: 7, a: 8}
+    monkeypatch.setattr(vault_module.Vault, "_synthetic_seed", lambda self, value, entity_type: seeds.get(value, 9 + len(value)))
+    assert vault_module._same_shape(b, 7, "digits") == a
+    text = f"order {b} pending; order {a} shipped" if b_first else f"order {a} pending; order {b} shipped"
+    sent, response = _post(text, httpx_mock, f"shape-other-{b_first}-{stream}", stream)
+
+    numbers = re.findall(r"\d{7}", sent)
+    assert len(set(numbers)) == 2 and b not in numbers and (a not in numbers or not b_first), sent
+    assert (_streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]) == text
+
+
 def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(httpx_mock, monkeypatch, tmp_path):
     """A custom value shows neither its length nor what it is made of, even when the rule's
     name holds KEY, TOKEN, PAT (as in DISPATCH), PHONE or DIGIT."""
