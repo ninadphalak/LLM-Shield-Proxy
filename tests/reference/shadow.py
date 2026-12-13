@@ -21,6 +21,7 @@ are skipped and counted by reason (see `stats`).
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import copy
 import inspect
@@ -257,18 +258,45 @@ def _vault_key(vault: Any) -> Any:
     return ("vault", id(vault))
 
 
+_BASE64_TEXT = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+_PREFIX_BYTES = {
+    codec: crypto_vault.TOKEN_PREFIX.encode(codec) for codec in ("utf-8", "utf-16-le", "utf-16-be")
+}
+
+
+def _decrypted_text(text: str, context: bytes) -> str:
+    return StatelessCryptoVault.TOKEN_REGEX.sub(lambda m: "[ENC:" + decrypt_from_token(m.group(0), context) + "]", text)
+
+
+def _decrypted_base64(value: str, context: bytes) -> Optional[str]:
+    """For base64 (or a base64 data: URI) whose bytes hold an encrypted stand-in: a description
+    of it with each stand-in decrypted. The walk encodes redacted text back into base64."""
+    prefix, _, payload = value.rpartition(",") if value[:5].lower() == "data:" else ("", "", value)
+    compact = "".join(payload.split())
+    if len(compact) < 16 or not _BASE64_TEXT.fullmatch(compact):
+        return None
+    try:
+        raw = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_" if ("-" in compact or "_" in compact) else None)
+    except ValueError:
+        return None
+    for codec, marker in _PREFIX_BYTES.items():
+        if marker in raw:
+            text = raw.decode(codec, errors="replace")
+            return f"[base64 {prefix}] " + _decrypted_text(text, context)
+    return None
+
+
 def _decrypted(value: Any, context: bytes) -> Any:
     """`value` with every encrypted stand-in replaced by what it decrypts to.
 
     The crypto vault draws a random nonce per token, so the same value gives a different token
-    on every call; what a token stands for is what both walks must agree on.
+    on every call; what a token stands for is what both walks must agree on. A stand-in inside
+    base64 (text the walk decoded, redacted and encoded again) is decrypted there too.
     """
     if isinstance(value, str):
-        if crypto_vault.TOKEN_PREFIX not in value:
-            return value
-        return StatelessCryptoVault.TOKEN_REGEX.sub(
-            lambda m: "[ENC:" + decrypt_from_token(m.group(0), context) + "]", value
-        )
+        if crypto_vault.TOKEN_PREFIX in value:
+            value = _decrypted_text(value, context)
+        return _decrypted_base64(value, context) or value
     if isinstance(value, dict):
         return {_decrypted(k, context): _decrypted(v, context) for k, v in value.items()}
     if isinstance(value, list):
@@ -371,8 +399,23 @@ def run_reference(
     return outcome
 
 
-def compare(live: Outcome, reference: Outcome, live_vault: Any, reference_vault: Any, audit_seen: bool) -> List[str]:
-    """The differences between two outcomes, described without values."""
+def _crypto_context(vault: Any) -> Optional[bytes]:
+    return vault._context if isinstance(vault, StatelessCryptoVault) else None
+
+
+def compare(
+    live: Outcome,
+    reference: Outcome,
+    live_vault: Dict[str, Any],
+    reference_vault: Dict[str, Any],
+    audit_seen: bool,
+    crypto_context: Optional[bytes] = None,
+) -> List[str]:
+    """The differences between two outcomes, described without values.
+
+    `live_vault` and `reference_vault` are `vault_state()` of each vault after its walk.
+    `crypto_context` is the stateless crypto vault's context, when that is the vault kind.
+    """
     problems: List[str] = []
     if (live.error is None) != (reference.error is None):
         which = "live" if live.error is not None else "reference"
@@ -385,21 +428,75 @@ def compare(live: Outcome, reference: Outcome, live_vault: Any, reference_vault:
             problems.append(f"{type(live.error).__name__} message differs")
     else:
         a, b = live.result, reference.result
-        if isinstance(live_vault, StatelessCryptoVault):
-            a, b = _decrypted(a, live_vault._context), _decrypted(b, reference_vault._context)
+        if crypto_context is not None:
+            a, b = _decrypted(a, crypto_context), _decrypted(b, crypto_context)
         if not equal_exactly(a, b):
             problems += ["output " + d for d in describe_differences(a, b)] or ["output differs"]
-    state_a, state_b = vault_state(live_vault), vault_state(reference_vault)
-    for name in state_a:
-        if not equal_exactly(state_a[name], state_b.get(name)):
-            size_a = len(state_a[name]) if isinstance(state_a[name], list) else 1
-            size_b = len(state_b[name]) if isinstance(state_b.get(name), list) else 1
+    for name in live_vault:
+        if not equal_exactly(live_vault[name], reference_vault.get(name)):
+            size_a = len(live_vault[name]) if isinstance(live_vault[name], list) else 1
+            size_b = len(reference_vault[name]) if isinstance(reference_vault.get(name), list) else 1
             problems.append(f"vault {name} differs ({size_a} vs {size_b} entries)")
     if live.budget is not None and reference.budget is not None and live.budget != reference.budget:
         problems.append("scan budget charged differently")
     if audit_seen and live.audit != reference.audit:
         problems.append(f"unmapped-blob audit records differ ({len(live.audit)} vs {len(reference.audit)})")
     return problems
+
+
+@dataclass
+class Case:
+    """One live call and what a reference run of it needs, kept so it can be replayed."""
+
+    payload: Any
+    vault: Any  # a copy of the vault as it was before the live call; never walked itself
+    budget: Optional[_ScanBudget]
+    arguments: Tuple[Any, int, int]  # active_profile, depth, max_depth
+    live: Outcome
+    live_vault: Dict[str, Any]
+    audit_seen: bool
+    crypto_context: Optional[bytes]
+
+    def check(self, walk_class: Optional[type] = None, engine: Any = None) -> List[str]:
+        """The differences between the live call and the reference walk (`walk_class`) on it."""
+        vault = copy_vault(self.vault)
+        reference = run_reference(
+            engine or live_module.pii_engine, copy.deepcopy(self.payload), vault, *self.arguments,
+            budget=_budget_copy(self.budget), walk_class=walk_class,
+        )
+        return compare(self.live, reference, self.live_vault, vault_state(vault), self.audit_seen, self.crypto_context)
+
+
+def live_walk() -> Callable[..., Any]:
+    """PIIEngine.redact_payload without the shadow."""
+    return _original_redact_payload or PIIEngine.__dict__["redact_payload"]
+
+
+def run_live(
+    engine: Any, payload: Any, vault: Any, active_profile: Any = None, depth: int = 0, max_depth: int = 20,
+    call: Optional["_Call"] = None, walk: Optional[Callable[..., Any]] = None,
+) -> Case:
+    """Runs the live walk once and keeps what a comparison needs. Raises CannotCopy."""
+    reference_vault = copy_vault(vault)
+    reference_payload = copy.deepcopy(payload)
+    live_budget = _scan_budget.get()
+    reference_budget = _budget_copy(live_budget)
+    call = call or _Call()
+    audit_seen = AuditLogger.__dict__.get("log_unmapped_blob") is _live_audit_wrapper
+    live = Outcome(audit=call.audit)
+    token = _live_call.set(call)
+    try:
+        live.result = (walk or live_walk())(engine, payload, vault, active_profile, depth, max_depth)
+    except Exception as error:  # noqa: BLE001 - kept for the comparison and raised by the caller
+        live.error = error
+    finally:
+        _live_call.reset(token)
+    if live_budget is not None:
+        live.budget = (live_budget.spent, dict(live_budget.allowed))
+    return Case(
+        reference_payload, reference_vault, reference_budget, (active_profile, depth, max_depth), live,
+        vault_state(vault), audit_seen, _crypto_context(vault),
+    )
 
 
 # -- the hook ------------------------------------------------------------------------------
@@ -469,43 +566,27 @@ def _shadow_redact_payload(self: Any, *args: Any, **kwargs: Any) -> Any:
                 other.overlapped = True
         others.append(call)
     try:
-        try:
-            reference_vault = copy_vault(vault)
-            reference_payload = copy.deepcopy(payload)
-        except CannotCopy as error:
-            stats.skip(str(error))
-            return original(self, *args, **kwargs)
-        except Exception as error:  # noqa: BLE001
-            stats.skip(f"input not copyable ({type(error).__name__})")
-            return original(self, *args, **kwargs)
-        live_budget = _scan_budget.get()
-        reference_budget = _budget_copy(live_budget)
-        audit_seen = AuditLogger.__dict__.get("log_unmapped_blob") is _live_audit_wrapper
-
-        live = Outcome(audit=call.audit)
-        token = _live_call.set(call)
-        try:
-            live.result = original(self, *args, **kwargs)
-        except Exception as error:  # noqa: BLE001 - raised again below
-            live.error = error
-        finally:
-            _live_call.reset(token)
-        if live_budget is not None:
-            live.budget = (live_budget.spent, dict(live_budget.allowed))
+        case = run_live(
+            self, payload, vault, arguments["active_profile"], arguments["depth"], arguments["max_depth"],
+            call=call, walk=original,
+        )
+    except CannotCopy as error:
+        stats.skip(str(error))
+        return original(self, *args, **kwargs)
+    except Exception as error:  # noqa: BLE001 - deepcopy of an unusual body
+        stats.skip(f"input not copyable ({type(error).__name__})")
+        return original(self, *args, **kwargs)
     finally:
         with _in_flight_lock:
             _in_flight[key].remove(call)
             if not _in_flight[key]:
                 del _in_flight[key]
 
+    live = case.live
     if call.overlapped:
         stats.skip("vault used by another call at the same time")
     else:
-        reference = run_reference(
-            self, reference_payload, reference_vault, arguments["active_profile"], arguments["depth"],
-            arguments["max_depth"], reference_budget,
-        )
-        problems = compare(live, reference, vault, reference_vault, audit_seen)
+        problems = case.check(engine=self)
         with stats.lock:
             stats.compared += 1
             if problems:
@@ -554,3 +635,18 @@ def uninstall() -> None:
 
 def set_current_test(label: str) -> None:
     _test_label[0] = label
+
+
+def load_reference(source: str, name: str = "tests.reference.request_shape_walk_variant") -> Any:
+    """A module built from `source`, a (changed) copy of the reference module's text.
+
+    Its audit records go where the reference's do. Used to check that the comparison notices
+    a change to the walk.
+    """
+    import types
+
+    module = types.ModuleType(name)
+    module.__file__ = reference_module.__file__
+    exec(compile(source, f"<{name}>", "exec"), module.__dict__)  # nosec B102 - the repository's own test code
+    module.AuditLogger = _ReferenceAudit  # type: ignore[attr-defined]
+    return module
