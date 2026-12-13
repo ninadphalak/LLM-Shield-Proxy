@@ -12,6 +12,11 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.12.0](1.12.0.md): minor release that changes behaviour. Ids, type tags, model names and media
+  fields are scanned (`REFERENCE_FIELD_SCAN`); a reply that is not streamed is restored in every
+  field; the password of a URL is replaced (`DETECT_PASSWORDS`); Gemini file uploads are refused; a
+  provider 4xx is no longer retried; `TELEMETRY_ENABLED=false` stops the usage count; text with
+  nothing to replace is forwarded as written.
 - [1.11.0](1.11.0.md): minor release that changes behaviour. A streaming client that did not ask
   for usage no longer gets the usage chunk (`FINOPS_STREAM_USAGE_TO_ALL_CLIENTS`); held text of a
   chat reply arrives in the chunk with `finish_reason`; IPv6 addresses before a dot and a port, and
