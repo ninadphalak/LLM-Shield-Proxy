@@ -182,7 +182,7 @@ def test_other_values_keep_the_stand_in_of_their_type(httpx_mock, monkeypatch):
     values = [
         "jane.doe@example.com", "123-45-6789", "4111 1111 1111 1111", "10.20.30.40",
         "AK" + "IA" + "IOSFODNN7EXAMPLQ", "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5",
-        "415-555-0132", "+1 (415) 555-0132", "Zx8Kq2LmP9vR4tW7yB1nC5dF3gH6jJ0s", (H64 * 2)[:128],
+        "415-555-0132", "+1 (415) 555-0132", "555-0132", "Zx8Kq2LmP9vR4tW7yB1nC5dF3gH6jJ0s", (H64 * 2)[:128],
     ]
     sent, _ = _post("\n".join(f"{v} ." for v in values), httpx_mock, "shape-unchanged", lambda r: {"content": r})
 

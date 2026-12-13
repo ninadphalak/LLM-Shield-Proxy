@@ -186,9 +186,9 @@ _TYPE_ORDER = (
 # the length. A longer value keeps the stand-in of its type.
 _HEX_SHAPE = re.compile(r"[0-9a-f]{7,64}|[0-9A-F]{7,64}")
 _DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
-# Written as a phone number ("415-555-0132", "1 415 555 0132"): keeps the phone stand-in.
-# So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
-_WRITTEN_AS_PHONE = re.compile(r"(?:1[ .-])?\d{3}[ .-]\d{3}[ .-]\d{4}")
+# Written as a phone number ("555-0132", "415-555-0132", "1 415 555 0132"): keeps the phone
+# stand-in. So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
+_WRITTEN_AS_PHONE = re.compile(r"(?:(?:1[ .-])?\d{3}[ .-])?\d{3}[ .-]\d{4}")
 _SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
 
 
