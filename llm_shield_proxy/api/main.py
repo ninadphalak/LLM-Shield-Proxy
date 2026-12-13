@@ -117,7 +117,7 @@ install_httpx_url_filter()
 # hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
 silence_hpack_logs()
 
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.12.0"
 
 
 class AppState:

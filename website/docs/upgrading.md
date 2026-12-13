@@ -61,3 +61,11 @@ Full notes: [1.10.0, who should upgrade and upgrade](releases/1.10.0.md#upgrade)
 - From 1.10.x nothing else is needed. If you run 1.8.x, read the 1.9.0 notes first.
 
 Full notes: [1.11.0, who should upgrade and upgrade](releases/1.11.0.md#upgrade).
+
+## 1.12.0
+
+- Upgrade if your requests can carry an email address, SSN, card number or key in a tool call id, a model name, a type tag, a signature or a media field: these are now scanned. `REFERENCE_FIELD_SCAN=off` restores 1.11.0.
+- Upgrade if you read replies from Cohere, Bedrock, Gemini or the Responses API, use Anthropic citations, or keep URLs with a password in your text (`DETECT_PASSWORDS=false` sends them as written). Gemini file uploads are now refused, and a provider 4xx is no longer retried.
+- From 1.11.x nothing else is needed. If you set `TELEMETRY_ENDPOINT_URL` with `TELEMETRY_ENABLED=false`, the usage count is no longer sent. Each behaviour change on the release page says how to keep the old behaviour.
+
+Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade).
