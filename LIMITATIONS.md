@@ -76,8 +76,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   identifiers, type tags, model names, signatures and media fields of a request body are read
   with the Tier 1 formats only, without the entropy tier: a key that text finds only by its
   entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is forwarded there. There
-  a phone number, an IP address or a digit run that is not a card number is not replaced (an
-  id is not a phone number). A card number written as a bare digit run counts there only as the
+  a phone number, an IP address, a URL password or a digit run that is not a card number is not
+  replaced (an id is not a phone number). A card number written as a bare digit run counts there only as the
   whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by
   `_` (`call_<SSN>`) is not found, as in text.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
