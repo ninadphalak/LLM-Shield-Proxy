@@ -49,7 +49,7 @@ from tests.reference.refresh_request_shape_walk import LIVE_ENGINE_ATTRIBUTES, W
 _UNWATCHED = frozenset({"_CLEAN_REFERENCES", "_reference_memo", "_request_explicit_keys", "logger", "AuditLogger"})
 # Engine methods the walk depends on besides the ones it reaches directly.
 _WATCHED_ENGINE = tuple(WALK_METHODS) + tuple(
-    name for name in LIVE_ENGINE_ATTRIBUTES if name != "_global_strict_profile"
+    name for name in LIVE_ENGINE_ATTRIBUTES if name not in ("_global_strict_profile", "entity_types")
 ) + ("_request_text_spans", "detect_key_spans")
 
 _MAX_REPORTED = 12

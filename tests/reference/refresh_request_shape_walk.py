@@ -160,6 +160,7 @@ LIVE_ENGINE_ATTRIBUTES: Tuple[str, ...] = (
     "_global_strict_profile",
     "detect_number",
     "detect_spans",
+    "entity_types",
     "redact_key_text",
     "redact_text",
     "redact_text_counted",
