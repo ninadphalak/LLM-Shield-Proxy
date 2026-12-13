@@ -147,6 +147,18 @@ def test_a_5xx_retry_after_over_the_cap_goes_back_to_the_client(httpx_mock, slee
 
 
 @STREAMS
+def test_the_longest_hold_is_max_retries_waits_of_10_seconds(httpx_mock, sleeps, stream):
+    httpx_mock.add_response(
+        method="POST", url=UPSTREAM, status_code=503, is_reusable=True, headers={"retry-after": "10"}, json=ERROR,
+    )
+    response = _chat(stream)
+
+    assert response.status_code == 503
+    assert len(httpx_mock.get_requests()) == 4
+    assert sleeps == [10.0, 10.0, 10.0]
+
+
+@STREAMS
 def test_a_client_error_still_tries_a_configured_fallback_once(httpx_mock, monkeypatch, sleeps, stream):
     monkeypatch.setattr(settings, "FALLBACK_BASE_URL", "https://fallback.example", raising=False)
     httpx_mock.add_response(method="POST", url=UPSTREAM, status_code=404, json=ERROR)

@@ -955,8 +955,9 @@ def _upstream_retry_headers(upstream_headers: Any, sent_headers: Optional[Dict[s
 _RATE_LIMIT_STATUSES = frozenset({429, 529})
 # A retry-after longer than this goes back to the client instead of holding the request open.
 _MAX_RETRY_AFTER_SECONDS = 60.0
-# The same for a 408 or 5xx, which is retried by default: short, so a client with a 30 or
-# 60 s timeout still gets an answer, and a longer wait is left to the client's own backoff.
+# The same for a 408 or 5xx, which is retried by default. Each wait is at most 10 s, so
+# with MAX_RETRIES=3 a request can wait up to 30 s per provider (60 s with a fallback).
+# A longer retry-after is left to the client's own backoff.
 _MAX_SERVER_ERROR_RETRY_AFTER_SECONDS = 10.0
 
 
