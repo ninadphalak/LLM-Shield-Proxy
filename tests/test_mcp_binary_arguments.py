@@ -103,13 +103,17 @@ def test_binary_argument_is_refused_under_block(mcp, monkeypatch):
     assert EMAIL not in json.dumps(sent[-1])
 
 
-def test_text_and_short_keys_are_still_replaced(mcp, monkeypatch):
+@pytest.mark.parametrize("policy", ["warn", "skip"])
+def test_text_and_keys_are_still_replaced(mcp, monkeypatch, policy):
     sent, records = mcp
-    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
     record = "Customer record: " + EMAIL + " end"
     b64_text = base64.b64encode(record.encode()).decode()
     short_key = base64.b64encode(_RNG.randbytes(72)).decode()  # 96 characters, key-shaped
     aws_key = "AKIA" + "Z7Q4" + "XW2M" + "PL9K" + "R3TB"
+    # Base64-shaped and 164 characters long: is_binary() alone takes it for binary.
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789-_"
+    project_key = "sk-" + "proj-" + "".join(random.Random(policy).choices(alphabet, k=156))
     arguments = {
         "plain": "write to " + EMAIL,
         "b64": b64_text,
@@ -117,11 +121,13 @@ def test_text_and_short_keys_are_still_replaced(mcp, monkeypatch):
         "png_named_text": "data:image/png;base64," + b64_text,
         "short": short_key,
         "aws": aws_key,
+        "project_key": project_key,
     }
     reply = _call(arguments)
     forwarded = sent[-1]["arguments"]
     assert EMAIL not in json.dumps(forwarded)
-    for name in ("plain", "b64", "uri", "png_named_text", "short", "aws"):
+    assert project_key[8:] not in json.dumps(forwarded)
+    for name in arguments:
         assert forwarded[name] != arguments[name], name
     assert records == []
     assert reply["result"] == {"content": [{"type": "text", "text": "ok"}]}

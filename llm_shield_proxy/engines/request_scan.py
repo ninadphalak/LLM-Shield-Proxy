@@ -56,6 +56,7 @@ from llm_shield_proxy.engines.pii_engine import (
     scan_budget_error_message,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_query
+from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES
 from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
 from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
@@ -701,11 +702,15 @@ def _mcp_walk(
 
     A string that is_binary() proves to be encoded binary (a base64 image or file, a data: URI
     of one) is a blob, as in a field no policy claims on the provider routes: it follows
-    UNMAPPED_BLOB_POLICY (_handle_unmapped_blob). Scanned as text, the entropy tier replaced it."""
+    UNMAPPED_BLOB_POLICY (_handle_unmapped_blob). Scanned as text, the entropy tier replaced it.
+    A string with a Tier 1 finding as written (a key that is base64-shaped, such as a
+    164-character OpenAI project key) is text: under `skip` it would otherwise go out as sent."""
     if depth > max_depth:
         raise ValueError("Maximum payload nesting depth exceeded")
     if isinstance(value, str):
-        if is_binary(value):
+        if is_binary(value) and all(
+            span[2] in ENCODED_TYPES for span in pii_engine.detect_spans(value, profile, tier1_only=True)
+        ):
             return pii_engine._handle_unmapped_blob(value, json_path, profile)
         return pii_engine.redact_text(value, vault, profile)
     if isinstance(value, dict):
