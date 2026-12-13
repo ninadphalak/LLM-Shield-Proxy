@@ -64,9 +64,10 @@ START = {"x-goog-upload-protocol": "resumable", "x-goog-upload-command": "start"
         ("/upload/v1beta/files?uploadType=media", {}),
         ("/v1/upload/v1beta/files?uploadType=media", {}),
         ("/%75pload/v1beta/files?uploadType=media", {}),
+        ("/upload//v1beta/files?uploadType=media", {}),
         ("/v1beta/files", START),
     ],
-    ids=["start", "media", "v1-prefix", "pct-encoded", "headers-only"],
+    ids=["start", "media", "v1-prefix", "pct-encoded", "double-slash", "headers-only"],
 )
 async def test_an_upload_request_is_answered_400_and_nothing_goes_upstream(path, headers):
     body = ProcessingRequest(

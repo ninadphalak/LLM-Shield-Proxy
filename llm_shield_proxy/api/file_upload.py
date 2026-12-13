@@ -16,8 +16,9 @@ from typing import Any, Mapping
 from fastapi.responses import JSONResponse
 
 # A Gemini upload path: an `upload` segment and an API version (`upload/v1beta/files`), also
-# after a prefix the client's base URL added (`v1/upload/v1beta/files`).
-_UPLOAD_PATH = re.compile(r"(?:^|/)upload/v\d", re.IGNORECASE)
+# after a prefix the client's base URL added (`v1/upload/v1beta/files`), and with repeated
+# slashes (`upload//v1beta/files`).
+_UPLOAD_PATH = re.compile(r"(?:^|/)upload/+v\d", re.IGNORECASE)
 
 # The requests of Google's resumable upload carry headers with this prefix, on any path.
 _UPLOAD_REQUEST_HEADER_PREFIX = "x-goog-upload-"

@@ -14,6 +14,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from llm_shield_proxy.api import main as main_module
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 
@@ -59,8 +60,11 @@ CHUNK = {"x-goog-upload-command": "upload, finalize", "x-goog-upload-offset": "0
         ("POST", "/v1/upload/v1beta/files?uploadType=media", {}, b'{"note": "jane.doe.4821@example.com"}'),
         # The File Search store upload.
         ("POST", "/upload/v1beta/fileSearchStores/s1:uploadToFileSearchStore", START, b"{}"),
+        # Repeated slashes after the upload segment.
+        ("POST", "/upload//v1beta/files?uploadType=media", {}, b'{"note": "jane.doe.4821@example.com"}'),
     ],
-    ids=["start-v1beta", "start-v1", "chunk-post", "chunk-put", "media-json", "headers-only", "v1-prefix", "file-search"],
+    ids=["start-v1beta", "start-v1", "chunk-post", "chunk-put", "media-json", "headers-only", "v1-prefix", "file-search",
+         "double-slash"],
 )
 def test_every_upload_request_is_refused_and_nothing_reaches_the_provider(httpx_mock, method, path, headers, body):
     response = client.request(method, path, headers={"x-goog-api-key": VIRTUAL_KEY, **headers}, content=body)
@@ -72,6 +76,29 @@ def test_every_upload_request_is_refused_and_nothing_reaches_the_provider(httpx_
     assert "upload the file with a client that connects to the provider directly" in error["message"]
     assert httpx_mock.get_requests() == []
     assert not any("googleapis" in value for value in response.headers.values())
+
+
+@pytest.mark.parametrize("source", ["client-header", "configured"])
+def test_an_upload_segment_in_the_upstream_base_url_is_refused(httpx_mock, monkeypatch, source):
+    """The check reads the path the proxy would forward to, so an upload segment in the base URL counts."""
+    base = f"{GEMINI}/upload"
+    headers = {"x-goog-api-key": VIRTUAL_KEY}
+    if source == "client-header":
+        monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
+
+        async def resolve(host):
+            return True, "142.250.1.1"
+
+        monkeypatch.setattr(main_module, "_resolve_and_validate_hostname", resolve)
+        headers["X-Upstream-Base-Url"] = base
+    else:
+        monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", base)
+
+    response = client.post("/v1beta/files", headers=headers, content=b'{"file": {"display_name": "report"}}')
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["type"] == "invalid_request_error"
+    assert httpx_mock.get_requests() == []
 
 
 def test_an_upload_without_a_valid_key_is_still_401(httpx_mock):

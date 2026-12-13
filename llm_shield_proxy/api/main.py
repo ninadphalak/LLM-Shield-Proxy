@@ -1909,8 +1909,9 @@ async def _proxy_catch_all_internal(
     # From here on every non-POST request leaves a PROXY_TRAFFIC_EVENT (see _record_traffic).
     request.state.traffic_due = request.method != "POST"
 
-    # A Gemini file upload is refused before its body is read (see file_upload).
-    if file_upload.is_gemini_upload(path, request.headers):
+    # A Gemini file upload is refused before its body is read (see file_upload). The forwarded
+    # path is checked: an upload segment may come from the upstream base URL.
+    if file_upload.is_gemini_upload(urlparse(target_url).path, request.headers):
         return file_upload.upload_refused_response()
 
     # The body is read, not parsed or inspected: that is the scan's job.
