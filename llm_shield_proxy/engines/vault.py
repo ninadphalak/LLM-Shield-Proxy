@@ -169,11 +169,91 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
+# Types whose stand-in never takes the shape of the original, in the order `_synthetic_for`
+# reads the type name: a name, an e-mail address, an SSN, an IP address, a card, an IBAN, a
+# place or a NINO keeps the stand-in of its type.
+_TYPE_ORDER = (
+    (("PERSON", "NAME", "EMAIL", "SSN"), False),
+    (("PHONE",), True),
+    (("IP", "CREDIT_CARD", "IBAN"), False),
+    (("KEY", "SECRET", "TOKEN", "PAT"), True),
+    (("GPE", "LOC", "NINO"), False),
+)
+# Hex digits of one letter case, and digits with the separators of build, order and version
+# numbers, dates and times. Up to 64 characters (a SHA-256 digest): a streamed reply is
+# checked against every prefix of every stand-in, and that index grows with the square of
+# the length. A longer value keeps the stand-in of its type.
+_HEX_SHAPE = re.compile(r"[0-9a-f]{7,64}|[0-9A-F]{7,64}")
+_DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
+# Written as a phone number ("415-555-0132", "1 415 555 0132"): keeps the phone stand-in.
+# So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
+_WRITTEN_AS_PHONE = re.compile(r"(?:1[ .-])?\d{3}[ .-]\d{3}[ .-]\d{4}")
+_SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
+
+
+def _shape_kept(entity_type: str) -> bool:
+    for marks, kept in _TYPE_ORDER:
+        if any(mark in entity_type for mark in marks):
+            return kept
+    return True
+
+
+def _looks_like_card(digits: str) -> bool:
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for index, character in enumerate(reversed(digits)):
+        value = (ord(character) - 48) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def _same_shape(original: str, seed: int) -> Optional[str]:
+    """A stand-in with the shape of `original`, or None when it has no simple shape.
+
+    A hex value (a commit hash, a digest, a trace id) gets hex digits of the same length and
+    letter case. Digits with separators (a build or order number, a timestamp) get other
+    digits with each separator in place. The draw is redone when it equals the original,
+    loses a letter or a digit the original has, or reads as a card number or an SSN.
+    """
+    if _DIGIT_SHAPE.fullmatch(original) and not _WRITTEN_AS_PHONE.fullmatch(original):
+        alphabet = "0123456789"
+    elif _HEX_SHAPE.fullmatch(original):
+        letters = "abcdef" if original.islower() else "ABCDEF"
+        alphabet = ("0123456789" if any(c.isdigit() for c in original) else "") + letters
+    else:
+        return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    positions = [i for i, c in enumerate(original) if c.isalnum()]
+    for _ in range(16):
+        chars = list(original)
+        for i in positions:
+            chars[i] = rng.choice(alphabet)
+        candidate = "".join(chars)
+        digits = "".join(chars[i] for i in positions)
+        if (
+            candidate == original
+            or any(c.isdigit() for c in digits) != any(c.isdigit() for c in original)
+            or any(c.isalpha() for c in digits) != any(c.isalpha() for c in original)
+            or (digits.isdigit() and _looks_like_card(digits))
+            or _SSN_SHAPE.fullmatch(candidate)
+        ):
+            continue
+        return candidate
+    return None
+
+
 def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     """The synthetic stand-in for `original`: an IPv6 address gets an IPv6 address, so a
-    reply that keeps it in brackets with a port ("[addr]:443") still reads as one."""
+    reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
+    a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
+    as an AWS key id or a build number as a phone number."""
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
+    if _shape_kept(entity_type):
+        shaped = _same_shape(original, seed)
+        if shaped is not None:
+            return shaped
     return _synthetic_for(fake, entity_type, seed)
 
 
