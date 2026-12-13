@@ -42,7 +42,7 @@ FORMS = {
     "password=": ("password=Wint" "er2025?", ["Wint" "er2025?"]),
     "shell export": ("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
     "MYSQL_PWD": ("MYSQL_PWD=My!sql" "pw1 mysql -u root", ["My!sql" "pw1"]),
-    "letters only in an .env line": ("POSTGRES_PASSWORD=post" "gres", ["post" "gres"]),
+    "letters only in an .env line": ("POSTGRES_PASSWORD=pgad" "minpw", ["pgad" "minpw"]),
     "YAML": ("db:\n  password: Hunt" "er2!", ["Hunt" "er2!"]),
     "YAML environment": ("    environment:\n      POSTGRES_PASSWORD: s3cr" "etpw", ["s3cr" "etpw"]),
     "INI": ("[db]\npassword = Wint" "er2026", ["Wint" "er2026"]),
@@ -143,3 +143,100 @@ def test_code_templates_and_prose_are_forwarded_unchanged(text, httpx_mock):
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == text
+
+
+# --- Restore ------------------------------------------------------------------------------
+
+RESTORING_MODES = {
+    "tags": ("STRUCTURAL_TAG", False),
+    "synthetic": ("SYNTHETIC", True),
+    "stateless crypto": ("STATELESS_CRYPTO", False),
+}
+ALL_FORMS = "\n".join(text for text, _passwords in FORMS.values())
+ALL_PASSWORDS = [password for _text, passwords in FORMS.values() for password in passwords]
+_URL = re.compile(r"[a-z][a-z0-9+.\-]*://\S+")
+
+
+def _echo(stream: bool):
+    """A stub provider that echoes the text it received, as JSON or one character per event."""
+
+    def callback(request: httpx.Request) -> httpx.Response:
+        received = json.loads(request.content)["messages"][0]["content"]
+        if not stream:
+            return httpx.Response(
+                200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": received}}]}
+            )
+        events = "".join(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n"
+            for piece in received
+        )
+        return httpx.Response(
+            200, content=(events + "data: [DONE]\n\n").encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    return callback
+
+
+def _round_trip(text: str, mode: str, session: str, stream: bool, httpx_mock) -> tuple[str, str]:
+    httpx_mock.add_callback(_echo(stream), method="POST", url=OPENAI_CHAT)
+    body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": text}], "stream": stream}
+    response = client.post(
+        "/v1/chat/completions", headers={**BYOK, "X-Session-ID": session, "X-Shield-Masking-Mode": mode}, json=body
+    )
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
+    if not stream:
+        return sent, response.json()["choices"][0]["message"]["content"]
+    got = "".join(
+        (choice.get("delta") or {}).get("content") or ""
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", [])
+    )
+    return sent, got
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_every_form_is_restored_in_every_restoring_mode(mode, stream, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+
+    sent, got = _round_trip(ALL_FORMS, header, f"passwords-{mode}-{stream}", stream, httpx_mock)
+
+    for password in ALL_PASSWORDS:
+        assert password not in sent, (password, sent)
+    assert got == ALL_FORMS, (sent, got)
+
+
+def _parts(url: str):
+    """Scheme, user, host, port and path, read as the URL standard reads them."""
+    url = url.removeprefix("jdbc:")
+    split = urlsplit(url)
+    return split.scheme, split.username, split.hostname, split.port, split.path
+
+
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+@pytest.mark.parametrize("name", URL_FORMS)
+def test_a_url_keeps_its_parts_around_the_stand_in_and_parses_after_restore(name, mode, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text, (password,) = FORMS[name]
+    original = _URL.search(text).group(0)
+
+    sent, got = _round_trip(text, header, f"passwords-url-{name}-{mode}", False, httpx_mock)
+
+    assert got == text
+    assert _parts(_URL.search(got).group(0)) == _parts(original)
+    stand_in = _URL.search(sent).group(0)
+    user_end = original.index(password)
+    assert stand_in[:user_end] == original[:user_end], stand_in
+    replaced = stand_in[user_end : stand_in.rindex("@")]
+    assert not set(replaced) & set("@:/?# "), replaced
+    if synthetic:
+        # A synthetic stand-in is plain URL text: the URL parses with the same parts.
+        scheme, user, host, port, path = _parts(original)
+        if host == "10.0.0.5":
+            host = urlsplit(stand_in).hostname
+        assert _parts(stand_in) == (scheme, user, host, port, path), stand_in
+        assert urlsplit(stand_in.removeprefix("jdbc:")).password == replaced
