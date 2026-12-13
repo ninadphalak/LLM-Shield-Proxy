@@ -188,6 +188,7 @@ def test_no_added_format_is_scanned_on_an_identifier(monkeypatch):
 
     monkeypatch.setattr(engine_module._Gated, "_possible", refuse)
     text = "+44 20 7946 0958 ORD 664 54 3033 5037009x224 " + SSN + "-" + SSN + " sk-" + "proj-" + "u7x2" * 10 + " fe80::1"
+    text += " redis://:Tr0ub" "4dor&3@cache"
 
     engine_module.pii_engine.detect_key_spans(text)
     header_scan._scan_piece(text, None, False)
