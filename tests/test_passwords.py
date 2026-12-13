@@ -45,6 +45,10 @@ FORMS = {
     "shell export": ("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
     "MYSQL_PWD": ("MYSQL_PWD=My!sql" "pw1 mysql -u root", ["My!sql" "pw1"]),
     "letters only in an .env line": ("POSTGRES_PASSWORD=pgad" "minpw", ["pgad" "minpw"]),
+    # json.dumps writes these as "ä" and "密" in tool-call arguments.
+    ".env line, accented": ("DB_PASS=Päss" "wort1!", ["Päss" "wort1!"]),
+    ".env line, CJK first": ("DB_PASS=密码" "Abc123!", ["密码" "Abc123!"]),
+    "password=, accented": ("password=Contraseña" "99", ["Contraseña" "99"]),
     "YAML": ("db:\n  password: Hunt" "er2!", ["Hunt" "er2!"]),
     "YAML environment": ("    environment:\n      POSTGRES_PASSWORD: s3cr" "etpw", ["s3cr" "etpw"]),
     "INI": ("[db]\npassword = Wint" "er2026", ["Wint" "er2026"]),
