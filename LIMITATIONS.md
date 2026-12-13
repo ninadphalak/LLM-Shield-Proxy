@@ -66,7 +66,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   lowercase label is not found (`password = letmein`, YAML `password: letmein`), except on a line
   that starts with `label=` (`db.password=letmein`). Nor is a quoted password with a space in
   it, or one shorter than four characters after a label. When a URL password holds only letters,
-  digits and `.`, `_`, `%`, `+` or `-`, and the host has a dot
+  digits and `.`, `_`, `%`, `+` or `-`, and the host ends in a dot and two or more letters
   (`postgres://app:Winter2025@db.example.com`), the `EMAIL` rule reads the password and the host
   as one address and replaces both, as before. In
   tags and stateless crypto mode the stand-in is written in brackets, which Python's
