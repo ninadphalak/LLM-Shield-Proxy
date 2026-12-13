@@ -330,8 +330,9 @@ class Field:
 class Others:
     """The "other fields" rule (RequestWalk._others) for the fields no Field names.
 
-    `also_handled`: keys the shape owns without a Field (they go out as sent, except as
-    TEXT_VALUED_KEYS says). `reference`: handled keys whose string gets the reference scan.
+    `also_handled`: keys the shape owns without a Field. They go out as sent, except that a
+    built-in structural key (`type`, `role`) gets the reference scan and TEXT_VALUED_KEYS walks
+    an object or a list. `reference`: handled keys whose string gets the reference scan.
     `deeper`: levels below the shape. `numbers_by_path`: numbers are scanned unless the label
     passes a schema keyword (else always).
     """
@@ -556,8 +557,8 @@ TOOL_CALL = Shape(
 # One chat message. One-way when the role is system or developer. An object holding its own
 # `messages` is a request of its own. Its other fields (`reasoning_content`, `refusal`,
 # `audio.transcript` and whatever a provider adds next) get the other-fields rule one level
-# below it; `role` and `name` are not reference-scanned there (role is a protected key, and the
-# name has its own rule).
+# below it. `role` gets the reference scan there through the built-in structural-key rule;
+# `name` has its own rule.
 MESSAGE = Shape(
     "message",
     fields=(
