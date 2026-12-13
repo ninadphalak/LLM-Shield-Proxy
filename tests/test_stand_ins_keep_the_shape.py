@@ -20,6 +20,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.pii_engine import PIIEngine, pii_engine
+from tests.fake_redis import FakeRedisServer
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -58,7 +59,7 @@ def _shape(value: str):
     return None
 
 
-def _post(text: str, httpx_mock, session: str, stream: bool = False, reply=None):
+def _post(text: str, httpx_mock, session: str, stream: bool = False, reply=None, headers=None):
     """Sends `text`. The stub echoes it, as JSON or one character per event, or sends `reply(received)`."""
 
     def callback(request: httpx.Request) -> httpx.Response:
@@ -72,7 +73,7 @@ def _post(text: str, httpx_mock, session: str, stream: bool = False, reply=None)
 
     httpx_mock.add_callback(callback, method="POST", url=OPENAI_CHAT)
     body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": text}], "stream": stream}
-    response = client.post("/v1/chat/completions", headers={**BYOK, "X-Session-ID": session}, json=body)
+    response = client.post("/v1/chat/completions", headers={**BYOK, "X-Session-ID": session, **(headers or {})}, json=body)
     assert response.status_code == 200, response.text
     return json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"], response
 
@@ -268,3 +269,59 @@ def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(ht
     sent, _ = _post(" ; ".join(values), httpx_mock, "shape-custom")
 
     assert [bool(re.fullmatch(r"std\d+", part)) for part in sent.split(" ; ")] == [True] * len(values), sent
+
+
+def test_types_without_a_kept_shape_get_the_stand_in_of_their_type(monkeypatch):
+    monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed: "std")
+    types = ["PERSON", "EMAIL", "PASSWORD", "CREDIT_CARD", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "UK_NINO"]
+    for entity_type in types:
+        assert {vault_module._stand_in(None, entity_type, 1, v) for v in (H40, "20250304123")} == {"std"}, entity_type
+
+
+@pytest.mark.parametrize("mode", ["STATELESS_CRYPTO", "STRUCTURAL_TAG"])
+def test_the_tag_and_stateless_crypto_modes_do_not_change(mode, httpx_mock):
+    text = f"commit {H40} build 20250304.7"
+    sent, response = _post(text, httpx_mock, f"shape-mode-{mode}", headers={"X-Shield-Masking-Mode": mode})
+
+    assert H40 not in sent and "20250304.7" not in sent and not re.search(r"[0-9a-f]{40}|\d{8}\.\d", sent), sent
+    assert ("[ENC_v2_" if mode == "STATELESS_CRYPTO" else "[SECRET_KEY_1]") in sent, sent
+    assert response.json()["choices"][0]["message"]["content"] == text
+
+
+def _redis_vaults(session: str, count: int = 2):
+    """Vaults of one session on `count` replicas sharing one fake Redis, loaded before any mint."""
+    server = FakeRedisServer()
+    stores = []
+    for _ in range(count):
+        store = vault_module.RedisVaultStore("redis://fake")
+        store._sync_client, store._async_client = server.sync_client(), server.async_client()  # type: ignore[assignment]
+        stores.append(store)
+    vaults = [store.get_vault(session, "key-1") for store in stores]
+    for vault in vaults:
+        vault.synthetic = True
+    return stores[0], vaults
+
+
+def test_an_older_and_a_newer_replica_minting_one_hash_at_once_both_restore(monkeypatch):
+    """A rolling upgrade: the old stand-in (AKIA) and the new one (hex) of one value both come back."""
+    store, (old, new) = _redis_vaults("shape-rolling")
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module, "_same_shape", lambda original, seed, shape: None)
+        old_token = old.get_or_create_token(H40, "SECRET_KEY")
+    new_token = new.get_or_create_token(H40, "SECRET_KEY")
+
+    assert old_token.startswith("AKIA") and re.fullmatch(r"[0-9a-f]{40}", new_token) and new_token != H40
+    later = store.get_vault("shape-rolling", "key-1")
+    for token in (old_token, new_token):
+        assert later.rehydrate(f"see {token} now", retention_length=0) == f"see {H40} now"
+
+
+def test_a_redis_vault_never_draws_a_value_it_already_holds(monkeypatch):
+    a, b = f"{random.Random(7).randrange(10**7):07d}", "4815162"
+    monkeypatch.setattr(vault_module.Vault, "_synthetic_seed", lambda self, value, entity_type: {b: 7}.get(value, 9 + len(value)))
+    store, (vault,) = _redis_vaults("shape-redis-other", 1)
+    vault.get_or_create_token(a, "PHONE")
+
+    later = store.get_vault("shape-redis-other", "key-1")
+    later.synthetic = True
+    assert later.get_or_create_token(b, "PHONE") not in {a, b}
