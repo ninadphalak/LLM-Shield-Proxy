@@ -9,6 +9,8 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from llm_shield_proxy.core import startup_checks
 from llm_shield_proxy.core.config import Settings, unknown_setting_names
 from tests.test_first_hour_startup import _start_and_stop, app_dir, stub  # noqa: F401
@@ -35,6 +37,24 @@ def _warnings(caplog, monkeypatch, *files: Path) -> list[str]:
     return [r.getMessage() for r in seen.values()]
 
 
+def _infos(caplog) -> list[str]:
+    seen: dict[int, logging.LogRecord] = {id(r): r for r in caplog.records if r.levelno == logging.INFO}
+    return [r.getMessage() for r in seen.values() if "not settings of this version" in r.getMessage()]
+
+
+MISSPELT = {
+    "DETECT_IPV6_ADRESSES": "DETECT_IPV6_ADDRESSES",
+    "REDIS_ULR": "REDIS_URL",
+    "SHIELD_FAILURE_MODES": "SHIELD_FAILURE_MODE",
+    "VALID_VIRTUAL_KEY": "VALID_VIRTUAL_KEYS",
+}
+UNRELATED = [
+    "TZ", "DATABASE_URL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "GOOGLE_APPLICATION_CREDENTIALS",
+    "COMPOSE_PROJECT_NAME", "PYTHONPATH", "NODE_ENV", "SECRET_KEY", "API_KEY", "DEBUG",
+]  # fmt: skip
+
+
 def _write(folder: Path, name: str, text: str) -> Path:
     path = folder / name
     path.write_text(text, encoding="utf-8")
@@ -51,11 +71,11 @@ def test_a_misspelt_name_is_reported_with_the_close_name_and_without_its_value(t
     assert all(SECRET not in t for t in texts)
 
 
-def test_a_name_only_a_newer_version_knows_is_reported_without_a_guess(tmp_path, caplog, monkeypatch):
+def test_a_name_only_a_newer_version_knows_is_listed_at_info_without_a_warning(tmp_path, caplog, monkeypatch):
     env = _write(tmp_path, ".env", f"A_SETTING_FROM_THE_FUTURE={SECRET}\n")
-    texts = _warnings(caplog, monkeypatch, env)
-    assert len(texts) == 1 and "A_SETTING_FROM_THE_FUTURE" in texts[0]
-    assert "Did you mean" not in texts[0] and SECRET not in texts[0]
+    assert _warnings(caplog, monkeypatch, env) == []
+    infos = _infos(caplog)
+    assert len(infos) == 1 and "A_SETTING_FROM_THE_FUTURE" in infos[0] and SECRET not in infos[0]
 
 
 def test_names_the_repository_documents_for_other_programs_are_not_reported(tmp_path, caplog, monkeypatch):
@@ -86,10 +106,11 @@ def test_a_name_in_other_letter_case_is_not_reported(tmp_path, caplog, monkeypat
 def test_config_yaml_is_checked_the_same_way(tmp_path, caplog, monkeypatch):
     yaml_file = _write(tmp_path, "config.yaml", f"max_retries: 0\ndetect_ipv6_adresses: '{SECRET}'\nnewer_setting: 1\n")
     texts = _warnings(caplog, monkeypatch, yaml_file)
-    assert len(texts) == 2
-    assert any("detect_ipv6_adresses" in t and "Did you mean DETECT_IPV6_ADDRESSES?" in t for t in texts)
-    assert any("newer_setting" in t and "Did you mean" not in t for t in texts)
-    assert all(str(yaml_file) in t and SECRET not in t for t in texts)
+    assert len(texts) == 1
+    assert "detect_ipv6_adresses" in texts[0] and "Did you mean DETECT_IPV6_ADDRESSES?" in texts[0]
+    assert str(yaml_file) in texts[0] and SECRET not in texts[0]
+    infos = _infos(caplog)
+    assert len(infos) == 1 and "newer_setting" in infos[0] and SECRET not in infos[0]
 
 
 def test_a_file_that_cannot_be_read_or_parsed_logs_nothing_and_does_not_raise(tmp_path, caplog, monkeypatch):
@@ -113,7 +134,9 @@ def test_the_process_environment_is_not_scanned(tmp_path, caplog, monkeypatch):
 def test_the_scan_is_part_of_check_before_serving():
     import inspect
 
-    assert "report_unknown_setting_names(settings, server_log)" in inspect.getsource(startup_checks.check_before_serving)
+    assert "report_unknown_setting_names(settings, server_log)" in inspect.getsource(
+        startup_checks.check_before_serving
+    )
 
 
 def test_settings_still_ignores_the_unknown_name(tmp_path):
@@ -123,9 +146,58 @@ def test_settings_still_ignores_the_unknown_name(tmp_path):
 
 # --- the real command, under the default uvicorn log config ---------------------------------
 
+
 def test_the_started_proxy_shows_the_warning_and_never_the_value(app_dir, stub):  # noqa: F811
     (app_dir / ".env").write_text(f"DETECT_IPV6_ADRESSES={SECRET}\nMAX_RETRIES=0\n", encoding="utf-8")
     output = _start_and_stop(app_dir, stub)
     lines = [ln for ln in output.splitlines() if "DETECT_IPV6_ADRESSES" in ln]
     assert len(lines) == 1 and "Did you mean DETECT_IPV6_ADDRESSES?" in lines[0], output[-2000:]
     assert SECRET not in output
+
+
+def test_a_name_for_another_program_shows_as_one_info_line_in_the_started_proxy(app_dir, stub):  # noqa: F811
+    (app_dir / ".env").write_text(f"SOME_APP_SETTING={SECRET}\nMAX_RETRIES=0\n", encoding="utf-8")
+    output = _start_and_stop(app_dir, stub)
+    lines = [ln for ln in output.splitlines() if "SOME_APP_SETTING" in ln]
+    assert len(lines) == 1 and "also sets 1 names" in lines[0] and "Did you mean" not in lines[0], output[-2000:]
+    assert SECRET not in output
+
+
+@pytest.mark.parametrize("name", sorted(MISSPELT))
+def test_each_likely_misspelling_gets_its_suggestion(name, tmp_path, caplog, monkeypatch):
+    env = _write(tmp_path, ".env", f"{name}={SECRET}\n")
+    texts = _warnings(caplog, monkeypatch, env)
+    assert len(texts) == 1 and f"Did you mean {MISSPELT[name]}?" in texts[0]
+    assert _infos(caplog) == []
+
+
+def test_names_of_other_programs_get_no_suggestion_and_no_warning(tmp_path, caplog, monkeypatch):
+    env = _write(tmp_path, ".env", "".join(f"{n}={SECRET}\n" for n in UNRELATED) + "PORT=1\nHOST=x\n")
+    assert _warnings(caplog, monkeypatch, env) == []
+    infos = _infos(caplog)
+    assert len(infos) == 1 and f"also sets {len(UNRELATED)} names" in infos[0]
+    assert all(n in infos[0] for n in UNRELATED[:8]) and SECRET not in infos[0]
+
+
+def test_the_info_line_lists_at_most_eight_names_in_file_order(tmp_path, caplog, monkeypatch):
+    names = [f"OTHER_TOOL_{i}" for i in range(40)]
+    env = _write(tmp_path, ".env", "".join(f"{n}={SECRET}\n" for n in names))
+    assert _warnings(caplog, monkeypatch, env) == []
+    infos = _infos(caplog)
+    assert len(infos) == 1
+    assert "also sets 40 names that are not settings of this version and are ignored" in infos[0]
+    assert ", ".join(names[:8]) in infos[0] and names[8] not in infos[0]
+    assert infos[0].endswith("and 32 more.") and str(env) in infos[0] and SECRET not in infos[0]
+
+
+def test_no_unknown_name_means_no_info_line(tmp_path, caplog, monkeypatch):
+    env = _write(tmp_path, ".env", "MAX_RETRIES=0\n")
+    assert _warnings(caplog, monkeypatch, env) == [] and _infos(caplog) == []
+
+
+def test_one_info_line_for_each_file(tmp_path, caplog, monkeypatch):
+    env = _write(tmp_path, ".env", "TZ=UTC\n")
+    yaml_file = _write(tmp_path, "config.yaml", "newer_setting: 1\nother: 2\n")
+    _warnings(caplog, monkeypatch, env, yaml_file)
+    infos = _infos(caplog)
+    assert len(infos) == 2 and "also sets 1 names" in infos[0] and "also sets 2 names" in infos[1]
