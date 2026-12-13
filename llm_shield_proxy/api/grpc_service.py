@@ -13,6 +13,7 @@ import betterproto
 import grpclib
 import grpclib.server
 
+from llm_shield_proxy.api import file_upload
 from llm_shield_proxy.api.ext_proc_pb import (
     BodyMutation,
     BodyResponse,
@@ -31,7 +32,6 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ProcessingResponse,
     TrailersResponse,
 )
-from llm_shield_proxy.api import file_upload
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
