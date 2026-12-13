@@ -801,6 +801,7 @@ _MASKED = re.compile(r"[*xX\u2022#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WHITESPACE = re.compile(r"\s")
+_RULE_LIST = re.compile(r"[a-z_]+(?::[^|]*)?(?:\|[a-z_]+(?::[^|]*)?)+")
 _DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 _NOT_A_PASSWORD = frozenset(
     {"none", "null", "nil", "true", "false", "undefined", "nan", "yes", "no", "on", "off", "empty", "string", "str",
@@ -822,7 +823,10 @@ def _password_value(value: str, *, quoted: bool, literal: bool, key_word: str, c
     if "..." in value or "\u2026" in value:  # elided in an example: "md5:..."
         return False
     if quoted:
-        # One capitalized word is a field label ("Passwort", "Senha"), not a password.
+        # One capitalized word is a field label ("Passwort", "Senha"), not a password, and
+        # rule words joined by "|" are validation rules ("required|string|min:8").
+        if _RULE_LIST.fullmatch(value):
+            return False
         return not (value.isalpha() and value[0].isupper() and value[1:].islower())
     if "(" in value or "[" in value or _DOTTED_NAME.fullmatch(value):  # a call, an index, an attribute
         return False
