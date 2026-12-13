@@ -1431,8 +1431,8 @@ def _explicit_keys() -> frozenset[str]:
 def _is_named_structure(key: Any, value: Any, explicit: Optional[frozenset[str]] = None) -> bool:
     """A string under a built-in structural key (`model`, `type`, `format`) nobody listed.
 
-    It is not skipped: it gets the reference scan, so a real model name or type tag is never
-    changed and an email or key written there is replaced. A key an operator put in
+    It is not skipped: it gets the reference scan (_redact_reference), so an email or key
+    written there is replaced. A key an operator put in
     PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys` (`explicit`, read when not
     given), is still skipped whole.
     """
@@ -3142,8 +3142,8 @@ class PIIEngine:
         """An identifier, type tag, model name or signature, read by the structured detectors only.
 
         The rule detect_key_spans applies to object keys: the 1.8.0 Tier 1 formats, high
-        confidence only, a card only with a payment IIN and a valid Luhn digit. No entropy tier,
-        no name model, so a real id is never changed. A string in which nothing is found goes
+        confidence only, a card only with a payment IIN and a valid Luhn digit, and as a bare digit
+        run only when it is the whole value. No entropy tier, no name model. A string in which nothing is found goes
         out byte for byte. In a URL (`url`) the values of signed query parameters and the
         credentials url_scan forwards in a request URL are left as sent, as on the request URL.
         """
@@ -3161,6 +3161,13 @@ class PIIEngine:
             ]
             if uuids:
                 spans = syntax_hashes.without_regions(spans, uuids, syntax_hashes.ID_EXEMPT_TYPES)
+        if spans:
+            # A card written as a bare digit run counts only as the whole value, as in a header:
+            # inside a longer value it is a numeric id (a Vertex endpoint, a path segment).
+            spans = [
+                span for span in spans
+                if span[2] != "CREDIT_CARD" or not span[3].isdigit() or (span[0], span[1]) == (0, len(working))
+            ]
         if spans and url:
             from llm_shield_proxy.engines.url_scan import SIGNED_URL_PARAMETERS, URL_CREDENTIAL_ENTITIES
 

@@ -2,8 +2,8 @@
 
 Tool call ids and names, signatures, `data`, a block's `type`, a message's `role`, `model`,
 and the text fields of a media payload (an image URL, a file id, a media type) used to reach
-the provider as sent. They are now read by the structured detectors only: a real id is never
-changed, and an email address, SSN, card number or key id written there is replaced. Bytes go
+the provider as sent. They are now read by the structured detectors only: real ids go out
+unchanged, and an email address, SSN, card number or key id written there is replaced. Bytes go
 out unchanged only when is_binary() proves them binary. REFERENCE_FIELD_SCAN=off forwards
 them as sent, as 1.11.0 did; PAYLOAD_PROTECTED_KEYS and payload_skip_keys still skip a key whole.
 
@@ -235,6 +235,39 @@ def test_real_ids_signatures_and_media_go_out_byte_for_byte(httpx_mock, monkeypa
         ],
     }
     assert json.loads(_forwarded(httpx_mock, monkeypatch, "anthropic", anthropic)) == anthropic
+
+
+# Numeric ids that pass a payment IIN and the Luhn check, as about 3% of random ones do.
+ENDPOINT_ID = "51051051" + "05105100"
+PATH_ID = "46697726" + "09687288"
+
+
+@pytest.mark.parametrize("model", [
+    "projects/123456789012/locations/us-central1/endpoints/" + ENDPOINT_ID,
+    "vertex_ai/" + ENDPOINT_ID,
+])
+def test_a_numeric_id_in_a_model_path_or_url_is_not_a_card(httpx_mock, monkeypatch, model):
+    """A Vertex endpoint id in `model`, a numeric path segment in a signed URL: inside a longer
+    value a bare digit run is an id. Changed, the model no longer resolves and the signature
+    no longer matches."""
+    presigned = (
+        "https://bkt.s3.us-east-1.amazonaws.com/uploads/" + PATH_ID + "/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        "&X-Amz-Signature=" + "ab12" * 16
+    )
+    gcs = "https://storage.googleapis.com/bkt/" + PATH_ID + "/b.png"
+    body = {"model": model, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "what is this"},
+        {"type": "image_url", "image_url": {"url": presigned}},
+        {"type": "image_url", "image_url": {"url": gcs}}]}]}
+    assert json.loads(_forwarded(httpx_mock, monkeypatch, "chat", body)) == body
+
+
+def test_a_card_written_whole_or_in_groups_is_still_replaced(httpx_mock, monkeypatch):
+    bare = CARD.replace(" ", "")
+    body = _chat(*[m for call_id in (bare, "ref-" + CARD.replace(" ", "-")) for m in (
+        _tool_call(call_id=call_id), {"role": "tool", "tool_call_id": call_id, "content": "x"})])
+    forwarded = _forwarded(httpx_mock, monkeypatch, "chat", body)
+    assert bare not in forwarded and CARD.replace(" ", "-") not in forwarded
 
 
 def test_a_token_in_a_signature_is_not_taken_for_binary(httpx_mock, monkeypatch):

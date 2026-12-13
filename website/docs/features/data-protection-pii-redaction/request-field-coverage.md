@@ -143,9 +143,12 @@ JSON object keys follow:
   `media_type`, `mimeType`. In a URL the values of signed-URL parameters and key formats are
   forwarded as sent, as on the [request URL](#url-path).
 
-A real id, type tag, model name or signature is never changed: the entropy tier and the name
-model do not run, and a phone number, a bare digit run or an IP address is not replaced
-there. An email address, SSN, card number or key written there is replaced. Measured on
+The entropy tier and the name model do not run there, and a phone number, an IP address or
+a digit run that is not a card number is not replaced. A card number counts when it is the
+whole value or written in groups (`4111 1111 1111 1111`, `4111-1111-1111-1111`). A bare
+digit run inside a longer value is an id, such as a Vertex endpoint id in `model` or a
+numeric path segment of a signed URL, and is left alone, even when it passes the card
+checks. An email address, SSN, card number or key written there is replaced. Measured on
 100,000 generated values of each common id shape (OpenAI, Anthropic, UUIDs, model names with
 dates, Bedrock ARNs, Vertex paths, MCP tool names, signed image URLs): none changed.
 
