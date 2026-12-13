@@ -45,6 +45,23 @@ cache does not match.
 | Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
 | Cline | API Provider "OpenAI Compatible", Base URL `http://127.0.0.1:8000/v1`, API Key `sk-my-agent-key`, and a Model ID | `POST /v1/chat/completions` |
 
+### UPSTREAM_BASE_URL for OpenAI-compatible providers
+
+A client that speaks the OpenAI chat completions API can use another provider through the
+proxy. Point the client at the proxy (`base_url` of `http://127.0.0.1:8000/v1`) and set
+`UPSTREAM_BASE_URL` to the provider's own OpenAI base URL. A test run with the OpenAI Python
+client, streamed and not streamed, against a local stand-in for each provider showed these values
+working:
+
+| Provider | `UPSTREAM_BASE_URL` | Provider key setting |
+| --- | --- | --- |
+| Groq | `https://api.groq.com/openai/v1` | `UPSTREAM_API_KEY` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `UPSTREAM_API_KEY` |
+| Together | `https://api.together.xyz/v1` | `UPSTREAM_API_KEY` |
+| DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+
+Other providers were not tested.
+
 ## What works
 
 - **OpenAI Chat Completions**, streamed and not streamed, with tool calls. Values split across
@@ -132,10 +149,12 @@ cache does not match.
 - **Some Anthropic stream blocks keep the stand-in.** In a stream, the results of server tools (web
   search, web fetch, code execution), MCP tool results and `stop_sequence` are passed on as the
   provider sent them. A reply that is not streamed has them restored.
-- **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
-  provider. For Claude Code inference this changes nothing, because its capabilities travel in
-  the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never
-  sees the cursor.
+- **Only some query parameters are forwarded.** The built-in names, such as `?beta=true`, `?limit=` and
+  `?after=`, reach the provider when the value has the shape the name implies, so a list call that pages
+  with `after=` gets the next page. Any other name is dropped unless you add it with
+  `QUERY_FORWARD_ALLOW`. A parameter whose value holds personal data or a known key format is dropped,
+  and the audit log records its name and the reason. `QUERY_FORWARD=none` drops the whole query. See
+  [URL query](features/data-protection-pii-redaction/request-field-coverage.md#url-query).
 - **A Gemini key sent as `?key=` is not used.** The proxy does not read it as a key and does not
   forward it. Send the key in the `x-goog-api-key` header. google-genai and Google's other SDKs
   do this by default.
