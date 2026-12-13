@@ -1629,9 +1629,12 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
     # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
     # covered: they are the part past a kept span.
+    #
+    # A PASSWORD span goes after a span of another type with the same start and end, so a
+    # URL password that is also an address, a number or a key keeps the type it had before.
     ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
     raw_spans.sort(
-        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD")
     )
     non_overlapping: List[Tuple[int, int, str, str]] = []
     dropped: List[Tuple[int, int, str, str]] = []
