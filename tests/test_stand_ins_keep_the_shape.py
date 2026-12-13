@@ -200,7 +200,7 @@ def test_the_provider_never_gets_the_original_when_the_first_draw_equals_it(stre
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
 @pytest.mark.parametrize("b_first", [False, True], ids=["A left of B", "B left of A"])
-def test_a_stand_in_is_never_another_value_of_the_session(b_first, stream, httpx_mock, monkeypatch):
+def test_a_stand_in_is_never_a_value_the_session_already_holds(b_first, stream, httpx_mock, monkeypatch):
     """B's first draw is A, another order number of the same request. Values are minted from
     the right: when A is minted first, B gets another stand-in. When B is minted first, A is
     not known yet and reaches the provider as B's stand-in; both still come back right."""
@@ -214,6 +214,31 @@ def test_a_stand_in_is_never_another_value_of_the_session(b_first, stream, httpx
     numbers = re.findall(r"\d{7}", sent)
     assert len(set(numbers)) == 2 and b not in numbers and (a not in numbers or not b_first), sent
     assert (_streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]) == text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("tail", [" (ms)", " - ok", " .", " "])
+def test_a_13_digit_stand_in_before_a_space_comes_back_with_response_redaction_on(tail, stream, httpx_mock, monkeypatch):
+    """The card rule of the reply scan takes the space (and a dash) after a 13-digit number.
+    The stand-in is still restored, and a card number the model writes is still redacted."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    card = "4111" + "1111" + "1111" + "1111"
+
+    def reply(received):
+        content = f"{received}{tail}\ncard {card}\n"
+        return [{"content": c} for c in content] if stream else {"content": content}
+
+    sent, response = _post("ts 1733990400123", httpx_mock, f"shape-card-span-{stream}", stream, reply)
+    got = _streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]
+    assert re.fullmatch(r"ts \d{13}", sent) and "1733990400123" not in sent, sent
+    assert got.startswith(f"ts 1733990400123{tail}\ncard ") and card not in got and "[CREDIT_CARD_REDACTED]" in got, got
+
+
+def test_the_next_event_of_another_field_after_a_13_digit_stand_in_is_not_redacted(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    sent, response = _post("ts 1733990400123", httpx_mock, "shape-card-span-note", True, lambda received: [{"note": received}, {"note": " (ms)"}])
+    notes = [json.loads(line[6:])["choices"][0]["delta"].get("note") for line in response.text.splitlines() if line.startswith("data: {")]
+    assert notes == [sent, " (ms)"], notes
 
 
 def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(httpx_mock, monkeypatch, tmp_path):

@@ -217,6 +217,16 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
     return len(entries) - 1
 
 
+# The card rule reads a space and a dash after a digit as part of the number, so its span
+# can end in them ("<stand-in> (ms)" gives "<stand-in> "). Without them the span may be the
+# session's own stand-in, which is restored, not redacted.
+_CARD_SPAN_TAIL = " -˗‐‑‒–—―⁃−ー"
+
+
+def _is_own_token(matched_text: str, known: Any) -> bool:
+    return matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known
+
+
 def redact_model_originated_text(text: str, vault: "Vault") -> str:
     """Redact PII the model produced, leaving this vault's own tokens alone.
 
@@ -246,7 +256,7 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
         pieces: List[str] = []
         cursor = 0
         for start, end, entity_type, matched_text in found:
-            if matched_text in known:
+            if _is_own_token(matched_text, known):
                 continue
             pieces.append(source[cursor:start])
             pieces.append(f"[{entity_type}_REDACTED]")
@@ -280,9 +290,9 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
         # Normalization revealing something means strictly MORE matches of a value than
         # the raw scan found, which is true for the duplicate case and false for text
         # with nothing hidden in it.
-        raw_counts = Counter(span[3] for span in spans if span[3] not in known)
+        raw_counts = Counter(span[3] for span in spans if not _is_own_token(span[3], known))
         normalized_counts = Counter(
-            span[3] for span in normalized_spans if span[3] not in known
+            span[3] for span in normalized_spans if not _is_own_token(span[3], known)
         )
         if any(count > raw_counts[value] for value, count in normalized_counts.items()):
             return _apply(normalized, normalized_spans)
@@ -374,7 +384,7 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     furthest_end = -1
     entity = None
     for start, end, entity_type, matched_text in spans:
-        if start >= join or end <= join or matched_text in known:
+        if start >= join or end <= join or _is_own_token(matched_text, known):
             continue
         if end > furthest_end:
             furthest_end = end
