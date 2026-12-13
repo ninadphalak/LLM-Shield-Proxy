@@ -314,7 +314,8 @@ class Field:
     """One field of a shape: its key, a step per JSON type, and two flags.
 
     `one_way`: everything found under it is one-way. `unless_protected`: skipped when the
-    key is protected (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`).
+    key is protected (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`, as read at the
+    shape's READ_SETTINGS row).
     """
 
     __slots__ = ("key", "steps", "one_way", "unless_protected")
@@ -327,20 +328,29 @@ class Field:
 
 
 @dataclass(frozen=True)
+class ReadSettings:
+    """A row among a shape's fields, not a field: where the walk reads the protected keys
+    (PAYLOAD_PROTECTED_KEYS and the role's `payload_skip_keys`) and the blob ceiling, once for
+    the object. The `unless_protected` checks and tree steps of the fields after it, and the
+    request's rest, use what was read."""
+
+
+READ_SETTINGS = ReadSettings()
+
+
+@dataclass(frozen=True)
 class Others:
     """The "other fields" rule (RequestWalk._others) for the fields no Field names.
 
     `also_handled`: keys the shape owns without a Field. They go out as sent, except that a
     built-in structural key (`type`, `role`) gets the reference scan and TEXT_VALUED_KEYS walks
-    an object or a list. `reference`: handled keys whose string gets the reference scan.
-    `deeper`: levels below the shape. `numbers_by_path`: numbers are scanned unless the label
-    passes a schema keyword (else always).
+    an object or a list. `reference`: other handled keys whose string gets the reference scan
+    (a built-in structural key needs no entry here). `deeper`: levels below the shape.
     """
 
     also_handled: Tuple[str, ...] = ()
     reference: Tuple[str, ...] = ()
     deeper: int = 0
-    numbers_by_path: bool = False
 
 
 @dataclass(frozen=True)
@@ -372,39 +382,37 @@ class Shape:
     """An object of a known shape.
 
     `fields` are visited in order, each only when present; then `rest` (None: every other
-    field goes out as sent). `restorable`: "inherit" (as the parent), "always", "role" (one-way
-    when its `role` is privileged, whatever the parent) or "inherit and role". `not_object`:
-    the step for a value that is not an object. `variant`: a different shape or step for some
-    objects, chosen before anything is walked.
-
-    `settings_read_before`: the key of the field before which the walk reads the protected keys
-    (PAYLOAD_PROTECTED_KEYS and the role's `payload_skip_keys`) and the blob ceiling, once for
-    this object, whether that field is present or not. The fields from that one on may be
-    `unless_protected`, and their tree steps and the request's rest use what was read.
+    field goes out as sent). A READ_SETTINGS row among them reads the settings it names, whatever
+    fields are present; an `unless_protected` field must come after it. `restorable`:
+    "inherit" (as the parent), "always", "role" (one-way when its `role` is privileged,
+    whatever the parent) or "inherit and role". `not_object`: the step for a value that is not
+    an object. `variant`: a different shape or step for some objects, chosen before anything
+    is walked.
     """
 
     name: str
-    fields: Tuple[Field, ...] = ()
+    fields: Tuple[Union[Field, ReadSettings], ...] = ()
     rest: Rest = Others()
     restorable: str = "inherit"
     not_object: Step = Value()
     variant: Optional[Union[Tagged, Holding]] = None
-    settings_read_before: Optional[str] = None
     handled: frozenset[str] = field(default=frozenset(), init=False)
     reference: frozenset[str] = field(default=frozenset(), init=False)
 
     def __post_init__(self) -> None:
-        keys = [f.key for f in self.fields]
-        read_at = len(keys)
-        if self.settings_read_before is not None:
-            if self.settings_read_before not in keys:
-                raise ValueError(f"{self.name}: settings_read_before names no field")
-            read_at = keys.index(self.settings_read_before)
-        for position, row in enumerate(self.fields):
-            if row.unless_protected and position < read_at:
-                raise ValueError(f"{self.name}.{row.key}: unless_protected needs the settings read before it")
+        read = False
+        for row in self.fields:
+            if isinstance(row, ReadSettings):
+                if read:
+                    raise ValueError(f"{self.name}: more than one READ_SETTINGS row")
+                read = True
+            elif row.unless_protected and not read:
+                raise ValueError(f"{self.name}.{row.key}: unless_protected needs a READ_SETTINGS row before it")
+        if isinstance(self.rest, RequestRest) and not read:
+            raise ValueError(f"{self.name}: the request's rest needs a READ_SETTINGS row")
+        keys = frozenset(row.key for row in self.fields if isinstance(row, Field))
         also = self.rest.also_handled if isinstance(self.rest, Others) else ()
-        object.__setattr__(self, "handled", frozenset(f.key for f in self.fields) | frozenset(also))
+        object.__setattr__(self, "handled", keys | frozenset(also))
         refs = self.rest.reference if isinstance(self.rest, Others) else ()
         object.__setattr__(self, "reference", frozenset(refs))
 
@@ -435,7 +443,7 @@ TOOL_INPUT = Tree(TreeRule(protected=False), restart=0, path="tool_use.input")
 TEXT_BLOCK = Shape(
     "text block",
     fields=(Field("text", string=TEXT),),
-    rest=Others(also_handled=("type",), reference=("type",)),
+    rest=Others(also_handled=("type",)),
 )
 TEXT_BLOCKS = Each(Enter(TEXT_BLOCK, restart=0, path="content"))
 ONE_TEXT_BLOCK = Enter(TEXT_BLOCK, restart=0, path="content")  # one block where a list was expected
@@ -445,7 +453,7 @@ ONE_TEXT_BLOCK = Enter(TEXT_BLOCK, restart=0, path="content")  # one block where
 INTERPRETER_OUTPUT = Shape(
     "interpreter output",
     fields=(Field("logs", string=TEXT, null=KEEP, otherwise=Value(deeper=1)),),
-    rest=Others(also_handled=("type", "url"), reference=("type", "url")),
+    rest=Others(also_handled=("type", "url"), reference=("url",)),
 )
 
 # One Responses API input item (also each `instructions` item). A system or developer item is
@@ -465,7 +473,7 @@ INPUT_ITEM = Shape(
         Field("code", string=TEXT, null=KEEP, otherwise=Value()),
         Field("outputs", array=Each(Enter(INTERPRETER_OUTPUT, restart=0)), null=KEEP, otherwise=Value()),
     ),
-    rest=Others(also_handled=("role", "type"), reference=("role", "type")),
+    rest=Others(also_handled=("role", "type")),
     restorable="inherit and role",
     not_object=ByType(string=TEXT, otherwise=Value()),
 )
@@ -479,7 +487,7 @@ DOCUMENT_SOURCE = Shape(
         Field("data", string=TEXT, null=KEEP, otherwise=Value(deeper=1)),
         Field("content", string=TEXT, array=TEXT_BLOCKS, obj=ONE_TEXT_BLOCK),
     ),
-    rest=Others(also_handled=("type", "media_type"), reference=("type", "media_type")),
+    rest=Others(also_handled=("type", "media_type"), reference=("media_type",)),
     variant=Tagged("type", {kind: Media("source") for kind in MEDIA_SOURCE_TYPES}),
 )
 
@@ -497,12 +505,12 @@ _DOCUMENT_FIELDS = (
 TOOL_RESULT_DOCUMENT_BLOCK = Shape(
     "tool_result document block",
     fields=(Field("text", string=TEXT), *_DOCUMENT_FIELDS, Field("input", otherwise=TOOL_INPUT)),
-    rest=Others(also_handled=("type", "content"), reference=("type",)),
+    rest=Others(also_handled=("type", "content")),
 )
 TOOL_RESULT_BLOCK = Shape(
     "tool_result block",
     fields=(Field("text", string=TEXT), Field("input", otherwise=TOOL_INPUT)),
-    rest=Others(also_handled=("type", "content"), reference=("type",)),
+    rest=Others(also_handled=("type", "content")),
     variant=Tagged("type", {"document": TOOL_RESULT_DOCUMENT_BLOCK}),
 )
 
@@ -518,12 +526,12 @@ _BLOCK_FIELDS_AFTER_TEXT = (Field("input", otherwise=TOOL_INPUT), Field("content
 DOCUMENT_BLOCK = Shape(
     "document block",
     fields=(Field("text", string=FILTERED_TEXT), *_DOCUMENT_FIELDS, *_BLOCK_FIELDS_AFTER_TEXT),
-    rest=Others(also_handled=("type",), reference=("type",)),
+    rest=Others(also_handled=("type",)),
 )
 CONTENT_BLOCK = Shape(
     "content block",
     fields=(Field("text", string=FILTERED_TEXT), *_BLOCK_FIELDS_AFTER_TEXT),
-    rest=Others(also_handled=("type",), reference=("type",)),
+    rest=Others(also_handled=("type",)),
     variant=Tagged("type", {"document": DOCUMENT_BLOCK}),
 )
 
@@ -550,7 +558,7 @@ TOOL_CALL = Shape(
         Field("function", otherwise=Enter(FUNCTION, deeper=1)),
         Field("custom", obj=Enter(CUSTOM_TOOL_CALL, deeper=1), otherwise=Value(deeper=1)),
     ),
-    rest=Others(also_handled=("id", "type"), reference=("id", "type")),
+    rest=Others(also_handled=("id", "type"), reference=("id",)),
     restorable="always",
 )
 
@@ -604,7 +612,10 @@ REQUEST = Shape(
         # Embeddings, moderation and Responses input. A number, boolean or null directly under
         # `input` goes out unscanned (kept on purpose).
         Field("input", string=TEXT, array=Each(INPUT_ITEMS), obj=INPUT_ITEMS, otherwise=KEEP),
-        # The protected keys and the blob ceiling are read here, once (settings_read_before).
+        # The protected keys and the blob ceiling are read here, once, whatever fields are
+        # present, as the walk before this table did (kept on purpose): a settings reload that
+        # lands while a request is walked is seen from here on, and nowhere before.
+        READ_SETTINGS,
         Field("tools", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),
         Field("functions", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),
         Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
@@ -615,9 +626,6 @@ REQUEST = Shape(
         Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=KEEP),
     ),
     rest=RequestRest(),
-    # Read after `input`, as the walk before this table did (kept on purpose): a settings
-    # reload that lands while a request is walked is seen from `tools` on, and nowhere else.
-    settings_read_before="tools",
 )
 
 NESTING_ERROR = "Maximum payload nesting depth exceeded"
@@ -635,15 +643,15 @@ _PATH_SEGMENT = re.compile(r"[^.\[\]]+")
 
 
 @dataclass(frozen=True)
-class _ReadSettings:
-    """The settings a shape reads once (Shape.settings_read_before)."""
+class _Settings:
+    """The settings a READ_SETTINGS row read."""
 
     protected: frozenset[str]
     ceiling: int
 
 
-def _read_settings() -> _ReadSettings:
-    return _ReadSettings(
+def _read_settings() -> _Settings:
+    return _Settings(
         settings.payload_protected_keys_set | _policy_skip_keys(), settings.PAYLOAD_MAX_REDACT_STRING_LENGTH
     )
 
@@ -777,7 +785,7 @@ class RequestWalk:
             return payload
         node = payload.copy()
         read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "")
-        assert read is not None  # REQUEST names settings_read_before
+        assert read is not None  # REQUEST has a READ_SETTINGS row
         return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth)
 
     def _request_rest(
@@ -836,14 +844,15 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
-    ) -> Optional[_ReadSettings]:
-        """The shape's Field rows, in order, on `node` in place. Returns the settings read at
-        `shape.settings_read_before` (None when the shape names no such field)."""
-        read: Optional[_ReadSettings] = None
+    ) -> Optional[_Settings]:
+        """The shape's rows, in order, on `node` in place. Returns the settings its READ_SETTINGS
+        row read (None when it has none)."""
+        read: Optional[_Settings] = None
         for row in shape.fields:
-            key = row.key
-            if key == shape.settings_read_before:
+            if isinstance(row, ReadSettings):
                 read = _read_settings()
+                continue
+            key = row.key
             if key not in node:
                 continue
             if row.unless_protected and read is not None and key in read.protected:
@@ -876,7 +885,7 @@ class RequestWalk:
         if isinstance(rest, Others):
             self._others(
                 node, shape.handled, shape.reference, vault, profile, depth + rest.deeper, max_depth, path,
-                restorable, scan_numbers=_path_scans_numbers(path) if rest.numbers_by_path else True,
+                restorable,
             )
 
     def _shape(
@@ -932,10 +941,10 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
-        read: Optional[_ReadSettings] = None,
+        read: Optional[_Settings] = None,
     ) -> Any:
-        """Applies one step of the table to `value`. `read`: the settings the enclosing shape
-        read (Shape.settings_read_before), for a tree step."""
+        """Applies one step of the table to `value`. `read`: the settings the enclosing shape's
+        READ_SETTINGS row read, for a tree step."""
         if isinstance(step, Text):
             return self._text(step, value, vault, profile, restorable, role)
         if isinstance(step, Enter):
@@ -1011,7 +1020,7 @@ class RequestWalk:
         depth: int,
         max_depth: int,
         path: str,
-        read: Optional[_ReadSettings] = None,
+        read: Optional[_Settings] = None,
     ) -> Any:
         rule = step.rule
         if step.restart is not None:

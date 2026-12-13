@@ -1214,15 +1214,17 @@ def test_a_settings_change_during_a_walk_is_seen_where_the_reference_sees_it(mon
 
 
 def test_a_shape_takes_unless_protected_only_after_its_settings_are_read():
-    from llm_shield_proxy.engines.request_walk import Field, Shape
+    from llm_shield_proxy.engines.request_walk import READ_SETTINGS, Field, RequestRest, Shape
 
     with pytest.raises(ValueError, match="unless_protected"):
         Shape("s", fields=(Field("a", unless_protected=True),))
     with pytest.raises(ValueError, match="unless_protected"):
-        Shape("s", fields=(Field("a", unless_protected=True), Field("b")), settings_read_before="b")
-    with pytest.raises(ValueError, match="names no field"):
-        Shape("s", fields=(Field("a"),), settings_read_before="z")
-    shape = Shape("s", fields=(Field("a"), Field("b", unless_protected=True)), settings_read_before="b")
+        Shape("s", fields=(Field("a", unless_protected=True), READ_SETTINGS, Field("b")))
+    with pytest.raises(ValueError, match="more than one"):
+        Shape("s", fields=(READ_SETTINGS, Field("a"), READ_SETTINGS))
+    with pytest.raises(ValueError, match="rest needs"):
+        Shape("s", fields=(Field("a"),), rest=RequestRest())
+    shape = Shape("s", fields=(Field("a"), READ_SETTINGS, Field("b", unless_protected=True)))
     assert shape.handled == {"a", "b"}
 
 
@@ -1476,7 +1478,7 @@ WALK_MUTATIONS: List[Tuple[str, str, str, int]] = [
     ("prompt object's other fields scanned", "    rest=None,\n", "    rest=Others(),\n", 1),
     ("no document variant of a content block", '    variant=Tagged("type", {"document": DOCUMENT_BLOCK}),\n', "", 1),
     ("no name rule", "NAME = Text(name_rule=True)", "NAME = Text()", 1),
-    ("tool call id not reference-scanned", 'reference=("id", "type")', 'reference=("type",)', 1),
+    ("tool call id not reference-scanned", 'reference=("id",)', "reference=()", 1),
     ("reasoning_content not scanned whole", '{"reasoning_content", "reasoning", "refusal"', '{"reasoning", "refusal"', 1),
     ("extra_body not a request of its own", "obj=Request(deeper=1), otherwise=KEEP", "otherwise=KEEP", 1),
     ("system walked again by the request rest",
