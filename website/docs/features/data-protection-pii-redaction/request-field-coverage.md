@@ -151,9 +151,12 @@ a digit run that is not a card number is not replaced. A card number counts when
 whole value or written in groups (`4111 1111 1111 1111`, `4111-1111-1111-1111`). A bare
 digit run inside a longer value is an id, such as a Vertex endpoint id in `model` or a
 numeric path segment of a signed URL, and is left alone, even when it passes the card
-checks. An email address, SSN, card number or one of those keys written there is replaced. Measured on
-100,000 generated values of each common id shape (OpenAI, Anthropic, UUIDs, model names with
-dates, Bedrock ARNs, Vertex paths, MCP tool names, signed image URLs): none changed.
+checks. An email address, SSN, card number or one of those keys written there is replaced.
+
+The tests send a real example of each of these shapes and check that it goes out unchanged:
+OpenAI call ids and file ids, Anthropic tool use ids, model names with dates, Bedrock ARNs,
+Vertex endpoint ids, UUIDs, MCP tool names, signed S3 and GCS image URLs, and the signatures
+of Anthropic thinking blocks and Gemini thought signatures.
 
 A field that holds bytes (`data`, `file_data`, a signature, a `data:` URL) goes out unchanged
 when it is encoded binary: a known file format, or at least 128 characters of base64 whose

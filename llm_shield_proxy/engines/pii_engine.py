@@ -1277,8 +1277,8 @@ _REFERENCE_HANDLED_KEYS: frozenset[str] = frozenset({"role", "type", "id", "name
 _URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
 
 # A canonical UUID (8-4-4-4-12 hex digits). When its first three groups are all digits, the
-# card pattern reads them as a card number written 8-4-4, and about 3 random UUIDs in 100,000
-# also pass the IIN and Luhn checks. In an identifier the digit-run detectors are not trusted
+# card pattern reads them as a card number written 8-4-4, and some of those also pass the
+# IIN and Luhn checks. In an identifier the digit-run detectors are not trusted
 # inside one that has a hex letter, as in request text (_without_hashes_and_ids). An id may
 # put a prefix in front ("req-", "run_").
 _UUID_IN_ID = re.compile(
@@ -1299,7 +1299,8 @@ _request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = conte
 # Reference values in which the structured detectors found nothing, per pattern list (a
 # reload builds new lists): their string hashes (SipHash under this process's random key),
 # never the text. The ids of a conversation's history come back on every turn. Bounded: a set
-# is emptied when full, and all of them when more pattern lists are in use (9 MB at most, measured).
+# is emptied when full (_CLEAN_REFERENCE_LIMIT hashes per list), and all of them when more than
+# _CLEAN_REFERENCE_LISTS pattern lists are in use.
 _CLEAN_REFERENCES: Dict[int, Tuple[List[Tuple[str, Any]], Set[int]]] = {}
 _CLEAN_REFERENCE_LIMIT = 16_384
 _CLEAN_REFERENCE_LISTS = 8
