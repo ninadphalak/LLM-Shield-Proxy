@@ -6,7 +6,11 @@ HTTP in, stub provider and stub telemetry endpoint out (pytest-httpx), no networ
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -96,6 +100,25 @@ def test_usage_post_when_enabled_holds_no_request_or_reply_text(httpx_mock, vk, 
     raw = posts[0].content.decode()
     for text in (PROMPT, "alice@example.com", REPLY, vk):
         assert text not in raw
+
+
+_COUNT_SPAN_PROCESSORS = (
+    "from opentelemetry import trace\n"
+    "import llm_shield_proxy.observability.tracing\n"
+    "print(len(trace.get_tracer_provider()._active_span_processor._span_processors))\n"
+)
+
+
+@pytest.mark.parametrize(("enabled", "expected"), [("false", "0"), ("true", "1")])
+def test_trace_export_follows_the_switch(tmp_path, enabled, expected):
+    # Traces are set up at import, so this runs in a fresh interpreter with the URL set.
+    root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "TELEMETRY_ENABLED": enabled, "TELEMETRY_ENDPOINT_URL": "http://127.0.0.1:9/usage"}
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p)
+    result = subprocess.run(
+        [sys.executable, "-c", _COUNT_SPAN_PROCESSORS], capture_output=True, text=True, cwd=tmp_path, env=env, check=True
+    )
+    assert result.stdout.strip().splitlines()[-1] == expected
 
 
 def test_start_says_nothing_is_sent_when_url_set_but_disabled(vk, monkeypatch, caplog):
