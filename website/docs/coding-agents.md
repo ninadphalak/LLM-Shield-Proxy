@@ -93,11 +93,13 @@ cache does not match.
   that fails ends with one error the SDK raises: a Gemini error object, or an Ollama
   `{"error": ...}` line, and any held text is sent before it.
 - **Every field of a reply that is not streamed.** For every provider, Cohere and Bedrock
-  included, values are put back in every string of the reply: citations,
+  included, values are put back in every string of a successful JSON reply: citations,
   server tool results, a field the provider adds next. A thinking `signature`,
-  `thoughtSignature`, `encrypted_content`, `redacted_thinking` data and encrypted reasoning go
-  back exactly as the provider sent them; a tool argument with one of these names is restored.
-  A string that is JSON text gets the values escaped for JSON, so it still parses.
+  `thoughtSignature`, `encrypted_content`, `redacted_thinking` data, encrypted reasoning, a
+  citation's `encrypted_index` and Bedrock's reasoning `signature` and `redactedContent` go back
+  exactly as the provider sent them; a tool argument with one of these names is restored. A
+  string that is JSON text gets the values escaped for JSON, so it still parses, except with
+  `STATELESS_CRYPTO`. [Limitations](limitations.md) lists the exceptions.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
   provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.

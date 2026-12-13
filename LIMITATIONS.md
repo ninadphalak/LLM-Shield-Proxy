@@ -123,15 +123,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   tests.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
-- In a reply that is not streamed, values are restored in every string, for every provider:
-  Cohere, Bedrock and a provider this proxy does not know included. On a method other than POST,
-  the reply is restored only when the request body carried values, as before. Sealed values
-  go back exactly as the provider sent them: a thinking `signature`, `thoughtSignature`,
-  `encrypted_content`, `redacted_thinking` data and encrypted reasoning. A tool argument with one
-  of these names is the caller's own and is restored. Object keys are not restored. A string that is
-  JSON text gets the values escaped for JSON, so it still parses. A streamed reply is restored in
-  the known fields of its format only; the items below list them for the native and Responses
-  routes.
+- In a successful JSON reply that is not streamed, values are restored in every string, for
+  every provider: Cohere, Bedrock and a provider this proxy does not know included. On a method
+  other than POST, the reply is restored only when the request body carried values, as before.
+  Sealed values go back exactly as the provider sent them: a thinking `signature`,
+  `thoughtSignature`, `encrypted_content`, `redacted_thinking` data, encrypted reasoning, a
+  citation's `encrypted_index`, and the `signature` and `redactedContent` of Bedrock reasoning.
+  A tool argument with one of these names is the caller's own and is restored. Object keys are
+  not restored, except the argument names of a tool call on the Gemini and Ollama native routes.
+  A string that is JSON text gets the values escaped for JSON, so it still parses; JSON text
+  inside JSON text is escaped once, so the inner text may not parse. With `STATELESS_CRYPTO`,
+  a field named `arguments` is not restored, and other JSON text gets the values as they are,
+  so a value with a double quote can leave it unparseable. Strings nested more than 48 levels
+  deep keep their stand-ins, with a warning in the log. An error reply (status 400 or above)
+  keeps its stand-ins. A streamed reply is restored in the known fields of its format only; the
+  items below list them for the native and Responses routes.
 - On the Gemini native routes (`:generateContent`, `:streamGenerateContent`) and the Ollama
   native routes (`/api/chat`, `/api/generate`), values are restored in Gemini candidate text and
   thought text, the strings in `functionCall.args` and `functionResponse.response`,

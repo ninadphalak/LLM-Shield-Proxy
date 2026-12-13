@@ -112,7 +112,8 @@ def test_a_bedrock_converse_reply_is_restored(httpx_mock):
             "output": {"message": {"role": "assistant", "content": [
                 {"text": f"Email {email} and charge card {card} today"},
                 {"toolUse": {"toolUseId": "tooluse_1", "name": "send_email", "input": {"to": email}}},
-                {"reasoningContent": {"reasoningText": {"text": f"Mail {email}"}}},
+                {"reasoningContent": {"reasoningText": {"text": f"Mail {email}", "signature": f"EqQB/{email}/sig=="}}},
+                {"reasoningContent": {"redactedContent": f"AQID/{card}/=="}},
             ]}},
             "stopReason": "tool_use",
             "usage": {"inputTokens": 5, "outputTokens": 9, "totalTokens": 14},
@@ -125,6 +126,10 @@ def test_a_bedrock_converse_reply_is_restored(httpx_mock):
     assert content[0]["text"] == PROMPT
     assert content[1]["toolUse"]["input"] == {"to": EMAIL}
     assert content[2]["reasoningContent"]["reasoningText"]["text"] == f"Mail {EMAIL}"
+    # The reasoning signature and redacted reasoning go back as the provider sent them.
+    email, card = stand_ins(httpx_mock.get_requests()[0])
+    assert content[2]["reasoningContent"]["reasoningText"]["signature"] == f"EqQB/{email}/sig=="
+    assert content[3]["reasoningContent"]["redactedContent"] == f"AQID/{card}/=="
 
 
 def test_a_value_under_a_key_no_provider_documents_is_restored(httpx_mock):
@@ -166,7 +171,9 @@ def test_sealed_anthropic_fields_go_back_byte_for_byte(httpx_mock, monkeypatch):
             {"type": "redacted_thinking", "data": sealed},
             {"type": "text", "text": f"Email {email} and charge card {card} today",
              "citations": [{"type": "char_location", "cited_text": email, "document_title": f"Card {card}",
-                            "start_char_index": 0, "end_char_index": 9}]},
+                            "start_char_index": 0, "end_char_index": 9},
+                           {"type": "web_search_result_location", "cited_text": email, "url": "https://x.example",
+                            "encrypted_index": f"Eo8B/{email}/x=="}]},
             {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
              "content": [{"type": "web_search_result", "title": f"About {email}", "url": "https://x.example",
                           "encrypted_content": sealed}]},
@@ -188,6 +195,8 @@ def test_sealed_anthropic_fields_go_back_byte_for_byte(httpx_mock, monkeypatch):
     assert text["text"] == PROMPT
     assert text["citations"][0]["cited_text"] == EMAIL
     assert text["citations"][0]["document_title"] == f"Card {CARD}"
+    assert text["citations"][1]["cited_text"] == EMAIL
+    assert text["citations"][1]["encrypted_index"] == f"Eo8B/{email}/x=="
     assert search["content"][0]["title"] == f"About {EMAIL}"
     assert search["content"][0]["encrypted_content"] == sealed
 
