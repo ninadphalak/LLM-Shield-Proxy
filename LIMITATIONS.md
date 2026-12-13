@@ -61,6 +61,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `_` (`call_<SSN>`) is not found, as in text.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
   only, and the edge check of an attachment counts the 1.8.0 formats only.
+- A run of encoded text longer than 8,192 characters (base64, percent-encoded or HTML-entity) is not
+  decoded as a whole. Only its first 256 and last 256 characters are decoded and checked. A value in the
+  middle of such a run is not found by the decoders.
 - With synthetic masking, when two detected values touch each other and a letter or digit
   follows directly (a key glued to a private-key header glued to a word), the reply may keep
   the stand-in: it reads as part of a longer word. With `ENABLE_RESPONSE_PII_REDACTION` on, a
@@ -176,7 +179,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters of text ends the stream with an error event, as on chat completions.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
-- Query strings are not forwarded to the provider, on any route.
+- Query strings are forwarded in part on the provider routes. With the default `QUERY_FORWARD=allowlist`, a
+  parameter reaches the provider only when its name is on the built-in list (for example `alt`,
+  `api-version`, `beta`, `limit`, `after`, `pageToken`) or in `QUERY_FORWARD_ALLOW`, and its value is
+  at most 256 characters and has the shape its name implies. Every other parameter is dropped. A
+  parameter whose value holds personal data or a known key format is dropped too, with a
+  `QUERY_PARAMETER_DROPPED` audit record (name and reason, never the value). A random-looking secret in a
+  cursor or id cannot be told from a cursor and is forwarded. `QUERY_FORWARD=none` drops the whole
+  query, as 1.8.0 did.
 - Thinking text sent back by a client is scanned like any other text. A value the model wrote in
   its own thinking reaches the client unchanged, and is replaced when the client sends that
   block back, so the provider receives text that differs from what it wrote.

@@ -38,6 +38,8 @@ for each version carries a short summary that links to its page.
   the deep walk off, and `data:` strings are scanned; the loop breaker keeps no request text;
   the example encryption key is refused; the Redis session vault race is fixed.
 
+To move from an older version to the newest, see [Upgrading](../upgrading.md).
+
 Earlier releases are listed on
 [GitHub Releases](https://github.com/ninadphalak/LLM-Shield-Proxy/releases). To hear about new
 releases, see [Security announcements](../security-announcements.md).

@@ -1,0 +1,63 @@
+---
+slug: /upgrading
+title: Upgrading
+sidebar_label: Upgrading
+description: What to read and do when you move LLM-Shield-Proxy from an older version to the newest, one short list per release from 1.8.0.
+---
+
+# Upgrading
+
+Read every section below between your version and the newest. Each one points to the full release page.
+
+If you use Redis (`REDIS_URL`), upgrade all replicas together.
+
+With pip:
+
+```bash
+pip install -U llm-shield-proxy
+```
+
+With Docker, pull the new image first. `docker run` does not update an image that is already on the machine, even for `latest`. Then start the container again with the same `docker run` command you used before:
+
+```bash
+docker pull ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+An upgrade is a restart. Without `REDIS_URL`, the values stored for a session live in the process, and a session started before the restart loses them.
+
+## 1.8.0
+
+- If you copied `.env.example` and kept its `SHIELD_ENCRYPTION_KEY` (64 zeros), generate a new key and set it on every replica at once. 1.8.0 does not start with the old key.
+- If you use Redis, upgrade all replicas together. With the agent loop breaker, the records 1.7.3 wrote hold request text and stay in Redis for up to 10 minutes after the last 1.7.3 replica stops. The release page has the command that removes them now.
+- If your clients put personal data in request headers, or you run with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, upgrade. Each fix has a workaround if you cannot upgrade yet.
+
+Full notes: [1.8.0, who must act](releases/1.8.0.md#who-must-act).
+
+## 1.9.0
+
+- Start-up is stricter. The removed `ALLOW_INSECURE_SHIELD_ENCRYPTION_KEY` setting, a weak or published `SHIELD_ENCRYPTION_KEY`, a `config.yaml`, `.env` or `CUSTOM_REGEX_PATH` file with a problem, and a `UPSTREAM_BASE_URL`, `FALLBACK_BASE_URL` or `REDIS_URL` without a scheme or host now stop the proxy with exit status 2. The release page names the setting that starts the proxy as before.
+- Behaviour changed in these places: native `/v1/messages` requests with an OpenAI-format body are not converted, a session id that is an email, a formatted phone number or an SSN is written as `sid-` and 16 hex characters in audit records (`AUDIT_SESSION_ID=raw` restores the old output), a long non-streamed call, or a Gemini or Bedrock stream, that takes more than 120 seconds fails with HTTP 503 (`UPSTREAM_ATTEMPT_TIMEOUT_SECONDS=0` removes the limit), personal data in a URL path or query is replaced (`REQUEST_PATH_PII_POLICY=pass` restores 1.8.0), and a provider 429 or 529 goes back to the client (`RETRY_ON_RATE_LIMIT=true` retries in the proxy).
+- Also check: set `ENABLE_EXT_PROC=true` if you use the Envoy listener, run `pip install opentelemetry-exporter-otlp-proto-grpc` if you use the gRPC exporter under `opentelemetry-instrument`, set `OPENAI_API_KEY` for `docker compose up` from the repository, and read the notes on MCP tool names, log lines and `/v1/guard/redact`.
+
+Full notes: [1.9.0, who must act](releases/1.9.0.md#who-must-act).
+
+## 1.9.1
+
+- This release fixes a gap in detection: a value right after a JSON escape such as `\n` reached the provider. Every install on 1.9.0 or earlier should upgrade. There are no new settings.
+
+Full notes: [1.9.1](releases/1.9.1.md#upgrade).
+
+## 1.10.0
+
+- Upgrade if you run LiteLLM with `azure/*` models (or the openai SDK's `AzureOpenAI` client) pointed at the proxy: 1.9.x answered `401` to the key in the `api-key` header.
+- Upgrade if you use the LiteLLM guardrail with tool calls, or if your prompts carry IPv6 addresses.
+- From 1.9.x nothing else is needed. Each behaviour change on the release page says how to keep the old behaviour.
+
+Full notes: [1.10.0, who should upgrade and upgrade](releases/1.10.0.md#upgrade).
+
+## 1.11.0
+
+- Upgrade if you stream chat completions with a loop that reads `chunk.choices[0]` on every chunk, if you use openai-python's `chat.completions.stream()` helper, or if you run the LiteLLM guardrail with a Shield that has no Envoy.
+- From 1.10.x nothing else is needed. If you run 1.8.x, read the 1.9.0 notes first.
+
+Full notes: [1.11.0, who should upgrade and upgrade](releases/1.11.0.md#upgrade).

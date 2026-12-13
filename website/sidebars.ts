@@ -25,6 +25,7 @@ const sidebars: SidebarsConfig = {
       link: {type: 'doc', id: 'releases/index'},
       items: ['releases/1.11.0', 'releases/1.10.0', 'releases/1.9.1', 'releases/1.9.0', 'releases/1.8.0'],
     },
+    'upgrading',
     'limitations',
     {
       type: 'category',
