@@ -1286,6 +1286,10 @@ _UUID_IN_ID = re.compile(
 _reference_memo: contextvars.ContextVar[Optional[Dict[Tuple[str, bool, bool], str]]] = contextvars.ContextVar(
     "pii_reference_memo", default=None
 )
+# The keys skipped whole for the request being walked (_explicit_keys), set by redact_payload.
+_request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = contextvars.ContextVar(
+    "pii_request_explicit_keys", default=None
+)
 
 # Reference values in which the structured detectors found nothing, per pattern list (a
 # reload builds new lists): their string hashes (SipHash under this process's random key),
@@ -1413,7 +1417,14 @@ def _skips_whole_value(key: Any, value: Any, protected: frozenset[str]) -> bool:
 
 
 def _explicit_keys() -> frozenset[str]:
-    """The keys an operator put in PAYLOAD_PROTECTED_KEYS or a role in `payload_skip_keys`."""
+    """The keys an operator put in PAYLOAD_PROTECTED_KEYS or a role in `payload_skip_keys`.
+
+    Read once per request (redact_payload sets _request_explicit_keys): the settings and the
+    role do not change while one request is walked.
+    """
+    cached = _request_explicit_keys.get()
+    if cached is not None:
+        return cached
     return settings.payload_operator_protected_keys_set | _policy_skip_keys()
 
 
@@ -2797,9 +2808,12 @@ class PIIEngine:
         with request_scan_budget():
             # One reference-scan result per distinct value in this request (_redact_reference).
             memo = _reference_memo.set({}) if _reference_memo.get() is None else None
+            explicit = _request_explicit_keys.set(_explicit_keys()) if memo is not None else None
             try:
                 return self._redact_payload(payload, vault, active_profile, depth, max_depth)
             finally:
+                if explicit is not None:
+                    _request_explicit_keys.reset(explicit)
                 if memo is not None:
                     _reference_memo.reset(memo)
 
@@ -3138,7 +3152,8 @@ class PIIEngine:
         memo = _reference_memo.get()
         if memo is not None and (value, restorable, url) in memo:
             return memo[(value, restorable, url)]
-        working = normalize_and_desmuggle(value)
+        # NFKC and the invisible-character list leave ASCII as it is.
+        working = value if value.isascii() else normalize_and_desmuggle(value)
         spans = self._reference_spans(working, active_profile)
         if spans and "-" in working:
             uuids = [
