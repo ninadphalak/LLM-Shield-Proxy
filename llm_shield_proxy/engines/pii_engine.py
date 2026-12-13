@@ -1412,19 +1412,22 @@ def _skips_whole_value(key: Any, value: Any, protected: frozenset[str]) -> bool:
     return key in settings.payload_operator_protected_keys_set or key in _policy_skip_keys()
 
 
-def _is_named_structure(key: Any, value: Any) -> bool:
+def _explicit_keys() -> frozenset[str]:
+    """The keys an operator put in PAYLOAD_PROTECTED_KEYS or a role in `payload_skip_keys`."""
+    return settings.payload_operator_protected_keys_set | _policy_skip_keys()
+
+
+def _is_named_structure(key: Any, value: Any, explicit: Optional[frozenset[str]] = None) -> bool:
     """A string under a built-in structural key (`model`, `type`, `format`) nobody listed.
 
     It is not skipped: it gets the reference scan, so a real model name or type tag is never
     changed and an email or key written there is replaced. A key an operator put in
-    PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys`, is still skipped whole.
+    PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys` (`explicit`, read when not
+    given), is still skipped whole.
     """
-    return (
-        isinstance(value, str)
-        and key in DEFAULT_PROTECTED_PAYLOAD_KEYS
-        and key not in settings.payload_operator_protected_keys_set
-        and key not in _policy_skip_keys()
-    )
+    if not isinstance(value, str) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
+        return False
+    return key not in (_explicit_keys() if explicit is None else explicit)
 
 
 def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
@@ -3498,12 +3501,13 @@ class PIIEngine:
         Text under _REPLAYED_TEXT_KEYS is scanned whole; anything else past the blob ceiling
         gets the unmapped-blob treatment, as deep redaction does.
         """
-        protected = settings.payload_protected_keys_set | _policy_skip_keys()
+        explicit = _explicit_keys()
+        protected = DEFAULT_PROTECTED_PAYLOAD_KEYS | explicit
         if references is None:
             references = handled & _REFERENCE_HANDLED_KEYS
         for key, value in node.items():
             if _skips_whole_value(key, value, protected):
-                if _is_named_structure(key, value):
+                if _is_named_structure(key, value, explicit):
                     node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
                 continue
             if _is_numeric_setting(key, value):
