@@ -126,8 +126,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - In a reply that is not streamed, values are restored in every string, for every provider:
   Cohere, Bedrock and a provider this proxy does not know included. On a method other than POST,
   the reply is restored only when the request body carried values, as before. Sealed values
-  go back exactly as the provider sent them: signatures, `thoughtSignature`, `encrypted_content`,
-  `redacted_thinking` data and encrypted reasoning. Object keys are not restored. A string that is
+  go back exactly as the provider sent them: a thinking `signature`, `thoughtSignature`,
+  `encrypted_content`, `redacted_thinking` data and encrypted reasoning. A tool argument with one
+  of these names is the caller's own and is restored. Object keys are not restored. A string that is
   JSON text gets the values escaped for JSON, so it still parses. A streamed reply is restored in
   the known fields of its format only; the items below list them for the native and Responses
   routes.
