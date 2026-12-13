@@ -147,6 +147,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   its own thinking reaches the client unchanged, and is replaced when the client sends that
   block back, so the provider receives text that differs from what it wrote.
 - `multipart/form-data` requests, such as file uploads, are refused with HTTP 400.
+- Gemini file uploads are refused with HTTP 400, as multipart uploads are: google-genai
+  `files.upload`, any request to an upload path such as `/upload/v1beta/files`, and any
+  request with an `x-goog-upload-*` header. Nothing of the request is read or sent to the
+  provider. Google answers an upload's first request with an address on its own host, and the
+  client sends the file there directly; earlier versions passed that address on, so the file
+  reached the provider unscanned.
+  The same holds on the Envoy ext_proc listener. No reply passes on `x-goog-upload-url` or
+  `x-goog-upload-control-url`. To use a file anyway, upload it with a client that connects to
+  Google directly, with an API key of the same Google project as the proxy's key (the file then
+  reaches Google as it is), and name its `uri` in the request you send through the proxy.
 - [Coding agents](website/docs/coding-agents.md) lists these limits for Claude Code, Codex CLI,
   Aider, Continue and Cline.
 
