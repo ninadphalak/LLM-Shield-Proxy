@@ -55,8 +55,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `PASSWORD`, since 1.12.0). A password after a label is NOT found (`DB_PASS=Winter2025!`,
   `password: hunter2`, `--password X`, a JSON field named `password`, `?password=` in a query
   string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
-  label is still replaced by the key rules. In a URL a `/`, `?`, `#` or space in the password must
-  be percent-encoded, as the URL standard requires; written raw, the password is not found. A
+  label is still replaced when the key or entropy rules find it, as before. In a URL a `/`, `?`,
+  `#` or space in the password must be percent-encoded, as the URL standard requires; written
+  raw, the password is not found. A
   variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
   word `password` are left alone. When the password holds only letters, digits and `.`, `_`,
   `%`, `+` or `-`, and the host ends in a dot and two or more letters
