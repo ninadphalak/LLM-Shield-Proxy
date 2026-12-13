@@ -7,6 +7,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
+from urllib.parse import unquote
 
 import betterproto
 import grpclib
@@ -30,6 +31,7 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ProcessingResponse,
     TrailersResponse,
 )
+from llm_shield_proxy.api import file_upload
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
@@ -147,6 +149,8 @@ class ExtProcService(ExternalProcessorBase):
                     common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
                     if _has_content_length(message):
                         _remove_content_length(common_res)
+                    # A provider upload address would send the client's file around the proxy.
+                    _remove_upload_url_headers(message, common_res)
                     await stream.send_message(ProcessingResponse(response_headers=HeadersResponse(response=common_res)))
 
                 elif phase == "request_trailers":
@@ -180,6 +184,17 @@ def _remove_content_length(common: CommonResponse) -> None:
     mutation = common.header_mutation if common.header_mutation is not None else HeaderMutation()
     if "content-length" not in [name.lower() for name in mutation.remove_headers]:
         mutation.remove_headers = [*mutation.remove_headers, "content-length"]
+    common.header_mutation = mutation
+
+
+def _remove_upload_url_headers(http_headers: Any, common: CommonResponse) -> None:
+    """Adds every provider upload address header the reply carries to the headers removed."""
+    entries = getattr(getattr(http_headers, "headers", None), "headers", None) or []
+    present = {(entry.key or "").lower() for entry in entries} & file_upload.PROVIDER_UPLOAD_URL_HEADERS
+    if not present:
+        return
+    mutation = common.header_mutation if common.header_mutation is not None else HeaderMutation()
+    mutation.remove_headers = [*mutation.remove_headers, *sorted(present)]
     common.header_mutation = mutation
 
 
@@ -221,6 +236,10 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
         raw_values.setdefault(entry.key.lower(), bool(entry.raw_value))
         names.setdefault(entry.key.lower(), []).append(value)
     headers = {name: ", ".join(values) for name, values in names.items()}
+
+    # A Gemini file upload is refused, as on the HTTP listener (see file_upload).
+    if file_upload.is_gemini_upload(unquote((path or "").partition("?")[0]), headers):
+        return _immediate_json(400, "invalid_request_error", file_upload.UPLOAD_REFUSED_MESSAGE)
 
     try:
         scanned = request_scan.scan_request_sync(
