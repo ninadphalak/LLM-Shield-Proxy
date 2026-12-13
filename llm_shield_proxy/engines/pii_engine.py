@@ -776,14 +776,18 @@ _KEY_AFTER = re.compile(r"[A-Za-z0-9_.\-]{0,65}")
 _KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
 # A password word that ends a key, followed by a separator ("=", ":") or ">" (an XML element). A
 # word followed by a space ("--password VALUE") counts after "-" or "_", or after a letter when it
-# is longer than "pass" ("--dbpassword VALUE"). A whole key "pass" before ":" and no quote is
-# test output ("--- PASS: TestX"). Found in C, so "passed", "bypass ", "password is" or "PASS:"
-# in prose and logs costs no Python work. The pattern starts with "[Pp]", which keeps the scan for
-# its first character fast.
+# is longer than "pass" ("--dbpassword VALUE"). A whole key "pass" before ":" (not ":=" and no
+# type annotation) and no quote is test output ("--- PASS: TestX"), as _label_password reads it.
+# Found in C, so "passed", "bypass ", "password is" or "PASS:" in prose and logs costs no Python
+# work. The pattern starts with "[Pp]", which keeps the scan for its first character fast.
+# A Python type annotation before the value: "password: str = ...", "password: Optional[str] = ...".
+_ANNOTATION_PATTERN = (
+    r"[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}(?:\[[^\]\n]{0,64}\])?(?:[ \t]*\|[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}){0,3}[ \t]+=(?!=)"
+)
 _LABEL_WORD_SUFFIX = r"(?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])"
 _LABEL_WORD_REST = r"(?:[Aa][Ss][Ss]" + _LABEL_WORD_SUFFIX + r"?|[Ww][Dd])[0-9]{0,4}"
 _LABEL_ANCHOR = re.compile(
-    r"[Pp](?!(?<![A-Za-z0-9_.\-].)[Aa][Ss][Ss]:[ \t]*(?![ \t\\\"'`]))"
+    r"[Pp](?!(?<![A-Za-z0-9_.\-].)[Aa][Ss][Ss]:(?!=|" + _ANNOTATION_PATTERN + r")[ \t]*(?![ \t\\\"'`]))"
     r"(?:" + _LABEL_WORD_REST + r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|>)"
     r"|(?<=[-_].)" + _LABEL_WORD_REST + r"(?=[ \t])"
     r"|(?<=[a-z].)[Aa][Ss][Ss]" + _LABEL_WORD_SUFFIX + r"[0-9]{0,4}(?=[ \t]))"
@@ -793,10 +797,7 @@ _LABEL_ANCHOR = re.compile(
 _URL_WITH_USER = re.compile(r":(?:\\?/){2}(?=[^\s/?#\"'<>`\\@]{0,512}@)")
 _URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
 _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
-# A Python type annotation before the value: "password: str = ...", "password: Optional[str] = ...".
-_ANNOTATION = re.compile(
-    r"[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}(?:\[[^\]\n]{0,64}\])?(?:[ \t]*\|[ \t]*[A-Za-z_][A-Za-z0-9_.]{0,63}){0,3}[ \t]+=(?!=)"
-)
+_ANNOTATION = re.compile(_ANNOTATION_PATTERN)
 _BLANKS = re.compile(r"[ \t]{0,32}")
 # An unquoted value ends at a space, a quote, ";" (connection strings), "&" (query strings), ","
 # and "<"; and at a JSON escape, so "DB_PASS=x\nNEXT=y" in JSON text gives "x". A "\uXXXX" escape

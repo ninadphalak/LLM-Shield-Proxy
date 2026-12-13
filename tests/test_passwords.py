@@ -62,6 +62,8 @@ FORMS = {
     "--password=VALUE": ("pg_dump --password=Dump!" "pw8 app", ["Dump!" "pw8"]),
     "--dbpassword VALUE": ("tool --dbpassword Dump!" "pw9 app", ["Dump!" "pw9"]),
     "PASS: quoted": ("PASS: 'Hunt3r!" "x'", ["Hunt3r!" "x"]),
+    "pass:=": ("pass:=S3cr3t" "!z", ["S3cr3t" "!z"]),
+    "pass: annotated": ("pass: string = 'Hunt3r!" "y'", ["Hunt3r!" "y"]),
     "JSON in text": ('payload {"username": "bob", "password": "hunt' 'er22"}', ["hunt" "er22"]),
     "Python keyword": ('conn = connect(user="bob", password="hunt' 'er2!")', ["hunt" "er2!"]),
     "Python annotation": ('    password: str = "chan' 'geme"', ["chan" "geme"]),
