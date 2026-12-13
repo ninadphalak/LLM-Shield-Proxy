@@ -955,6 +955,9 @@ def _upstream_retry_headers(upstream_headers: Any, sent_headers: Optional[Dict[s
 _RATE_LIMIT_STATUSES = frozenset({429, 529})
 # A retry-after longer than this goes back to the client instead of holding the request open.
 _MAX_RETRY_AFTER_SECONDS = 60.0
+# The same for a 408 or 5xx, which is retried by default: short, so a client with a 30 or
+# 60 s timeout still gets an answer, and a longer wait is left to the client's own backoff.
+_MAX_SERVER_ERROR_RETRY_AFTER_SECONDS = 10.0
 
 
 def _retry_after_seconds(headers: Any) -> Optional[float]:
@@ -988,7 +991,7 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     provider's retry-after, and a retry-after over 60 s ends the retries. Any other 4xx but
     408 is not retried: the same request gets the same answer. A 408 or 5xx is retried
     unless the provider sent x-should-retry: false, and each wait is at least its
-    retry-after; a retry-after over 60 s ends the retries. A connection error or timeout is
+    retry-after; a retry-after over 10 s ends the retries. A connection error or timeout is
     retried with backoff. Failover to the fallback provider is decided by the caller.
     """
     if attempt >= max_retries:
@@ -998,6 +1001,7 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     if not isinstance(err, httpx.HTTPStatusError):
         return backoff
     status = err.response.status_code
+    cap = _MAX_RETRY_AFTER_SECONDS
     if status in _RATE_LIMIT_STATUSES:
         if not settings.RETRY_ON_RATE_LIMIT:
             return None
@@ -1005,10 +1009,12 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
         return None
     elif err.response.headers.get("x-should-retry", "").strip().lower() == "false":
         return None
+    else:
+        cap = _MAX_SERVER_ERROR_RETRY_AFTER_SECONDS
     wait = _retry_after_seconds(err.response.headers)
     if wait is None:
         return backoff
-    return max(backoff, wait) if wait <= _MAX_RETRY_AFTER_SECONDS else None
+    return max(backoff, wait) if wait <= cap else None
 
 
 def _provider_fields_in_place(error: Dict[str, Any], upstream: Dict[str, Any], client_format: str) -> None:

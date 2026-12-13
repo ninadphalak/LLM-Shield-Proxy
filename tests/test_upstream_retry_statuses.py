@@ -134,13 +134,13 @@ def test_a_5xx_retry_waits_for_retry_after(httpx_mock, sleeps, stream):
 def test_a_5xx_retry_after_over_the_cap_goes_back_to_the_client(httpx_mock, sleeps, stream):
     httpx_mock.add_response(
         method="POST", url=UPSTREAM, status_code=503, is_optional=True, is_reusable=True,
-        headers={"retry-after": "600", "retry-after-ms": "600000"}, json=ERROR,
+        headers={"retry-after": "30", "retry-after-ms": "30000"}, json=ERROR,
     )
     response = _chat(stream)
 
     assert response.status_code == 503
-    assert response.headers["retry-after"] == "600"
-    assert response.headers["retry-after-ms"] == "600000"
+    assert response.headers["retry-after"] == "30"
+    assert response.headers["retry-after-ms"] == "30000"
     assert response.json()["error"]["code"] == "model_not_found"
     assert len(httpx_mock.get_requests()) == 1
     assert sleeps == [] or max(sleeps) == 0

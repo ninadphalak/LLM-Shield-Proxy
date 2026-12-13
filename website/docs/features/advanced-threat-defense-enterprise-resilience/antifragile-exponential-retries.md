@@ -11,7 +11,7 @@ A provider rate limit (HTTP `429`, or `529` from Anthropic) is not retried by de
 1. **Backoff:** Before retry number n (counted from 0), the proxy waits `min(5, 0.5 * 2^n)` seconds times a random factor between 0.5 and 1. The first wait is at most 0.5 seconds, the second at most 1 second, and no wait is longer than 5 seconds.
 2. **Jitter:** The random factor spreads retries from concurrent requests over time.
 3. **Rate limits go back to the client.** A provider 429 or 529 is not retried by default. Most SDKs and coding agents retry on their own and read `retry-after`; a second retry loop in the proxy would multiply the requests the provider sees. With `RETRY_ON_RATE_LIMIT=true` the proxy retries a 429 or 529 up to `MAX_RETRIES` times. Each wait is then at least the provider's `retry-after-ms` or `retry-after`, and a `retry-after` over 60 seconds ends the retries: the client gets the reply.
-4. **The provider's retry signal is followed on a 408 or 5xx.** `x-should-retry: false` stops the retries. A `retry-after-ms` or `retry-after` makes each wait at least that long, and a value over 60 seconds ends the retries: the client gets the reply with its headers.
+4. **The provider's retry signal is followed on a 408 or 5xx.** `x-should-retry: false` stops the retries. A `retry-after-ms` or `retry-after` makes each wait at least that long, and a value over 10 seconds ends the retries: the client gets the reply with its headers.
 
 ```mermaid
 flowchart TD
