@@ -769,8 +769,10 @@ def _is_ipv6_address(value: str) -> bool:
 # code rather than a literal (a variable, a call, a template, a type) is left alone.
 _PASSWORD_WORDS = frozenset({"password", "passwd", "pwd", "pass", "passphrase"})
 _PASSWORD_MAX_CHARS = 256
-_KEY_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _KEY_MAX_CHARS = 64
+# The characters of a key before and after a point in it, one more than a key may hold.
+_KEY_BEFORE = re.compile(r"[A-Za-z0-9_.\-]{0,65}\Z")
+_KEY_AFTER = re.compile(r"[A-Za-z0-9_.\-]{0,65}")
 _KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
 # A password word that ends a key, followed by a separator ("=", ":"), ">" (an XML element) or a
 # space ("--password VALUE"). Found in C, so "passed" or "bypass" in prose and logs costs no
@@ -871,12 +873,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     ":=" (a space after "--password"), then a value in quotes or up to a separator.
     """
     size = len(text)
-    start = at
-    while start > 0 and at - start <= _KEY_MAX_CHARS and text[start - 1] in _KEY_CHARACTERS:
-        start -= 1
-    end = at
-    while end < size and end - at <= _KEY_MAX_CHARS and text[end] in _KEY_CHARACTERS:
-        end += 1
+    start = _KEY_BEFORE.search(text, max(0, at - _KEY_MAX_CHARS - 1), at).start()  # type: ignore[union-attr]
+    end = _KEY_AFTER.match(text, at).end()  # type: ignore[union-attr]
     if at - start > _KEY_MAX_CHARS or end - at > _KEY_MAX_CHARS:
         return None, end
     # "\nDB_PASS=..." in JSON text: the "n" belongs to the escape, not to the key.
@@ -891,7 +889,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     if not words or start + dashes > at:
         return None, end
     last = words[-1].lower().rstrip("0123456789")
-    if last not in _PASSWORD_WORDS and not core.lower().endswith(("password", "passwd")):
+    lowered = core.lower()
+    if last not in _PASSWORD_WORDS and not lowered.endswith(("password", "passwd")):
         return None, end
     before = text[start - 1] if start else ""
     if before == "$" or (before == "{" and text.startswith("$", start - 2)):
@@ -930,16 +929,16 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
     if quote and not in_string and separator == ":" and not _starts_an_entry(text, start - len(quote)):
         return None, end  # a quoted word before ":" that is no key: "x ? 'pass' : 'fail'"
     value_start = _BLANKS.match(text, index).end()  # type: ignore[union-attr]
-    upper_key = core.upper() == core and any(c.isalpha() for c in core)
+    upper_key = core.isupper()
     literal = (
         dashes == 2
         or in_string
         or before in (";", "?", "&")
         or (upper_key and not gap and (separator == ":" or value_start == index))
     )
-    if core.lower() == "pass" and separator == ":" and not _quote_at(text, value_start):
+    if lowered == "pass" and separator == ":" and not _quote_at(text, value_start):
         return None, end  # "PASS: test_x" in test output
-    if core.lower() == "pwd" and separator != "=":
+    if lowered == "pwd" and separator != "=":
         return None, end  # "pwd" alone is the working directory, but in "Pwd=" of a connection string
     if two[:1] == "=" and two != "=>" and gap and _after_a_comma(text, start - len(quote)):
         return None, end  # tuple assignment: "user, password = 'u', 'p'"
