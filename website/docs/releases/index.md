@@ -12,6 +12,11 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.11.0](1.11.0.md): minor release that changes behaviour. A streaming client that did not ask
+  for usage no longer gets the usage chunk (`FINOPS_STREAM_USAGE_TO_ALL_CLIENTS`); held text of a
+  chat reply arrives in the chunk with `finish_reason`; IPv6 addresses before a dot and a port, and
+  two joined addresses, are replaced; quieter start-up lines for a guard-only Shield; a LiteLLM
+  contract test.
 - [1.10.0](1.10.0.md): minor release that changes behaviour. IPv6 addresses in text are replaced
   (`DETECT_IPV6_ADDRESSES`); the provider key goes in `x-goog-api-key` on the Gemini API and in
   `api-key` on Azure OpenAI (`UPSTREAM_KEY_HEADER`); a client key in `api-key` is accepted;
