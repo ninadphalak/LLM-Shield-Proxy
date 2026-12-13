@@ -81,7 +81,7 @@ def test_no_telemetry_post_when_disabled_even_with_url_set(httpx_mock, vk, monke
         assert plain.status_code == 200 and REPLY in plain.text
         assert streamed.status_code == 200 and REPLY in streamed.text
         time.sleep(0.5)
-        assert _telemetry_posts(httpx_mock) == []
+    assert _telemetry_posts(httpx_mock) == []  # after shutdown too
 
 
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
