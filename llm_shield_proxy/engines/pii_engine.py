@@ -931,7 +931,8 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         options = {"quoted": False, "literal": literal}
         span = (value_start, value_start + len(value))
     found = _password_value(value, key_word=last, colon=separator == ":", after_space=separator == " ", **options)
-    return (span if found else None), end
+    # A label inside a value read here is not read again, so each character is read once.
+    return (span if found else None), max(end, span[1])
 
 
 def _label_passwords(text: str) -> Iterator[Tuple[int, int]]:

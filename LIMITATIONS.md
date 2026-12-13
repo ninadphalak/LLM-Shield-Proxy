@@ -50,6 +50,25 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters (two addresses written with all eight groups of four digits). The run must parse as one
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
+- A password a person chose is short and low in entropy, so only its place finds it (type
+  `PASSWORD`, since 1.12.0): the password of a URL (`scheme://user:PASSWORD@host`) and a value
+  after a password label (`DB_PASS=`, `password:`, `Pwd=`, `--password `). A password in prose
+  (`my password is hunter2`, `the password for the vpn is Winter2025`) is not found, nor is one
+  after a label that is not a key (`CREATE USER bob WITH PASSWORD 'x'`, `IDENTIFIED BY x`), after
+  `-p` (`mysql -pSecret`: `-p` is a port or a flag in most tools), after a key whose last word
+  is not a password word (`password_confirmation`, `secret`), in Oracle's `user/password@host`
+  form, or in a JSON field named `password` that the proxy reads as JSON (a value is read
+  without its key there). In a URL a `/`, `?`, `#` or space in the password must be
+  percent-encoded, as the URL standard requires; written raw, the password is not found. A value
+  that reads as code is left alone: a variable, a call, an attribute, a template (`${DB_PASS}`,
+  `{{ password }}`, `%s`), a type, `None`, `null`, `true`, an empty or masked value (`****`,
+  `xxxx`), and the word `password` itself. So a password of letters only after a lowercase
+  label in code (`password = letmein`), a quoted password with a space in it, and one shorter
+  than four characters after a label are not found. When the password is followed by `@` and a
+  host with a dot and holds no punctuation (`postgres://app:Winter2025@db.example.com`), the
+  `EMAIL` rule reads the password and the host as one address and replaces both, as before. In
+  tags and stateless crypto mode the stand-in is written in brackets, which Python's
+  `urllib.parse` refuses in a URL; synthetic mode gives plain URL text.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats

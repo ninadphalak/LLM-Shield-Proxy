@@ -240,3 +240,87 @@ def test_a_url_keeps_its_parts_around_the_stand_in_and_parses_after_restore(name
             host = urlsplit(stand_in).hostname
         assert _parts(stand_in) == (scheme, user, host, port, path), stand_in
         assert urlsplit(stand_in.removeprefix("jdbc:")).password == replaced
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])
+def test_a_one_way_mode_replaces_every_form_and_gives_none_back(mode, stream, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "hmac-test-secret-not-a-real-one")
+
+    sent, got = _round_trip(ALL_FORMS, mode, f"passwords-{mode}-{stream}", stream, httpx_mock)
+
+    for password in ALL_PASSWORDS:
+        assert password not in sent and password not in got, (password, sent, got)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+def test_a_password_in_a_reply_is_replaced_with_response_redaction_on(stream, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    reply = "Use postgres://app:Rep1y!" "pw@db:5432/app or set DB_PASS=Rep1y!" "pw2 first."
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        return _echo(stream)(httpx.Request("POST", OPENAI_CHAT, json={"messages": [{"content": reply}]}))
+
+    httpx_mock.add_callback(provider, method="POST", url=OPENAI_CHAT)
+    body: dict = {"model": "gpt-4o", "messages": [{"role": "user", "content": "which URL?"}], "stream": stream}
+    response = client.post("/v1/chat/completions", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    if stream:
+        got = "".join(
+            (choice.get("delta") or {}).get("content") or ""
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+            for choice in json.loads(line[6:]).get("choices", [])
+        )
+    else:
+        got = response.json()["choices"][0]["message"]["content"]
+
+    assert "Rep1y" not in got, got
+    assert got == "Use postgres://app:[PASSWORD_REDACTED]@db:5432/app or set DB_PASS=[PASSWORD_REDACTED] first.", got
+
+
+# --- Settings -----------------------------------------------------------------------------
+
+LABEL_AND_URL = "DB_PASS=Wint" "er2025! and redis://:Tr0ub" "4dor&3@cache:6380/0"
+
+
+def test_detect_passwords_false_sends_passwords_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_PASSWORDS", False)
+
+    sent = _sent({"messages": [{"role": "user", "content": LABEL_AND_URL}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == LABEL_AND_URL
+
+
+def test_disabling_the_password_type_sends_passwords_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "PASSWORD")
+
+    sent = _sent({"messages": [{"role": "user", "content": LABEL_AND_URL}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == LABEL_AND_URL
+
+
+def test_an_allowed_password_is_kept_and_another_is_replaced(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "Tr0ub" "4dor&3")
+
+    sent = _sent({"messages": [{"role": "user", "content": LABEL_AND_URL}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == "DB_PASS=[PASSWORD_1] and redis://:Tr0ub" "4dor&3@cache:6380/0"
+
+
+# --- Speed --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["password=", "pass", "a://", "x://u:p", "DB_PASS=a ", '"password": "', "--password ", "p://:@", "pwd:pwd:", "a://b:c@"],
+    ids=repr,
+)
+def test_a_megabyte_of_label_and_url_pieces_is_scanned_in_linear_time(unit):
+    text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+
+    started = time.perf_counter()
+    pii_engine.detect_spans(text, metered=False)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 10, elapsed
