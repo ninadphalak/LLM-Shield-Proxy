@@ -21,7 +21,7 @@ The project includes automated adversarial testing for specific threat vectors.
 | :--- | :--- |
 | **Streaming Packet Splitting** | Sliding-window prefix-overlap buffer holds incomplete tokens. |
 | **Early Stream Termination** | Deterministic buffer flush on upstream disconnect. |
-| **Unicode Smuggling** | Strips zero-width characters and normalizes Unicode. |
+| **Unicode Smuggling** | The detectors read each text normalized (Unicode NFKC, zero-width and other invisible characters removed), so a value in full-width digits or with a zero-width space inside is found. Normalization is for detection. A text value in which nothing is found is forwarded as written, less the invisible characters, except a base64 `data:` URI, which is forwarded as written whole, invisible characters in the part before its comma included. A text value in which something is found is forwarded normalized, with the stand-ins in it. JSON keys, headers and identifiers in which nothing is found are forwarded byte for byte, and so is a binary `data:` URI. |
 | **BiDi Evasion** | Strips Right-to-Left Overrides before regex matching. |
 | **Base64 Obfuscation** | Skips inspection inside long Base64 payloads to prevent ReDoS, while preserving boundary detection. |
 | **Markdown Image Exfiltration** | Sanitizes outbound query parameters in markdown image URLs. |

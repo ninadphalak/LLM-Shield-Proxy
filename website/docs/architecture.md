@@ -73,4 +73,11 @@ For stateful masking (SYNTHETIC, STRUCTURAL), the proxy must remember the origin
 To prevent LLMs or attackers from bypassing detection using alternate text encodings:
 * **Zero-Width Stripping:** Removes invisible characters (`\u200B`, `\u200D`).
 * **BiDi Neutralization:** Strips Right-to-Left Overrides used for visual obfuscation.
-* **Unicode Normalization:** Converts full-width and composed glyphs into canonical forms before scanning.
+* **Unicode Normalization:** Converts full-width and composed glyphs into canonical forms (NFKC) before scanning.
+
+Normalization is for detection. What reaches the provider:
+* A text value (message text, tool arguments and results, `/v1/guard/redact` texts) in which nothing is found is forwarded as the client wrote it, less the invisible characters. A full-width comma, a circled digit or a ligature in it is kept.
+* A text value in which something is found is forwarded in its normalized form, with the stand-ins in it.
+* The invisible characters (`INVISIBLE_CHARS_PATTERN` in `engines/pii_engine.py`) are removed from the text values that are scanned as text, with or without a finding: they can carry a value no detector reads, such as ASCII written in Unicode tag characters. This includes a zero-width joiner inside an emoji sequence and a zero-width non-joiner in Persian text.
+* They are not removed from a base64 `data:` URI in which nothing is found, neither in the part before the comma (for example a `name=` parameter) nor in the decoded text: it is forwarded as written. A `data:` URI of binary data, an image for example, is forwarded as written too, in a media field or elsewhere. If something is found in the decoded text, the part before the comma loses them and the URI is rebuilt with the stand-in.
+* JSON keys, headers, the request URL and identifiers (ids, model names, signatures) in which nothing is found are forwarded byte for byte, invisible characters included.
