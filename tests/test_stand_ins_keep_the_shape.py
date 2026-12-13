@@ -8,6 +8,7 @@ stub provider and reads what the provider received and what the client got back.
 from __future__ import annotations
 
 import json
+import random
 import re
 
 import httpx
@@ -170,6 +171,31 @@ def test_a_drawn_stand_in_is_never_a_card_number_or_an_ssn_or_a_short_number():
     shorts = [("123456", "digits"), ("12-34.56", "digits"), ("4bae2c", "hex"), ("4bae2c7d83", "digits")]
     assert [vault_module._same_shape(value, 1, shape) for value, shape in shorts] == [None] * 4
     assert len(vault_module._same_shape("4bae2c7", 1, "hex") or "") == 7
+
+
+def _hex_draw(seed: int) -> str:
+    return f"{random.Random(seed).getrandbits(28):07x}"
+
+
+def test_a_draw_equal_to_the_original_or_without_its_letters_or_digits_is_drawn_again():
+    digits, hex_value = f"{random.Random(1).randrange(10**7):07d}", _hex_draw(0)
+    for original, seed, shape in ((digits, 1, "digits"), (hex_value, 0, "hex")):
+        stand_in = vault_module._same_shape(original, seed, shape)
+        assert stand_in is not None and stand_in != original and len(stand_in) == 7, (original, stand_in)
+    # First draws of only digits and of only letters: the stand-in of "4bae2c7" has both.
+    for seed in (next(s for s in range(9999) if _hex_draw(s).isdigit()), next(s for s in range(9999) if _hex_draw(s).isalpha())):
+        stand_in = vault_module._same_shape("4bae2c7", seed, "hex") or ""
+        assert re.fullmatch(r"[0-9a-f]{7}", stand_in) and not stand_in.isdigit() and not stand_in.isalpha(), (seed, stand_in)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+def test_the_provider_never_gets_the_original_when_the_first_draw_equals_it(stream, httpx_mock, monkeypatch):
+    original = f"{random.Random(1).randrange(10**7):07d}"
+    monkeypatch.setattr(vault_module.Vault, "_synthetic_seed", lambda self, value, entity_type: 1)
+    sent, response = _post(f"build #{original} green", httpx_mock, f"shape-equal-{stream}", stream)
+
+    assert original not in sent and re.fullmatch(r"build #\d{7} green", sent), sent
+    assert (_streamed_text(response) if stream else response.json()["choices"][0]["message"]["content"]) == f"build #{original} green"
 
 
 def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(httpx_mock, monkeypatch, tmp_path):
