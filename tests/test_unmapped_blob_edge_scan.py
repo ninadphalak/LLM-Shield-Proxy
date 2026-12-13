@@ -2,7 +2,8 @@
 
 Two ceilings, both 8,192, working against each other:
 
-- `PAYLOAD_MAX_REDACT_STRING_LENGTH` gates ENTRY to the detector, in `_deep_redact`.
+- `PAYLOAD_MAX_REDACT_STRING_LENGTH` gates ENTRY to the detector, in the request walk's tree walk
+  (`RequestWalk._tree`).
 - `MAX_BASE64_INSPECTION_CHARS` gates DECODING inside it.
 
 The outer gate stops the blob before the inner gate's edge scan can run, so a 12 KB base64
@@ -14,7 +15,7 @@ Percent runs, base64 candidates and HTML-entity runs all decode their two 256-ch
 past their own caps, each for the reason written beside it: a limit that skips is a recipe
 for how much padding to add. This path skipped.
 
-Asserting through `redact_payload`, NOT `detect_spans`. `_deep_redact` never calls
+Asserting through `redact_payload`, NOT `detect_spans`. The tree walk never calls
 `detect_spans` for an oversized string, so a test written against the engine directly would
 prove nothing about this path -- the same shape of mistake that cost a debug cycle three
 times during the 1.6.6 work.

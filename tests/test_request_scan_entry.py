@@ -134,7 +134,7 @@ def test_the_routes_reach_the_request_scanners_only_through_the_entry():
         "StatelessASTVisitor",
         "DynamicSchemaRewriter",
         "redact_payload",
-        "_redact_unexpected",
+        "redact_json_value",
         "_redact_key",
         "identifier_entities",
     )
@@ -237,7 +237,7 @@ def test_a_post_list_root_is_refused_not_forwarded_when_the_scan_fails_closed(ht
     def boom(*_args, **_kwargs):
         raise RuntimeError("detector down")
 
-    monkeypatch.setattr(pii_engine, "_redact_unexpected", boom)
+    monkeypatch.setattr(pii_engine, "redact_json_value", boom)
 
     response = client.post("/v1/embeddings", headers={**vk, "Content-Type": "application/json"}, content=json.dumps([EMAIL]))
 

@@ -1,19 +1,20 @@
-"""The live request walk gives what the reference copy of it gives, on generated bodies.
+"""The live request walk gives what the reference copy of the old walk gives, on generated bodies.
 
-tests/reference/request_shape_walk.py is a generated copy of the request shape walk
-(redact_payload and its helpers in engines/pii_engine.py). The walk is about to be replaced
-by one generic walk that must not change any output. These tests are the check:
+tests/reference/request_shape_walk.py is a generated copy of the request shape walk as it was
+in engines/pii_engine.py at the commit its header names. The table-driven walk in
+engines/request_walk.py replaced it and must not change any output. These tests are the check:
 
-- the copy is what tests/reference/refresh_request_shape_walk.py writes for the commit its
-  header names, so nobody edits it by hand;
+- the copy is frozen: its content hash is pinned, so nobody edits it by hand;
+- non-object bodies (lists, strings, numbers) give the same result through the value walk;
 - bodies generated from a seed (no stored corpus) cover every request shape the walk knows,
   personal values of each detector family in every string position, the wrong type under
   every handled key, media shapes valid and almost valid, data: URIs, blobs, numbers, keys
   that hold personal data, the depth limit and the scan budget, under every setting the walk
   reads; for each, the live walk and the copy must give the same body, the same error, the
   same vault entries, the same scan budget charge and the same audit records;
-- the comparison notices a change: each seeded change to a copy of the reference is caught
-  by at least one generated body.
+- the comparison notices a change: each seeded change to a copy of the reference, and each
+  seeded change to a copy of the live walk's table or code, is caught by at least one
+  generated body.
 
 REQUEST_WALK_BODIES (default 20000) and REQUEST_WALK_SEED change the generated set;
 REQUEST_WALK_MUTATION_BODIES (default 2500) the sample each change is run on.
@@ -22,12 +23,15 @@ REQUEST_WALK_MUTATION_BODIES (default 2500) the sample each change is run on.
 from __future__ import annotations
 
 import base64
+import copy
+import hashlib
 import json
 import os
 import random
 import string
-import subprocess  # nosec B404 - git on this repository
+import sys
 import time
+import types
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -727,7 +731,14 @@ def _nest(levels: int, leaf: Any, key: str = "a") -> Any:
 
 def depth_limits(g: G) -> Dict[str, Any]:
     levels = g.pick([17, 18, 19, 20, 21, 22])
-    kind = g.pick(["messages", "metadata", "tool_result", "list", "extra_body", "tool_input"])
+    kind = g.pick(["messages", "metadata", "tool_result", "list", "extra_body", "tool_input", "document_source"])
+    if kind == "document_source":
+        # A document's source starts its own depth count (at 1, limit 20): 18 and 19 levels
+        # are on either side of that limit.
+        levels = g.pick([17, 18, 19])
+        source = g.pick([{"type": "text", "media_type": "text/plain", "data": _nest(levels, g.text())},
+                         {"type": "content", "content": "x", "metadata": _nest(levels, g.text())}])
+        return {"model": "m", "messages": [{"role": "user", "content": [{"type": "document", "source": source}]}]}
     if kind == "messages":
         body: Dict[str, Any] = {"messages": [{"role": "user", "content": g.text()}]}
         for _ in range(levels):
@@ -1001,27 +1012,18 @@ def run_corpus(
 # -- the tests -----------------------------------------------------------------------------
 
 
-def _source_for(commit: str, blob: Optional[str]) -> Optional[str]:
-    """pii_engine.py at `commit`; the working file if the commit is not in this clone but the
-    working file is the same blob (a shallow CI checkout of this branch)."""
-    try:
-        return refresh.source_at(commit)[1]
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        working = (ROOT / refresh.SOURCE_PATH).read_text(encoding="utf-8")
-        return working if blob is not None and refresh.blob_id(working) == blob else None
+# The reference copy is frozen at the commit its header names: the walk it copies no longer
+# exists in pii_engine.py, so the copy cannot be regenerated from the current source. Its
+# content (line endings normalised) is pinned instead.
+REFERENCE_SHA256 = "11d89306271699f3f4dc7f7d138c87eed4ff42fa521edbf404e7039a0d5fa6fb"
+REFERENCE_COMMIT = "4b1a96fe08d6e31e5657d5063066120185d2cfd8"
 
 
-def test_reference_copy_is_what_the_refresh_script_writes():
-    text = REFERENCE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n")
-    commit, blob = refresh.header_values(text)
-    assert commit and blob, "the reference module names no source commit"
-    source = _source_for(commit, blob)
-    if source is None:
-        pytest.skip("the source commit of the reference walk is not in this clone")
-    assert refresh.blob_id(source) == blob
-    assert refresh.generate(source, commit) == text, (
-        "tests/reference/request_shape_walk.py is not what the refresh script writes for its commit; "
-        "run python tests/reference/refresh_request_shape_walk.py --commit " + commit
+def test_reference_copy_is_frozen():
+    text = REFERENCE_FILE.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert refresh.header_values(text)[0] == REFERENCE_COMMIT
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == REFERENCE_SHA256, (
+        "tests/reference/request_shape_walk.py changed; it is the frozen copy of the old walk"
     )
 
 
@@ -1047,6 +1049,50 @@ def test_generated_bodies_give_the_same_result_in_both_walks():
     assert result.skipped == 0, f"{result.skipped} of {BODIES} generated bodies were not compared"
     assert result.checked == BODIES
     assert not found, f"{len(found)} bodies differ; the first: " + " | ".join(found[:5])
+
+
+class _ReferenceValueWalk:
+    """The reference's walk of a body that is not a JSON object (request_scan's other branch),
+    called the way the shadow calls a walk."""
+
+    def __init__(self, engine: Any) -> None:
+        from tests.reference.request_shape_walk import RequestShapeWalk
+
+        self.walk = RequestShapeWalk(engine)
+
+    def redact_payload(self, payload: Any, vault: Any, active_profile: Any, depth: int, max_depth: int) -> Any:
+        return self.walk._redact_unexpected(payload, vault, active_profile, 0, 20, "$")
+
+
+def _live_value_walk(engine: Any, payload: Any, vault: Any, active_profile: Any, depth: int, max_depth: int) -> Any:
+    return engine.redact_json_value(payload, vault, active_profile)
+
+
+def test_non_object_bodies_give_the_same_result_in_both_walks():
+    """A JSON body that is a list, a string or a number: PIIEngine.redact_json_value against the
+    reference's value walk, on the generated bodies' values and on lists of whole bodies."""
+    vaults = Vaults()
+    checked, found = 0, []
+    for body in generate(max(BODIES // 4, 1)):
+        if body.index % 6 == 0:
+            vaults.renew()
+        candidates = [[body.payload], list(body.payload.values())] + [
+            value for value in body.payload.values() if not isinstance(value, dict)
+        ][:2]
+        for candidate in candidates:
+            vault = vaults.get(body.setup.masking)
+            with applied(body.setup):
+                try:
+                    case = shadow.run_live(pii_engine, copy.deepcopy(candidate), vault, None, walk=_live_value_walk)
+                except shadow.CannotCopy:
+                    continue
+                problems = case.check(_ReferenceValueWalk)
+            checked += 1
+            if problems:
+                found.append(f"body {body.index} ({body.shape}, {body.setup.label()}): " + "; ".join(problems))
+    print(f"\n{checked} non-object bodies compared, {len(found)} with differences")
+    assert checked > BODIES // 4
+    assert not found, f"{len(found)} values differ; the first: " + " | ".join(found[:5])
 
 
 def test_generated_bodies_reach_every_shape_and_outcome():
@@ -1131,8 +1177,19 @@ def _mutated(name: str, old: str, new: str, occurrences: int) -> Any:
 
 @pytest.fixture(scope="module")
 def live_runs() -> List[Tuple[Body, shadow.Case]]:
-    kept: List[Tuple[Body, shadow.Case]] = []
-    result, found = run_corpus(MUTATION_BODIES, keep=kept)  # type: ignore[arg-type]
+    # Module-scoped, so it runs before the per-test environment fixture of conftest.py. The
+    # crypto vault needs the encryption key that fixture sets: without it the crypto-vault
+    # bodies were refused here and not when the tests replay them, whenever no earlier test
+    # had derived the key yet.
+    from tests.conftest import _TEST_ENCRYPTION_KEY
+
+    saved = _global_settings.SHIELD_ENCRYPTION_KEY
+    _global_settings.SHIELD_ENCRYPTION_KEY = _TEST_ENCRYPTION_KEY
+    try:
+        kept: List[Tuple[Body, shadow.Case]] = []
+        result, found = run_corpus(MUTATION_BODIES, keep=kept)  # type: ignore[arg-type]
+    finally:
+        _global_settings.SHIELD_ENCRYPTION_KEY = saved
     assert not found, found[:3]
     return kept
 
@@ -1249,4 +1306,95 @@ def test_each_vault_kind_is_copied_faithfully():
                 except Exception as error:  # noqa: BLE001 - the capped vault refuses; both must
                     assert masking == "capped", (masking, type(error).__name__)
             assert shadow.equal_exactly(shadow.vault_state(copy_), shadow.vault_state(vault)), masking
+
+
+# -- changes to the live walk ----------------------------------------------------------------
+
+WALK_FILE = ROOT / "llm_shield_proxy" / "engines" / "request_walk.py"
+
+# Seeded changes to a copy of the live walk (its table or its code). The generated bodies must
+# notice each: a change nothing notices is a hole in the generator.
+# (name, text in engines/request_walk.py, replacement, occurrences)
+WALK_MUTATIONS: List[Tuple[str, str, str, int]] = [
+    ("drop the message row function_call",
+     '        Field("function_call", otherwise=Enter(FUNCTION, deeper=2)),\n', "", 1),
+    ("top-level system restorable",
+     'Field("system", one_way=True,', 'Field("system", one_way=False,', 1),
+    ("visit safety_identifier before user",
+     '        Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),\n'
+     '        Field("safety_identifier", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),\n',
+     '        Field("safety_identifier", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),\n'
+     '        Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),\n', 1),
+    ("visit functions before tools",
+     '        Field("tools", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),\n'
+     '        Field("functions", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),\n',
+     '        Field("functions", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),\n'
+     '        Field("tools", unless_protected=True, otherwise=Tree(TOOL_DEFINITIONS, deeper=1)),\n', 1),
+    ("no depth restart for tool input",
+     'TOOL_INPUT = Tree(TreeRule(protected=False), restart=0, path="tool_use.input")',
+     'TOOL_INPUT = Tree(TreeRule(protected=False), deeper=0, path="tool_use.input")', 1),
+    ("skip the media check", "            if _is_media_field(key, value, has_pii):",
+     "            if False and _is_media_field(key, value, has_pii):", 1),
+    ("tool_result nesting bound 9", 'nested="content", levels=8,', 'nested="content", levels=9,', 1),
+    ("no injection filter for role function", 'INJECTION_FILTER_ROLES: Tuple[str, ...] = ("tool", "function")',
+     'INJECTION_FILTER_ROLES: Tuple[str, ...] = ("tool",)', 1),
+    ("message restorable whatever its role", '    restorable="role",\n', '    restorable="inherit",\n', 1),
+    ("numbers scanned in tool definitions",
+     "TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS, numbers=False)",
+     "TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS, numbers=True)", 1),
+    ("prompt object's other fields scanned", "    rest=None,\n", "    rest=Others(),\n", 1),
+    ("no document variant of a content block", '    variant=Tagged("type", {"document": DOCUMENT_BLOCK}),\n', "", 1),
+    ("no name rule", "NAME = Text(name_rule=True)", "NAME = Text()", 1),
+    ("tool call id not reference-scanned", 'reference=("id", "type")', 'reference=("type",)', 1),
+    ("reasoning_content not scanned whole", '{"reasoning_content", "reasoning", "refusal"', '{"reasoning", "refusal"', 1),
+    ("extra_body not a request of its own", "obj=Request(deeper=1), otherwise=KEEP", "otherwise=KEEP", 1),
+    ("system walked again by the request rest",
+     '{"messages", "prompt", "system", "input", "instructions", "tools", "functions"}',
+     '{"messages", "prompt", "input", "instructions", "tools", "functions"}', 1),
+    ("nested messages walked as a message", '    variant=Holding("messages", Request(deeper=1)),\n', "", 1),
+    ("input item restorable whatever its role", 'restorable="inherit and role"', 'restorable="inherit"', 1),
+    ("title not a text-valued key", '{"role", "type", "text", "name", "id", "title", "context", "url"}',
+     '{"role", "type", "text", "name", "id", "context", "url"}', 1),
+    ("call_id not an opaque field", '"id", "tool_call_id", "tool_use_id", "call_id", "name"',
+     '"id", "tool_call_id", "tool_use_id", "name"', 1),
+    ("provider text skipped with the deep walk off", "            if not deep and key not in PROVIDER_TEXT_KEYS:",
+     "            if not deep:", 1),
+    ("logit_bias scanned", 'TOKEN_ID_KEYS: frozenset[str] = frozenset({"logit_bias"})',
+     "TOKEN_ID_KEYS: frozenset[str] = frozenset()", 1),
+    ("document source without its depth restart",
+     'obj=Enter(DOCUMENT_SOURCE, restart=1, path="document.source")', 'obj=Enter(DOCUMENT_SOURCE, path="document.source")', 1),
+]
+
+
+def _walk_copy(source: str) -> Any:
+    """A module built from `source`, a (changed) copy of engines/request_walk.py."""
+    name = "llm_shield_proxy.engines.request_walk_variant"
+    module = types.ModuleType(name)
+    module.__file__ = str(WALK_FILE)
+    sys.modules[name] = module  # dataclasses read the defining module while the classes are made
+    try:
+        exec(compile(source, "<request_walk variant>", "exec"), module.__dict__)  # nosec B102 - the repository's own code
+    finally:
+        del sys.modules[name]
+    return module
+
+
+def _walk_source() -> str:
+    return WALK_FILE.read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def test_an_unchanged_copy_of_the_live_walk_shows_no_difference(live_runs):
+    module = _walk_copy(_walk_source())
+    _, found = run_corpus(0, walk_class=module.RequestWalk, replay=live_runs)
+    assert not found, found[:3]
+
+
+@pytest.mark.parametrize("name, old, new, occurrences", WALK_MUTATIONS, ids=[m[0] for m in WALK_MUTATIONS])
+def test_a_change_to_the_live_walk_is_caught(live_runs, name, old, new, occurrences):
+    source = _walk_source()
+    assert source.count(old) == occurrences, f"mutation {name!r}: the text occurs {source.count(old)} times"
+    module = _walk_copy(source.replace(old, new))
+    result, found = run_corpus(0, walk_class=module.RequestWalk, replay=live_runs)
+    print(f"\nlive walk mutation {name!r}: caught by {len(found)} of {result.checked} bodies")
+    assert found, f"no generated body notices the change {name!r}: the generator has a hole"
 

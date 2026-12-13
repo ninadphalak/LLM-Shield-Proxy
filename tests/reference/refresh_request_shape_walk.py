@@ -6,12 +6,15 @@ helpers named in WALK_MODULE_NAMES, each with the comment lines right above it. 
 not copied: every other name the copy uses is imported from the live modules, and the
 detectors are reached through the live engine (LIVE_ENGINE_ATTRIBUTES).
 
-    python tests/reference/refresh_request_shape_walk.py            # from HEAD
-    python tests/reference/refresh_request_shape_walk.py --commit X # from commit X
+    python tests/reference/refresh_request_shape_walk.py --check   # is the copy what its commit gives?
+    python tests/reference/refresh_request_shape_walk.py --commit X # write it from commit X
 
-The written module names the commit and the git blob of the source in its header.
-tests/test_request_walk_matches_reference.py checks that running this script on that commit
-gives the committed file, so the copy is never edited by hand.
+The written module names the commit and the git blob of the source in its header. Without
+--commit the script uses that commit. The shape walk no longer exists in pii_engine.py (the
+table-driven walk in engines/request_walk.py replaced it), so the copy is frozen at its
+commit: tests/test_request_walk_matches_reference.py pins its content hash, and this script is
+kept to show how the copy was made and to reproduce it from that commit. The shadow and the
+tests also read the name lists below.
 """
 
 from __future__ import annotations
@@ -369,9 +372,13 @@ def header_values(text: str) -> Tuple[Optional[str], Optional[str]]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("--commit", default="HEAD", help="the commit to copy the walk from (default HEAD)")
+    parser.add_argument("--commit", default=None, help="the commit to copy the walk from (default: the copy's own)")
     parser.add_argument("--check", action="store_true", help="only say whether the file is current")
     args = parser.parse_args(argv)
+    if args.commit is None:
+        args.commit = header_values(OUTPUT.read_text(encoding="utf-8"))[0] if OUTPUT.exists() else None
+        if args.commit is None:
+            parser.error("--commit is needed: the copy names no source commit")
     commit, source = source_at(args.commit)
     text = generate(source, commit)
     if args.check:

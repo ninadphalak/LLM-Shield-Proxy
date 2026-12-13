@@ -7,10 +7,10 @@ request before that call; everything after it works on the returned `ScannedRequ
 The entry dispatches to the existing scanners, unchanged in what they find and skip:
 
 - request headers: `engines/header_scan.scan_request_headers`;
-- a JSON object body: `pii_engine.redact_payload` (the request shape walk), or for a
+- a JSON object body: `pii_engine.redact_payload` (the request walk), or for a
   `"jsonrpc": "2.0"` body on the provider routes the stateless AST path
   (`DynamicSchemaRewriter` and `StatelessASTVisitor`), chosen exactly as before;
-- a JSON body of another type (list, string, number): `pii_engine._redact_unexpected`;
+- a JSON body of another type (list, string, number): `pii_engine.redact_json_value`;
 - a text body under FAIL_OPEN: `pii_engine.redact_text`;
 - MCP params: every string, and every key the way body keys are scanned;
 - guard texts: `pii_engine.redact_text` per text.
@@ -453,7 +453,7 @@ def _redact_any_json(body: Any, vault: Any, profile: Optional[CompiledProfile]) 
     if isinstance(body, dict):
         return pii_engine.redact_payload(body, vault, profile)
     with request_scan_budget():
-        return pii_engine._redact_unexpected(body, vault, profile, 0, 20, "$")
+        return pii_engine.redact_json_value(body, vault, profile)
 
 
 def _scan_json_value(

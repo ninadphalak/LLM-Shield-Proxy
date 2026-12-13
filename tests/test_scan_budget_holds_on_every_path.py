@@ -33,6 +33,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.engines.pii_engine import PIIEngine, ScanBudgetExceeded, request_scan_budget
+from llm_shield_proxy.engines.request_walk import RequestWalk
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 from llm_shield_proxy.streaming.streaming import redact_model_originated_text
@@ -148,7 +149,7 @@ def failing_walk(monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("detector failure")
 
-    monkeypatch.setattr(PIIEngine, "_redact_payload", broken)
+    monkeypatch.setattr(RequestWalk, "_request", broken)
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
 
 
@@ -390,7 +391,7 @@ CALLERS = {
     ("engines/request_scan.py", "_scan_post_object", "redact_payload"): "charged: POST object walk",
     ("engines/request_scan.py", "_scan_text_body", "redact_text"): "charged: plain-text body under FAIL_OPEN",
     ("engines/request_scan.py", "_redact_any_json", "redact_payload"): "charged: JSON object body (ext_proc, non-POST)",
-    ("engines/request_scan.py", "_redact_any_json", "_redact_unexpected"): "charged: JSON body of another type",
+    ("engines/request_scan.py", "_redact_any_json", "redact_json_value"): "charged: JSON body of another type",
     ("engines/request_scan.py", "_fail_open_text", "redact_text"): "charged: FAIL_OPEN fallback, own budget",
     ("engines/request_scan.py", "_mcp_walk", "redact_text"): "charged: MCP params",
     ("engines/request_scan.py", "_scan_texts", "redact_text"): "charged: /v1/guard/redact texts[]",
@@ -445,8 +446,13 @@ _ENTRY_POINTS = {
     "redact_text_counted",
     "redact_key_text",
     "redact_payload",
-    "_redact_unexpected",
+    "redact_json_value",
 }
+
+
+# The engine itself: the detectors and the request walk that calls them, inside the budget
+# redact_payload opens.
+_ENGINE_MODULES = {"engines/pii_engine.py", "engines/request_walk.py"}
 
 
 def _detector_sites() -> tuple[set, set]:
@@ -467,7 +473,7 @@ def _detector_sites() -> tuple[set, set]:
         visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scoped
 
         def visit_Attribute(self, node: ast.Attribute) -> None:
-            if node.attr in _ENTRY_POINTS and self.module != "engines/pii_engine.py":
+            if node.attr in _ENTRY_POINTS and self.module not in _ENGINE_MODULES:
                 references.add((self.module, ".".join(self.scope), node.attr))
             self.generic_visit(node)
 
