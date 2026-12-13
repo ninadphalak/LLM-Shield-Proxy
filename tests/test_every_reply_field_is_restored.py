@@ -248,6 +248,25 @@ def test_a_reply_repeating_one_stand_in_past_the_budget_gets_a_502(httpx_mock, m
     assert EMAIL not in response.text
 
 
+@pytest.mark.parametrize("path", ["/v1/images/generations", "/v1/chat/completions"])
+def test_a_string_longer_than_the_budget_with_no_stand_in_goes_back_as_sent(httpx_mock, monkeypatch, path):
+    # An image or audio string can be longer than what a restore may add; it holds no stand-in.
+    monkeypatch.setattr(main_module, "MAX_REHYDRATED_REPLY_BYTES", 4096)
+    blob = "iVBORw0KGgo" + "A" * 6000 + "=="
+
+    def reply(email: str, card: str) -> Dict[str, Any]:
+        return {"created": 1, "data": [{"b64_json": blob, "revised_prompt": f"Email {email} and charge card {card} today"}],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": f"Email {email} today"}}]}
+
+    response = exchange(path, {"model": "gpt-image-1", "prompt": PROMPT}, reply, httpx_mock)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["data"][0]["b64_json"] == blob
+    assert body["data"][0]["revised_prompt"] == PROMPT
+    assert body["choices"][0]["message"]["content"] == f"Email {EMAIL} today"
+
+
 def test_the_non_post_path_keeps_sealed_fields_and_json_text(httpx_mock):
     # A PUT body is scanned like a POST body; its reply is restored by the same walk.
     prompt = f"Email {QUOTED_EMAIL} and charge card {CARD} today"

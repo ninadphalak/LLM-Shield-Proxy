@@ -13,7 +13,9 @@ follow a list of known shapes, so a field a provider adds is restored like the o
   starts with `{` or `[` and parses as JSON) is restored with the values escaped for a JSON
   string, so the client can still parse it. Every other string gets the values as they are.
 - Every restore draws on one budget, so a reply that repeats one short stand-in cannot grow
-  without bound. Past it the budget raises and the caller answers 502.
+  without bound. Past it the budget raises and the caller answers 502. A string that holds no
+  stand-in is passed on as it is, without a call: a long base64 image or audio string is not
+  charged to the budget.
 - Nesting deeper than MAX_REPLY_DEPTH is passed on as sent, with a warning in the log.
 
 Response redaction (ENABLE_RESPONSE_PII_REDACTION) runs before this walk, so a restored value
@@ -24,7 +26,7 @@ elsewhere (`streaming.py`, `responses_api.py`, `native_formats.py`).
 from __future__ import annotations
 
 import logging
-from typing import AbstractSet, Any, Dict, Protocol, Tuple
+from typing import AbstractSet, Any, Dict, Optional, Protocol, Tuple
 
 import orjson
 
@@ -65,6 +67,18 @@ def _is_json_text(value: str) -> bool:
     return True
 
 
+def _stand_ins(vault: Any) -> Optional[Tuple[str, ...]]:
+    """The vault's restorable stand-ins, or None for a vault that finds its own (STATELESS_CRYPTO)."""
+    tokens = getattr(vault, "token_to_original", None)
+    if not isinstance(tokens, dict):
+        return None
+    lock = getattr(vault, "_lock", None)
+    if lock is None:
+        return tuple(tokens)
+    with lock:  # another request of the session may add a value while this runs
+        return tuple(tokens)
+
+
 class _Walk:
     def __init__(self, vault: Any, budget: RestoreBudget, handled: Handled) -> None:
         self.vault = vault
@@ -78,9 +92,14 @@ class _Walk:
         # its tokens as it finds them, so a string that only parses as JSON gets the plain
         # restore, as before; `arguments` by name keeps what it had (see json_escaped_vault).
         self.escapable = hasattr(vault, "token_to_original")
+        # A string that holds none of these is passed on without a call (None: every string).
+        self.stand_ins = _stand_ins(vault)
 
     def string(self, value: str, json_text: bool) -> str:
         if not self.restorable:
+            return value
+        stand_ins = self.stand_ins
+        if stand_ins is not None and not any(token in value for token in stand_ins):
             return value
         json_text = json_text or (self.escapable and _is_json_text(value))
         vault = self.json_vault if json_text else self.vault
