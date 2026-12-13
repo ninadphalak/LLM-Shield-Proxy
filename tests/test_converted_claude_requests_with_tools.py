@@ -178,3 +178,26 @@ def test_a_native_messages_request_keeps_its_tools_and_logs_nothing(httpx_mock, 
     assert response.status_code == 200, response.text
     assert sent[0]["tools"] == tools
     assert _tool_warnings(caplog) == []
+
+
+def test_with_every_route_converted_a_native_request_with_tools_logs_the_warning(httpx_mock, caplog, monkeypatch):
+    """ANTHROPIC_ADAPTER_ALL_ROUTES converts /v1/messages too, so its tools are dropped as well."""
+    monkeypatch.setattr(settings, "ANTHROPIC_ADAPTER_ALL_ROUTES", True)
+    sent: List[Dict[str, Any]] = []
+    _stub(httpx_mock, sent)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        response = client.post(
+            "/v1/messages",
+            headers={"x-api-key": CALLER_KEY, "X-Shield-Masking-Mode": "STRUCTURAL_TAG"},
+            json={
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "tools": [{"name": TOOL_NAME, "description": TOOL_DESCRIPTION, "input_schema": {"type": "object"}}],
+                "messages": [{"role": "user", "content": f"Look up {EMAIL}"}],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert "tools" not in sent[0]
+    assert len(_tool_warnings(caplog)) == 1

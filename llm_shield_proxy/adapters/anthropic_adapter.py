@@ -19,7 +19,7 @@ def _warn_once_about_tools(payload: dict) -> None:
         return
     _tools_warning_logged = True
     logger.warning(
-        "A request converted from the OpenAI format for an Anthropic upstream carried tools. "
+        "A request converted into the Anthropic Messages format carried tools. "
         "The conversion does not translate tools, so they were not sent and the model cannot "
         "call them. To use tools with Claude, send native /v1/messages requests, or use an "
         "OpenAI-compatible endpoint. This warning is logged once per process."
