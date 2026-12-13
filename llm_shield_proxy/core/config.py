@@ -820,6 +820,14 @@ class Settings(BaseSettings):
             "False sends them as 1.9 did and keeps IPv4 addresses replaced."
         ),
     )
+    DETECT_PASSWORDS: bool = Field(
+        default=True,
+        description=(
+            "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) and a literal "
+            "value after a password label (DB_PASS=, password:, Pwd=, --password) in text values "
+            "and replies. False sends them unchanged, as earlier versions did."
+        ),
+    )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(

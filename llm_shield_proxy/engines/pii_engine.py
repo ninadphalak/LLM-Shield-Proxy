@@ -763,6 +763,242 @@ def _is_ipv6_address(value: str) -> bool:
     return True
 
 
+# Passwords people choose: short, low in entropy, so the entropy check never finds them. Only
+# their place says what they are: the password of a URL ("scheme://user:PASSWORD@host") and the
+# value after a password label ("DB_PASS=", "password:", "Pwd=", "--password "). A value that is
+# code rather than a literal (a variable, a call, a template, a type) is left alone.
+_PASSWORD_WORDS = frozenset({"password", "passwd", "pwd", "pass", "passphrase"})
+_PASSWORD_MAX_CHARS = 256
+_KEY_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+_KEY_MAX_CHARS = 64
+_KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
+_LABEL_ANCHOR = re.compile(r"[Pp](?:[Aa][Ss][Ss]|[Ww][Dd])")
+_URL_ANCHOR = re.compile(r":(?:\\?/){2}")  # "://", and ":\/\/" as some JSON writers escape it
+_URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
+_DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
+# A Python type annotation before the value: "password: str = ...", "password: Optional[str] = ...".
+_ANNOTATION = re.compile(
+    r"[ \t]*[A-Za-z_][A-Za-z0-9_.]*(?:\[[^\]\n]{0,64}\])?(?:[ \t]*\|[ \t]*[A-Za-z_][A-Za-z0-9_.]*){0,3}[ \t]+=(?!=)"
+)
+_BLANKS = re.compile(r"[ \t]{0,32}")
+# An unquoted value ends at a space, a quote, ";" (connection strings), "&" (query strings), ","
+# and "<"; and at a JSON escape, so "DB_PASS=x\nNEXT=y" in JSON text gives "x".
+_UNQUOTED_VALUE = re.compile(r"(?:[^\s\"'`;&,<\\]|\\(?![nrtbfu\"'/\\]))" + "{1,%d}" % (_PASSWORD_MAX_CHARS + 1))
+_TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
+_MASKED = re.compile(r"[*xX•#._-]+")
+_PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+_NOT_A_PASSWORD = frozenset(
+    {"none", "null", "nil", "true", "false", "undefined", "nan", "yes", "no", "on", "off", "empty", "string", "str",
+     "bytes", "text", "value", "required", "optional", "any", "object", "unknown", "char", "secretstr"}
+)
+
+
+def _password_value(value: str, *, quoted: bool, literal: bool, key_word: str, colon: bool, after_space: bool) -> bool:
+    """Whether `value`, written after a password label, is a literal password (see above)."""
+    if not 4 <= len(value) <= _PASSWORD_MAX_CHARS or any(character.isspace() for character in value):
+        return False
+    lowered = value.lower()
+    if lowered in _PASSWORD_WORDS or lowered in _NOT_A_PASSWORD or _PASSWORD_STAND_IN.fullmatch(value):
+        return False
+    if value[0] in "$%{<[(&#|>?/~=:*\\" or _TEMPLATE.search(value) or ("{" in value and "}" in value):
+        return False
+    if _MASKED.fullmatch(value) or (value[0] == "!" and value[1:].isalpha()):  # masked, or a YAML tag
+        return False
+    if quoted:
+        # One capitalized word is a field label ("Passwort", "Senha"), not a password.
+        return not (value.isalpha() and value[0].isupper() and value[1:].islower())
+    if "(" in value or "[" in value or _DOTTED_NAME.fullmatch(value):  # a call, an index, an attribute
+        return False
+    if value.isdigit():
+        return key_word != "pass"  # "pass" is also a count: "pass=1234 fail=0"
+    if not _IDENTIFIER.fullmatch(value):
+        return True  # punctuation in it: "S3cr3t!", "p@ss-w0rd"
+    if "_" not in value and any(c.isdigit() for c in value) and any(c.isalpha() for c in value):
+        return True  # "Winter2025", "hunter2"
+    # Letters only, or a name with "_": a variable in code, a password in an .env line, a
+    # connection string or a command line.
+    if not literal or not value.isalpha():
+        return False
+    if colon and value[0].isupper() and not value.isupper():  # a type: "DB_PASSWORD: SecretStr"
+        return False
+    return not (after_space and value.isupper())  # a usage line: "--password PASSWORD"
+
+
+def _quote_at(text: str, index: int) -> str:
+    """The quote that starts at `index`, written as is or JSON-escaped ('\\"'), or ""."""
+    if text.startswith(("\\\"", "\\'"), index) and not text.startswith("\\", index - 1):
+        return text[index : index + 2]
+    return text[index] if index < len(text) and text[index] in "\"'`" else ""
+
+
+def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]:
+    """The password written after the label that holds `at`, and where the label ends.
+
+    The label is a key such as "DB_PASS", "password", "dbPassword" or "--password" whose last
+    word is a password word, or that ends in "password". It is followed by "=", ":", "=>" or
+    ":=" (a space after "--password"), then a value in quotes or up to a separator.
+    """
+    size = len(text)
+    start = at
+    while start > 0 and at - start <= _KEY_MAX_CHARS and text[start - 1] in _KEY_CHARACTERS:
+        start -= 1
+    end = at
+    while end < size and end - at <= _KEY_MAX_CHARS and text[end] in _KEY_CHARACTERS:
+        end += 1
+    if at - start > _KEY_MAX_CHARS or end - at > _KEY_MAX_CHARS:
+        return None, end
+    # "\nDB_PASS=..." in JSON text: the "n" belongs to the escape, not to the key.
+    if start and text[start - 1] == "\\" and text[start] in "nrtbf" and not text.startswith("\\", start - 2):
+        start += 1
+    while end > at and text[end - 1] in ".-":
+        end -= 1
+    key = text[start:end]
+    core = key.lstrip("-")
+    dashes = len(key) - len(core)
+    words = [word for word in _KEY_WORD_BREAK.split(core) if word]
+    if not words or start + dashes > at:
+        return None, end
+    last = words[-1].lower().rstrip("0123456789")
+    if last not in _PASSWORD_WORDS and not core.lower().endswith(("password", "passwd")):
+        return None, end
+    before = text[start - 1] if start else ""
+    if before == "$" or (before == "{" and text.startswith("$", start - 2)):
+        return None, end  # a variable: "$DB_PASS", "${DB_PASSWORD:-x}"
+    index = end
+    in_string = False
+    quote = _quote_at(text, start - 2) if start >= 2 and text[start - 2] == "\\" else (before if before in "\"'`" else "")
+    if before == "<" and text.startswith(">", end):  # <password>VALUE</password>
+        close = text.find("</", end + 1, end + 2 + _PASSWORD_MAX_CHARS)
+        value = text[end + 1 : close] if close > 0 else ""
+        found = _password_value(value, quoted=True, literal=True, key_word=last, colon=False, after_space=False)
+        return ((end + 1, close) if found else None), end
+    if quote:
+        if text.startswith(quote, end):
+            index += len(quote)
+        else:
+            in_string = True  # the label is inside a string: "Password=x;Server=y"
+    spaces = _BLANKS.match(text, index).end()  # type: ignore[union-attr]
+    gap = spaces - index
+    two = text[spaces : spaces + 2]
+    if two in ("=>", ":="):
+        separator, index = "=", spaces + 2
+    elif two[:1] == "=" and two != "==":
+        separator, index = "=", spaces + 1
+    elif two[:1] == ":" and two != "::":
+        separator, index = ":", spaces + 1
+        annotated = _ANNOTATION.match(text, index)
+        if annotated:
+            separator, index = "=", annotated.end()
+    elif dashes == 2 and gap and not quote:
+        separator, index = " ", spaces
+    else:
+        return None, end
+    if in_string and (separator != "=" or gap):
+        return None, end
+    value_start = _BLANKS.match(text, index).end()  # type: ignore[union-attr]
+    upper_key = core.upper() == core and any(c.isalpha() for c in core)
+    literal = (
+        dashes == 2
+        or in_string
+        or before in (";", "?", "&")
+        or (upper_key and not gap and (separator == ":" or value_start == index))
+    )
+    if core.lower() == "pass" and separator == ":" and not _quote_at(text, value_start):
+        return None, end  # "PASS: test_x" in test output
+    if separator == " " and text.startswith("-", value_start):
+        return None, end  # the next option
+    prefix = value_start
+    while prefix < size and prefix - value_start < 2 and text[prefix] in "rbuRBU":
+        prefix += 1
+    value_quote = _quote_at(text, prefix)
+    if value_quote:
+        open_end = prefix + len(value_quote)
+        close = text.find(value_quote, open_end, open_end + _PASSWORD_MAX_CHARS + 1)
+        value = text[open_end:close] if close >= 0 else ""
+        if not value or "\n" in value or "\r" in value or (len(value_quote) == 1 and value.endswith("\\")):
+            return None, end
+        options = {"quoted": True, "literal": literal}
+        span = (open_end, close)
+    else:
+        match = _UNQUOTED_VALUE.match(text, value_start)
+        if match is None:
+            return None, end
+        value = match.group(0)
+        while value and value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value:
+            value = value[:-1]
+        options = {"quoted": False, "literal": literal}
+        span = (value_start, value_start + len(value))
+    found = _password_value(value, key_word=last, colon=separator == ":", after_space=separator == " ", **options)
+    return (span if found else None), end
+
+
+def _label_passwords(text: str) -> Iterator[Tuple[int, int]]:
+    scanned_to = 0
+    for anchor in _LABEL_ANCHOR.finditer(text):
+        if anchor.start() < scanned_to:
+            continue  # inside the label already read ("PASSWORD_PASS")
+        span, scanned_to = _label_password(text, anchor.start())
+        if span is not None:
+            yield span
+
+
+def _url_password_value(value: str) -> bool:
+    """Whether `value`, the password part of a URL, is a literal password."""
+    if not 1 <= len(value) <= _PASSWORD_MAX_CHARS or value.lower() in _PASSWORD_WORDS:
+        return False
+    if value[0] in "$[" or "]" in value or "{" in value or _TEMPLATE.search(value):
+        return False  # "${DB_PASS}", "$PW", "%s", "{password}", a stand-in in tags or crypto mode
+    return not (_MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value))
+
+
+def _url_passwords(text: str) -> Iterator[Tuple[int, int]]:
+    """The password of each "scheme://user:password@host" (the user may be empty)."""
+    for anchor in _URL_ANCHOR.finditer(text):
+        if not anchor.start() or not text[anchor.start() - 1].isalnum():
+            continue
+        authority = _URL_AUTHORITY.match(text, anchor.end())
+        if authority is None or len(authority.group(0)) > 512:
+            continue
+        found = authority.group(0)
+        at = found.rfind("@")
+        colon = found.find(":", 0, at) if at > 0 else -1
+        host = found[at + 1 : at + 2]
+        if colon < 0 or not (host.isalnum() or host == "["):
+            continue
+        if _DIGEST_HOST.match(found, at + 1):  # "docker://python:3.12@sha256:..."
+            continue
+        if _url_password_value(found[colon + 1 : at]):
+            yield anchor.end() + colon + 1, anchor.end() + at
+
+
+class _PasswordFinder(_Gated):
+    """A password format: `find` reads the text around each `anchor` in Python, as a regex
+    alone cannot tell a literal from code. Scanned only while DETECT_PASSWORDS is on."""
+
+    __slots__ = ("find",)
+
+    def __init__(self, anchor: re.Pattern[str], needs: Tuple[str, ...], find: Callable[[str], Iterator[Tuple[int, int]]]) -> None:
+        super().__init__(anchor, needs)
+        self.find = find
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _possible(self, text: str) -> bool:
+        return bool(settings.DETECT_PASSWORDS) and super()._possible(text)
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        for start, end in self.find(text):
+            yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        found = self.search(text)
+        return found if found is not None and found.span() == (0, len(text)) else None
+
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
@@ -865,6 +1101,10 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ),
     # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
     ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
+    # A password a person chose, in a URL or after a password label. Its own type, not
+    # SECRET_KEY: REDACTION_ALLOW_VALUES may keep a listed password, but never a key.
+    ("PASSWORD", _PasswordFinder(_URL_ANCHOR, ("://", ":\\/\\/"), _url_passwords)),
+    ("PASSWORD", _PasswordFinder(_LABEL_ANCHOR, ("pass", "PASS", "Pass", "pwd", "PWD", "Pwd"), _label_passwords)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
@@ -929,7 +1169,7 @@ _DIGIT_RUN_SEPARATORS = "-. "
 # 4bae2c7d83" used to become one span over the hash, the space and the "4". Phone, card and
 # other number spans grow as in 1.8.0: the digits they take are the value's own.
 _NO_SPACE_TYPES: frozenset[str] = frozenset(
-    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY"}
+    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "PASSWORD"}
 )
 
 
