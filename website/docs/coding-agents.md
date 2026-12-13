@@ -139,8 +139,8 @@ cache does not match.
   `VALID_VIRTUAL_KEYS`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
   `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
-- **Gemini file uploads are refused.** google-genai `files.upload`, a request to a path under
-  `/upload/v1...` and a request with an `x-goog-upload-*` header answer HTTP 400
+- **Gemini file uploads are refused.** google-genai `files.upload`, a request to an upload path
+  such as `/upload/v1beta/files` and a request with an `x-goog-upload-*` header answer HTTP 400
   `invalid_request_error`, and nothing reaches the provider. Google answers an upload's first
   request with an address on its own host, and the client sends the file there directly, past
   the proxy; earlier versions passed that address on. To use a file anyway, upload it with a

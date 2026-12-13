@@ -55,8 +55,12 @@ CHUNK = {"x-goog-upload-command": "upload, finalize", "x-goog-upload-offset": "0
         ("POST", "/upload/v1beta/files?uploadType=media", {}, b'{"note": "jane.doe.4821@example.com"}'),
         # The upload headers on another path, as through a gateway that renames the path.
         ("POST", "/v1beta/files", START, b'{"file": {"mime_type": "text/plain"}}'),
+        # A client base URL ending in /v1 (the proxy takes that v1/ off), with no upload header.
+        ("POST", "/v1/upload/v1beta/files?uploadType=media", {}, b'{"note": "jane.doe.4821@example.com"}'),
+        # The File Search store upload.
+        ("POST", "/upload/v1beta/fileSearchStores/s1:uploadToFileSearchStore", START, b"{}"),
     ],
-    ids=["start-v1beta", "start-v1", "chunk-post", "chunk-put", "media-json", "headers-only"],
+    ids=["start-v1beta", "start-v1", "chunk-post", "chunk-put", "media-json", "headers-only", "v1-prefix", "file-search"],
 )
 def test_every_upload_request_is_refused_and_nothing_reaches_the_provider(httpx_mock, method, path, headers, body):
     response = client.request(method, path, headers={"x-goog-api-key": VIRTUAL_KEY, **headers}, content=body)

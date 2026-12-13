@@ -15,10 +15,11 @@ from typing import Any, Mapping
 
 from fastapi.responses import JSONResponse
 
-# A Gemini upload path: `upload/` and an API version (`upload/v1beta/files`).
-_UPLOAD_PATH = re.compile(r"upload/v\d", re.IGNORECASE)
+# A Gemini upload path: an `upload` segment and an API version (`upload/v1beta/files`), also
+# after a prefix the client's base URL added (`v1/upload/v1beta/files`).
+_UPLOAD_PATH = re.compile(r"(?:^|/)upload/v\d", re.IGNORECASE)
 
-# Every request of Google's upload protocols carries one of these headers.
+# The requests of Google's resumable upload carry headers with this prefix, on any path.
 _UPLOAD_REQUEST_HEADER_PREFIX = "x-goog-upload-"
 
 # Reply headers that hold an absolute provider address the client sends the file to, or
@@ -35,7 +36,7 @@ UPLOAD_REFUSED_MESSAGE = (
 
 def is_gemini_upload(path: str, headers: Mapping[str, Any]) -> bool:
     """True for any request of a Gemini file upload: by its path, or by its upload headers."""
-    if _UPLOAD_PATH.match(path.lstrip("/")):
+    if _UPLOAD_PATH.search(path):
         return True
     return any(name.lower().startswith(_UPLOAD_REQUEST_HEADER_PREFIX) for name in headers)
 
