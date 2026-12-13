@@ -102,4 +102,6 @@ def test_start_says_nothing_is_sent_when_url_set_but_disabled(vk, monkeypatch, c
     monkeypatch.setattr(settings, "TELEMETRY_ENABLED", False)
     with caplog.at_level("INFO"), TestClient(app):
         pass
-    assert any("TELEMETRY_ENABLED is false: nothing is sent" in r.getMessage() for r in caplog.records)
+    lines = [r for r in caplog.records if "TELEMETRY_ENABLED is false: nothing is sent" in r.getMessage()]
+    # The default uvicorn log config shows INFO only from its own loggers.
+    assert [r.name for r in lines] == ["uvicorn.error"]

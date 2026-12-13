@@ -478,7 +478,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     warn_if_no_client_can_authenticate()
 
     if settings.TELEMETRY_ENDPOINT_URL and not settings.TELEMETRY_ENABLED:
-        logger.info(
+        # uvicorn.error has a handler under the default log config; this module's logger does not.
+        logging.getLogger("uvicorn.error").info(
             "TELEMETRY_ENDPOINT_URL is set but TELEMETRY_ENABLED is false: nothing is sent to it. "
             "Set TELEMETRY_ENABLED=true to send traces and usage counts there."
         )
