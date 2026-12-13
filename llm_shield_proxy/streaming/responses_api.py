@@ -1,8 +1,9 @@
 """Restores the caller's values in OpenAI Responses API replies (`/v1/responses`).
 
 A Responses reply keeps its text in `output[]` items, not in `choices[]`, and its stream is a
-series of typed `response.*` events, not chat chunks. This module covers both: the field walk
-for a whole response object, and a per-stream restorer for the events.
+series of typed `response.*` events, not chat chunks. This module restores the events: the
+field walk below is for the response object an event carries (`response.completed`). A reply
+that is not streamed is restored by `reply_restore.restore_reply`, in every string.
 
 Restored: message text and refusal parts, function_call `arguments` (as JSON text, so they
 still parse), custom_tool_call `input`, reasoning summary and reasoning text, local_shell_call

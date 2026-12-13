@@ -123,15 +123,23 @@ reports may add narrower constraints; none should imply a broader assurance than
   tests.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
+- In a reply that is not streamed, values are restored in every string, on every route and for
+  every provider: Cohere, Bedrock and a provider this proxy does not know included. Sealed values
+  go back exactly as the provider sent them: signatures, `thoughtSignature`, `encrypted_content`,
+  `redacted_thinking` data and encrypted reasoning. Object keys are not restored. A string that is
+  JSON text gets the values escaped for JSON, so it still parses. A streamed reply is restored in
+  the known fields of its format only; the items below list them for the native and Responses
+  routes.
 - On the Gemini native routes (`:generateContent`, `:streamGenerateContent`) and the Ollama
   native routes (`/api/chat`, `/api/generate`), values are restored in Gemini candidate text and
   thought text, the strings in `functionCall.args` and `functionResponse.response`,
   `executableCode.code` and `codeExecutionResult.output`, and in Ollama `message.content`,
   `message.thinking`, `response`, `thinking` and the strings in `tool_calls[].function.arguments`.
-  Other fields, such as grounding data, citations and `logprobsResult`, are passed on as the
-  provider sent them, and so is a Gemini function call streamed in parts (`partialArgs`). The
-  format is chosen by the path the client called; a reply on such a path without that format's
-  own fields is restored as 1.8.0 restored it. With `ENABLE_WATERMARKING` on, no watermark is
+  In a stream, other fields, such as grounding data, citations and `logprobsResult`, are passed
+  on as the provider sent them, and so is a Gemini function call streamed in parts
+  (`partialArgs`). In a reply that is not streamed, they are restored too. The format is chosen
+  by the path the client called; a reply on such a path without that format's own fields is
+  restored like a reply on any other route. With `ENABLE_WATERMARKING` on, no watermark is
   added to these replies (1.8.0 appended one to an Ollama stream in a shape the ollama client
   cannot read). FinOps metering does not count them. An error the proxy answers itself on these
   routes keeps the OpenAI error shape.
@@ -145,8 +153,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   passed on as the provider sent them.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
-  `output_text`. Values in other output items, such as the queries of a web or file search
-  call, are passed on as the provider sent them. A streamed delta event with more than 65,536
+  `output_text`. In a stream, values in other output items, such as the queries of a web or
+  file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
