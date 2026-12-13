@@ -201,3 +201,70 @@ def test_with_every_route_converted_a_native_request_with_tools_logs_the_warning
     assert response.status_code == 200, response.text
     assert "tools" not in sent[0]
     assert len(_tool_warnings(caplog)) == 1
+
+
+GATEWAY = "https://gateway.example.test"
+
+
+def _openai_reply(request: httpx.Request) -> httpx.Response:
+    token = TOKEN.search(request.content.decode())
+    text = f"Found {token.group(0) if token else 'nobody'}."
+    return httpx.Response(
+        200,
+        json={
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "m",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("upstream", "model", "default_provider", "provider_header", "converted"),
+    [
+        pytest.param(GATEWAY, "claude-sonnet-4-5", "openai", None, False, id="gateway-default-openai"),
+        pytest.param(GATEWAY, "claude-sonnet-4-5", "anthropic", None, True, id="gateway-default-anthropic"),
+        pytest.param(GATEWAY, "claude-sonnet-4-5", "openai", "anthropic", True, id="gateway-header-anthropic"),
+        pytest.param(ANTHROPIC, "gpt-4o", "openai", None, False, id="anthropic-host-non-claude-model"),
+        pytest.param(ANTHROPIC, "claude-sonnet-4-5", "openai", "openai", False, id="anthropic-host-header-openai"),
+    ],
+)
+def test_the_documented_rule_for_when_a_request_is_converted(
+    httpx_mock, caplog, monkeypatch, upstream, model, default_provider, provider_header, converted
+):
+    """The adapter page says when a chat/completions request is converted. Hold the proxy to it."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)
+    monkeypatch.setattr(settings, "DEFAULT_UPSTREAM_PROVIDER", default_provider)
+    sent: List[Dict[str, Any]] = []
+    urls: List[str] = []
+
+    def callback(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        sent.append(json.loads(request.content))
+        if request.url.path.endswith("/v1/messages"):
+            return _anthropic_reply(request)
+        return _openai_reply(request)
+
+    httpx_mock.add_callback(callback, method="POST", is_reusable=True)
+    headers = dict(HEADERS)
+    if provider_header:
+        headers["X-Shield-Provider"] = provider_header
+    body = _chat({"tools": _openai_tools()})
+    body["model"] = model
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        response = client.post("/v1/chat/completions", headers=headers, json=body)
+
+    assert response.status_code == 200, response.text
+    assert EMAIL in response.text
+    assert len(sent) == 1 and EMAIL not in json.dumps(sent[0])
+    if converted:
+        assert urls == [upstream + "/v1/messages"]
+        assert "tools" not in sent[0]
+        assert len(_tool_warnings(caplog)) == 1
+    else:
+        assert urls == [upstream + "/v1/chat/completions"]
+        assert sent[0]["tools"] == _openai_tools()
+        assert _tool_warnings(caplog) == []

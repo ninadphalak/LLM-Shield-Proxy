@@ -35,7 +35,7 @@ The adapter engages automatically when the proxy detects an Anthropic target URL
 ## Implementation Details & Edge Cases
 * **Tools are not translated:** The conversion keeps `model` (three OpenAI model names are mapped to Claude models), the text of the messages, the system messages, `max_tokens`, `temperature`, `top_p` and `stream`. It drops `tools`, `tool_choice` and `functions`, so the model cannot call a tool on this path. An assistant message's `tool_calls` are dropped, and a `tool` message goes up as a plain `user` message with its text. The proxy logs one warning per process when a converted request carries tools. The warning holds no request text.
 * **Images are not translated:** Only the text parts of a message are kept. Image parts are dropped.
-* **To use tools with Claude:** send native `/v1/messages` requests, which keep their tools (with `ANTHROPIC_ADAPTER_ALL_ROUTES` off, the default). Or point the proxy at an upstream that serves Claude through an OpenAI-compatible API, such as a gateway: the proxy converts a request only when it is bound for an Anthropic host or carries `X-Shield-Provider: anthropic`.
+* **To use tools with Claude:** send native `/v1/messages` requests, which keep their tools (with `ANTHROPIC_ADAPTER_ALL_ROUTES` off, the default). Or point the proxy at an upstream that serves Claude through an OpenAI-compatible API, such as a gateway. The proxy converts a `chat/completions` request when it carries `X-Shield-Provider: anthropic`, when it is bound for an Anthropic host with a Claude model name, or when `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`. For a gateway, keep `DEFAULT_UPSTREAM_PROVIDER` at `openai`.
 
 ## FAQ
 

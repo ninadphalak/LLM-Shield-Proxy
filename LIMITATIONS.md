@@ -135,7 +135,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   Messages format) does not translate tools. `tools`, `tool_choice` and `functions` are dropped,
   so the model cannot call a tool. The proxy logs one warning per process when a converted request
   carries tools. To use tools with Claude, send native `/v1/messages` requests, or use an upstream
-  that serves Claude through an OpenAI-compatible API.
+  that serves Claude through an OpenAI-compatible API. A request is converted when it carries
+  `X-Shield-Provider: anthropic`, when it is bound for an Anthropic host with a Claude model name,
+  or when `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway keep that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
