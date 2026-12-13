@@ -1756,9 +1756,12 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
     # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
     # covered: they are the part past a kept span.
+    #
+    # A PASSWORD span goes after a span of another type with the same start and end, so a
+    # value that is also an address, a card or a key keeps its own type and grows as before.
     ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
     raw_spans.sort(
-        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD")
     )
     non_overlapping: List[Tuple[int, int, str, str]] = []
     dropped: List[Tuple[int, int, str, str]] = []
@@ -1776,7 +1779,9 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
 
     # A span that ends on a digit while the run continues is a partial match. An IPv6
     # address before a dot is whole: the digits after the dot are a port (_ipv6_address). A
-    # custom IP_ADDRESS pattern that ends there still grows, as it did before.
+    # custom IP_ADDRESS pattern that ends there still grows, as it did before. A PASSWORD span
+    # that ends where a span of a growing type ends grows as that span did ("DB_PASS=a,10.0.0.5 22").
+    growing_ends = {span[1] for span in raw_spans if span[2] not in _NO_SPACE_TYPES}
     completed: List[Tuple[int, int, str, str]] = []
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
         if end > start and text[end - 1].isdigit() and not (
@@ -1789,7 +1794,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
             if formats_of_1_8:
                 grown = _extend_span_over_digit_run(text, end, limit)
             else:
-                key = entity_type in _NO_SPACE_TYPES
+                key = entity_type in _NO_SPACE_TYPES and not (entity_type == "PASSWORD" and end in growing_ends)
                 grown = _extend_span_over_digit_run(text, end, limit, spaces=not key, whole_words=key)
             if grown != end:
                 end, matched_text = grown, text[start:grown]

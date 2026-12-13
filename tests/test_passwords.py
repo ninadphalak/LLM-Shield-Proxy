@@ -153,6 +153,25 @@ def test_code_templates_and_prose_are_forwarded_unchanged(text, httpx_mock):
     assert sent["messages"][0]["content"] == text
 
 
+# A value after a password label that is also an address, a card or a digit run keeps its own
+# type, and its span takes the digit group after it as it did before passwords were found.
+GROWN = {
+    "password=10.0.0.5 22": "password=[IP_ADDRESS_1]",
+    "password=203.0.113.45 8080": "password=[IP_ADDRESS_1]",
+    "password=4111" "1111" "1111" "1111 1234": "password=[CREDIT_CARD_1]",
+    "pwd=1234567890" "1234567890 1234": "pwd=[LONG_DIGIT_RUN_1]",
+    # A password that ends with an address grows as the address did.
+    "DB_PASS=a,10.0.0.5 22": "DB_PASS=[PASSWORD_1]",
+}
+
+
+@pytest.mark.parametrize("text", sorted(GROWN))
+def test_a_value_of_another_type_after_a_label_keeps_its_type_and_its_digits(text, httpx_mock):
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
+
+    assert sent["messages"][0]["content"] == GROWN[text]
+
+
 # --- Restore ------------------------------------------------------------------------------
 
 RESTORING_MODES = {
