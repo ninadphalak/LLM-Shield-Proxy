@@ -87,7 +87,8 @@ def test_standins_are_stable_within_a_vault_and_differ_across_vaults():
 def test_formats_follow_the_type():
     vault = _vault("formats")
     assert re.fullmatch(r"QQ\d{6}[A-D]", vault.get_or_create_token("AB123456C", "UK_NINO"))
-    assert re.fullmatch(r"9\d{11}", vault.get_or_create_token("123456789012345", "LONG_DIGIT_RUN"))
+    # A digit run keeps its length (test_stand_ins_keep_the_shape.py).
+    assert re.fullmatch(r"\d{15}", vault.get_or_create_token("123456789012345", "LONG_DIGIT_RUN"))
     assert re.fullmatch(r"9\d{11}", vault.get_or_create_token("MRN 00012345", "MRN"))
     assert re.fullmatch(r"ref_[a-z2-9]{12}", vault.get_or_create_token("a%40b.example", "PERCENT_OBFUSCATED_PII"))
 

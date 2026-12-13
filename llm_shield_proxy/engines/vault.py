@@ -169,11 +169,88 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
+# Which shape a built-in type's stand-in may keep: the hex of a secret, the digits of a phone
+# number or a digit run. The names are matched exactly. Every other type (a name, an e-mail
+# address, an SSN, an IP address, a card, an IBAN, a password, an encoded or a custom type,
+# whatever its name holds) gets the stand-in of its type: the shape of a password or of a
+# custom value could tell what it is made of.
+_KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
+    "SECRET_KEY": "hex",
+    "PHONE": "digits",
+    "LONG_DIGIT_RUN": "digits",
+    "MRN": "digits",
+}
+# Hex digits of one letter case, and digits with the separators of build, order and version
+# numbers, dates and times. At most 64 characters (a SHA-256 digest), because a stream keeps
+# every prefix of every stand-in in an index: a longer value keeps the stand-in of its type.
+_HEX_SHAPE = re.compile(r"[0-9a-f]{7,64}|[0-9A-F]{7,64}")
+_DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
+# Written as a phone number ("555-0132", "415-555-0132", "1 415 555 0132"): keeps the phone
+# stand-in. So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
+_WRITTEN_AS_PHONE = re.compile(r"(?:(?:1[ .-])?\d{3}[ .-])?\d{3}[ .-]\d{4}")
+_SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
+
+
+def _looks_like_card(digits: str) -> bool:
+    """13 to 19 digits with a valid Luhn check digit."""
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for index, character in enumerate(reversed(digits)):
+        value = (ord(character) - 48) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
+    """A stand-in with the shape of `original`, or None when it does not have `shape`.
+
+    A hex value (a commit hash, a digest, a trace id) gets hex digits of the same length and
+    letter case. Digits with separators (a build or order number, a timestamp) get other
+    digits with each separator in place. Both need at least 7 digits: a short number could
+    occur in the reply by chance and be restored there. The draw is redone when it equals the
+    original, loses the letters or the digits the original has, or reads as a card or an SSN.
+    """
+    number = bool(_DIGIT_SHAPE.fullmatch(original)) and not _WRITTEN_AS_PHONE.fullmatch(original)
+    if shape != ("digits" if number else "hex") or not (number or _HEX_SHAPE.fullmatch(original)):
+        return None
+    separators = [(i, c) for i, c in enumerate(original) if not c.isdigit()] if number else []
+    size = len(original) - len(separators)
+    if size < 7:
+        return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    case = "x" if original.islower() else "X"
+    for _ in range(16):
+        if number:
+            drawn = f"{rng.randrange(10**size):0{size}d}"
+        elif original.isalpha():
+            drawn = "".join(rng.choices("abcdef" if case == "x" else "ABCDEF", k=size))
+        else:
+            drawn = f"{rng.getrandbits(4 * size):0{size}{case}}"
+        candidate = drawn
+        for i, c in separators:
+            candidate = candidate[:i] + c + candidate[i:]
+        if number:
+            unusable = _looks_like_card(drawn) or _SSN_SHAPE.fullmatch(candidate) is not None
+        else:
+            unusable = drawn.isdigit() or (drawn.isalpha() and not original.isalpha())
+        if candidate != original and not unusable:
+            return candidate
+    return None
+
+
 def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     """The synthetic stand-in for `original`: an IPv6 address gets an IPv6 address, so a
-    reply that keeps it in brackets with a port ("[addr]:443") still reads as one."""
+    reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
+    a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
+    as an AWS key id or a build number as a phone number."""
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
+    shape = _KEPT_SHAPE.get(entity_type)
+    if shape:
+        shaped = _same_shape(original, seed, shape)
+        if shaped is not None:
+            return shaped
     return _synthetic_for(fake, entity_type, seed)
 
 
@@ -382,7 +459,15 @@ class Vault:
             yield _stand_in(fake, entity_type, retry_seed, original_val)
 
     def _token_taken(self, token: str) -> bool:
-        return token in self.token_to_original or token in self._one_way_tokens or token in self._reserved_tokens
+        # Another value of the session is refused too: the provider would receive it as a
+        # stand-in, and the reply would restore it as the wrong value.
+        return (
+            token in self.token_to_original
+            or token in self._one_way_tokens
+            or token in self._reserved_tokens
+            or token in self.original_to_token
+            or token in self.one_way_original_to_token
+        )
 
     def _mint_token(self, original_val: str, entity_type: str) -> str:
         """A fresh token for `original_val`. Caller holds the lock."""
