@@ -50,6 +50,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters (two addresses written with all eight groups of four digits). The run must parse as one
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
+- A password a person chose is short and low in entropy, so the entropy check does not find it.
+  A password is found ONLY inside a URL with a user part (`scheme://user:PASSWORD@host`, type
+  `PASSWORD`, since 1.12.0). A password after a label is NOT found (`DB_PASS=Winter2025!`,
+  `password: hunter2`, `--password X`, a JSON field named `password`, `?password=` in a query
+  string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
+  label is still replaced by the key rules. In a URL a `/`, `?`, `#` or space in the password must
+  be percent-encoded, as the URL standard requires; written raw, the password is not found. A
+  variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
+  word `password` are left alone. When the password holds only letters, digits and `.`, `_`,
+  `%`, `+` or `-`, and the host ends in a dot and two or more letters
+  (`postgres://app:Winter2025@db.example.com`), the `EMAIL` rule reads the password and the host
+  as one address and replaces both, as before. A password that is also an IP address, a phone
+  number, a key or a token keeps that type. In tags and stateless crypto mode the stand-in is
+  written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
+  URL text.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read
