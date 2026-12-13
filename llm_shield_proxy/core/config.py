@@ -844,7 +844,8 @@ class Settings(BaseSettings):
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(
-            "Comma-separated values never replaced in text values and replies (a list in "
+            "Comma-separated values never replaced in text values, the fields of "
+            "REFERENCE_FIELD_SCAN (ids, model names, media URLs) and replies (a list in "
             "config.yaml or policies.yaml): a detection whose whole text equals an entry, ASCII "
             "letters compared case-insensitively. '*@example.com' keeps every address at exactly "
             "that domain, '*.internal.example.com' every host name ending in that suffix. A "
@@ -857,7 +858,8 @@ class Settings(BaseSettings):
         default="",
         description=(
             "Comma-separated entity type names (EMAIL, PHONE, IP_ADDRESS, ... and custom pattern "
-            "names) not replaced in text values and replies. An unknown name is refused at "
+            "names) not replaced in text values, the fields of REFERENCE_FIELD_SCAN and replies. "
+            "An unknown name is refused at "
             "start-up. Turning off a key or token type sends those keys to the provider, and "
             "logs a warning at start-up. Settable per role."
         ),

@@ -290,6 +290,20 @@ def test_a_provider_key_in_an_id_or_signature_is_replaced(httpx_mock, monkeypatc
     assert key not in _forwarded(httpx_mock, monkeypatch, "anthropic", anthropic)
 
 
+@pytest.mark.parametrize("setting, value", [
+    ("REDACTION_DISABLED_TYPES", "EMAIL"),
+    ("REDACTION_ALLOW_VALUES", "support@company.com"),
+])
+def test_the_operator_choices_apply_to_reference_fields(httpx_mock, monkeypatch, setting, value):
+    """A type turned off, or an allowed value, goes out as sent in an image URL and an id too."""
+    monkeypatch.setattr(settings, setting, value)
+    kept = "support" + "@" + "company.com"
+    url = "https://cdn.company.com/" + kept + "/logo.png"
+    body = _chat(_tool_call(call_id=kept), {"role": "tool", "tool_call_id": kept, "content": "x"},
+                 {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]})
+    assert json.loads(_forwarded(httpx_mock, monkeypatch, "chat", body)) == body
+
+
 def test_a_token_in_a_signature_is_not_taken_for_binary(httpx_mock, monkeypatch):
     """40 characters of URL-safe base64 decode to bytes that look binary, but that is the size
     of a key, not of a signature: under 128 characters only a file signature proves binary."""

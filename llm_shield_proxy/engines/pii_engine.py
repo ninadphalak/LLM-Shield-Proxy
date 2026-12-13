@@ -2398,6 +2398,7 @@ class PIIEngine:
             operator_choices: False ignores REDACTION_DISABLED_TYPES and REDACTION_ALLOW_VALUES.
                 They apply to text values and replies only: never with `tier1_only` or
                 `formats_of_1_8` (identifiers, encoded-data decisions, the query credential check).
+                The reference fields apply them themselves (_reference_spans).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -3234,6 +3235,18 @@ class PIIEngine:
             if len(clean[1]) >= _CLEAN_REFERENCE_LIMIT:
                 clean[1].clear()
             clean[1].add(digest)
+            return spans
+        # REDACTION_DISABLED_TYPES and REDACTION_ALLOW_VALUES, as in text. Applied after the
+        # memory above, which holds only values with no finding whatever the operator chose.
+        choices = redaction_choices.current(
+            settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
+        )
+        if choices is not None:
+            if choices.disabled:
+                raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
+                spans = _high_confidence(_resolve_overlaps(working, raw_spans, True)) if raw_spans else []
+            if choices.allow and spans:
+                spans = _without_allowed_values(spans, raw_spans, choices.allow, True)
         return spans
 
     def _redact_reference_field(
