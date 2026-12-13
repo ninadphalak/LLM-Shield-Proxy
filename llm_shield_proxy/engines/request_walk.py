@@ -893,49 +893,45 @@ class RequestWalk:
         role: Any,
     ) -> Any:
         """Applies one step of the table to `value`."""
-        kind = type(step)
-        if kind is Text:
-            return self._text(step, value, vault, profile, restorable, role)  # type: ignore[arg-type]
-        if kind is Enter:
-            if step.restart is not None:  # type: ignore[attr-defined]
-                depth, max_depth = step.restart, 20  # type: ignore[attr-defined]
+        if isinstance(step, Text):
+            return self._text(step, value, vault, profile, restorable, role)
+        if isinstance(step, Enter):
+            if step.restart is not None:
+                depth, max_depth = step.restart, 20
             else:
-                depth += step.deeper  # type: ignore[attr-defined]
-            return self._shape(
-                step.shape, value, vault, profile, depth, max_depth,  # type: ignore[attr-defined]
-                step.path or path, restorable, role,  # type: ignore[attr-defined]
-            )
-        if kind is Each:
-            item = step.item  # type: ignore[attr-defined]
+                depth += step.deeper
+            return self._shape(step.shape, value, vault, profile, depth, max_depth, step.path or path, restorable, role)
+        if isinstance(step, Each):
+            item = step.item
             return [self._do(item, element, vault, profile, depth, max_depth, path, restorable, role) for element in value]
-        if kind is Value:
-            if step.restart is not None:  # type: ignore[attr-defined]
-                depth, max_depth = step.restart, 20  # type: ignore[attr-defined]
+        if isinstance(step, Value):
+            if step.restart is not None:
+                depth, max_depth = step.restart, 20
             else:
-                depth += step.deeper  # type: ignore[attr-defined]
-            return self._value(value, vault, profile, depth, max_depth, step.path or path, restorable)  # type: ignore[attr-defined]
-        if kind is ByType:
-            chosen = step.step_for(value)  # type: ignore[attr-defined]
+                depth += step.deeper
+            return self._value(value, vault, profile, depth, max_depth, step.path or path, restorable)
+        if isinstance(step, ByType):
+            chosen = step.step_for(value)
             if chosen is KEEP:
                 return value
             return self._do(chosen, value, vault, profile, depth, max_depth, path, restorable, role)
-        if kind is Keep:
+        if isinstance(step, Keep):
             return value
-        if kind is Tree:
-            return self._tree_step(step, value, vault, profile, depth, max_depth, path)  # type: ignore[arg-type]
-        if kind is Request:
-            return self.redact_payload(value, vault, profile, depth=depth + step.deeper, max_depth=max_depth)  # type: ignore[attr-defined]
-        if kind is EachValue:
-            item = step.item  # type: ignore[attr-defined]
+        if isinstance(step, Tree):
+            return self._tree_step(step, value, vault, profile, depth, max_depth, path)
+        if isinstance(step, Request):
+            return self.redact_payload(value, vault, profile, depth=depth + step.deeper, max_depth=max_depth)
+        if isinstance(step, EachValue):
+            item = step.item
             return {
                 name: self._do(item, element, vault, profile, depth, max_depth, path, restorable, role)
                 for name, element in value.items()
             }
-        if kind is NestedBlocks:
-            return self._nested_blocks(step, value, vault, profile, restorable)  # type: ignore[arg-type]
-        if kind is Media:
-            return self.engine._redact_media(step.key, value, vault, profile, restorable)  # type: ignore[attr-defined]
-        raise TypeError(f"not a step: {kind.__name__}")
+        if isinstance(step, NestedBlocks):
+            return self._nested_blocks(step, value, vault, profile, restorable)
+        if isinstance(step, Media):
+            return self.engine._redact_media(step.key, value, vault, profile, restorable)
+        raise TypeError(f"not a step: {type(step).__name__}")
 
     def _text(
         self, step: Text, value: str, vault: Vault, profile: Optional[CompiledProfile], restorable: bool, role: Any
@@ -1021,9 +1017,10 @@ class RequestWalk:
                 variant = shape.variant
                 if isinstance(variant, Tagged):
                     tag = block.get(variant.key)
-                    if isinstance(tag, str) and isinstance(variant.cases.get(tag), Shape):
-                        shape = variant.cases[tag]  # type: ignore[assignment]
-                self._fill(block, shape, vault, profile, start, 20, path, restorable, "")  # type: ignore[arg-type]
+                    case = variant.cases.get(tag) if isinstance(tag, str) else None
+                    if isinstance(case, Shape):
+                        shape = case
+                self._fill(block, shape, vault, profile, start, 20, path, restorable, "")
                 nested = block.get(step.nested)
                 if isinstance(nested, dict):
                     # One block where a list was expected. Walked through a one-element holder
