@@ -163,6 +163,9 @@ KEEPS_ITS_TYPE = {
     "https://x-access-token:ghp_" + "Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4fGh7j" + "@git/o/r": (
         "https://x-access-token:[GITHUB_PAT_1]@git/o/r"
     ),
+    # A port, then "," or ";" and an address, as in a CSV row or a list: the port is no password.
+    "https://api.example.com:443,ops@example.com": "https://api.example.com:443,[EMAIL_1]",
+    "redis://cache:6379;owner=bob@corp.com": "redis://cache:6379;owner=[EMAIL_1]",
 }
 
 
