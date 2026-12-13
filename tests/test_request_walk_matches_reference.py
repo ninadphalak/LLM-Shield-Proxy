@@ -1042,7 +1042,10 @@ def test_generated_bodies_give_the_same_result_in_both_walks():
     elapsed = time.perf_counter() - started
     print(f"\n{result.checked} bodies compared ({result.raised} refused by both walks), "
           f"{result.skipped} skipped, {len(found)} with differences, {elapsed:.1f} s")
-    assert result.checked >= min(BODIES, 20000) - result.skipped
+    # Measured: no generated body is skipped (20,000 of 20,000 compared). A skip means the
+    # reference could not copy the vault, so no comparison happened for that body.
+    assert result.skipped == 0, f"{result.skipped} of {BODIES} generated bodies were not compared"
+    assert result.checked == BODIES
     assert not found, f"{len(found)} bodies differ; the first: " + " | ".join(found[:5])
 
 
