@@ -62,9 +62,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   percent-encoded, as the URL standard requires; written raw, the password is not found. A value
   that reads as code is left alone: a variable, a call, an attribute, a template (`${DB_PASS}`,
   `{{ password }}`, `%s`), a type, `None`, `null`, `true`, an empty or masked value (`****`,
-  `xxxx`), and the word `password` itself. So a password of letters only after a lowercase
-  label in code (`password = letmein`), a quoted password with a space in it, and one shorter
-  than four characters after a label are not found. When a URL password holds only letters,
+  `xxxx`), and the word `password` itself. So a password of letters only, unquoted, after a
+  lowercase label is not found (`password = letmein`, YAML `password: letmein`), except on a line
+  that starts with `label=` (`db.password=letmein`). Nor is a quoted password with a space in
+  it, or one shorter than four characters after a label. When a URL password holds only letters,
   digits and `.`, `_`, `%`, `+` or `-`, and the host has a dot
   (`postgres://app:Winter2025@db.example.com`), the `EMAIL` rule reads the password and the host
   as one address and replaces both, as before. In

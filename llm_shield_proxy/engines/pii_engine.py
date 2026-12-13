@@ -797,7 +797,7 @@ _UNQUOTED_VALUE = re.compile(r"(?:[^\s\"'`;&,<\\]|\\(?![nrtbfu\"'/\\]))" + "{1,%
 # In an .env line ("DB_PASS=a,b;c") the value runs to the end of the line or a space.
 _ENV_VALUE = re.compile(r"(?:[^\s\"'`\\]|\\(?![nrtbfu\"'/\\]))" + "{1,%d}" % (_PASSWORD_MAX_CHARS + 1))
 _TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
-_MASKED = re.compile(r"[*xX•#._-]+")
+_MASKED = re.compile(r"[*xX\u2022#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WHITESPACE = re.compile(r"\s")
@@ -959,10 +959,18 @@ def _label_password(text: str, at: int) -> Tuple[Optional[Tuple[int, int]], int]
         options = {"quoted": True, "literal": literal}
         span = (open_end, close)
     else:
-        env_line = upper_key and separator == "=" and value_start == index and not (in_string or dashes or before in (";", "?", "&"))
+        # An .env, properties or shell line: "DB_PASS=x", or "db.password=x" at the start of a line.
+        after_an_escape = text[max(0, start - 2) : start] == "\\n"  # in JSON text
+        at_line_start = not start or text[start - 1] in "\r\n" or after_an_escape
+        env_line = (upper_key or at_line_start) and separator == "=" and not gap and value_start == index
+        env_line = env_line and not (in_string or dashes or before in (";", "?", "&"))
         match = (_ENV_VALUE if env_line else _UNQUOTED_VALUE).match(text, value_start)
         if match is None:
             return None, end
+        if env_line and not upper_key:  # literal only when the value ends the line
+            line_end = match.end()
+            literal = line_end == size or text[line_end] in "\r\n" or text.startswith("\\n", line_end)
+            literal = literal or (after_an_escape and text.startswith('"', line_end))
         value = match.group(0)
         while value and (value[-1] == ":" or value[-1] in ")]}" and {")": "(", "]": "[", "}": "{"}[value[-1]] not in value):
             value = value[:-1]  # "pwd=None):" ends a signature

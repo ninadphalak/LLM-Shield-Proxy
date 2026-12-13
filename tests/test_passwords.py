@@ -41,7 +41,8 @@ FORMS = {
     ".env line": ("DB_PASS=Wint" "er2025!", ["Wint" "er2025!"]),
     "password=": ("password=Wint" "er2025?", ["Wint" "er2025?"]),
     ".env line with a comma and a semicolon": ("SMTP_PASSWORD=ab,cd" ";e9", ["ab,cd" ";e9"]),
-    "shell export":("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
+    "properties file, letters only": ("app.name=demo\nspring.datasource.password=letm" "einpw", ["letm" "einpw"]),
+    "shell export": ("export PGPASSWORD=Pg!pa" "ss99", ["Pg!pa" "ss99"]),
     "MYSQL_PWD": ("MYSQL_PWD=My!sql" "pw1 mysql -u root", ["My!sql" "pw1"]),
     "letters only in an .env line": ("POSTGRES_PASSWORD=pgad" "minpw", ["pgad" "minpw"]),
     "YAML": ("db:\n  password: Hunt" "er2!", ["Hunt" "er2!"]),
@@ -89,6 +90,7 @@ NOT_PASSWORDS = [
     "def read(self, name, pwd=None):\n    def __init__(self, passwd=None):\n    'pwd': 'pwd#module-pwd',",
     'user, password = "wile", "coyote"',
     'query = "password="+pw+"&x"',
+    "conn = connect(\n    user=user,\n    password=secret,\n)\nconnect(password=secret)\npassword=secret # set below",
 ]
 
 
