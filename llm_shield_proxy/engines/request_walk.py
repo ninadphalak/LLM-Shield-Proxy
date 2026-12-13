@@ -439,16 +439,15 @@ INTERPRETER_OUTPUT = Shape(
 # `outputs`, a reasoning item quotes the conversation in `summary`. These fields are owned by
 # this row, so a value of another type under one of them is walked as a value of unknown type.
 # A `content` of another type (a number, null) goes out as sent (kept on purpose).
-_TOOL_TEXT = dict(string=TEXT, null=KEEP, otherwise=Value())
 INPUT_ITEM = Shape(
     "input item",
     fields=(
         Field("content", string=TEXT, array=TEXT_BLOCKS, obj=ONE_TEXT_BLOCK),
         Field("summary", array=TEXT_BLOCKS, null=KEEP, otherwise=Value()),
-        Field("arguments", **_TOOL_TEXT),
+        Field("arguments", string=TEXT, null=KEEP, otherwise=Value()),
         Field("output", string=TEXT, array=TEXT_BLOCKS, null=KEEP, otherwise=Value()),
-        Field("input", **_TOOL_TEXT),
-        Field("code", **_TOOL_TEXT),
+        Field("input", string=TEXT, null=KEEP, otherwise=Value()),
+        Field("code", string=TEXT, null=KEEP, otherwise=Value()),
         Field("outputs", array=Each(Enter(INTERPRETER_OUTPUT, restart=0)), null=KEEP, otherwise=Value()),
     ),
     rest=Others(also_handled=("role", "type"), reference=("role", "type")),
