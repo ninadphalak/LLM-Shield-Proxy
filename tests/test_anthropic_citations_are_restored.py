@@ -202,3 +202,43 @@ def test_a_search_results_source_and_title_never_reach_the_provider_and_come_bac
     assert value not in result["source"] and value not in result["title"]
     cite = response.json()["content"][0]["citations"][0]
     assert (cite["source"], cite["title"], cite["cited_text"]) == (source, title, f"Owner {value}")
+
+
+def test_citations_inside_a_streamed_block_start_keep_the_stream_whole(httpx_mock, monkeypatch):
+    """Anthropic sends `citations: []` in a text block's start. A gateway may put citations there.
+
+    The stream still reads, the block's text is restored, and the citations go on with their
+    shape. Restoring values inside them is not done yet.
+    """
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", UPSTREAM)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        data = json.loads(request.content)["messages"][0]["content"][0]["source"]["data"]
+        cite = {"type": "char_location", "cited_text": data, "document_index": 0, "document_title": "T",
+                "start_char_index": 0, "end_char_index": len(data), "file_id": None}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse([
+            {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub",
+                                                  "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": data, "citations": [cite]}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_stop"},
+        ]))
+
+    httpx_mock.add_callback(answer, method="POST", url=f"{UPSTREAM}/v1/messages")
+    response = client.post("/v1/messages", headers={"x-api-key": CALLER_KEY, "anthropic-version": "2023-06-01"}, json={
+        "model": "claude-sonnet-4-5", "max_tokens": 64, "stream": True,
+        "messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": f"Invoice for {EMAIL}"},
+             "citations": {"enabled": True}},
+            {"type": "text", "text": "Who is billed?"},
+        ]}],
+    })
+    assert response.status_code == 200, response.text
+    events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    assert [e["type"] for e in events] == [
+        "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_stop"]
+    start = events[1]["content_block"]
+    text = start["text"] + "".join(e["delta"]["text"] for e in events if e["type"] == "content_block_delta")
+    assert text == f"Invoice for {EMAIL}"
+    [cite] = start["citations"]
+    assert (cite["type"], cite["document_index"], cite["start_char_index"]) == ("char_location", 0, 0)
