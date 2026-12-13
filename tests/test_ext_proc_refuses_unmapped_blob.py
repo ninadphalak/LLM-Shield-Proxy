@@ -13,9 +13,11 @@ import random
 
 import betterproto
 import pytest
+from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.ext_proc_pb import HttpBody, ProcessingRequest
 from llm_shield_proxy.api.grpc_service import ExtProcService
+from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 
 BLOB = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + random.Random(7).randbytes(3000)).decode()
@@ -34,7 +36,7 @@ class _Stream:
         self.responses.append(response)
 
 
-def _body_phase(payload: dict) -> list:
+def _body_phase(payload: object) -> list:
     stream = _Stream([ProcessingRequest(request_body=HttpBody(body=json.dumps(payload).encode(), end_of_stream=True))])
     asyncio.run(ExtProcService().process(stream))  # type: ignore[arg-type]
     return [betterproto.which_one_of(response, "response") for response in stream.responses]
@@ -49,6 +51,28 @@ def test_block_answers_413_and_sends_nothing_upstream(monkeypatch):
     assert error["type"] == "unmapped_blob"
     assert "vendor_extra" in error["message"]
     assert BLOB[30:80] not in immediate.body.decode()
+
+
+@pytest.mark.parametrize("payload", [BODY, [{"role": "user", "content": "describe it", "att": BLOB}]], ids=["object", "list"])
+def test_the_413_body_is_the_http_routes(monkeypatch, httpx_mock, payload):
+    """Same JSON as /v1/chat/completions: with the payload_skip_keys hint for an object root only."""
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"vk-ext"}))
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", False)
+    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", False)
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", True)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-" + "test" * 8, raising=False)
+    [(_, immediate)] = _body_phase(payload)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        content=json.dumps(payload).encode(),
+        headers={"content-type": "application/json", "authorization": "Bearer vk-ext"},
+    )
+    assert response.status_code == immediate.status.code == 413, response.text
+    assert json.loads(immediate.body) == response.json()
+    assert ("payload_skip_keys" in immediate.body.decode()) == isinstance(payload, dict)
+    assert httpx_mock.get_requests() == []
 
 
 @pytest.mark.parametrize("policy", ["warn", "skip"])
