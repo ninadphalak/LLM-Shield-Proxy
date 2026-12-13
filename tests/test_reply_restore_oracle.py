@@ -286,7 +286,7 @@ def test_generated_replies_match_the_old_restore_except_where_it_left_a_stand_in
     newly = result["paths"][NEWLY_RESTORED]
     # Fields the shape list did not know now come back, on every route.
     for path in (".message.content[].text", ".message.citations[].text", ".output.message.content[].text",
-                 ".result.answer", ".content[].citations[].cited_text"):
+                 ".result.answer", ".content[].content[].title"):
         assert any(label.endswith(path) for label in newly), path
     assert result["paths"][JSON_KEPT_PARSEABLE]
     # Only the non-POST path rewrote sealed strings before; inside tool arguments nothing is sealed.

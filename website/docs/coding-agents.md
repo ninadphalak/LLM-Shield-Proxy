@@ -71,8 +71,8 @@ cache does not match.
   `redacted_thinking` blocks and `metadata`. With `ENABLE_CANARY_TRIPWIRE` on, the canary is also
   added to the end of the top-level `system` prompt. The reply keeps the Anthropic shape, streamed
   and not streamed, and values are put back in text, tool-call input, thinking and citations. In a
-  citation, `cited_text`, `document_title`, `title` and the `source` of a search result are restored;
-  `url`, `encrypted_index`, `file_id` and the indices are passed on as the provider sent them. The
+  citation, `cited_text`, `document_title`, `title` and the `source` of a search result are restored.
+  In a stream, `url` and the other fields of a citation are passed on as the provider sent them. The
   character offsets (`start_char_index`, `end_char_index`) count characters of the document as the
   provider saw it, with stand-ins in it, so they may not match the agent's own text when a value in
   the document was replaced. This works with `UPSTREAM_BASE_URL=https://api.anthropic.com` and with
@@ -129,9 +129,9 @@ cache does not match.
   are passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
   replies. FinOps metering does not count them. An error the proxy answers itself on these routes
   (401, 413, 502, a provider error) has the OpenAI error shape; the SDKs still raise on its status.
-- **Some Anthropic reply blocks keep the stand-in.** The results of server tools (web search, web
-  fetch, code execution), MCP tool results, `stop_sequence`, and the input of a server or MCP tool
-  call in a reply that is not streamed are passed on as the provider sent them.
+- **Some Anthropic stream blocks keep the stand-in.** In a stream, the results of server tools (web
+  search, web fetch, code execution), MCP tool results and `stop_sequence` are passed on as the
+  provider sent them. A reply that is not streamed has them restored.
 - **Query strings are not forwarded.** `?beta=true`, `?limit=` and `?after=` do not reach the
   provider. For Claude Code inference this changes nothing, because its capabilities travel in
   the `anthropic-beta` header. A list call that pages with `after=` gets the first page again, because the provider never

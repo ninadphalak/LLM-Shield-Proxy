@@ -7,7 +7,8 @@ the client showed a made-up value as a quote from its own document. Streamed rep
 each citation whole in one `citations_delta` event.
 
 Restored: `cited_text`, `document_title`, `title`, and `source` of a search_result_location.
-Passed on as sent: `url`, `encrypted_index`, `file_id`, indices, and fields not listed.
+In a stream, passed on as sent: `url`, `encrypted_index`, `file_id`, indices, and fields not
+listed. A reply that is not streamed is restored in every string (see `streaming.reply_restore`).
 """
 
 from __future__ import annotations
@@ -140,9 +141,11 @@ def test_every_citation_type_gets_the_callers_values_back(httpx_mock, monkeypatc
     assert result["title"] == f"Customer {OTHER}"
     assert result["source"] == f"https://crm.example.com/u/{OTHER}"
     assert web["cited_text"] == f"Page about {EMAIL}" and web["title"] == f"Profile {EMAIL}"
-    # Addresses, opaque references, ids, indices and unknown fields go back as sent.
-    assert web["url"] == sent[4]["url"] and web["encrypted_index"] == sent[4]["encrypted_index"]
-    assert char["x_new_field"] == {"note": stand_in}
+    # In a stream, addresses, opaque references, ids, indices and unknown fields go back as sent.
+    # A whole reply is restored in every string.
+    assert web["url"] == (sent[4]["url"] if stream else sent[4]["url"].replace(stand_in, EMAIL))
+    assert web["encrypted_index"] == sent[4]["encrypted_index"]
+    assert char["x_new_field"] == {"note": stand_in if stream else EMAIL}
     for mine, theirs in zip(got, sent):
         for key in ("type", "document_index", "start_char_index", "end_char_index", "start_page_number",
                     "end_page_number", "start_block_index", "end_block_index", "search_result_index", "file_id"):

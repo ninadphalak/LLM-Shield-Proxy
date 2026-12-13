@@ -156,9 +156,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   character offsets of a citation (`start_char_index`, `end_char_index`) are passed on as the
   provider sent them. They count characters of the document the provider saw, so they may not
   match the client's own text when a value in the document was replaced by a stand-in of another
-  length. The results of server tools (web search, web fetch, code execution), MCP tool results,
-  `stop_sequence`, and the input of a server or MCP tool call in a reply that is not streamed are
-  passed on as the provider sent them.
+  length. In a stream, the results of server tools (web search, web fetch, code execution), MCP
+  tool results, `stop_sequence`, and a citation's `url` and other fields are passed on as the
+  provider sent them. In a reply that is not streamed they are restored like every other string.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. In a stream, values in other output items, such as the queries of a web or

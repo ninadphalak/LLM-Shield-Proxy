@@ -1,4 +1,4 @@
-"""The non-streamed reply restore as it was before the generic walk (main 5e9c9d48), kept as
+"""The non-streamed reply restore as it was before the generic walk (main 5e9c9d48 with #310), kept as
 the reference the oracle test compares `streaming.reply_restore.restore_reply` with.
 
 Test-only. Copied from api/main.py (`_rehydrate_decoded_leaves`, `_rehydrate_reasoning_fields`,
@@ -14,6 +14,7 @@ import functools
 from typing import Any, Dict, List, Optional
 
 from llm_shield_proxy.api.main import _RehydrateBudget as Budget
+from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.native_formats import NativeRestorer
 from llm_shield_proxy.streaming.responses_api import restore_response_object
 from llm_shield_proxy.streaming.streaming import (
@@ -141,6 +142,10 @@ def rehydrate_json_response(
                 # entirely and handed the caller a placeholder as a tool argument. Its
                 # `input` is a decoded object, so its leaves are restored in place.
                 block["input"] = rehydrate_decoded_leaves(block.get("input"), vault, 0, budget)
+            # A citation quotes the request's documents as the provider saw them (main after #310).
+            citations = block.get("citations")
+            for citation in citations if isinstance(citations, list) else []:
+                restore_citation(citation, functools.partial(budget.rehydrate, vault))
 
     # 3. OpenAI Responses API output items, and its output_text field
     if isinstance(res_copy.get("output"), list):
