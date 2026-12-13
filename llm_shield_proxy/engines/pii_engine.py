@@ -766,6 +766,76 @@ def _is_ipv6_address(value: str) -> bool:
     return True
 
 
+# A password a person chose is short and low in entropy, so the entropy check never finds it.
+# The password of a URL ("scheme://user:PASSWORD@host") is found by its place alone. A value
+# in that place that is no literal (a variable, a template, a masked value) is left alone.
+_PASSWORD_WORDS = frozenset({"password", "passwd", "pwd", "pass", "passphrase"})
+_PASSWORD_MAX_CHARS = 256
+# "://" (or ":\/\/", as some JSON writers escape it) with an "@" before the authority ends:
+# only these are read in Python.
+_URL_WITH_USER = re.compile(r":(?:\\?/){2}(?=[^\s/?#\"'<>`\\@]{0,512}@)")
+_URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
+_DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
+_TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
+_MASKED = re.compile(r"[*xX\u2022#._-]+")
+_PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
+
+
+def _url_password_value(value: str) -> bool:
+    """Whether `value`, the password part of a URL, is a literal password."""
+    if not 1 <= len(value) <= _PASSWORD_MAX_CHARS or value.lower() in _PASSWORD_WORDS:
+        return False
+    if value[0] in "$[" or "]" in value or "{" in value or _TEMPLATE.search(value):
+        return False  # "${DB_PASS}", "$PW", "%s", "{password}", a stand-in in tags or crypto mode
+    return not (_MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value))
+
+
+def _url_passwords(text: str) -> Iterator[Tuple[int, int]]:
+    """The password of each "scheme://user:password@host" (the user may be empty)."""
+    for anchor in _URL_WITH_USER.finditer(text):
+        if not anchor.start() or not text[anchor.start() - 1].isalnum():
+            continue
+        authority = _URL_AUTHORITY.match(text, anchor.end())
+        if authority is None or len(authority.group(0)) > 512:
+            continue
+        found = authority.group(0)
+        at = found.rfind("@")
+        colon = found.find(":", 0, at) if at > 0 else -1
+        host = found[at + 1 : at + 2]
+        if colon < 0 or not (host.isalnum() or host == "["):
+            continue
+        if _DIGEST_HOST.match(found, at + 1):  # "docker://python:3.12@sha256:..."
+            continue
+        if _url_password_value(found[colon + 1 : at]):
+            yield anchor.end() + colon + 1, anchor.end() + at
+
+
+class _PasswordFinder(_Gated):
+    """A password format: `find` reads the text around each `anchor` in Python, as a regex
+    alone cannot tell a literal from code. Scanned only while DETECT_PASSWORDS is on."""
+
+    __slots__ = ("find",)
+
+    def __init__(self, anchor: re.Pattern[str], needs: Tuple[str, ...], find: Callable[[str], Iterator[Tuple[int, int]]]) -> None:
+        super().__init__(anchor, needs)
+        self.find = find
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _possible(self, text: str) -> bool:
+        return bool(settings.DETECT_PASSWORDS) and super()._possible(text)
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        for start, end in self.find(text):
+            yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        found = self.search(text)
+        return found if found is not None and found.span() == (0, len(text)) else None
+
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
@@ -868,6 +938,9 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ),
     # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
     ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
+    # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
+    # listed password, but never a key.
+    ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
@@ -932,7 +1005,7 @@ _DIGIT_RUN_SEPARATORS = "-. "
 # 4bae2c7d83" used to become one span over the hash, the space and the "4". Phone, card and
 # other number spans grow as in 1.8.0: the digits they take are the value's own.
 _NO_SPACE_TYPES: frozenset[str] = frozenset(
-    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY"}
+    {"SECRET_KEY", "AWS_API_KEY", "GITHUB_PAT", "SLACK_TOKEN", "JWT_TOKEN", "SSH_PRIVATE_KEY", "PASSWORD"}
 )
 
 
@@ -1055,10 +1128,11 @@ NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | _SCHEMA_CONTAINE
 
 # Detectors trusted on an object key. A key is not prose: a numeric-string map key, a date
 # or a content hash matches PHONE, LONG_DIGIT_RUN or the entropy tier, and renaming it
-# changes the application's data. Card numbers in keys must also pass IIN and Luhn.
+# changes the application's data. Card numbers in keys must also pass IIN and Luhn. A URL
+# password in an id or a media URL is sent as written: a provider fetching the URL needs it.
 _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
     {
-        "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON",
+        "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON", "PASSWORD",
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )
@@ -1320,9 +1394,12 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
     # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
     # covered: they are the part past a kept span.
+    #
+    # A PASSWORD span goes after a span of another type with the same start and end, so a
+    # URL password that is also an address, a number or a key keeps the type it had before.
     ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
     raw_spans.sort(
-        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]))
+        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD")
     )
     non_overlapping: List[Tuple[int, int, str, str]] = []
     dropped: List[Tuple[int, int, str, str]] = []

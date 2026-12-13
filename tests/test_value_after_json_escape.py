@@ -141,7 +141,9 @@ def test_every_built_in_pattern_with_a_boundary_has_an_escape_aware_form():
     for name, pattern in pe.TIER1_PATTERNS + [("SECRET_KEY", pe.CANDIDATE_SECRET_PATTERN)]:
         regex = pattern.regex if isinstance(pattern, pe._Gated) else pattern
         twin = pe._escape_aware(regex)
-        if name == "SSH_PRIVATE_KEY":
+        # A private key has no left boundary. A URL password is read in Python, which reads a
+        # JSON-escaped "://" itself (tests/test_passwords_in_urls.py).
+        if name in ("SSH_PRIVATE_KEY", "PASSWORD"):
             assert twin is regex
         else:
             assert twin is not regex, name

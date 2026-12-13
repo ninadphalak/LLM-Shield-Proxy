@@ -50,13 +50,33 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters (two addresses written with all eight groups of four digits). The run must parse as one
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
+- A password a person chose is short and low in entropy, so the entropy check does not find it.
+  A password is found ONLY inside a URL with a user part (`scheme://user:PASSWORD@host`, type
+  `PASSWORD`, since 1.12.0). A password after a label is NOT found (`DB_PASS=Winter2025!`,
+  `password: hunter2`, `--password X`, a JSON field named `password`, `?password=` in a query
+  string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
+  label is still replaced when the key or entropy rules find it, as before. In a URL a `/`, `?`,
+  `#` or space in the password must be percent-encoded, as the URL standard requires; written
+  raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
+  `` ` ``, `\`, `{` or `]`, starts with `$` or `[`, holds a `%` not followed by two hex digits,
+  or is longer than 256 characters, nor when the host after the `@` does not start with a letter, a digit or `[`
+  (`${DB_HOST}`, `{{ host }}`, `%s`, `_db`). A
+  variable, a template (`${DB_PASS}`, `{{ pw }}`, `%s`), a masked value (`****`, `xxxx`) and the
+  word `password` are left alone. When the host name holds a dot followed by two or more letters
+  (`db.example.com`, `db.internal`) and the password ends in a letter, a digit or `.`, `_`, `%`,
+  `+` or `-` (`postgres://app:Win!ter2025@db.example.com`), the `EMAIL` rule reads that end of the
+  password and the host as an address, so the host is replaced too, as before. A password made
+  only of those characters is then replaced whole, with the host, as `EMAIL`. A password that is also an IP address, a phone
+  number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
+  written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
+  URL text.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read
   with the Tier 1 formats only, without the entropy tier: a key that text finds only by its
   entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is forwarded there. There
-  a phone number, an IP address or a digit run that is not a card number is not replaced (an
-  id is not a phone number). A card number written as a bare digit run counts there only as the
+  a phone number, an IP address, a URL password or a digit run that is not a card number is not
+  replaced (an id is not a phone number). A card number written as a bare digit run counts there only as the
   whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by
   `_` (`call_<SSN>`) is not found, as in text.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
