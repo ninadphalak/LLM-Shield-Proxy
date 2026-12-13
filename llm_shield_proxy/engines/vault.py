@@ -15,7 +15,6 @@ import asyncio
 import bisect
 import contextlib
 import contextvars
-import functools
 import hashlib
 import hmac
 import json
@@ -170,19 +169,12 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
-# Which shape a type's stand-in may keep, read from the type name in the order
-# `_synthetic_for` reads it: the hex of a key or token type, the digits of a phone or digit-run
-# type. Every other type (a name, an e-mail address, an SSN, an IP address, a card, an IBAN, a
-# password, an encoded or a custom type) gets the stand-in of its type: the shape of a
-# password or of a custom value could tell what it is made of.
-_TYPE_ORDER = (
-    (("PERSON", "NAME", "EMAIL", "SSN"), None),
-    (("PHONE",), "digits"),
-    (("IP", "CREDIT_CARD", "IBAN"), None),
-    (("KEY", "SECRET", "TOKEN", "PAT"), "hex"),
-    (("GPE", "LOC", "NINO"), None),
-    (("DIGIT", "MRN"), "digits"),
-)
+# Which shape a built-in type's stand-in may keep: the hex of a secret, the digits of a phone
+# number or a digit run. The names are matched exactly. Every other type (a name, an e-mail
+# address, an SSN, an IP address, a card, an IBAN, a password, an encoded or a custom type,
+# whatever its name holds) gets the stand-in of its type: the shape of a password or of a
+# custom value could tell what it is made of.
+_KEPT_SHAPE = {"SECRET_KEY": "hex", "PHONE": "digits", "LONG_DIGIT_RUN": "digits", "MRN": "digits"}
 # Hex digits of one letter case, and digits with the separators of build, order and version
 # numbers, dates and times. At most 64 characters (a SHA-256 digest), because a stream keeps
 # every prefix of every stand-in in an index: a longer value keeps the stand-in of its type.
@@ -192,14 +184,6 @@ _DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
 # stand-in. So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
 _WRITTEN_AS_PHONE = re.compile(r"(?:(?:1[ .-])?\d{3}[ .-])?\d{3}[ .-]\d{4}")
 _SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
-
-
-@functools.lru_cache(maxsize=256)
-def _kept_shape(entity_type: str) -> Optional[str]:
-    for marks, shape in _TYPE_ORDER:
-        if any(mark in entity_type for mark in marks):
-            return shape
-    return None
 
 
 def _looks_like_card(digits: str) -> bool:
@@ -257,7 +241,7 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     as an AWS key id or a build number as a phone number."""
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
-    shape = _kept_shape(entity_type)
+    shape = _KEPT_SHAPE.get(entity_type)
     if shape:
         shaped = _same_shape(original, seed, shape)
         if shaped is not None:

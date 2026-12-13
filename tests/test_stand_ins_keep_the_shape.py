@@ -12,11 +12,13 @@ import re
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
+from llm_shield_proxy.engines.pii_engine import PIIEngine, pii_engine
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -168,5 +170,22 @@ def test_a_drawn_stand_in_is_never_a_card_number_or_an_ssn_or_a_short_number():
     shorts = [("123456", "digits"), ("12-34.56", "digits"), ("4bae2c", "hex"), ("4bae2c7d83", "digits")]
     assert [vault_module._same_shape(value, 1, shape) for value, shape in shorts] == [None] * 4
     assert len(vault_module._same_shape("4bae2c7", 1, "hex") or "") == 7
-    # A password or a custom type shows neither its length nor what it is made of.
-    assert [vault_module._kept_shape(t) for t in ("PASSWORD", "EMPLOYEE_ID", "SECRET_KEY", "PHONE")] == [None, None, "hex", "digits"]
+
+
+def test_a_custom_type_keeps_the_stand_in_of_its_type_whatever_its_name_holds(httpx_mock, monkeypatch, tmp_path):
+    """A custom value shows neither its length nor what it is made of, even when the rule's
+    name holds KEY, TOKEN, PAT (as in DISPATCH), PHONE or DIGIT."""
+    monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed: f"std{seed % 10**12}")
+    names = ["PATIENT_ID", "INTERNAL_TOKEN", "DISPATCH_REF", "BADGE_DIGITS", "DESK_PHONE", "VAULT_KEY"]
+    values = ["ab12c4e6a8b0", "cd34e6f8a0b2", "ef56a8b0c2d4", "1234_5678", "20250304.77", "fe98dc76ba54"]
+    rules = [{"name": n, "pattern": r"\b" + re.escape(v) + r"\b"} for n, v in zip(names, values)]
+    patterns = tmp_path / "patterns.yaml"
+    patterns.write_text(yaml.safe_dump({"custom_patterns": rules}))
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(patterns))
+    engine = PIIEngine()
+    monkeypatch.setattr(pii_engine, "_global_strict_profile", engine._global_strict_profile)
+    monkeypatch.setattr(pii_engine, "entity_types", engine.entity_types)
+
+    sent, _ = _post(" ; ".join(values), httpx_mock, "shape-custom")
+
+    assert [bool(re.fullmatch(r"std\d+", part)) for part in sent.split(" ; ")] == [True] * len(values), sent
