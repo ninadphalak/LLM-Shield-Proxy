@@ -329,6 +329,14 @@ def _fail_open_fallback(
     return fallback
 
 
+def _uninspectable_message(error: UnmappedBlobError, skip_keys_hint: bool) -> str:
+    """The HTTP 413 message for a refused blob; the payload_skip_keys hint for an object root."""
+    message = f"Uninspectable payload at '{error.json_path}'."
+    if skip_keys_hint:
+        message += " Declare it in payload_skip_keys for this key, or raise PAYLOAD_MAX_REDACT_STRING_LENGTH."
+    return message
+
+
 def _unmapped_blob_refusal(
     error: UnmappedBlobError, virtual_key_id: str, request_id: Optional[str], message: str
 ) -> RequestRefused:
@@ -384,11 +392,7 @@ def _scan_post_object(
                     scanned.body = pii_engine.redact_payload(payload, vault, profile)
             except UnmappedBlobError as blob_error:
                 raise _unmapped_blob_refusal(
-                    blob_error,
-                    virtual_key_id,
-                    request_id,
-                    f"Uninspectable payload at '{blob_error.json_path}'. Declare it in payload_skip_keys "
-                    "for this key, or raise PAYLOAD_MAX_REDACT_STRING_LENGTH.",
+                    blob_error, virtual_key_id, request_id, _uninspectable_message(blob_error, True)
                 ) from None
             scanned.entities = _vault_count(vault) - before
     except RequestRefused:
@@ -484,7 +488,7 @@ def _scan_json_value(
             redacted = _redact_any_json(body, vault, profile)
     except UnmappedBlobError as blob_error:
         raise _unmapped_blob_refusal(
-            blob_error, virtual_key_id, request_id, f"Uninspectable payload at '{blob_error.json_path}'."
+            blob_error, virtual_key_id, request_id, _uninspectable_message(blob_error, False)
         ) from None
     except ScanBudgetExceeded as budget_error:
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
@@ -600,9 +604,7 @@ def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str) -> Sca
     except ScanBudgetExceeded:
         raise
     except UnmappedBlobError as blob_error:
-        message = f"Uninspectable payload at '{blob_error.json_path}'."
-        if isinstance(payload, dict):
-            message += " Declare it in payload_skip_keys for this key, or raise PAYLOAD_MAX_REDACT_STRING_LENGTH."
+        message = _uninspectable_message(blob_error, isinstance(payload, dict))
         raise _unmapped_blob_refusal(blob_error, virtual_key_id, None, message) from None
     except json.JSONDecodeError:
         # Type name only: a decode error names a position, and some name a fragment.
