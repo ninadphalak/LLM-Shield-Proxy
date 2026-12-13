@@ -1169,10 +1169,11 @@ def _path_scans_numbers(json_path: str) -> bool:
 
 # Detectors trusted on an object key. A key is not prose: a numeric-string map key, a date
 # or a content hash matches PHONE, LONG_DIGIT_RUN or the entropy tier, and renaming it
-# changes the application's data. Card numbers in keys must also pass IIN and Luhn.
+# changes the application's data. Card numbers in keys must also pass IIN and Luhn. A URL
+# password in an id or a media URL is sent as written: a provider fetching the URL needs it.
 _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
     {
-        "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON",
+        "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON", "PASSWORD",
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )

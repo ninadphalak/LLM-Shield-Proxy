@@ -111,6 +111,27 @@ def test_a_url_password_in_tool_call_arguments_and_tool_results_is_replaced(name
     _check_replaced(name, sent[2]["content"])
 
 
+def test_a_url_password_in_a_tool_call_id_or_an_image_url_is_sent_as_written(httpx_mock):
+    # Ids and media URLs are read only by the formats of 1.8.0 and the key formats, as before.
+    url = "postgres://admin:Wint" "er2025q!@db:5432/prod"
+    image = "https://admin:Wint" "er2025q!@img.example/a.png"
+    call = {"id": url, "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    body = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": url}, {"type": "image_url", "image_url": {"url": image}}]},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": url, "content": "ok"},
+        ]
+    }
+
+    sent = _sent(body, httpx_mock)["messages"]
+
+    assert sent[0]["content"][1]["image_url"]["url"] == image
+    assert sent[1]["tool_calls"][0]["id"] == url
+    assert sent[2]["tool_call_id"] == url
+    assert sent[0]["content"][0]["text"] == "postgres://admin:[PASSWORD_1]@db:5432/prod"
+
+
 def test_a_url_written_with_json_escaped_slashes_is_read(httpx_mock):
     text = '{"dsn": "postgres:\\/\\/admin:Esc4ped' '!pw@db:5432\\/prod"}'
 
