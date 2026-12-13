@@ -10,7 +10,7 @@ The proxy reads the `X-Shield-Masking-Mode` header and stores the allowed settin
 
 The available modes are:
 1. **`SYNTHETIC` (Default):** Replaces detected entities with deterministic, format-aware substitutes (e.g., synthetic SSNs or names). This retains syntax for downstream validation, though task quality remains workload-dependent.
-   A hash or a number keeps its shape: a commit hash, digest or trace id in hex digits (7 to 64 of them) gets other hex digits of the same length and letter case, and a build, order or version number gets other digits with its dots, dashes and other separators in place. Names, e-mail addresses, SSNs, card numbers, IP addresses, keys with a known prefix and numbers written as phone numbers get a stand-in of their type, as before.
+   A hash or a number keeps its shape: a commit hash, digest or trace id in hex digits (7 to 64 of them) gets other hex digits of the same length and letter case, and a build, order or version number gets other digits with its dots, dashes and other separators in place. Names, e-mail addresses, SSNs, card numbers, IP addresses, passwords, keys with a known prefix, custom types and numbers written as phone numbers get a stand-in of their type, as before.
 2. **`STRUCTURAL_TAG`:** Replaces entities with explicit, bracketed placeholders (e.g., `[EMAIL_1]`). This is ideal for legacy compliance pipelines or explicit regex auditing.
 3. **`SCRUB`:** Replaces a detected value with `***` and does not create a rehydration mapping. It acts as a one-way redaction. 
 4. **`STATELESS_CRYPTO`:** Secures data in-transit using AES-256-GCM envelope encryption directly within the payload, bypassing the need for Redis storage.

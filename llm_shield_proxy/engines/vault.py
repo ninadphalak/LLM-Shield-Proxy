@@ -170,15 +170,18 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     return "ref_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyz23456789", k=12))
 
 
-# Whether a type's stand-in may take the shape of the original, read from the type name in
-# the order `_synthetic_for` reads it. Names, e-mail addresses, SSNs, IP addresses, cards,
-# IBANs, places and NINOs always get the stand-in of their type.
+# Which shape a type's stand-in may keep, read from the type name in the order
+# `_synthetic_for` reads it: the hex of a key or token type, the digits of a phone or digit-run
+# type. Every other type (a name, an e-mail address, an SSN, an IP address, a card, an IBAN, a
+# password, an encoded or a custom type) gets the stand-in of its type: the shape of a
+# password or of a custom value could tell what it is made of.
 _TYPE_ORDER = (
-    (("PERSON", "NAME", "EMAIL", "SSN"), False),
-    (("PHONE",), True),
-    (("IP", "CREDIT_CARD", "IBAN"), False),
-    (("KEY", "SECRET", "TOKEN", "PAT"), True),
-    (("GPE", "LOC", "NINO"), False),
+    (("PERSON", "NAME", "EMAIL", "SSN"), None),
+    (("PHONE",), "digits"),
+    (("IP", "CREDIT_CARD", "IBAN"), None),
+    (("KEY", "SECRET", "TOKEN", "PAT"), "hex"),
+    (("GPE", "LOC", "NINO"), None),
+    (("DIGIT", "MRN"), "digits"),
 )
 # Hex digits of one letter case, and digits with the separators of build, order and version
 # numbers, dates and times. At most 64 characters (a SHA-256 digest), because a stream keeps
@@ -192,11 +195,11 @@ _SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
 
 
 @functools.lru_cache(maxsize=256)
-def _shape_kept(entity_type: str) -> bool:
-    for marks, kept in _TYPE_ORDER:
+def _kept_shape(entity_type: str) -> Optional[str]:
+    for marks, shape in _TYPE_ORDER:
         if any(mark in entity_type for mark in marks):
-            return kept
-    return True
+            return shape
+    return None
 
 
 def _looks_like_card(digits: str) -> bool:
@@ -210,8 +213,8 @@ def _looks_like_card(digits: str) -> bool:
     return total % 10 == 0
 
 
-def _same_shape(original: str, seed: int) -> Optional[str]:
-    """A stand-in with the shape of `original`, or None when it has no simple shape.
+def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
+    """A stand-in with the shape of `original`, or None when it does not have `shape`.
 
     A hex value (a commit hash, a digest, a trace id) gets hex digits of the same length and
     letter case. Digits with separators (a build or order number, a timestamp) get other
@@ -220,7 +223,7 @@ def _same_shape(original: str, seed: int) -> Optional[str]:
     original, loses the letters or the digits the original has, or reads as a card or an SSN.
     """
     number = bool(_DIGIT_SHAPE.fullmatch(original)) and not _WRITTEN_AS_PHONE.fullmatch(original)
-    if not number and not _HEX_SHAPE.fullmatch(original):
+    if shape != ("digits" if number else "hex") or not (number or _HEX_SHAPE.fullmatch(original)):
         return None
     separators = [(i, c) for i, c in enumerate(original) if not c.isdigit()] if number else []
     size = len(original) - len(separators)
@@ -254,8 +257,9 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     as an AWS key id or a build number as a phone number."""
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
-    if _shape_kept(entity_type):
-        shaped = _same_shape(original, seed)
+    shape = _kept_shape(entity_type)
+    if shape:
+        shaped = _same_shape(original, seed, shape)
         if shaped is not None:
             return shaped
     return _synthetic_for(fake, entity_type, seed)

@@ -136,8 +136,8 @@ def test_a_stand_in_the_model_puts_in_tool_call_arguments_is_restored(stream, ht
 
 
 def test_other_values_keep_the_stand_in_of_their_type(httpx_mock, monkeypatch):
-    """E-mail addresses, SSNs, cards, IP addresses, key formats, numbers written as phone
-    numbers, mixed-case tokens and hex longer than 64 digits get the stand-in of their type."""
+    """E-mail addresses, SSNs, cards, IP addresses, key formats, numbers written as phone numbers,
+    mixed-case tokens and hex longer than 64 digits get the stand-in of their type."""
     monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed: f"std{seed % 10**12}")
     values = [
         "jane.doe@example.com", "123-45-6789", "4111 1111 1111 1111", "10.20.30.40",
@@ -160,10 +160,13 @@ def _luhn_valid(digits: str) -> bool:
 def test_a_drawn_stand_in_is_never_a_card_number_or_an_ssn_or_a_short_number():
     for seed in range(20000):
         for original in ("4111111111111111", "1234-5678-9012-3456", "123 45 6789", "2025030412345"):
-            stand_in = vault_module._same_shape(original, seed)
+            stand_in = vault_module._same_shape(original, seed, "digits")
             assert stand_in != original
             digits = re.sub(r"\D", "", stand_in or "")
             assert not (13 <= len(digits) <= 19 and _luhn_valid(digits)), (original, stand_in)
             assert not re.fullmatch(r"\d{3}[ -]\d{2}[ -]\d{4}", stand_in or "")
-    assert [vault_module._same_shape(short, 1) for short in ("123456", "12-34.56", "4bae2c")] == [None] * 3
-    assert len(vault_module._same_shape("4bae2c7", 1) or "") == 7
+    shorts = [("123456", "digits"), ("12-34.56", "digits"), ("4bae2c", "hex"), ("4bae2c7d83", "digits")]
+    assert [vault_module._same_shape(value, 1, shape) for value, shape in shorts] == [None] * 4
+    assert len(vault_module._same_shape("4bae2c7", 1, "hex") or "") == 7
+    # A password or a custom type shows neither its length nor what it is made of.
+    assert [vault_module._kept_shape(t) for t in ("PASSWORD", "EMPLOYEE_ID", "SECRET_KEY", "PHONE")] == [None, None, "hex", "digits"]
