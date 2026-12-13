@@ -172,12 +172,41 @@ def test_a_data_uri_with_a_value_in_its_prefix_has_the_value_replaced(httpx_mock
     assert forwarded == "data:text/plain;name=[EMAIL_1];base64," + CLEAN_PAYLOAD
 
 
-def test_a_data_uri_with_nothing_found_is_forwarded_byte_for_byte(httpx_mock, monkeypatch):
-    """A zero-width space in the prefix: nothing is found, so the URI is not rebuilt without it."""
+TAGS = "".join(chr(0xE0000 + ord(c)) for c in "hidden text")  # Unicode tag characters, built at run time
+PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64))).decode()
+WRAPPED = CLEAN_PAYLOAD[:8] + "\r\n" + CLEAN_PAYLOAD[8:]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["data:text/plain;name=note" + ZWSP + ".txt;base64,", "data:text/plain;name=" + TAGS + ";base64,"],
+    ids=["zero-width-space", "tag-characters"],
+)
+@pytest.mark.parametrize("payload", [CLEAN_PAYLOAD, WRAPPED], ids=["one-line", "wrapped"])
+def test_a_data_uri_with_nothing_found_is_forwarded_byte_for_byte(httpx_mock, monkeypatch, prefix, payload):
+    """Nothing is found in the prefix or the decoded text: the whole URI goes out as written,
+    invisible characters in the prefix included (documented in LIMITATIONS.md)."""
     _tag_mode(monkeypatch)
-    value = "data:text/plain;name=note" + ZWSP + ".txt;base64," + CLEAN_PAYLOAD
+    value = prefix + payload
 
     assert _metadata_note(httpx_mock, value) == value
+
+
+def test_a_data_uri_of_an_image_with_invisible_characters_in_its_prefix_is_forwarded_as_written(httpx_mock, monkeypatch):
+    _tag_mode(monkeypatch)
+    value = "data:image/png;name=a" + ZWSP + TAGS + ".png;base64," + PNG
+
+    assert _metadata_note(httpx_mock, value) == value
+
+
+def test_a_data_uri_with_a_value_in_its_text_loses_the_invisible_characters_of_its_prefix(httpx_mock, monkeypatch):
+    _tag_mode(monkeypatch)
+    payload = base64.b64encode(("mail john.doe" + "@example.com").encode()).decode()
+
+    forwarded = _metadata_note(httpx_mock, "data:text/plain;name=a" + ZWSP + TAGS + ";base64," + payload)
+
+    assert forwarded.startswith("data:text/plain;name=a;base64,")
+    assert base64.b64decode(forwarded.split(",", 1)[1]).decode() == "mail [EMAIL_1]"
 
 
 # The same on the OpenAI Responses and Gemini routes, through a virtual key.
