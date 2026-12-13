@@ -772,8 +772,16 @@ _PASSWORD_MAX_CHARS = 256
 _KEY_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _KEY_MAX_CHARS = 64
 _KEY_WORD_BREAK = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
-_LABEL_ANCHOR = re.compile(r"[Pp](?:[Aa][Ss][Ss]|[Ww][Dd])")
-_URL_ANCHOR = re.compile(r":(?:\\?/){2}")  # "://", and ":\/\/" as some JSON writers escape it
+# A password word that ends a key, followed by a separator ("=", ":"), ">" (an XML element) or a
+# space ("--password VALUE"). Found in C, so "passed" or "bypass" in prose and logs costs no
+# Python work.
+_LABEL_ANCHOR = re.compile(
+    r"[Pp](?:[Aa][Ss][Ss](?:[Ww](?:[Oo][Rr][Dd]|[Dd])|[Pp][Hh][Rr][Aa][Ss][Ee])?|[Ww][Dd])[0-9]{0,4}"
+    r"(?=(?:\\?[\"'`])?[ \t]{0,32}[=:]|[> \t])"
+)
+# "://" (or ":\/\/", as some JSON writers escape it) with an "@" before the authority ends:
+# only these are read in Python.
+_URL_WITH_USER = re.compile(r":(?:\\?/){2}(?=[^\s/?#\"'<>`\\@]{0,512}@)")
 _URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
 _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
 # A Python type annotation before the value: "password: str = ...", "password: Optional[str] = ...".
@@ -788,6 +796,7 @@ _TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
 _MASKED = re.compile(r"[*xX•#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_WHITESPACE = re.compile(r"\s")
 _DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 _NOT_A_PASSWORD = frozenset(
     {"none", "null", "nil", "true", "false", "undefined", "nan", "yes", "no", "on", "off", "empty", "string", "str",
@@ -797,7 +806,7 @@ _NOT_A_PASSWORD = frozenset(
 
 def _password_value(value: str, *, quoted: bool, literal: bool, key_word: str, colon: bool, after_space: bool) -> bool:
     """Whether `value`, written after a password label, is a literal password (see above)."""
-    if not 4 <= len(value) <= _PASSWORD_MAX_CHARS or any(character.isspace() for character in value):
+    if not 4 <= len(value) <= _PASSWORD_MAX_CHARS or _WHITESPACE.search(value):
         return False
     lowered = value.lower()
     if lowered in _PASSWORD_WORDS or lowered in _NOT_A_PASSWORD or _PASSWORD_STAND_IN.fullmatch(value):
@@ -981,7 +990,7 @@ def _url_password_value(value: str) -> bool:
 
 def _url_passwords(text: str) -> Iterator[Tuple[int, int]]:
     """The password of each "scheme://user:password@host" (the user may be empty)."""
-    for anchor in _URL_ANCHOR.finditer(text):
+    for anchor in _URL_WITH_USER.finditer(text):
         if not anchor.start() or not text[anchor.start() - 1].isalnum():
             continue
         authority = _URL_AUTHORITY.match(text, anchor.end())
@@ -1129,7 +1138,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
     # A password a person chose, in a URL or after a password label. Its own type, not
     # SECRET_KEY: REDACTION_ALLOW_VALUES may keep a listed password, but never a key.
-    ("PASSWORD", _PasswordFinder(_URL_ANCHOR, ("://", ":\\/\\/"), _url_passwords)),
+    ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
     ("PASSWORD", _PasswordFinder(_LABEL_ANCHOR, ("pass", "PASS", "Pass", "pwd", "PWD", "Pwd"), _label_passwords)),
 ]
 
