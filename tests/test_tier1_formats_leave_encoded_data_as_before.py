@@ -109,8 +109,10 @@ def test_base64_text_in_a_message_is_checked_with_the_1_8_formats(httpx_mock, mo
     assert "42 68 53 07" not in forwarded and "536 22 8147" not in forwarded, forwarded
 
 
-def test_a_media_field_is_recognised_as_in_1_8(httpx_mock):
-    """Short one-case audio bytes that only a newer format reads as a value stay media."""
+def test_a_media_field_is_recognised_as_in_1_8(httpx_mock, monkeypatch):
+    """Short one-case audio bytes that only a newer format reads as a value are still read as
+    a media payload. Bytes that is_binary() does not prove binary are text: the phone number
+    in them is replaced. REFERENCE_FIELD_SCAN=off forwards them as sent, as 1.11.0 did."""
     data = "4155552671x20400"
     body = {
         "model": "gpt-4o",
@@ -118,5 +120,10 @@ def test_a_media_field_is_recognised_as_in_1_8(httpx_mock):
     }
 
     sent, _ = _send(body, httpx_mock)
+    audio = sent["messages"][0]["content"][0]["input_audio"]
+    assert set(audio) == {"data", "format"} and audio["format"] == "wav"
+    assert "4155552671" not in audio["data"]
 
+    monkeypatch.setattr(settings, "REFERENCE_FIELD_SCAN", "off")
+    sent, _ = _send(body, httpx_mock)
     assert sent["messages"][0]["content"][0]["input_audio"]["data"] == data

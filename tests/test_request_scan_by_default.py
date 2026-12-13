@@ -209,10 +209,18 @@ def test_replayed_text_that_starts_like_a_data_uri_is_still_scanned(engine, deep
         assert EMAIL not in sent
 
 
-def test_a_media_url_is_not_rewritten(engine, deep, vault):
-    """An image part's URL is a reference; rewriting an email-shaped path breaks it."""
+def test_a_media_url_is_read_by_the_structured_detectors(engine, deep, vault, monkeypatch):
+    """An image part's URL is a reference: a plain one goes out as sent, an email in it is
+    replaced. REFERENCE_FIELD_SCAN=off forwards it as sent, as 1.11.0 did."""
+    plain = "https://cdn.example.com/img/8f14e45fceea167a5a36dedd4bea2543.png?w=512"
     url = f"https://cdn.example.com/{EMAIL}.png"
-    payload = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
+    payload = {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}}, {"type": "image_url", "image_url": {"url": plain}},
+    ]}]}
+    sent = _sent(engine, vault, payload)
+    assert EMAIL not in sent
+    assert plain in sent
+    monkeypatch.setattr(settings, "REFERENCE_FIELD_SCAN", "off")
     assert url in _sent(engine, vault, payload)
 
 

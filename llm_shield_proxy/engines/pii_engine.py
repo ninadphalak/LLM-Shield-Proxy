@@ -1105,6 +1105,16 @@ _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
 )
 
 
+def _high_confidence(spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
+    """The spans trusted in an identifier: see _LOW_CONFIDENCE_KEY_ENTITIES."""
+    return [
+        span
+        for span in spans
+        if span[2] not in _LOW_CONFIDENCE_KEY_ENTITIES
+        and (span[2] != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high")
+    ]
+
+
 # Numeric request settings whose value is never an identifier, wherever they appear. A
 # random `seed` is routinely 9+ digits and would otherwise read as a phone number.
 _NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
@@ -1173,13 +1183,16 @@ _SCHEMA_VALUE_KEYWORDS: frozenset[str] = frozenset({"enum", "const", "examples",
 
 
 # Inside a message, content block or input item, every field the shape walk does not handle
-# is scanned (see _redact_remaining_fields). Two kinds of DIRECT field are not; anything deeper
-# is walked whatever its key is called, so `metadata.name` or `metadata.data` is ordinary data.
+# is scanned in full (see _redact_remaining_fields). Two kinds of DIRECT field are scanned
+# differently; anything deeper is walked whatever its key is called, so `metadata.name` or
+# `metadata.data` is ordinary data.
 #
 # A string under one of these keys: identifiers that link a tool result to its call or name a
 # tool, and blobs the provider verifies byte for byte (a thinking `signature`,
-# `redacted_thinking` `data`, `encrypted_content`). Rewriting them breaks the request, and
-# their high entropy is what Tier 2 flags.
+# `redacted_thinking` `data`, `encrypted_content`). Rewriting a real one breaks the request,
+# and their high entropy is what Tier 2 flags, so they get the reference scan
+# (_redact_reference_field): encoded binary goes out unchanged, anything else is read by the
+# structured detectors only.
 _OPAQUE_MESSAGE_KEYS: frozenset[str] = frozenset(
     {
         "id", "tool_call_id", "tool_use_id", "call_id", "name", "signature", "thought_signature", "data",
@@ -1232,16 +1245,31 @@ def _looks_like_media_bytes(payload: str, has_pii: Optional[Callable[[str], bool
 # Media fields that hold the bytes themselves.
 _MEDIA_BYTES_KEYS: frozenset[str] = frozenset({"data", "file_data"})
 
-# Identifier keys whose STRING values go out unchanged at any depth of the scan, not only as a
-# direct field: an `audio.id`, an annotation's `file_id`, a nested tool `call_id`. Rewriting
-# one breaks the reference, a high-entropy id is what Tier 2 flags, and these names hold ids,
-# not personal data. `name` and `data` are not here: below a direct field they are ordinary
-# data (`metadata.name`), so they are only skipped as direct fields.
+# Identifier keys whose STRING values get the reference scan at any depth of the scan, not
+# only as a direct field: an `audio.id`, an annotation's `file_id`, a nested tool `call_id`.
+# Rewriting a real one breaks the reference and a high-entropy id is what Tier 2 flags, so
+# only the structured detectors read them. `name` and `data` are not here: below a direct
+# field they are ordinary data (`metadata.name`), scanned in full.
 # `thought_signature` is Gemini's: its OpenAI-compatible API carries it in a tool call's
 # `extra_content.google`, and rejects a replayed call whose signature changed.
 _NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
     {"id", "call_id", "tool_call_id", "tool_use_id", "file_id", "thought_signature"}
 )
+
+# Fields that hold bytes. What is_binary() proves to be encoded binary goes out unchanged.
+# Anything else in `data` or `file_data` is text and is scanned in full; anything else in a
+# signature is read by the structured detectors only.
+_BYTES_KEYS: frozenset[str] = frozenset(
+    {"data", "file_data", "signature", "thought_signature", "encrypted_content"}
+)
+
+# Handled keys whose string value no shape walk scans: a block's `type`, a message's `role`,
+# a tool call's `id`, a function's `name`, an interpreter image's `url`, a document source's
+# `media_type`. _redact_remaining_fields gives them the reference scan.
+_REFERENCE_HANDLED_KEYS: frozenset[str] = frozenset({"role", "type", "id", "name", "url", "media_type"})
+
+# A query pair of a URL, for the signed parameters a reference scan leaves alone.
+_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
 
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
@@ -1358,6 +1386,21 @@ def _skips_whole_value(key: Any, value: Any, protected: frozenset[str]) -> bool:
     if not isinstance(value, (dict, list)) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
         return True
     return key in settings.payload_operator_protected_keys_set or key in _policy_skip_keys()
+
+
+def _is_named_structure(key: Any, value: Any) -> bool:
+    """A string under a built-in structural key (`model`, `type`, `format`) nobody listed.
+
+    It is not skipped: it gets the reference scan, so a real model name or type tag is never
+    changed and an email or key written there is replaced. A key an operator put in
+    PAYLOAD_PROTECTED_KEYS, or a role in `payload_skip_keys`, is still skipped whole.
+    """
+    return (
+        isinstance(value, str)
+        and key in DEFAULT_PROTECTED_PAYLOAD_KEYS
+        and key not in settings.payload_operator_protected_keys_set
+        and key not in _policy_skip_keys()
+    )
 
 
 def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
@@ -1853,19 +1896,50 @@ def _encodes_binary(compact: str, urlsafe: bool) -> bool:
     return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
 
 
+# Base64 shorter than this is not proven binary by its bytes alone: 96 bytes is the size of a
+# key or a token, not of a file. A known file signature proves it at any length.
+_MIN_BINARY_CHARS = 128
+
+
+def is_binary(value: str) -> bool:
+    """True when `value` is encoded binary (an image, audio, a file, a signature), not text.
+
+    The one test for a field that holds bytes. A base64 `data:` URI whose payload is a known
+    file format or binary (_classify_data_uri). Plain base64 that starts with a known file
+    signature, at any length. Plain base64 of at least _MIN_BINARY_CHARS characters that
+    behaves like encoded binary (_encodes_binary_run). Anything else is text.
+    """
+    if _is_base64_data_uri(value):
+        return _is_binary_data_uri(value)
+    compact = value.replace("\r", "").replace("\n", "")
+    urlsafe = _base64_alphabet(compact)
+    if urlsafe is None:
+        return False
+    head = _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
+    if head is not None and _starts_with_file_signature(head):
+        return True
+    return len(compact) >= _MIN_BINARY_CHARS and _encodes_binary_run(value)
+
+
 def _is_blob(value: str, max_string_length: int) -> bool:
     """True for a string the walk treats as an attachment rather than as text.
 
     A base64 `data:` URI whose payload encodes binary, at any length. A `data:` prefix in
     front of anything else does not make a blob. Otherwise only a string past `max_string_length`
-    that behaves like encoded binary: one base64 alphabet throughout, both letter cases and
-    at most 30 percent digits, uniform line lengths if wrapped, a valid base64 length, and
-    sample windows that decode to bytes that are not mostly printable text.
+    that behaves like encoded binary (_encodes_binary_run).
     """
     if _is_base64_data_uri(value):
         return _is_binary_data_uri(value)
-    if len(value) <= max_string_length:
-        return False
+    return len(value) > max_string_length and _encodes_binary_run(value)
+
+
+def _encodes_binary_run(value: str) -> bool:
+    """Plain base64 that behaves like encoded binary.
+
+    One base64 alphabet throughout, both letter cases and at most 30 percent digits, uniform
+    line lengths if wrapped, a valid base64 length, and sample windows that decode to bytes
+    that are not mostly printable text.
+    """
     wrapped = "\n" in value or "\r" in value
     if wrapped and not _uniform_lines(value):
         return False
@@ -2803,7 +2877,7 @@ class PIIEngine:
                     # `audio.transcript` and whatever a provider adds next.
                     self._redact_remaining_fields(
                         msg_copy, _MESSAGE_HANDLED_KEYS, vault, active_profile,
-                        depth + 1, max_depth, "messages", restorable,
+                        depth + 1, max_depth, "messages", restorable, references=frozenset(),
                     )
 
                     redacted_messages.append(msg_copy)
@@ -2928,7 +3002,11 @@ class PIIEngine:
         # loop in payload order, so token numbering is what it was with the deep walk on.
         deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
         for key in list(new_payload):
-            if key in _TARGETED_PAYLOAD_KEYS or _skips_whole_value(key, new_payload[key], protected) or key == "extra_body":
+            if key in _TARGETED_PAYLOAD_KEYS or key == "extra_body":
+                continue
+            if _skips_whole_value(key, new_payload[key], protected):
+                if deep and _is_named_structure(key, new_payload[key]):
+                    new_payload[key] = self._redact_reference_field(key, new_payload[key], vault, active_profile)
                 continue
             if key in _END_USER_ID_KEYS:
                 continue
@@ -3009,13 +3087,108 @@ class PIIEngine:
         rule (formats_of_1_8), so a key is redacted exactly as 1.8.0 redacted it.
         """
         working = normalize_and_desmuggle(key)
-        spans = [
-            span
-            for span in self.detect_spans(working, active_profile, formats_of_1_8=True)
-            if span[2] not in _LOW_CONFIDENCE_KEY_ENTITIES
-            and (span[2] != "CREDIT_CARD" or classify_tier1_match("CREDIT_CARD", span[3])[1] == "high")
-        ]
-        return working, spans
+        return working, _high_confidence(self.detect_spans(working, active_profile, formats_of_1_8=True))
+
+    def _redact_reference(
+        self,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool = True,
+        url: bool = False,
+    ) -> str:
+        """An identifier, type tag, model name or signature, read by the structured detectors only.
+
+        The rule detect_key_spans applies to object keys: the 1.8.0 Tier 1 formats, high
+        confidence only, a card only with a payment IIN and a valid Luhn digit. No entropy tier,
+        no name model, so a real id is never changed. A string in which nothing is found goes
+        out byte for byte. In a URL (`url`) the values of signed query parameters and the
+        credentials url_scan forwards in a request URL are left as sent, as on the request URL.
+        """
+        if not value:
+            return value
+        working = normalize_and_desmuggle(value)
+        spans = _high_confidence(self.detect_spans(working, active_profile, tier1_only=True, formats_of_1_8=True))
+        if spans and url:
+            from llm_shield_proxy.engines.url_scan import SIGNED_URL_PARAMETERS, URL_CREDENTIAL_ENTITIES
+
+            signed = [
+                pair.span(2)
+                for pair in _URL_QUERY_PAIR.finditer(working)
+                if unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
+            ]
+            spans = [
+                span
+                for span in spans
+                if span[2] not in URL_CREDENTIAL_ENTITIES
+                and not any(start < span[1] and span[0] < end for start, end in signed)
+            ]
+        if not spans:
+            return value
+        mint = _token_minter(vault, restorable)
+        result = working
+        for start, end, entity_type, matched_text in reversed(spans):
+            result = result[:start] + mint(matched_text, entity_type) + result[end:]
+        return result
+
+    def _redact_reference_field(
+        self,
+        key: str,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool = True,
+    ) -> str:
+        """A string the walk once passed by the name of its key, scanned as REFERENCE_FIELD_SCAN says.
+
+        `off` passes it, as 1.11.0 did. Otherwise bytes (_BYTES_KEYS, a `data:` URL) that
+        is_binary() proves binary go out unchanged; `data`, `file_data` and a `data:` URL that
+        are not are text, scanned in full; everything else gets _redact_reference.
+        """
+        if settings.REFERENCE_FIELD_SCAN == "off":
+            return value
+        data_url = key == "url" and value[:5].lower() == "data:"
+        if (key in _BYTES_KEYS or data_url) and is_binary(value):
+            return value
+        if key in _MEDIA_BYTES_KEYS or data_url:
+            if _is_base64_data_uri(value):
+                return self._redact_data_uri(value, vault, active_profile, restorable, key, unclaimed=False)
+            return self.redact_text(value, vault, active_profile, restorable=restorable)
+        return self._redact_reference(value, vault, active_profile, restorable, url=key == "url")
+
+    def _redact_media(
+        self,
+        key: str,
+        value: Any,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool = True,
+    ) -> Any:
+        """A media payload (_is_media_field), or a document's base64, url or file source.
+
+        A file's name is scanned in full, as before. With REFERENCE_FIELD_SCAN=off nothing else
+        is. Otherwise every field of the shape goes through _redact_reference_field (bytes that
+        is_binary() proves binary stay as sent), and a field the shape does not name is scanned
+        in full.
+        """
+        if isinstance(value, str):  # an `image_url` given as the URL itself
+            return self._redact_reference_field("url", value, vault, active_profile, restorable)
+        if not isinstance(value, dict):
+            return value
+        off = settings.REFERENCE_FIELD_SCAN == "off"
+        shape = _MEDIA_SHAPES.get(key, frozenset())
+        redacted: Dict[str, Any] = {}
+        for field_name, item in value.items():
+            if key == "file" and field_name == "filename" and isinstance(item, str):
+                item = self.redact_text(item, vault, active_profile, restorable=restorable)
+            elif off:
+                pass
+            elif field_name in shape and isinstance(item, str):
+                item = self._redact_reference_field(field_name, item, vault, active_profile, restorable)
+            else:
+                item = self._redact_unexpected(item, vault, active_profile, 0, 20, f"{key}.{field_name}", restorable)
+            redacted[field_name] = item
+        return redacted
 
     def redact_key_text(
         self,
@@ -3229,20 +3402,27 @@ class PIIEngine:
         json_path: str,
         restorable: bool = True,
         scan_numbers: bool = True,
+        references: Optional[frozenset[str]] = None,
     ) -> None:
         """Scans, in place, every field of `node` the shape walk did not handle.
 
         The default is to scan, like `redact_model_originated_tree` on the reply path: a walk
         that follows known shapes forwards whatever field a provider adds next. Skipped:
-        `handled`, operator- and policy-protected keys, the built-in structural keys, and
-        two kinds of direct field: media payloads by shape (_is_media_field) and strings under
-        _OPAQUE_MESSAGE_KEYS. Below the direct fields every key is walked. Text under
-        _REPLAYED_TEXT_KEYS is scanned whole; anything else past the blob ceiling gets the
-        unmapped-blob treatment, as deep redaction does.
+        `handled` and operator- and policy-protected keys. Read by the structured detectors
+        only (_redact_reference_field): a string under a built-in structural key, under a
+        handled key in `references` (by default those of _REFERENCE_HANDLED_KEYS in `handled`;
+        the caller passes the ones it scanned itself), under _OPAQUE_MESSAGE_KEYS, and the
+        fields of a media payload (_redact_media). Below the direct fields every key is walked.
+        Text under _REPLAYED_TEXT_KEYS is scanned whole; anything else past the blob ceiling
+        gets the unmapped-blob treatment, as deep redaction does.
         """
         protected = settings.payload_protected_keys_set | _policy_skip_keys()
+        if references is None:
+            references = handled & _REFERENCE_HANDLED_KEYS
         for key, value in node.items():
             if _skips_whole_value(key, value, protected):
+                if _is_named_structure(key, value):
+                    node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
                 continue
             if _is_numeric_setting(key, value):
                 continue
@@ -3251,16 +3431,14 @@ class PIIEngine:
                     node[key] = self._redact_unexpected(
                         value, vault, active_profile, depth + 1, max_depth, f"{json_path}.{key}", restorable
                     )
+                elif key in references and isinstance(value, str):
+                    node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
                 continue
             if _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True))):
-                # A file's name is the one text field in a media payload.
-                if key == "file" and isinstance(value.get("filename"), str):
-                    node[key] = {
-                        **value,
-                        "filename": self.redact_text(value["filename"], vault, active_profile, restorable=restorable),
-                    }
+                node[key] = self._redact_media(key, value, vault, active_profile, restorable)
                 continue
             if key in _OPAQUE_MESSAGE_KEYS and isinstance(value, str):
+                node[key] = self._redact_reference_field(key, value, vault, active_profile, restorable)
                 continue
             node[key] = self._deep_redact(
                 value,
@@ -3338,17 +3516,20 @@ class PIIEngine:
             redacted: Dict[str, Any] = {}
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
-                if (
-                    structural
-                    or (key in reference_keys and isinstance(value, str))
-                    or (not keys_are_names and (key in _TOKEN_ID_KEYS or _is_numeric_setting(key, value)))
-                    or (
-                        not keys_are_names
-                        and key in _INLINE_MEDIA_KEYS
-                        and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True)))
+                if structural or (key in reference_keys and isinstance(value, str)):
+                    new_value = (
+                        self._redact_reference_field(key, value, vault, active_profile, restorable)
+                        if not structural or _is_named_structure(key, value)
+                        else value
                     )
-                ):
+                elif not keys_are_names and (key in _TOKEN_ID_KEYS or _is_numeric_setting(key, value)):
                     new_value = value
+                elif (
+                    not keys_are_names
+                    and key in _INLINE_MEDIA_KEYS
+                    and _is_media_field(key, value, lambda text: bool(self.detect_spans(text, active_profile, formats_of_1_8=True)))
+                ):
+                    new_value = self._redact_media(key, value, vault, active_profile, restorable)
                 else:
                     new_value = self._deep_redact(
                         value,
@@ -3703,7 +3884,8 @@ class PIIEngine:
     ) -> Any:
         """Redacts one code interpreter output: `logs` text, then every other field.
 
-        An image output's `url` is the provider's own file reference and goes out as sent.
+        An image output's `url` is the provider's own file reference: it gets the reference
+        scan, like an id.
         """
         if not isinstance(entry, dict):
             return self._redact_unexpected(entry, vault, active_profile, 0, 20, "input.outputs", restorable)
@@ -3774,7 +3956,9 @@ class PIIEngine:
             block["source"] = self._redact_unexpected(source, vault, active_profile, 1, 20, "document.source", restorable)
             return
         if isinstance(source.get("type"), str) and source["type"] in _MEDIA_SOURCE_NEEDS:
-            return  # base64, url and file sources hold binary or a reference
+            # base64, url and file sources hold binary or a reference: read like media.
+            block["source"] = self._redact_media("source", source, vault, active_profile, restorable)
+            return
         # A text or content source, or a type this walk does not know: its text is scanned.
         source = source.copy()
         data = source.get("data")

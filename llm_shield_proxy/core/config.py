@@ -403,6 +403,18 @@ class Settings(BaseSettings):
             "example add 'name' if a tool's function name is ever rewritten."
         ),
     )
+    REFERENCE_FIELD_SCAN: Literal["structured", "off"] = Field(
+        default="structured",
+        description=(
+            "How the request walk reads identifiers, type tags, model names, signatures and the "
+            "text fields of a media payload (tool call ids, `name`, `type`, `model`, an image URL, "
+            "a file id). 'structured' reads them with the structured detectors only (email, SSN, "
+            "card with a valid check digit, key formats), so a real id is never changed and a "
+            "value written there is replaced; bytes that are not encoded binary are scanned as "
+            "text. 'off' forwards them as sent, as 1.11.0 did. Keys in PAYLOAD_PROTECTED_KEYS and a "
+            "virtual key's payload_skip_keys are skipped either way. Overridable per virtual key."
+        ),
+    )
     UNMAPPED_BLOB_POLICY: Literal["skip", "warn", "block"] = Field(
         default="warn",
         description=(
