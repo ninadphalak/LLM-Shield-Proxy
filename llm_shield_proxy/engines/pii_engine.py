@@ -1271,6 +1271,15 @@ _REFERENCE_HANDLED_KEYS: frozenset[str] = frozenset({"role", "type", "id", "name
 # A query pair of a URL, for the signed parameters a reference scan leaves alone.
 _URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
 
+# A canonical UUID (8-4-4-4-12 hex digits). When its first three groups are all digits, the
+# card pattern reads them as a card number written 8-4-4, and about 3 random UUIDs in 100,000
+# also pass the IIN and Luhn checks. In an identifier the digit-run detectors are not trusted
+# inside one that has a hex letter, as in request text (_without_hashes_and_ids). An id may
+# put a prefix in front ("req-", "run_").
+_UUID_IN_ID = re.compile(
+    r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])"
+)
+
 
 _MEDIA_FIELD_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "format": re.compile(r"[A-Za-z0-9]{1,10}"),
@@ -3109,6 +3118,12 @@ class PIIEngine:
             return value
         working = normalize_and_desmuggle(value)
         spans = _high_confidence(self.detect_spans(working, active_profile, tier1_only=True, formats_of_1_8=True))
+        if spans and "-" in working:
+            uuids = [
+                match.span() for match in _UUID_IN_ID.finditer(working) if not match.group(0).replace("-", "").isdigit()
+            ]
+            if uuids:
+                spans = syntax_hashes.without_regions(spans, uuids, syntax_hashes.ID_EXEMPT_TYPES)
         if spans and url:
             from llm_shield_proxy.engines.url_scan import SIGNED_URL_PARAMETERS, URL_CREDENTIAL_ENTITIES
 

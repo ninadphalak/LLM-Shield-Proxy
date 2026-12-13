@@ -18,7 +18,8 @@ Two groups are handled differently:
 - **Other providers' message text**, walked generically but always: Gemini `contents`,
   `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
   `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
-  `inputText`. Gemini `inlineData` parts are media and go out unchanged.
+  `inputText`. Gemini `inlineData` parts are media: see
+  [Identifiers, type tags and media](#identifiers-type-tags-and-media).
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
 
@@ -123,20 +124,45 @@ Values the model can send back as tool arguments stay restorable: `enum`, `const
 `default` and `examples`. Tool arguments are rehydrated, so the application still
 receives a value its schema allows.
 
-## What Is Never Rewritten
+## Identifiers, type tags and media
 
-Some values carry structure rather than prose. Rewriting one does not protect anybody
-and can break the request: a tool stops routing, a schema stops validating, a model
-name stops resolving.
+Some values carry structure rather than prose. Rewriting a real one does not protect
+anybody and can break the request: a tool result stops matching its call, a schema stops
+validating, a model name stops resolving. No string is passed unscanned because of the name
+of its key, though. These are read by the structured detectors only (email, SSN, a card
+number with a payment IIN and a valid check digit, IBAN, key and token formats), the rule
+JSON object keys follow:
 
-Built-in protected keys: `model`, `type`, `role`, `format`, `object`, `index`,
-`finish_reason`, `$ref`, `$schema`, `mime_type`, `encoding_format`. Inside `enum`,
-`const`, `default` and `examples` these are only field names, so they are walked there.
+- tool call and item ids (`id`, `tool_call_id`, `tool_use_id`, `call_id`, `file_id`) and tool
+  names (`name` of a tool call, function or content block), at any depth for the id keys;
+- signatures (`signature`, `thought_signature`, `encrypted_content`) that are not encoded binary;
+- a block's `type`, a message's `role`, a document source's `media_type`;
+- a string under a built-in structural key: `model`, `type`, `role`, `format`, `object`,
+  `index`, `finish_reason`, `$ref`, `$schema`, `mime_type`, `encoding_format`;
+- the text fields of a media payload: an image or file URL, `file_id`, `detail`, `format`,
+  `media_type`, `mimeType`. In a URL the values of signed-URL parameters and key formats are
+  forwarded as sent, as on the [request URL](#url-path).
 
-Add your own with `PAYLOAD_PROTECTED_KEYS` globally, or `payload_skip_keys` per role
-in [`policies.yaml`](/docs/policies). JSON is schemaless, so a deployment's own field
-names cannot be known in advance; naming them is how you declare them. Sibling fields
-are still walked.
+A real id, type tag, model name or signature is never changed: the entropy tier and the name
+model do not run, and a phone number, a bare digit run or an IP address is not replaced
+there. An email address, SSN, card number or key written there is replaced. Measured on
+100,000 generated values of each common id shape (OpenAI, Anthropic, UUIDs, model names with
+dates, Bedrock ARNs, Vertex paths, MCP tool names, signed image URLs): none changed.
+
+A field that holds bytes (`data`, `file_data`, a signature, a `data:` URL) goes out unchanged
+when it is encoded binary: a known file format, or at least 128 characters of base64 whose
+bytes are not mostly printable text. Anything else there is text: `data`, `file_data` and a
+`data:` URL are scanned in full (a base64 `data:` URL is decoded, scanned and re-encoded) and
+are never refused as a blob. A file's `filename` is scanned in full.
+
+`REFERENCE_FIELD_SCAN=off` (per virtual key, or globally) forwards all of these as sent, as
+1.11.0 did. Before 1.12.0 they were forwarded as sent.
+
+Add your own keys with `PAYLOAD_PROTECTED_KEYS` globally, or `payload_skip_keys` per role
+in [`policies.yaml`](/docs/policies): a key listed there is skipped whole, never scanned.
+JSON is schemaless, so a deployment's own field names cannot be known in advance; naming them
+is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
+and `examples` the built-in keys are only field names, so they are scanned in full there.
 
 ## Blobs
 
@@ -211,7 +237,8 @@ are scanned in full whatever their length. A `data:` string that is not base64
 (`data:,some text`) is text too.
 
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
-`source`) goes out unchanged and is not a blob.
+`source`, Gemini `inlineData`) is not a blob. Encoded binary there goes out unchanged; see
+[Identifiers, type tags and media](#identifiers-type-tags-and-media) for the rest.
 
 The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
 and their base64, percent and HTML-entity decoding. It does not run the entropy detector or
