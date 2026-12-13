@@ -62,6 +62,62 @@ def test_environment_setup():
     _readyz_cache.clear()
 
 
+def _shadow_on() -> bool:
+    return os.environ.get("SHADOW_REQUEST_WALK", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def request_walk_shadow():
+    """Every redact_payload call of the session also runs the reference walk and compares.
+
+    The reference is tests/reference/request_shape_walk.py, a generated copy of the request walk
+    (see tests/reference/shadow.py). A difference fails the test that made the call. Off with
+    SHADOW_REQUEST_WALK=0.
+    """
+    if not _shadow_on():
+        yield None
+        return
+    from tests.reference import shadow
+
+    shadow.install()
+    try:
+        yield shadow.stats
+    finally:
+        shadow.uninstall()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Fails a test whose request walk differed from the reference even when the code under
+    test caught the AssertionError (a request handler that turns any error into a reply)."""
+    if not _shadow_on():
+        return (yield)
+    from tests.reference import shadow
+
+    shadow.set_current_test(item.nodeid)
+    before = len(shadow.stats.differences)
+    result = yield
+    new = shadow.stats.differences[before:]
+    if new:
+        raise AssertionError("the request walk differs from the reference: " + " | ".join(new))
+    return result
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _shadow_on():
+        from tests.reference import shadow
+
+        terminalreporter.write_line(shadow.stats.summary())
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _shadow_on() and exitstatus == 0:
+        from tests.reference import shadow
+
+        if shadow.stats.differences:
+            session.exitstatus = 1
+
+
 @pytest.fixture(autouse=True)
 def no_method_pinned_on_the_pii_engine():
     """Drop a method a test left pinned on the shared pii_engine instance.
