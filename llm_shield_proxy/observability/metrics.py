@@ -1,11 +1,28 @@
 """Prometheus Metrics Instrumentation for LLM-Shield-Proxy."""
 
+from typing import Optional
+
 from prometheus_client import Counter, Gauge, Histogram
+
+from llm_shield_proxy.observability.metric_labels import BoundedLabelValues
+
+# Every label below takes its values from a fixed list (observability/metric_labels.py) or a
+# capped set (BoundedLabelValues). Names are never renamed: dashboards and the chart's alert
+# rules depend on them. New labels are added after the existing ones.
+
+# Buckets for calls to a language model: a short embedding call answers in tens of
+# milliseconds, a long completion in minutes.
+LLM_LATENCY_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
 
 llm_shield_requests_total = Counter(
     "llm_shield_requests_total",
-    "Total number of HTTP proxy requests handled",
-    ["status_code"],
+    (
+        "Total number of HTTP proxy requests handled. route is the family of the route the "
+        "client called (chat_completions, messages, embeddings ...), provider the provider "
+        "of the upstream host the request was bound for (none when the proxy answered before "
+        "it chose one)"
+    ),
+    ["status_code", "route", "provider"],
 )
 
 llm_shield_pii_redacted_total = Counter(
@@ -53,7 +70,45 @@ llm_shield_sse_sibling_paths_evicted_total = Counter(
 
 llm_shield_latency_seconds_bucket = Histogram(
     "llm_shield_latency_seconds",
-    "End-to-end request processing latency in seconds",
+    (
+        "End-to-end request processing latency in seconds, until the response headers are "
+        "ready (for a stream, see llm_shield_stream_ttfb_seconds for the first byte)"
+    ),
+    ["route", "provider"],
+)
+
+llm_shield_upstream_latency_seconds = Histogram(
+    "llm_shield_upstream_latency_seconds",
+    (
+        "Time from sending one attempt to the provider until its response headers arrived "
+        "(status_class 2xx..5xx) or the attempt failed without a response (status_class "
+        "error). Each retry and failover attempt is observed on its own; the proxy's own "
+        "scanning time is not included"
+    ),
+    ["provider", "route", "status_class"],
+    buckets=LLM_LATENCY_BUCKETS,
+)
+
+llm_shield_stream_ttfb_seconds = Histogram(
+    "llm_shield_stream_ttfb_seconds",
+    (
+        "Time from the proxy receiving a streamed request until the first byte of the "
+        "streamed reply was handed to the client: the time to first token a client sees, "
+        "including scanning, the provider's own time to first byte and rehydration"
+    ),
+    ["route", "provider"],
+    buckets=LLM_LATENCY_BUCKETS,
+)
+
+llm_shield_requests_refused_total = Counter(
+    "llm_shield_requests_refused_total",
+    (
+        "Requests the proxy answered itself with an error, without the provider answering "
+        "them: a security refusal (dlp_failure, blast_radius, forbidden, request_header_pii, "
+        "unmapped_blob ...), an authentication failure or an invalid request. reason is from "
+        "a fixed list; see website/docs/metrics-and-siem.md"
+    ),
+    ["reason", "route"],
 )
 
 try:
@@ -63,11 +118,43 @@ try:
     else:
         llm_shield_tokens_total = Counter(
             "llm_shield_tokens_total",
-            "Total number of tokens consumed by the virtual key",
+            (
+                "Total number of tokens consumed by the virtual key. virtual_key_id is the key's "
+                "fingerprint, never the key. Past METRICS_MAX_VIRTUAL_KEY_LABELS distinct keys or "
+                "METRICS_MAX_MODEL_LABELS distinct models in one process, further ones read other"
+            ),
             ["virtual_key_id", "model", "type"],
         )
 except ValueError:
     pass
+
+
+def _label_limit(name: str, default: int) -> int:
+    try:
+        from llm_shield_proxy.core.config import settings
+
+        return int(getattr(settings, name, default))
+    except Exception:
+        return default
+
+
+_token_key_labels = BoundedLabelValues(_label_limit("METRICS_MAX_VIRTUAL_KEY_LABELS", 500))
+_token_model_labels = BoundedLabelValues(_label_limit("METRICS_MAX_MODEL_LABELS", 200))
+
+
+def record_tokens(virtual_key_id: str, model: Optional[str], prompt_tokens: int, completion_tokens: int) -> None:
+    """Counts a reply's prompt and completion tokens on llm_shield_tokens_total.
+
+    The key fingerprint and the model name are capped (BoundedLabelValues): a BYOK client
+    brings a new fingerprint with every key and a provider can echo any model string, and
+    neither may grow the number of series without bound. Raises what the counter raises; the
+    caller logs it.
+    """
+    counter = llm_shield_tokens_total
+    key = _token_key_labels(virtual_key_id)
+    mdl = _token_model_labels(model if model is not None else "unknown")
+    counter.labels(virtual_key_id=key, model=mdl, type="prompt").inc(prompt_tokens)
+    counter.labels(virtual_key_id=key, model=mdl, type="completion").inc(completion_tokens)
 
 llm_shield_vault_refresh_errors_total = Counter(
     "llm_shield_vault_refresh_errors_total",
@@ -76,7 +163,27 @@ llm_shield_vault_refresh_errors_total = Counter(
 
 audit_events_dropped_total = Counter(
     "audit_events_dropped_total",
-    "Total number of audit/WORM log records dropped because a sink queue was full (compliance-relevant: alert on nonzero)",
+    (
+        "Total number of audit/WORM log records dropped because a sink queue was full, or a "
+        "SIEM sink gave up on them after its retries (compliance-relevant: alert on nonzero). "
+        "sink is stdout_queue, worm_chain_queue, siem_queue or siem_delivery"
+    ),
+    ["sink"],
+)
+
+llm_shield_audit_siem_events_total = Counter(
+    "llm_shield_audit_siem_events_total",
+    (
+        "Audit records the SIEM sink (AUDIT_SIEM_SINK) handled. outcome: sent (the receiver "
+        "acknowledged them), retried (a send failed and was tried again), dropped (counted in "
+        "audit_events_dropped_total too)"
+    ),
+    ["sink", "outcome"],
+)
+
+llm_shield_audit_siem_queue_depth = Gauge(
+    "llm_shield_audit_siem_queue_depth",
+    "Audit records waiting in the SIEM sink's queue of this process",
     ["sink"],
 )
 

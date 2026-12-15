@@ -31,10 +31,17 @@ from fastapi import APIRouter
 from llm_shield_proxy.compliance.evidence import load_ed25519_private_key_material
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
+from llm_shield_proxy.observability import siem_sink
 from llm_shield_proxy.observability.audit_sink import AuditPersistenceError, JSONLFileAuditSink
 from llm_shield_proxy.observability.log_safety import url_origin
 
 logger = logging.getLogger(__name__)
+
+# The version of the record layout, written in every record as schema_version. The layout is
+# published as JSON Schema: observability/schemas/audit-event.v1.schema.json, also served at
+# /api/v1/audit/schema. A minor version adds fields only; a major version gets a new file.
+AUDIT_SCHEMA_VERSION = "1.0"
+AUDIT_SCHEMA_FILE = Path(__file__).resolve().parent / "schemas" / "audit-event.v1.schema.json"
 
 
 def _error_names(exc: BaseException) -> str:
@@ -185,6 +192,12 @@ async def get_audit_public_key() -> Dict[str, str]:
     return get_audit_public_key_info()
 
 
+@audit_router.get("/schema")
+async def get_audit_schema() -> Dict[str, Any]:
+    """Publishes the JSON Schema of the audit records this version writes (schema_version 1.x)."""
+    return json.loads(AUDIT_SCHEMA_FILE.read_text(encoding="utf-8"))
+
+
 class AuditLogger:
     """Enterprise Structured Audit Logger with Segmented Hash Chaining.
 
@@ -286,9 +299,14 @@ class AuditLogger:
                         # Single-pass serialization for hashing
                         event_str = json.dumps(log_entry, sort_keys=True)
                     except Exception:
-                        # Maintain chain continuity on serialization failures
+                        # Maintain chain continuity on serialization failures. The stand-in
+                        # keeps the envelope of the audit schema, so it still validates.
                         event_str = json.dumps({
+                            "schema_version": AUDIT_SCHEMA_VERSION,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
                             "event": "AUDIT_SERIALIZATION_FAILURE",
+                            "chain_id": cls._chain_id,
+                            "sequence": next_sequence,
                             "previous_hash": log_entry.get("previous_hash"),
                             "severity": severity
                         }, sort_keys=True)
@@ -329,6 +347,11 @@ class AuditLogger:
                     cls._last_hash = new_hash
                     cls._sequence = next_sequence
 
+                    # After the chain moved on: a SIEM that refuses the record cannot fork the
+                    # chain, only fail this item (AUDIT_DURABILITY=required, see siem_sink).
+                    if siem_sink.configured():
+                        siem_sink.submit(final_str, severity, cls._durability)
+
                 if item.completion is not None:
                     item.completion.set()
                 cls._log_queue.task_done()
@@ -351,6 +374,7 @@ class AuditLogger:
 
     @classmethod
     def _enqueue_log(cls, severity: str, log_entry: Dict[str, Any]) -> None:
+        log_entry.setdefault("schema_version", AUDIT_SCHEMA_VERSION)
         from llm_shield_proxy.core.config import agent_identity_ctx
         agent_id = agent_identity_ctx.get()
         if agent_id:
@@ -656,6 +680,9 @@ class AuditLogger:
             "message": "Prompt-extraction attack detected. Canary token found in outbound stream.",
         }
         AuditLogger._enqueue_log("CRITICAL", log_entry)
+        from llm_shield_proxy.observability.request_metrics import count_refusal
+
+        count_refusal("canary_tripwire", path)
 
     @staticmethod
     def log_blast_radius_exceeded(
@@ -859,5 +886,14 @@ except (ValueError, OSError, AuditPersistenceError) as _exc:
     raise StartupRefusal(
         f"The audit log could not be set up: {' '.join(str(_exc).split())}. "
         "Fix AUDIT_DURABILITY and AUDIT_DURABLE_PATH."
+    ) from _exc
+
+try:
+    siem_sink.validate_settings()
+except (ValueError, OSError) as _exc:
+    # These texts name settings and file paths, never the token.
+    raise StartupRefusal(
+        f"The audit SIEM sink could not be set up: {' '.join(str(_exc).split())}. "
+        "Fix the AUDIT_SIEM_* settings, or set AUDIT_SIEM_SINK=none."
     ) from _exc
 

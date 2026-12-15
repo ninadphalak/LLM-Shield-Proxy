@@ -47,6 +47,10 @@ EXPECTED_ALERTS = {
     "LLMShieldDLPFailureRateSpike",
     "LLMShieldLookaheadBufferBackpressure",
     "LLMShieldVaultAuthExpiry",
+    "LLMShieldCanaryTripwire",
+    "LLMShieldAuditEventsDropped",
+    "LLMShieldAuditSiemBacklog",
+    "LLMShieldUpstreamLatencyHigh",
 }
 
 

@@ -1330,11 +1330,9 @@ async def rehydrate_sse_stream(
 
                                         def _record_sse_metrics(vk_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, sess_id: Optional[str]) -> None:
                                             try:
-                                                from llm_shield_proxy.observability.metrics import (
-                                                    llm_shield_tokens_total,
-                                                )
-                                                llm_shield_tokens_total.labels(virtual_key_id=vk_id, model=mdl, type="prompt").inc(p_tok)
-                                                llm_shield_tokens_total.labels(virtual_key_id=vk_id, model=mdl, type="completion").inc(c_tok)
+                                                from llm_shield_proxy.observability.metrics import record_tokens
+
+                                                record_tokens(vk_id, mdl, p_tok, c_tok)
                                             except Exception as e:
                                                 import logging
                                                 logging.getLogger("llm_shield").error("Failed to record SSE token metrics (%s)", type(e).__name__)
