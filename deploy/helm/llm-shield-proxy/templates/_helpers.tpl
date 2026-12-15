@@ -52,3 +52,32 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
+
+{{/*
+ServiceAccount name.
+*/}}
+{{- define "llm-shield-proxy.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "llm-shield-proxy.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Container image. A digest wins over a tag; an empty tag falls back to appVersion.
+*/}}
+{{- define "llm-shield-proxy.image" -}}
+{{- if .Values.image.digest }}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else }}
+{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Name of the Secret the External Secrets Operator writes.
+*/}}
+{{- define "llm-shield-proxy.externalSecretTarget" -}}
+{{- default (printf "%s-keys" (include "llm-shield-proxy.fullname" .)) .Values.externalSecret.targetName }}
+{{- end }}

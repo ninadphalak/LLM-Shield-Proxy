@@ -1,0 +1,24 @@
+# Values excerpt for the open-webui Helm chart (https://github.com/open-webui/helm-charts).
+# Open WebUI talks to the proxy as if it were OpenAI; the proxy holds the real provider key.
+#
+#   kubectl -n open-webui create secret generic open-webui-shield \
+#     --from-literal=OPENAI_API_KEY=<one of the proxy's VALID_VIRTUAL_KEYS>
+ollama:
+  enabled: false
+pipelines:
+  enabled: false
+
+openaiBaseApiUrl: http://shield-llm-shield-proxy.llm-shield.svc:8000/v1
+
+extraEnvVars:
+  - name: OPENAI_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: open-webui-shield
+        key: OPENAI_API_KEY
+  # Keep Open WebUI's own background calls (titles, tags, RAG queries) on the same
+  # redacted path instead of a second, unshielded connection.
+  - name: ENABLE_OLLAMA_API
+    value: "false"
+  - name: ENABLE_OPENAI_API
+    value: "true"

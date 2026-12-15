@@ -3,7 +3,90 @@ replicaCount: 1
 image:
   repository: ghcr.io/ninadphalak/llm-shield-proxy
   pullPolicy: IfNotPresent
-  tag: "latest"
+  # Empty means the chart's appVersion. Pin a version (or a digest below) in production:
+  # "latest" makes two pods of one Deployment run different code after a node replacement.
+  tag: ""
+  # Optional immutable digest (sha256:...). When set it wins over the tag.
+  digest: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # A dedicated ServiceAccount, so Vault's Kubernetes auth and IRSA / Workload Identity
+  # can bind a role to this workload alone.
+  create: true
+  name: ""
+  annotations: {}
+  #  eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/llm-shield-proxy
+  # The proxy calls no Kubernetes API unless the webhook is on. Leave the token
+  # unmounted unless Vault's Kubernetes auth method reads it from the pod.
+  automountServiceAccountToken: false
+
+# Extra annotations on every pod. The Vault Agent Injector block below adds its own.
+podAnnotations: {}
+podLabels: {}
+
+# --- Secrets ---------------------------------------------------------------------
+# Three ways to give the proxy its keys (VALID_VIRTUAL_KEYS, OPENAI_API_KEY, ...):
+#   1. envFrom: a Secret you create yourself (see envFrom further down).
+#   2. externalSecret: an External Secrets Operator ExternalSecret that syncs a
+#      Secret from AWS Secrets Manager, GCP Secret Manager, Azure Key Vault or Vault.
+#   3. vaultAgent: Vault Agent Injector annotations that render a dotenv file which the
+#      container sources before it starts.
+externalSecret:
+  enabled: false
+  # ExternalSecret API version. external-secrets.io/v1 is current; use v1beta1 on
+  # operator releases older than 0.16.
+  apiVersion: external-secrets.io/v1
+  refreshInterval: 1h
+  secretStoreRef:
+    name: ""
+    kind: ClusterSecretStore
+  # Name of the Kubernetes Secret ESO writes. Empty: <fullname>-keys.
+  targetName: ""
+  # Each entry maps one env var to one remote key (and optional property).
+  data: []
+  #  - secretKey: VALID_VIRTUAL_KEYS
+  #    remoteRef: {key: prod/llm-shield-proxy, property: VALID_VIRTUAL_KEYS}
+  #  - secretKey: OPENAI_API_KEY
+  #    remoteRef: {key: prod/llm-shield-proxy, property: OPENAI_API_KEY}
+  # Or pull every property of one remote secret as env vars.
+  dataFrom: []
+  #  - extract: {key: prod/llm-shield-proxy}
+
+vaultAgent:
+  enabled: false
+  role: llm-shield-proxy
+  # KV v2 path read by the agent. Every key in it becomes an env var.
+  secretPath: secret/data/llm-shield-proxy
+  # Extra vault.hashicorp.com/* annotations (tls-secret, namespace, auth-path, ...).
+  annotations: {}
+  # NOTE: the proxy also has native Vault support (ENABLE_VAULT_SECRETS, VAULT_AUTH_METHOD=
+  # KUBERNETES); set those through extraEnv instead if you prefer in-process refresh.
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+  # HPA v2 scaling behaviour. Scale-down is slow on purpose: streams in flight on a
+  # removed pod get DRAIN_TIMEOUT_SECONDS to finish.
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
 
 webhook:
   enabled: false
@@ -32,12 +115,50 @@ podSecurityContext:
   runAsUser: 10001
   runAsGroup: 10001
   fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
   capabilities:
     drop:
       - ALL
+
+# Probes. /livez never touches dependencies; /readyz answers 503 while draining
+# or while a required dependency (Redis, ext_proc listener) is unavailable.
+probes:
+  startup:
+    enabled: true
+    path: /livez
+    periodSeconds: 5
+    failureThreshold: 30
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    path: /livez
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Must be at least DRAIN_TIMEOUT_SECONDS + the preStop sleep.
+terminationGracePeriodSeconds: 45
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Spread replicas across zones. Empty disables it.
+topologySpreadConstraints: []
+#  - maxSkew: 1
+#    topologyKey: topology.kubernetes.io/zone
+#    whenUnsatisfiable: ScheduleAnyway
 
 podDisruptionBudget:
   enabled: true
@@ -86,3 +207,23 @@ prometheus:
   enabled: true
   prometheusRule:
     enabled: false
+  # Prometheus Operator ServiceMonitor scraping /metrics on the http port.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    # Secret holding the METRICS_BEARER_TOKEN, if you set one on the proxy.
+    bearerTokenSecret: {}
+    #  name: llm-shield-keys
+    #  key: METRICS_BEARER_TOKEN
+
+networkPolicy:
+  # Off by default: egress must reach your provider, and its IP ranges vary.
+  enabled: false
+  # Namespaces whose pods may call the proxy (matchLabels on the namespace).
+  ingressNamespaceSelector: {}
+  # Egress CIDRs. 0.0.0.0/0 on 443 is the simplest working value; narrow it behind an
+  # egress gateway. DNS (53) to kube-system is always allowed.
+  egressCIDRs:
+    - 0.0.0.0/0

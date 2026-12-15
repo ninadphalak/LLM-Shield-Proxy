@@ -1,0 +1,148 @@
+variable "name" {
+  description = "Name prefix for every resource (cluster, service, ALB, log group, IAM roles)."
+  type        = string
+  default     = "llm-shield-proxy"
+}
+
+variable "vpc_id" {
+  description = "VPC the service and its load balancer run in."
+  type        = string
+}
+
+variable "private_subnet_ids" {
+  description = "Subnets for the Fargate tasks. They need egress to the provider (NAT gateway or VPC endpoints)."
+  type        = list(string)
+}
+
+variable "alb_subnet_ids" {
+  description = "Subnets for the load balancer. Private subnets for an internal ALB (the default)."
+  type        = list(string)
+}
+
+variable "internal_alb" {
+  description = "Keep the ALB internal. The proxy holds a provider key: never expose it to the internet without auth in front."
+  type        = bool
+  default     = true
+}
+
+variable "allowed_ingress_cidrs" {
+  description = "CIDRs allowed to call the ALB listener."
+  type        = list(string)
+  default     = []
+}
+
+variable "allowed_ingress_security_group_ids" {
+  description = "Security groups (e.g. your app or LiteLLM tasks) allowed to call the ALB listener."
+  type        = list(string)
+  default     = []
+}
+
+variable "certificate_arn" {
+  description = "ACM certificate for an HTTPS listener on 443. Empty: plain HTTP on 80 (internal testing only)."
+  type        = string
+  default     = ""
+}
+
+variable "image" {
+  description = "Container image, pinned to a version or digest."
+  type        = string
+  default     = "ghcr.io/ninadphalak/llm-shield-proxy:1.12.0"
+}
+
+variable "cpu" {
+  description = "Fargate task CPU units."
+  type        = number
+  default     = 512
+}
+
+variable "memory" {
+  description = "Fargate task memory (MiB). The proxy idles at about 75-100 MiB."
+  type        = number
+  default     = 1024
+}
+
+variable "desired_count" {
+  type    = number
+  default = 2
+}
+
+variable "min_capacity" {
+  type    = number
+  default = 2
+}
+
+variable "max_capacity" {
+  type    = number
+  default = 10
+}
+
+variable "cpu_target_percent" {
+  description = "Target average CPU for service auto scaling."
+  type        = number
+  default     = 60
+}
+
+variable "upstream_provider" {
+  description = "openai, azure, anthropic or bedrock. Sets DEFAULT_UPSTREAM_PROVIDER. Note: in 1.12.0 the proxy routes by UPSTREAM_BASE_URL host, and \"bedrock\" has no effect yet (see HANDOFF.md)."
+  type        = string
+  default     = "openai"
+
+  validation {
+    condition     = contains(["openai", "azure", "anthropic", "bedrock"], var.upstream_provider)
+    error_message = "upstream_provider must be one of openai, azure, anthropic, bedrock."
+  }
+}
+
+variable "upstream_base_url" {
+  description = "UPSTREAM_BASE_URL. For Bedrock's OpenAI-compatible endpoint: https://bedrock-runtime.<region>.amazonaws.com/openai (see examples/bedrock)."
+  type        = string
+  default     = "https://api.openai.com"
+}
+
+variable "secrets" {
+  description = <<-EOT
+    Map of env var name => Secrets Manager or SSM Parameter ARN. ECS injects each at
+    task start; values never appear in the task definition. Must include
+    VALID_VIRTUAL_KEYS and a provider key (OPENAI_API_KEY or UPSTREAM_API_KEY).
+    For one JSON secret use "<secret-arn>:<json-key>::" as the value.
+  EOT
+  type        = map(string)
+
+  validation {
+    condition     = contains(keys(var.secrets), "VALID_VIRTUAL_KEYS")
+    error_message = "secrets must include VALID_VIRTUAL_KEYS: the proxy rejects every request without it."
+  }
+}
+
+variable "environment" {
+  description = "Extra non-secret environment variables (any setting from .env.example)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "redis_url_secret_arn" {
+  description = "Optional secret holding REDIS_URL. Needed for shared vault state and rate limiting across more than one task."
+  type        = string
+  default     = ""
+}
+
+variable "log_retention_days" {
+  type    = number
+  default = 30
+}
+
+variable "kms_key_arn" {
+  description = "Optional KMS key for the log group and for decrypting the secrets."
+  type        = string
+  default     = ""
+}
+
+variable "enable_container_insights" {
+  type    = bool
+  default = true
+}
+
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
