@@ -115,6 +115,12 @@ ext-proc = [
 redis = [
     "redis>=5.0.0"
 ]
+# BEDROCK_AUTH=sigv4: botocore finds the AWS credentials (ECS task role, EKS pod role, instance
+# role, environment) and signs Bedrock requests. Imported only when that setting is on, so it is
+# not a base dependency; the container image installs it through requirements.txt.
+aws = [
+    "botocore>=1.34.0"
+]
 ner = [
     "onnxruntime>=1.17.0",
     "tokenizers>=0.15.0",
@@ -143,6 +149,8 @@ dev = [
     "openai>=1.0.0",
     "psutil>=5.0.0",
     "redis>=5.0.0",
+    # tests/test_bedrock_sigv4.py signs requests the way the proxy does under BEDROCK_AUTH=sigv4.
+    "botocore>=1.34.0",
     "build",
     "twine",
     "bump-my-version>=0.20.0"

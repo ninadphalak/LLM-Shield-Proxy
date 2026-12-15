@@ -72,6 +72,11 @@ class AttemptTimeout(httpx.ReadTimeout):
 
 def message_for_request_error(error: BaseException) -> str:
     """The client's message for a request that got no complete reply."""
+    # An error that says itself what the client is told (a Bedrock request that could not be
+    # signed, see bedrock_sigv4). Its text never holds a credential.
+    own = getattr(error, "client_message", None)
+    if isinstance(own, str) and own:
+        return own
     if isinstance(error, AttemptTimeout):
         limit, name = attempt_limit()
         if name != "HTTP_TIMEOUT_SECONDS":

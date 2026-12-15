@@ -41,7 +41,7 @@ from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -845,8 +845,11 @@ def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
             values.append(bare)
             if bare.lower().startswith("bearer "):
                 values.append(bare[7:].strip())
+    # Under BEDROCK_AUTH=sigv4 no key is sent: the AWS session token and access key the proxy
+    # signs with are removed instead (the signature itself is good for that one request only).
     for configured in (settings.UPSTREAM_API_KEY, settings.FALLBACK_API_KEY, settings.OPENAI_API_KEY,
-                       settings.GEMINI_API_KEY, settings.ANTHROPIC_API_KEY, getattr(settings, "DEEPSEEK_API_KEY", None)):
+                       settings.GEMINI_API_KEY, settings.ANTHROPIC_API_KEY, getattr(settings, "DEEPSEEK_API_KEY", None),
+                       *bedrock_sigv4.secrets_in_use()):
         if isinstance(configured, str) and configured.strip():
             values.append(configured.strip())
     return sorted({v for v in values if len(v) >= 4}, key=len, reverse=True)
@@ -1202,6 +1205,17 @@ def _attempt_error(err: Exception) -> str:
     if isinstance(err, httpx.HTTPStatusError):
         return f"HTTP {err.response.status_code}"
     return type(err).__name__
+
+
+async def _sign_for_bedrock(req: httpx.Request, aws_sign: bool) -> None:
+    """Signs a built upstream request with the proxy's AWS credentials, when it is due one.
+
+    Called on every attempt, after the body is final, so a retry gets a fresh signature and a
+    failover to a host that is not the operator's Bedrock host gets none (see bedrock_sigv4).
+    Raises bedrock_sigv4.SigningUnavailable (an httpx.RequestError) when it cannot sign.
+    """
+    if aws_sign and bedrock_sigv4.should_sign(req):
+        await bedrock_sigv4.sign(req)
 
 
 def build_target_url(upstream_base: str, path: str) -> str:
@@ -1854,8 +1868,16 @@ async def _proxy_catch_all_internal(
                 },
             )
 
+    # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
+    # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
+    # out (see bedrock_sigv4), so no provider key is added and the client's key is removed.
+    # A host the client picked is never signed for.
+    aws_sign = (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH) and bedrock_sigv4.enabled()
+    if aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
+        for credential_header in KEY_HEADERS:
+            headers.pop(credential_header, None)
     # Centralized Virtual Key Swapping
-    if is_virtual_key:
+    elif is_virtual_key:
         parsed_url = urlparse(upstream_base)
         hostname = parsed_url.hostname or ""
         if role_upstream_key:
@@ -2313,6 +2335,7 @@ async def _proxy_catch_all_internal(
                     # The start of an error reply's body, read within the attempt's time limit.
                     attempt_error_body: Optional[bytes] = None
                     try:
+                        await _sign_for_bedrock(req, aws_sign)
                         upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
                             http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
                         )
@@ -2497,15 +2520,17 @@ async def _proxy_catch_all_internal(
 
                 while True:
                     try:
+                        req = http_client.build_request(
+                            method=request.method,
+                            url=_with_query(current_target_url, scanned.query),
+                            headers=current_headers,
+                            content=redacted_bytes,
+                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                        )
+                        await _sign_for_bedrock(req, aws_sign)
                         upstream_res, upstream_body = await upstream_io.send_bounded(
                             http_client,
-                            http_client.build_request(
-                                method=request.method,
-                                url=_with_query(current_target_url, scanned.query),
-                                headers=current_headers,
-                                content=redacted_bytes,
-                                extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
-                            ),
+                            req,
                             _UPSTREAM_ERROR_MAX_BODY_BYTES,
                             client_receive=request.receive,
                         )
@@ -2777,15 +2802,17 @@ async def _proxy_catch_all_internal(
             )
 
     try:
+        passthrough_req = http_client.build_request(
+            method=request.method,
+            url=_with_query(target_url, scanned.query),
+            headers=headers,
+            content=body_bytes,
+            extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
+        )
+        await _sign_for_bedrock(passthrough_req, aws_sign)
         upstream_res, content = await upstream_io.send_bounded(
             http_client,
-            http_client.build_request(
-                method=request.method,
-                url=_with_query(target_url, scanned.query),
-                headers=headers,
-                content=body_bytes,
-                extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
-            ),
+            passthrough_req,
             _UPSTREAM_ERROR_MAX_BODY_BYTES,
             client_receive=request.receive,
         )

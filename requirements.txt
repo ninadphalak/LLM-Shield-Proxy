@@ -27,4 +27,4 @@ grpclib>=0.4.3   # api/grpc_service.py, api/ext_proc_pb.py (Envoy ext_proc)
 betterproto>=2.0.0b6   # api/ext_proc_pb.py
 opentelemetry-exporter-otlp-proto-http>=1.20.0   # observability/tracing.py imports only the OTLP/HTTP exporter
 jsonschema>=4.0.0   # not a runtime import; tests/conformance/test_spec_schema.py needs it
-
+botocore>=1.34.0   # api/bedrock_sigv4.py, imported only under BEDROCK_AUTH=sigv4 (the [aws] extra)

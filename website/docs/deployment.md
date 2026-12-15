@@ -37,7 +37,8 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
 | `DEFAULT_UPSTREAM_PROVIDER` | `openai` | The provider type (`openai`, `azure`, `anthropic` or `bedrock`) used when the request has no `X-Shield-Provider` header and is not sent to an Anthropic host with a model name that contains `claude`. |
-| `AWS_REGION` | `us-east-1` | AWS region for Bedrock. No code reads this setting in this version, so it has no effect. |
+| `AWS_REGION` | `us-east-1` | Under `BEDROCK_AUTH=sigv4`, the AWS region a Bedrock request is signed for when its host name does not name one. `bedrock-runtime.<region>.amazonaws.com` names its region, so with that host this setting is not read. |
+| `BEDROCK_AUTH` | `api_key` | How a request to a Bedrock runtime host is authenticated. `api_key`: with a provider key (a Bedrock API key), as for any other provider. `sigv4`: signed with AWS Signature Version 4 using the proxy's own AWS credentials, so no Bedrock API key is configured. See [Bedrock with an AWS role](#bedrock-with-an-aws-role). |
 | `ANTHROPIC_ADAPTER_ALL_ROUTES` | `False` | With the upstream at an Anthropic host, only `chat/completions` requests are converted from the OpenAI format. A native `/v1/messages` or `/v1/messages/count_tokens` request goes up in its own format and its reply keeps the Anthropic shape. `True` converts every request and answers in the OpenAI shape, as 1.8.0 did. |
 | `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `False` | With `ENABLE_FINOPS_METERING` on, `stream_options.include_usage` is added only to streamed requests whose path ends in `completions`. `True` adds it to every streamed JSON request, as 1.8.0 did. Only the OpenAI chat and legacy completions APIs define that field: the Anthropic Messages API answers an unknown field with HTTP 400, and the OpenAI Responses API defines `stream_options` with `include_obfuscation` only. |
 | `FINOPS_STREAM_USAGE_TO_ALL_CLIENTS` | `False` | When the proxy adds `stream_options.include_usage` and the client did not ask for usage, the client gets the stream without the usage: no last chunk with `choices: []` and no `"usage": null` on the chunks that carry choices. Metering still counts the tokens. A client that sends `stream_options.include_usage: true` gets the usage as the provider sends it. `True` sends the usage to every client, as earlier releases did. |
@@ -323,6 +324,28 @@ updates:
     schedule:
       interval: "weekly"
 ```
+
+## Bedrock with an AWS role
+
+With `BEDROCK_AUTH=sigv4` the proxy signs each request to Amazon Bedrock with AWS Signature Version 4, using the AWS credentials it runs under. It finds them the way the AWS SDKs do: environment variables, a shared profile, the ECS task role, the EKS pod role (IAM roles for service accounts or EKS Pod Identity) or the EC2 instance role. No Bedrock API key is configured, so there is no long-lived key to approve or rotate.
+
+```bash
+UPSTREAM_BASE_URL=https://bedrock-runtime.us-east-1.amazonaws.com
+BEDROCK_AUTH=sigv4
+VALID_VIRTUAL_KEYS=vk-team-a
+```
+
+Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenAI-compatible `/openai/v1/chat/completions`, or the native `/model/<model-id>/converse` and `/model/<model-id>/invoke` routes and their streaming forms.
+
+- The request is signed after redaction, so the signature covers the body Bedrock receives. Each retry is signed again.
+- The client's key is removed. No provider key is added.
+- Only requests the proxy supplies the credential for are signed: a virtual key, or `OVERRIDE_CLIENT_AUTH`. A client that sends its own Bedrock API key (`ENABLE_OPEN_BYOK_PASSTHROUGH`) keeps it.
+- Only `https` requests to the Bedrock runtime host in `UPSTREAM_BASE_URL` or `FALLBACK_BASE_URL` are signed. A host a client picks with `X-Upstream-Base-Url` or `X-Shield-Fallback-Url` is not.
+- Interface VPC endpoints (`vpce-....bedrock-runtime.<region>.vpce.amazonaws.com`), FIPS endpoints and the China regions are recognised. With private DNS on, the regular host name already reaches the endpoint.
+- When the proxy has no AWS credentials, the request is not sent and the client gets HTTP 503 with the reason.
+- The role needs permission to call the models it serves. The native routes use `bedrock:InvokeModel` and, for streams, `bedrock:InvokeModelWithResponseStream`. Check Bedrock's IAM documentation for the routes you use.
+- Signing needs `botocore`. The container image has it. With pip, install `llm-shield-proxy[aws]`. Without it, the proxy does not start with `BEDROCK_AUTH=sigv4`.
+- The Envoy `ext_proc` listener does not sign: Envoy sends the request itself. Use Envoy's own AWS request signing filter there.
 
 ## TLS/HTTPS Deployment
 

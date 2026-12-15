@@ -388,7 +388,24 @@ class Settings(BaseSettings):
             "/v1/messages request goes up in its own format."
         ),
     )
-    AWS_REGION: str = Field(default="us-east-1", description="AWS Region for Bedrock")
+    AWS_REGION: str = Field(
+        default="us-east-1",
+        description=(
+            "AWS Region a Bedrock request is signed for under BEDROCK_AUTH=sigv4 when the host name "
+            "does not say it (bedrock-runtime.<region>.amazonaws.com does)."
+        ),
+    )
+    BEDROCK_AUTH: Literal["api_key", "sigv4"] = Field(
+        default="api_key",
+        description=(
+            "How a request to a Bedrock runtime host is authenticated. 'api_key': with a provider key "
+            "(a Bedrock API key), like any other provider. 'sigv4': signed with AWS Signature Version 4 "
+            "using the proxy's own AWS credentials (environment, profile, ECS task role, EKS pod role or "
+            "instance role), after redaction, and no provider key is added. Only https requests to the "
+            "Bedrock host in UPSTREAM_BASE_URL or FALLBACK_BASE_URL are signed, and only when the proxy "
+            "supplies the credential (a virtual key or OVERRIDE_CLIENT_AUTH). Needs botocore."
+        ),
+    )
     UPSTREAM_BASE_URL: str = Field(
         default="https://api.openai.com", description="Default upstream LLM provider base URL"
     )
