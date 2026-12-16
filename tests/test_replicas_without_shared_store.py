@@ -161,13 +161,13 @@ def test_summary_says_the_store_is_this_process_only(no_redis):
 def test_summary_names_the_replica_count_without_redis(no_redis, monkeypatch):
     monkeypatch.setattr(settings, "EXPECTED_REPLICAS", 4)
     line = _store_line(startup_summary(settings, pii_engine))
-    assert "EXPECTED_REPLICAS is 4" in line and "set REDIS_URL" in line
+    assert line == "  Session store: this process only, though EXPECTED_REPLICAS is 4"
 
 
 def test_summary_says_redis_and_never_shows_its_url(no_redis, monkeypatch):
     monkeypatch.setattr(settings, "REDIS_URL", REDIS_WITH_PASSWORD)
     summary = startup_summary(settings, pii_engine)
-    assert _store_line(summary).startswith("  Session store: Redis")
+    assert _store_line(summary) == "  Session store: Redis, shared by the processes that use it"
     assert "redis-token" not in summary and "cache.internal" not in summary
     # The summary's last line stays the settings files line (the docs say so).
     assert summary.splitlines()[-1].startswith("  Settings files read:")

@@ -349,12 +349,16 @@ def _open_admission(settings: Any) -> str:
 
 
 def _session_store_state(settings: Any) -> str:
-    """Where session vaults and rate limits live. Never the Redis URL: it can hold a password."""
+    """Where session vaults and rate limits live. Never the Redis URL: it can hold a password.
+
+    The line does not name REDIS_URL: the warning above it does, and a URL problem is named
+    on one line only.
+    """
     if settings.REDIS_URL:
-        return "Redis (shared by every process that uses the same REDIS_URL)"
+        return "Redis, shared by the processes that use it"
     replicas = int(settings.EXPECTED_REPLICAS or 1)
     if replicas > 1:
-        return f"this process only (EXPECTED_REPLICAS is {replicas}: set REDIS_URL)"
+        return f"this process only, though EXPECTED_REPLICAS is {replicas}"
     return "this process only"
 
 
