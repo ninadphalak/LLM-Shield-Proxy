@@ -191,7 +191,8 @@ def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
     assert coding_agent.agent_main(["--dry-run", "--key-file", str(key_file), "codex", "exec", "hi"]) == 0
 
     out = capsys.readouterr().out
-    assert "Codex CLI" in out and "exec hi" in out and "https://api.openai.com" in out
+    assert "Codex CLI" in out and "exec hi" in out
+    assert "https://api.openai.com" in out.split()  # the upstream, as its own word
     assert PROVIDER_KEY not in out
     assert not key_file.exists()
 
