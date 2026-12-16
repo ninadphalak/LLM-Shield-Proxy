@@ -3,7 +3,8 @@
 Implements a high-throughput multi-tier detection cascade:
 - Tier 1: Microsecond pre-compiled DFA regular expressions for structured secrets & numbers.
 - Tier 2: Shannon Entropy filter (tau_H >= 4.5 bits/symbol) for unformatted raw cryptographic keys.
-- Tier 3: Contextual Named Entity Recognition (NER) via a loaded ONNX model, or nothing at all.
+- Tier 3: Contextual Named Entity Recognition (NER) via a loaded ONNX model, a name-detection
+  service the operator runs (NER_PLUGIN_URL, engines/ner_plugin.py), both, or nothing at all.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import redaction_choices, scan_cache, syntax_hashes
+from llm_shield_proxy.engines import ner_plugin, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
@@ -979,7 +980,8 @@ NER_DISABLED_WARNING = (
     "Name redaction is off. The Tier 3 NER model is not loaded, so people's names will "
     "not be redacted. Email addresses, card numbers, SSNs and other structured "
     "identifiers are still redacted normally. To redact names, set "
-    "ENABLE_TIER3_ONNX_NER=true and point ONNX_MODEL_PATH at the model file."
+    "ENABLE_TIER3_ONNX_NER=true and point ONNX_MODEL_PATH at the model file, or set "
+    "NER_PLUGIN_URL to a name-detection service you run inside your network."
 )
 
 # Candidate pattern for Shannon Entropy evaluation
@@ -2022,7 +2024,8 @@ class PIIEngine:
 
     - Tier 1: Microsecond regex for structured identifiers.
     - Tier 2: Shannon Entropy filter for high-entropy secrets and keys.
-    - Tier 3: Contextual Named Entity Recognition via a loaded ONNX model.
+    - Tier 3: Contextual Named Entity Recognition via a loaded ONNX model and/or a
+      name-detection service the operator runs (NER_PLUGIN_URL).
     """
 
     def __init__(
@@ -2042,7 +2045,12 @@ class PIIEngine:
         self._tenant_mappings: Dict[str, str] = {}
         self._global_strict_profile: CompiledProfile = CompiledProfile(name="global_strict")
 
+        self._ner_plugin: Optional[ner_plugin.NamePlugin] = None
+        # Why NER_PLUGIN_URL could not be used, for the start-up check; "" when it could.
+        self.ner_plugin_problem = ""
+
         self._init_onnx_model()
+        self._init_ner_plugin()
         self._init_custom_regex()
 
     def _init_onnx_model(self) -> None:
@@ -2072,6 +2080,12 @@ class PIIEngine:
             logger.error("Failed to initialize ONNX NER pipeline: %s", exc)
             self._onnx_session = None
             self._tokenizer = None
+
+    def _init_ner_plugin(self) -> None:
+        """The name-detection service NER_PLUGIN_URL names, when Tier 3 is on. No call is made here."""
+        if not self.enable_tier3:
+            return
+        self._ner_plugin, self.ner_plugin_problem = ner_plugin.from_settings(settings)
 
     def _init_custom_regex(self) -> None:
         """Loads and compiles BYOR (Bring Your Own Regex) patterns via re2 and builds Policy Profiles."""
@@ -2166,8 +2180,8 @@ class PIIEngine:
 
     @property
     def name_redaction_active(self) -> bool:
-        """True only when a Tier 3 NER model is actually loaded and usable."""
-        return bool(self.enable_tier3 and self._onnx_session and self._tokenizer)
+        """True only when a Tier 3 NER model is loaded or a name-detection service is configured."""
+        return bool(self.enable_tier3 and ((self._onnx_session and self._tokenizer) or self._ner_plugin))
 
     def describe_ner_coverage(self) -> Dict[str, Any]:
         """Report whether name (PERSON) redaction is actually in force, and for whom."""
@@ -2179,19 +2193,32 @@ class PIIEngine:
             if profile.tier3_ner_entities
         )
         active = self.name_redaction_active
+        plugin = self._ner_plugin if self.enable_tier3 else None
+        if plugin is not None:
+            from llm_shield_proxy.core.startup_checks import url_for_log
+
+            plugin_report: Optional[Dict[str, Any]] = {
+                "url": url_for_log(plugin.url),
+                "on_error": "refuse" if plugin.refuse_on_error else "warn",
+                "failing": plugin.failing,
+                "last_failure_reason": plugin.last_failure_reason,
+            }
+        else:
+            plugin_report = None
         return {
             "name_redaction_active": active,
             "model_loaded": bool(self._onnx_session and self._tokenizer),
             "tier3_enabled": bool(self.enable_tier3),
             "model_path": settings.ONNX_MODEL_PATH or None,
+            "plugin": plugin_report,
             "declared_entities": sorted(TIER3_NER_ENTITIES),
             "profiles_expecting_ner": expecting,
             "unbacked_profiles": [] if active else expecting,
             "reason": None
             if active
             else (
-                "no ONNX NER model is loaded; there is no heuristic fallback, so no "
-                "PERSON spans are produced for any profile"
+                "no ONNX NER model is loaded and no name-detection service (NER_PLUGIN_URL) is "
+                "set; there is no heuristic fallback, so no PERSON spans are produced for any profile"
             ),
         }
 
@@ -2491,6 +2518,43 @@ class PIIEngine:
                         "Tier 3 ONNX inference failed; NO name (PERSON) spans were produced "
                         "for this request and none were approximated (%s)",
                         type(exc).__name__,
+                    )
+                    scan_cache.scan_incomplete()  # never repeat this result from the cache
+
+        # Tier 3 through the operator's own name-detection service (NER_PLUGIN_URL). It runs
+        # alongside the ONNX model when both are set; the overlap rule below merges them.
+        plugin = self._ner_plugin
+        if not self.enable_tier3 or tier1_only or "PERSON" not in active_profile.tier3_ner_entities:
+            plugin = None  # names not wanted here: the text is not sent
+        if plugin is not None and not metered and ner_plugin.on_event_loop():
+            # A streamed reply is scanned on the event loop: a network call here would hold up
+            # every other request. Its names are not checked; never cache this result.
+            ner_plugin.skipped_on_event_loop()
+            scan_cache.scan_incomplete()
+            plugin = None
+        if plugin is not None:
+            with tracer.start_as_current_span("ner_plugin_tier"):
+                try:
+                    for start_char, end_char, entity in plugin.find_names(text):
+                        raw_spans.append((start_char, end_char, entity, text[start_char:end_char]))
+                except ner_plugin.NamePluginFailed as exc:
+                    # Request text under NER_PLUGIN_ON_ERROR=refuse: the request is answered
+                    # 503 and not forwarded (the request paths' handling of an engine error).
+                    # Other text is forwarded unscanned on any error by its callers, so a
+                    # failure there drops the names only, never the other detectors' spans.
+                    if metered and plugin.refuse_on_error:
+                        logger.error(
+                            "Name-detection service failed (%s: %s); the request is refused "
+                            "(NER_PLUGIN_ON_ERROR=refuse)",
+                            exc.reason,
+                            exc,
+                        )
+                        raise
+                    logger.warning(
+                        "Name-detection service failed (%s: %s); NO name (PERSON) spans were "
+                        "produced for this text",
+                        exc.reason,
+                        exc,
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
 

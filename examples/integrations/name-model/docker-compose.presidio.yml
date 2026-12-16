@@ -1,0 +1,39 @@
+# LLM-Shield-Proxy with Microsoft Presidio Analyzer as its name model.
+#
+# Presidio's /analyze endpoint already speaks the proxy's name-detection contract, so no
+# adapter is needed. Presidio sits on an internal network with no published port: only the
+# proxy can reach it, and it receives text before redaction.
+#
+#   OPENAI_API_KEY=sk-... docker compose -f docker-compose.presidio.yml up
+#
+# Pin both images to the versions you have tested before production use.
+services:
+  presidio-analyzer:
+    image: mcr.microsoft.com/presidio-analyzer:latest
+    networks: [names]
+    # No `ports:` on purpose. Presidio takes a minute or so to load its spaCy model.
+
+  llm-shield-proxy:
+    # Built from this checkout: NER_PLUGIN_URL is newer than the published images.
+    build:
+      context: ../../..
+      dockerfile: Dockerfile
+    depends_on: [presidio-analyzer]
+    networks: [names, default]
+    ports:
+      # Local only: the default client key below is public.
+      - "127.0.0.1:8000:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8000"
+      UPSTREAM_BASE_URL: https://api.openai.com
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY to your OpenAI key}
+      VALID_VIRTUAL_KEYS: ${SHIELD_VIRTUAL_KEY:-demo-key}
+      NER_PLUGIN_URL: http://presidio-analyzer:3000/analyze
+      NER_PLUGIN_TIMEOUT_SECONDS: "2"
+      # refuse (default): a request whose names could not be checked is answered 503.
+      NER_PLUGIN_ON_ERROR: refuse
+
+networks:
+  names:
+    internal: true

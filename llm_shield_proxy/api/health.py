@@ -81,6 +81,16 @@ async def _check_redis() -> bool:
         return False
 
 
+def _name_redaction_state(ner_coverage: dict) -> str:
+    """ok, unavailable (nothing configured) or degraded (the name service's last call failed)."""
+    if not ner_coverage["name_redaction_active"]:
+        return "unavailable"
+    plugin = ner_coverage.get("plugin")
+    if plugin and plugin["failing"]:
+        return "degraded"
+    return "ok"
+
+
 def _ext_proc_state() -> str:
     from llm_shield_proxy.api.main import ext_proc_state
 
@@ -124,7 +134,7 @@ async def readiness_probe() -> JSONResponse:
         "pii_engine": "ok" if pii_healthy else "degraded",
         "vault": "ok" if vault_healthy else "degraded",
         "redis": "ok" if redis_healthy else "degraded",
-        "name_redaction": "ok" if ner_coverage["name_redaction_active"] else "unavailable",
+        "name_redaction": _name_redaction_state(ner_coverage),
         "ext_proc": _ext_proc_state(),
     }
 
@@ -138,6 +148,21 @@ async def readiness_probe() -> JSONResponse:
                     "PERSON spans are produced"
                 ),
                 "profiles_declaring_it": ner_coverage["unbacked_profiles"],
+            }
+        )
+    if components["name_redaction"] == "degraded":
+        plugin = ner_coverage["plugin"]
+        warnings.append(
+            {
+                "component": "name_redaction",
+                "detail": (
+                    f"the last call to the name-detection service failed ({plugin['last_failure_reason']}); "
+                    + (
+                        "requests are refused until it answers (NER_PLUGIN_ON_ERROR=refuse)"
+                        if plugin["on_error"] == "refuse"
+                        else "requests are forwarded without name redactions (NER_PLUGIN_ON_ERROR=warn)"
+                    )
+                ),
             }
         )
 

@@ -36,7 +36,7 @@ If your compliance policies depend on specific Presidio entity types, use this t
 
 | Presidio Entity | LLM-Shield-Proxy Entity | Detection Engine |
 | :--- | :--- | :--- |
-| `PERSON` | `PERSON` | Tier 3 (requires an ONNX model; no fallback detector) |
+| `PERSON` | `PERSON` | Tier 3 (an ONNX model, or your Presidio Analyzer through `NER_PLUGIN_URL`; no fallback detector) |
 | `EMAIL_ADDRESS` | `EMAIL` | Tier 1 (google-re2 Regex) |
 | `PHONE_NUMBER` | `PHONE` | Tier 1 (google-re2 Regex) |
 | `US_SSN` | `SSN` | Tier 1 (google-re2 Regex) |
@@ -48,4 +48,4 @@ If your compliance policies depend on specific Presidio entity types, use this t
 | `CRYPTO` | `AWS_API_KEY`, `GITHUB_PAT`, `JWT_TOKEN` | Tier 1 (google-re2 Regex) |
 | Custom (high-entropy) | `SECRET_KEY` | Tier 2 (Shannon Entropy) |
 
-*Note: Tier 1 (Regex) and Tier 2 (Entropy) are enabled by default. Tier 3 (NER) is opt-in and requires the `[ner]` extra installation.*
+*Note: Tier 1 (Regex) and Tier 2 (Entropy) are enabled by default. Tier 3 (NER) is opt-in: either the `[ner]` extra and an ONNX model, or `NER_PLUGIN_URL` pointing at the Presidio Analyzer you already run, which keeps finding names while the proxy handles the rest. See [Bring Your Own Name Model](features/data-protection-pii-redaction/bring-your-own-name-model.md).*
