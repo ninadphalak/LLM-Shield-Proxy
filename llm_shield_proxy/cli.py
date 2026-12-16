@@ -588,12 +588,19 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
     return run_redact(argv)
 
 
+def agent_main(argv: Optional[Sequence[str]] = None) -> int:
+    from llm_shield_proxy.coding_agent import agent_main as run_agent
+
+    return run_agent(argv)
+
+
 # Every subcommand: its name, one line of help and its entry point. The dispatcher, the
 # --help list and the server's --help all read this table, so a new subcommand added here
 # cannot be left out of the help.
 SUBCOMMANDS: Dict[str, Tuple[str, Callable[[Optional[Sequence[str]]], int]]] = {
     "demo": ("see a request redacted and restored, with no provider key", demo_main),
     "redact": ("print a text as the provider would receive it", redact_main),
+    "agent": ("run Claude Code or Codex CLI through the proxy", agent_main),
     "benchmark": ("run the local in-process conformance profile", benchmark_main),
     "assess": ("offline aggregate-only pilot assessment", assess_main),
     "audit-verify": ("verify a WORM audit log", audit_verify_main),
