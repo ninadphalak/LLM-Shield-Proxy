@@ -84,6 +84,8 @@ created or stored, so `secrets` needs only `VALID_VIRTUAL_KEYS`.
 
 - A cross-Region inference profile needs its own ARN and the foundation model in every
   Region it routes to, for example `arn:aws:bedrock:*::foundation-model/<model-id>`.
+- Model, profile and guardrail IDs must be exact: the plan refuses `*` or `?` anywhere
+  but the whole Region, so the role cannot be widened to every model by accident.
 - `upstream_base_url` (or `FALLBACK_BASE_URL` in `environment`) must be an `https`
   Bedrock runtime host, or the proxy signs nothing; `terraform plan` warns if it is not.
 - Set `BEDROCK_AUTH` only through `bedrock_auth`, so the policy and the proxy agree.

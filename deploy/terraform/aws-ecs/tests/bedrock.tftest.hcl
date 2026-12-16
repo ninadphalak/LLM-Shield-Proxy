@@ -113,6 +113,40 @@ run "a_wildcard_model_arn_is_refused" {
   expect_failures = [var.bedrock_model_arns]
 }
 
+run "a_wildcard_model_id_is_refused" {
+  command = plan
+
+  variables {
+    bedrock_auth       = "sigv4"
+    bedrock_model_arns = ["arn:aws:bedrock:us-west-2::foundation-model/*"]
+  }
+
+  expect_failures = [var.bedrock_model_arns]
+}
+
+run "a_wildcard_inside_a_model_id_is_refused" {
+  command = plan
+
+  variables {
+    bedrock_auth       = "sigv4"
+    bedrock_model_arns = ["arn:aws:bedrock:*::foundation-model/anthropic.*"]
+  }
+
+  expect_failures = [var.bedrock_model_arns]
+}
+
+run "a_wildcard_guardrail_is_refused" {
+  command = plan
+
+  variables {
+    bedrock_auth           = "sigv4"
+    bedrock_model_arns     = ["arn:aws:bedrock:us-west-2::foundation-model/openai.gpt-oss-120b-1:0"]
+    bedrock_guardrail_arns = ["arn:aws:bedrock:us-west-2:111122223333:guardrail/*"]
+  }
+
+  expect_failures = [var.bedrock_guardrail_arns]
+}
+
 run "bedrock_auth_in_environment_is_refused" {
   command = plan
 

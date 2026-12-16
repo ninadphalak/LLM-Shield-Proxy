@@ -145,13 +145,14 @@ variable "bedrock_model_arns" {
     Foundation models: arn:<partition>:bedrock:<region>::foundation-model/<model-id>.
     A cross-Region inference profile needs the profile ARN and the foundation model in
     every Region it routes to (arn:<partition>:bedrock:*::foundation-model/<model-id>).
+    A wildcard is accepted only in the Region; the model or profile ID must be exact.
   EOT
   type        = list(string)
   default     = []
 
   validation {
-    condition     = alltrue([for arn in var.bedrock_model_arns : can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-*]*:[0-9]*:[a-z-]+/.+$", arn))])
-    error_message = "Each bedrock_model_arns entry must be a Bedrock ARN, such as arn:aws:bedrock:us-east-1::foundation-model/<model-id>. A bare \"*\" is not accepted."
+    condition     = alltrue([for arn in var.bedrock_model_arns : can(regex("^arn:aws[a-z-]*:bedrock:([a-z0-9-]+|\\*):([0-9]{12})?:[a-z-]+/[^*?]+$", arn))])
+    error_message = "Each bedrock_model_arns entry must be a Bedrock ARN with an exact model or profile ID, such as arn:aws:bedrock:us-east-1::foundation-model/<model-id>. \"*\" and \"?\" are accepted only as the whole Region, so the role cannot reach every model."
   }
 }
 
@@ -161,8 +162,8 @@ variable "bedrock_guardrail_arns" {
   default     = []
 
   validation {
-    condition     = alltrue([for arn in var.bedrock_guardrail_arns : can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:[0-9]{12}:guardrail/.+$", arn))])
-    error_message = "Each bedrock_guardrail_arns entry must be a guardrail ARN: arn:aws:bedrock:<region>:<account>:guardrail/<id>."
+    condition     = alltrue([for arn in var.bedrock_guardrail_arns : can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:[0-9]{12}:guardrail/[^*?]+$", arn))])
+    error_message = "Each bedrock_guardrail_arns entry must be one guardrail's ARN, without wildcards: arn:aws:bedrock:<region>:<account>:guardrail/<id>."
   }
 }
 
