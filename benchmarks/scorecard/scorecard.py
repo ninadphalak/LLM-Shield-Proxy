@@ -540,6 +540,13 @@ def conclusions(results: List[Dict[str, Any]]) -> List[str]:
         out.append("Other tools catch more of: " + "; ".join(behind) + ".")
     if ahead:
         out.append("This proxy catches more of: " + ", ".join(ahead) + ".")
+    clean = {v["id"]: v["metrics"]["negatives"] for r in results for v in r["variants"]}
+    mine_clean = clean["llm-shield-proxy"]["with_a_finding"]
+    if all(mine_clean > c["with_a_finding"] for k, c in clean.items() if k != "llm-shield-proxy"):
+        out.append(
+            f"This proxy flags something in more of the clean texts than any other tool here "
+            f"({mine_clean} of {clean['llm-shield-proxy']['records']}), so it redacts more text that was not sensitive."
+        )
     if (proxy["recall.PERSON"] or 0.0) == 0.0:
         out.append(
             "This proxy finds no names by default, because no name model ships with it. "
