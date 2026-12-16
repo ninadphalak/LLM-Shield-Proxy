@@ -254,6 +254,42 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     return _synthetic_for(fake, entity_type, seed)
 
 
+# A JSON escape at the start of a value: the escape-aware scan replaces "\njohn@example.com"
+# whole, escape included (see pii_engine._on_an_escape), so the value it hands the vault can
+# start with one.
+_LEADING_JSON_ESCAPES = re.compile(r"^(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))+")
+
+
+def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
+    """Whether the stand-in gives away the value it replaces, ignoring case.
+
+    Faker draws from a fixed list, and nothing stopped it from drawing a stand-in that holds
+    the value: "Janet" for "Jane", "wilsonjohn@example.com" for "john@example.com",
+    "110.0.0.55" for "10.0.0.5". The provider then received the value inside its own
+    stand-in. The draw depends on the secret seed key, so this happened for a few values in
+    some processes and not in others.
+
+    Either one holding the other counts ("Jane" for "Janet" sends most of it). For a name,
+    so does a stand-in that holds one of its words of three letters or more ("Janet" for
+    "Jane_Officer"), and for an email address, one that holds its local part ("johnny@..."
+    for "john@..."). Other parts of an address are not compared: every stand-in has a domain
+    like example.com. A leading JSON escape is no part of the value, so it is not compared.
+    """
+    value = _LEADING_JSON_ESCAPES.sub("", original).casefold()
+    drawn = stand_in.casefold()
+    if not value or not drawn:
+        return False
+    if value in drawn or drawn in value:
+        return True
+    if "PERSON" in entity_type or "NAME" in entity_type:
+        parts = re.split(r"[\W_]+", value)
+    elif "EMAIL" in entity_type and "@" in value:
+        parts = [value.split("@", 1)[0]]
+    else:
+        return False
+    return any(len(part) >= 3 and part in drawn for part in parts)
+
+
 class VaultEntryLimitExceeded(ValueError):
     """A session vault already holds VAULT_MAX_ENTRIES_PER_SESSION values.
 
@@ -439,7 +475,7 @@ class Vault:
                 _faker_ctx.set(fake)
             fake.seed_instance(retry_seed)
             candidate = _stand_in(fake, entity_type, retry_seed, original_val)
-            if not self._token_taken(candidate):
+            if self._usable_stand_in(candidate, original_val, entity_type):
                 return candidate
         return f"[{entity_type}_{current_count}]"
 
@@ -457,6 +493,10 @@ class Vault:
             retry_seed = self._synthetic_seed(f"{original_val}\x00{attempt}", entity_type)
             fake.seed_instance(retry_seed)
             yield _stand_in(fake, entity_type, retry_seed, original_val)
+
+    def _usable_stand_in(self, candidate: str, original_val: str, entity_type: str) -> bool:
+        """Free in this session, and does not give the value away (see `_shares_text`)."""
+        return not self._token_taken(candidate) and not _shares_text(candidate, original_val, entity_type)
 
     def _token_taken(self, token: str) -> bool:
         # Another value of the session is refused too: the provider would receive it as a
@@ -492,8 +532,9 @@ class Vault:
         # finite list, so this happens with ordinary data, not just adversarial
         # data -- 16 distinct names were enough. Re-seed until the stand-in is
         # free, then give up and fall back to a tagged token, which is unique by
-        # construction.
-        if self._token_taken(token):
+        # construction. A stand-in that gives the value away ("Janet" for "Jane") is
+        # re-seeded the same way, or the value would reach the provider inside it.
+        if self._token_taken(token) or (self.synthetic and _shares_text(token, original_val, entity_type)):
             token = self._resolve_collision(original_val, entity_type, token, current_count)
         return token
 
@@ -1296,7 +1337,7 @@ class RedisVault(Vault):
     def _claim_a_token(self, original_val: str, entity_type: str, claim: str) -> Tuple[str, str]:
         if self.synthetic:
             for candidate in self._synthetic_candidates(original_val, entity_type):
-                if not self._token_taken(candidate):
+                if self._usable_stand_in(candidate, original_val, entity_type):
                     outcome = self._claim(candidate, claim)
                     if outcome:
                         return candidate, outcome
