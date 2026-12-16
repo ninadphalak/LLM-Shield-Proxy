@@ -54,11 +54,11 @@ resource "aws_elasticache_replication_group" "this" {
   replication_group_id = local.group_id
   description          = "LLM-Shield-Proxy shared store (${var.name})"
 
-  engine               = var.engine
-  engine_version       = var.engine_version
-  node_type            = var.node_type
-  num_cache_clusters   = var.num_cache_clusters
-  port                 = local.port
+  engine             = var.engine
+  engine_version     = var.engine_version
+  node_type          = var.node_type
+  num_cache_clusters = var.num_cache_clusters
+  port               = local.port
 
   subnet_group_name  = aws_elasticache_subnet_group.this.name
   security_group_ids = [aws_security_group.cache.id]

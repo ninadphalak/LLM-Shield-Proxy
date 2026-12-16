@@ -208,10 +208,21 @@ def test_command_starts_several_workers_with_redis_under_refuse(started, monkeyp
     assert "REDIS_URL" not in capsys.readouterr().err
 
 
-def test_command_leaves_the_replica_check_to_the_app(started, monkeypatch, capsys):
-    """One worker and EXPECTED_REPLICAS=3: the app's own start-up check reports it, once."""
+def test_command_refuses_several_replicas_before_the_server_starts(started, monkeypatch, capsys):
+    """One worker and EXPECTED_REPLICAS=3 under refuse: one line and exit status 2, no server."""
     monkeypatch.setattr(settings, "EXPECTED_REPLICAS", 3)
     monkeypatch.setattr(settings, "SHARED_STATE_CHECK", "refuse")
+    with pytest.raises(SystemExit) as stopped:
+        _run(monkeypatch, "--workers", "1")
+    assert stopped.value.code == EXIT_BAD_SETTING
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and err[0].startswith("EXPECTED_REPLICAS is 3"), err
+    assert started == []
+
+
+def test_command_leaves_the_replica_warning_to_the_app(started, monkeypatch, capsys):
+    """Under warn the app's own start-up check logs it, so the command prints nothing for it."""
+    monkeypatch.setattr(settings, "EXPECTED_REPLICAS", 3)
     _run(monkeypatch, "--workers", "1")
     assert started
     assert "EXPECTED_REPLICAS" not in capsys.readouterr().err
@@ -320,14 +331,26 @@ def test_module_never_enables_cluster_mode():
     assert "num_node_groups" not in text and "cluster_mode" not in text
 
 
-@pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform is not on PATH")
-def test_module_and_example_are_formatted_and_validate(tmp_path):
-    """Needs the AWS and random providers, which `terraform init` downloads."""
+terraform_only = pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform is not on PATH")
+
+
+@terraform_only
+def test_module_is_formatted():
+    fmt = subprocess.run(
+        ["terraform", "fmt", "-check", "-recursive", str(ELASTICACHE_MODULE)], capture_output=True, text=True
+    )
+    assert fmt.returncode == 0, f"not formatted: {fmt.stdout}"
+
+
+@terraform_only
+@pytest.mark.skipif(
+    os.environ.get("SHIELD_TERRAFORM_VALIDATE") != "1",
+    reason="needs the AWS and random providers: set SHIELD_TERRAFORM_VALIDATE=1 (and TF_CLI_ARGS_init=-plugin-dir=... offline)",
+)
+def test_module_and_example_validate(tmp_path):
     module = tmp_path / "aws-elasticache"
     shutil.copytree(ELASTICACHE_MODULE, module)
-    fmt = subprocess.run(["terraform", "fmt", "-check", "-recursive", str(module)], capture_output=True, text=True)
-    assert fmt.returncode == 0, f"not formatted: {fmt.stdout}"
     for folder in (module, module / "examples" / "basic"):
-        for args in (["init", "-backend=false", "-input=false"], ["validate"]):
+        for args in (["init", "-backend=false", "-input=false"], ["validate", "-no-color"]):
             result = subprocess.run(["terraform", f"-chdir={folder}", *args], capture_output=True, text=True)
             assert result.returncode == 0, f"terraform {args[0]} in {folder.name}:\n{result.stdout}\n{result.stderr}"
