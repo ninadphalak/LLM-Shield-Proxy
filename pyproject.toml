@@ -117,7 +117,9 @@ redis = [
 ]
 ner = [
     "onnxruntime>=1.17.0",
-    "tokenizers>=0.15.0",
+    # Below 1.0: tokenizers 1.0.0 (Dec 2026) removed `Tokenizer.encode`, which Tier 3 calls,
+    # so every name went undetected. Its own package summary says "not for release yet".
+    "tokenizers>=0.15.0,<1",
     "numpy>=1.21.0"
 ]
 onnx = [
