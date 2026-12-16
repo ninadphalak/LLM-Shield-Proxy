@@ -324,8 +324,9 @@ def _refusal_immediate_response(refusal: "request_scan.RequestRefused") -> Proce
 
 
 def _dlp_failure_immediate_response() -> ProcessingResponse:
-    """503 dlp_failure for a phase that failed with no refusal of its own."""
-    return _refusal_immediate_response(request_scan.dlp_failure())
+    """503 dlp_failure for a phase that failed with no refusal of its own: the body the
+    scan's own 503 has (request_scan._dlp_failure)."""
+    return _immediate_json(503, "dlp_failure", "DLP Inspection Failure: Request blocked by security policy")
 
 
 def _scan_budget_immediate_response(error: ScanBudgetExceeded) -> ProcessingResponse:

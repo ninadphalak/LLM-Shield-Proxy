@@ -265,7 +265,8 @@ def test_a_body_phase_that_fails_outside_the_scan_answers_503(monkeypatch, caplo
 
     assert len(responses) == 1
     code, body, _ = _immediate(responses[0])
-    assert (code, body["error"]["type"]) == (503, "dlp_failure")
+    # The same 503 body as a scan failure.
+    assert (code, body) == (503, request_scan._dlp_failure().content)
     assert EMAIL not in "\n".join(record.getMessage() for record in caplog.records)
 
 

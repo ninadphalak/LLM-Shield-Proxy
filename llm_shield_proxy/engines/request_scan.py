@@ -101,8 +101,7 @@ def _refused(status_code: int, message: str, error_type: str) -> RequestRefused:
     return RequestRefused(status_code, {"error": {"message": message, "type": error_type}})
 
 
-def dlp_failure() -> RequestRefused:
-    """503 dlp_failure: the scan failed and nothing may leave."""
+def _dlp_failure() -> RequestRefused:
     return _refused(503, "DLP Inspection Failure: Request blocked by security policy", "dlp_failure")
 
 
@@ -216,7 +215,7 @@ def _scan_headers(
     except Exception as exc:  # noqa: BLE001
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             logger.error("%s failed (FAIL_CLOSED): %s", label, type(exc).__name__)
-            raise dlp_failure() from None
+            raise _dlp_failure() from None
         # FAIL_OPEN keeps the request flowing, but never with an unscanned header value:
         # every header that would have been scanned is removed. No detector runs here.
         logger.error("%s failed (FAIL_OPEN), unscanned headers removed: %s", label, type(exc).__name__)
@@ -320,7 +319,7 @@ def _fail_open_fallback(
     except session_vaults.STORE_ERRORS as store_error:
         raise store_failure_refusal(store_error, client_format) from None
     if fallback is None:
-        raise dlp_failure()
+        raise _dlp_failure()
     return fallback
 
 
@@ -406,7 +405,7 @@ def _scan_post_object(
             # Type name only: a redis-py pipeline error quotes the failed command, and the
             # command that records a new value holds the value.
             logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
-            raise dlp_failure() from None
+            raise _dlp_failure() from None
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         # FAIL_OPEN keeps traffic flowing, but never with the raw body: one text-level pass
         # over the canonical JSON, or nothing is sent.
@@ -497,7 +496,7 @@ def _scan_json_value(
             raise store_failure_refusal(error, client_format) from None
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
-            raise dlp_failure() from None
+            raise _dlp_failure() from None
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         scanned.content = _fail_open_fallback(body, vault, virtual_key_id, request_id, client_format)
         scanned.body = orjson.loads(scanned.content)
@@ -531,7 +530,7 @@ def _scan_text_body(
     except session_vaults.STORE_ERRORS as store_error:
         raise store_failure_refusal(store_error, client_format) from None
     except Exception:  # noqa: BLE001
-        raise dlp_failure() from None
+        raise _dlp_failure() from None
     return ScannedRequest(
         route=ROUTE_CATCH_ALL, method=method, body=redacted, body_kind="text", content=redacted.encode("utf-8")
     )
@@ -616,7 +615,7 @@ def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str, reques
         logger.error("Failed to redact request payload: %s", type(error).__name__)
         if isinstance(error, session_vaults.STORE_ERRORS):
             raise store_failure_refusal(error, "openai") from None
-        raise dlp_failure() from None
+        raise _dlp_failure() from None
     return ScannedRequest(
         route=ROUTE_EXT_PROC,
         body=redacted,
@@ -752,7 +751,7 @@ def _scan_url(
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
     except Exception as exc:  # noqa: BLE001
         logger.error("Request URL scan failed (%s): %s", settings.SHIELD_FAILURE_MODE, type(exc).__name__)
-        raise dlp_failure() from None
+        raise _dlp_failure() from None
 
 
 # The entry.
