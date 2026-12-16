@@ -27,13 +27,22 @@ jobs:
     # evidence commit, and tag a container image `v2-evidence-round-8`.
     if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, 'evidence'))
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Compute lowercase image name
-        run: echo "IMAGE_NAME_LOWER=$(echo '${{ env.IMAGE_NAME }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          echo "IMAGE_NAME_LOWER=$(echo '${{ env.IMAGE_NAME }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+          # The same index is pushed to Docker Hub. Cosign keeps a signature in the
+          # repository of the reference it signs, so a signature made on GHCR cannot be
+          # found by someone who pulls from Docker Hub. Both references are signed below.
+          echo "DOCKERHUB_IMAGE=docker.io/${DOCKERHUB_USERNAME}/llm-shield-proxy" >> "$GITHUB_ENV"
 
       # QEMU lets the amd64 runner execute the arm64 `RUN` steps of the Dockerfile
       # (pip install, groupadd). Every dependency has an aarch64 wheel, so nothing is
@@ -101,8 +110,11 @@ jobs:
             latest=false
           # The semver entries rank below the exact tag so `vX.Y.Z` stays the image
           # version label. Every tag points at the one digest that is signed and attested.
+          # `X.Y.Z` (no `v`) is the tag the Helm chart's appVersion names, so a chart
+          # version installs the image of the same release.
           tags: |
             type=ref,event=tag
+            type=semver,pattern={{version}},priority=595
             type=semver,pattern={{major}}.{{minor}},priority=590,enable=${{ steps.floating.outputs.minor == 'true' }}
             type=semver,pattern={{major}},priority=580,enable=${{ steps.floating.outputs.major == 'true' }}
             type=raw,value=latest,enable=${{ steps.floating.outputs.latest == 'true' }}
@@ -159,29 +171,131 @@ jobs:
           upload-artifact: true
           upload-release-assets: ${{ github.event_name == 'release' }}
 
-      - name: Keyless-Sign the Image Index Digest with Cosign
-        env:
-          COSIGN_EXPERIMENTAL: "1"
+      - name: Keyless-Sign the Image Index Digest with Cosign (GHCR and Docker Hub)
         run: |
-          cosign sign --yes "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
+          set -euo pipefail
+          for image in "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}" "${DOCKERHUB_IMAGE}"; do
+            cosign sign --yes "${image}@${{ steps.build.outputs.digest }}"
+          done
 
-      - name: Attach SBOM as a Signed In-Toto Attestation (each platform manifest)
-        env:
-          COSIGN_EXPERIMENTAL: "1"
+      - name: Attach SBOM as a Signed In-Toto Attestation (each platform manifest, GHCR and Docker Hub)
         run: |
+          set -euo pipefail
           for arch in amd64 arm64; do
             case "$arch" in
               amd64) digest="${{ steps.platforms.outputs.amd64 }}" ;;
               arm64) digest="${{ steps.platforms.outputs.arm64 }}" ;;
             esac
-            cosign attest --yes               --predicate "sbom-linux-${arch}.spdx.json"               --type spdxjson               "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${digest}"
+            for image in "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}" "${DOCKERHUB_IMAGE}"; do
+              cosign attest --yes \
+                --predicate "sbom-linux-${arch}.spdx.json" \
+                --type spdxjson \
+                "${image}@${digest}"
+            done
           done
 
+      # Verify the way a user is told to: the certificate must name this exact workflow
+      # file at this exact ref, not just any workflow in the repository.
       - name: Verify Signature and Attestations (Sanity Check)
         env:
-          COSIGN_EXPERIMENTAL: "1"
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
         run: |
-          cosign verify             --certificate-identity-regexp "https://github.com/${{ github.repository }}/.*"             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"             "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${{ steps.build.outputs.digest }}"
-          for digest in "${{ steps.platforms.outputs.amd64 }}" "${{ steps.platforms.outputs.arm64 }}"; do
-            cosign verify-attestation --type spdxjson               --certificate-identity-regexp "https://github.com/${{ github.repository }}/.*"               --certificate-oidc-issuer "https://token.actions.githubusercontent.com"               "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}@${digest}" > /dev/null
+          set -euo pipefail
+          for image in "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}" "${DOCKERHUB_IMAGE}"; do
+            cosign verify \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "${image}@${{ steps.build.outputs.digest }}" > /dev/null
+            for digest in "${{ steps.platforms.outputs.amd64 }}" "${{ steps.platforms.outputs.arm64 }}"; do
+              cosign verify-attestation --type spdxjson \
+                --certificate-identity "$IDENTITY" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                "${image}@${digest}" > /dev/null
+            done
           done
+          echo "Signature and both SBOM attestations verify on GHCR and Docker Hub for $IDENTITY"
+
+  # The chart goes out only after the image it points at is pushed and signed, so a
+  # chart version never installs an image that failed to publish. Releases only: a
+  # manual dispatch has no release version to name the chart after.
+  publish-helm-chart:
+    name: Package, Push & Sign the Helm Chart (GHCR OCI)
+    needs: build-sign-attest
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, 'evidence')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # Keyless signature of the chart
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.16.3
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Compute the chart registry path
+        run: echo "CHART_REGISTRY=oci://ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/charts" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR for Helm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Package and push the chart
+        id: chart
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python -m pip install pyyaml
+          python scripts/publish_helm_chart.py --version "$RELEASE_TAG" --registry "$CHART_REGISTRY" --dist dist
+
+      # cosign reads the registry login from Docker's config, not Helm's.
+      - name: Log in to GHCR for Cosign
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The script already checked the chart names an image of this release. This checks
+      # that image exists and is the index the job before signed, not an older push.
+      - name: The chart's image is the signed release image
+        env:
+          IMAGES: ${{ steps.chart.outputs.images }}
+          SIGNED_DIGEST: ${{ needs.build-sign-attest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no signed image digest from the image job"; exit 1; }
+          for image in $IMAGES; do
+            digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -r .digest)
+            echo "$image -> $digest"
+            if [[ "$image" != *"@${SIGNED_DIGEST}" && "$digest" != "$SIGNED_DIGEST" ]]; then
+              echo "::error::$image is $digest, not the signed release image $SIGNED_DIGEST"
+              exit 1
+            fi
+          done
+
+      - name: Keyless-sign the chart digest
+        run: cosign sign --yes "${{ steps.chart.outputs.ref }}@${{ steps.chart.outputs.digest }}"
+
+      - name: Verify the chart signature
+        env:
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          cosign verify \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${{ steps.chart.outputs.ref }}@${{ steps.chart.outputs.digest }}" > /dev/null
+          echo "Chart ${{ steps.chart.outputs.ref }}:${{ steps.chart.outputs.version }} signed by $IDENTITY"

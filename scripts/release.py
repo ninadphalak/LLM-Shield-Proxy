@@ -64,6 +64,9 @@ def bump_version_files(bump_type: str) -> tuple[str, str]:
         with open(chart_path, "r", encoding="utf-8") as f:
             chart_content = f.read()
         chart_content = chart_content.replace(f'appVersion: "{current_version}"', f'appVersion: "{new_version}"')
+        # The chart is published under the release version (scripts/publish_helm_chart.py),
+        # so the file in the repository says the same.
+        chart_content = re.sub(r"(?m)^version: .*$", f"version: {new_version}", chart_content, count=1)
         with open(chart_path, "w", encoding="utf-8") as f:
             f.write(chart_content)
 
