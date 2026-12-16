@@ -607,6 +607,13 @@ def compare(fresh_path: str, summary_path: Optional[str], tolerance: float = 0.0
     if not committed_path.exists():
         problems.append(f"there is no committed {committed_path.name}; the artifact holds the fresh one")
         committed = None
+        # Also in the log, for whoever cannot download the artifact. The file holds positions
+        # only, never a test value. Decode with: base64 -d | gunzip
+        import base64
+        import gzip
+
+        packed = base64.b64encode(gzip.compress(Path(fresh_path).read_bytes(), mtime=0)).decode()
+        print(f"FRESH RESULT {committed_path.name} (gzip, base64): {packed}")
     else:
         committed = json.loads(committed_path.read_text())
     lines += ["| Figure | Committed | This run |", "| :--- | ---: | ---: |"]
