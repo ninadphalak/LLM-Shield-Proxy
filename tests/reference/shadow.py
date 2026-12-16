@@ -40,7 +40,7 @@ from llm_shield_proxy.engines import request_walk as live_walk_module
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault, decrypt_from_token
 from llm_shield_proxy.engines.masking import HmacVault, ScrubVault
-from llm_shield_proxy.engines.pii_engine import PIIEngine, _scan_budget, _ScanBudget
+from llm_shield_proxy.engines.pii_engine import PIIEngine, _scan_budget, _ScanBudget, labeled_field_kind
 from llm_shield_proxy.engines.request_walk import RequestWalk
 from llm_shield_proxy.engines.vault import RedisVault, Vault
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -612,6 +612,22 @@ def _skip_reason(engine: Any) -> Optional[str]:
     return None
 
 
+def _has_secret_field(payload: Any, depth: int = 0) -> bool:
+    """Whether `payload` holds a string under a key named like a password or a key ("password",
+    "api_token"). The live walk replaces such a value whole since the copy was made (see
+    pii_engine.field_label), so the copy is not the reference for that call."""
+    if depth > 64:
+        return True
+    if isinstance(payload, dict):
+        return any(
+            (isinstance(value, str) and labeled_field_kind(key) is not None) or _has_secret_field(value, depth + 1)
+            for key, value in payload.items()
+        )
+    if isinstance(payload, list):
+        return any(_has_secret_field(value, depth + 1) for value in payload)
+    return False
+
+
 def _shadow_redact_payload(self: Any, *args: Any, **kwargs: Any) -> Any:
     original = _original_redact_payload
     assert original is not None and _signature is not None
@@ -628,6 +644,9 @@ def _shadow_redact_payload(self: Any, *args: Any, **kwargs: Any) -> Any:
     bound.apply_defaults()
     arguments = dict(bound.arguments)
     payload, vault = arguments["payload"], arguments["vault"]
+    if _has_secret_field(payload):
+        stats.skip("a field named like a password or a key")
+        return original(self, *args, **kwargs)
 
     key = _vault_key(vault)
     call = _Call()

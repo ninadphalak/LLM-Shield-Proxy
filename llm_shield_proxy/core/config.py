@@ -891,9 +891,21 @@ class Settings(BaseSettings):
     DETECT_PASSWORDS: bool = Field(
         default=True,
         description=(
-            "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) in text "
-            "values and replies. It covers the password of a URL only, not a value after a "
-            "label such as DB_PASS= or password:. False sends it unchanged, as earlier versions did."
+            "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) and, while "
+            "DETECT_LABELED_SECRETS is on, a password after a label (DB_PASS=, password:, "
+            "--password, a JSON field named password) in text values and replies. False sends "
+            "both unchanged, as 1.11 did."
+        ),
+    )
+    DETECT_LABELED_SECRETS: bool = Field(
+        default=True,
+        description=(
+            "Replace the value after a label that names a password or a key, in text values, "
+            "the string values of JSON fields and replies: DB_PASS=, password:, --password and "
+            "a JSON field named password as PASSWORD; API_KEY=, client_secret:, GITHUB_TOKEN=, "
+            "--token and Authorization: Bearer as SECRET_KEY. Only the value is replaced; the "
+            "label stays. A variable, a template, a placeholder, a path or a reference to a "
+            "secret store is left alone. False sends these values unchanged, as 1.12.0 did."
         ),
     )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
