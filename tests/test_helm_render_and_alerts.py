@@ -346,3 +346,89 @@ def test_keys_secret_reaches_the_container_and_the_webhook():
     assert container["envFrom"] == [{"secretRef": {"name": "shield-keys"}}]
     env = {item["name"]: item.get("value") for item in container["env"]}
     assert env["K8S_SIDECAR_SECRET_NAME"] == "sidecar-keys"
+
+
+# ---------------------------------------------------------------------------
+# AWS role for Bedrock signing (BEDROCK_AUTH=sigv4)
+# ---------------------------------------------------------------------------
+
+_ROLE_ARN = "arn:aws:iam::111122223333:role/llm-shield-proxy"
+
+
+def _container_env(*set_args: str) -> dict[str, Any]:
+    container = _deployment(*set_args)["spec"]["template"]["spec"]["containers"][0]
+    return {item["name"]: item.get("value") for item in container["env"]}
+
+
+def _service_account(*set_args: str) -> dict[str, Any]:
+    (account,) = _by_kind(_render(DEPLOY_CHART, *set_args), "ServiceAccount")
+    return account
+
+
+def test_bedrock_auth_defaults_to_api_key_and_the_region_is_left_alone():
+    env = _container_env()
+    assert env["BEDROCK_AUTH"] == "api_key"
+    assert "AWS_REGION" not in env
+    assert not _service_account()["metadata"].get("annotations")
+
+
+def test_sigv4_reaches_the_container_with_the_irsa_role_on_the_service_account():
+    set_args = ("aws.bedrockAuth=sigv4", f"aws.roleArn={_ROLE_ARN}", "aws.region=us-west-2")
+    env = _container_env(*set_args)
+    assert env["BEDROCK_AUTH"] == "sigv4"
+    assert env["AWS_REGION"] == "us-west-2"
+
+    documents = _render(DEPLOY_CHART, *set_args)
+    (account,) = _by_kind(documents, "ServiceAccount")
+    assert account["metadata"]["annotations"] == {"eks.amazonaws.com/role-arn": _ROLE_ARN}
+    (deployment,) = _by_kind(documents, "Deployment")
+    pod = deployment["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == account["metadata"]["name"]
+    # IRSA mounts a token of its own; the default API token stays unmounted.
+    assert pod["automountServiceAccountToken"] is False
+
+
+def test_the_irsa_role_keeps_other_service_account_annotations():
+    annotations = _service_account(
+        f"aws.roleArn={_ROLE_ARN}", "serviceAccount.annotations.team=platform"
+    )["metadata"]["annotations"]
+    assert annotations == {"eks.amazonaws.com/role-arn": _ROLE_ARN, "team": "platform"}
+
+
+def test_pod_identity_opens_only_the_agent_port_in_the_network_policy():
+    def agent_rules(*set_args: str) -> list[dict]:
+        (policy,) = _by_kind(_render(DEPLOY_CHART, "networkPolicy.enabled=true", *set_args), "NetworkPolicy")
+        return [
+            rule
+            for rule in policy["spec"]["egress"]
+            if any(peer.get("ipBlock", {}).get("cidr") == "169.254.170.23/32" for peer in rule.get("to", []))
+        ]
+
+    assert agent_rules() == []
+    (rule,) = agent_rules("aws.podIdentity=true")
+    assert {peer["ipBlock"]["cidr"] for peer in rule["to"]} == {"169.254.170.23/32", "fd00:ec2::23/128"}
+    assert rule["ports"] == [{"port": 80, "protocol": "TCP"}]
+
+
+@pytest.mark.parametrize(
+    "set_args,reason",
+    [
+        (("aws.bedrockAuth=iam",), "aws.bedrockAuth must be"),
+        (("aws.roleArn=llm-shield-proxy",), "must be an IAM role ARN"),
+        ((f"aws.roleArn={_ROLE_ARN}", "serviceAccount.create=false"), "serviceAccount.create is false"),
+        (("extraEnv[0].name=BEDROCK_AUTH", "extraEnv[0].value=sigv4"), "with aws.bedrockAuth, not in extraEnv"),
+        (("aws.region=us-west-2", "extraEnv[0].name=AWS_REGION", "extraEnv[0].value=eu-west-1"), "keep one"),
+        (
+            (
+                f"aws.roleArn={_ROLE_ARN}",
+                "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::111122223333:role/other",
+            ),
+            "name different IRSA roles",
+        ),
+    ],
+    ids=["unknown-auth", "not-a-role-arn", "no-chart-service-account", "env-duplicate", "region-twice", "two-roles"],
+)
+def test_conflicting_aws_settings_fail_the_render_with_the_reason(set_args, reason):
+    result = _helm_template(DEPLOY_CHART, *set_args)
+    assert result.returncode != 0
+    assert reason in result.stderr

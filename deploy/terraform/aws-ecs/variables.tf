@@ -94,7 +94,7 @@ variable "upstream_provider" {
 }
 
 variable "upstream_base_url" {
-  description = "UPSTREAM_BASE_URL. For Bedrock's OpenAI-compatible endpoint: https://bedrock-runtime.<region>.amazonaws.com/openai (see examples/bedrock)."
+  description = "UPSTREAM_BASE_URL. For Bedrock's OpenAI-compatible endpoint: https://bedrock-runtime.<region>.amazonaws.com/openai (see examples/bedrock and examples/bedrock-api-key)."
   type        = string
   default     = "https://api.openai.com"
 }
@@ -103,7 +103,8 @@ variable "secrets" {
   description = <<-EOT
     Map of env var name => Secrets Manager or SSM Parameter ARN. ECS injects each at
     task start; values never appear in the task definition. Must include
-    VALID_VIRTUAL_KEYS and a provider key (OPENAI_API_KEY or UPSTREAM_API_KEY).
+    VALID_VIRTUAL_KEYS and, unless bedrock_auth = "sigv4", a provider key
+    (OPENAI_API_KEY or UPSTREAM_API_KEY).
     For one JSON secret use "<secret-arn>:<json-key>::" as the value.
   EOT
   type        = map(string)
@@ -115,9 +116,54 @@ variable "secrets" {
 }
 
 variable "environment" {
-  description = "Extra non-secret environment variables (any setting from .env.example)."
+  description = "Extra non-secret environment variables (any setting from .env.example). BEDROCK_AUTH is set by bedrock_auth, not here."
   type        = map(string)
   default     = {}
+}
+
+variable "bedrock_auth" {
+  description = <<-EOT
+    BEDROCK_AUTH for the proxy. "api_key": Bedrock is called with a Bedrock API key from
+    `secrets` (UPSTREAM_API_KEY), like any other provider. "sigv4": the proxy signs each
+    Bedrock request with this module's task role, so no Bedrock key is stored anywhere;
+    set bedrock_model_arns to the models the role may call. Needs an image with signing
+    support (BEDROCK_AUTH, LLM-Shield-Proxy after 1.12.0).
+  EOT
+  type        = string
+  default     = "api_key"
+
+  validation {
+    condition     = contains(["api_key", "sigv4"], var.bedrock_auth)
+    error_message = "bedrock_auth must be \"api_key\" or \"sigv4\"."
+  }
+}
+
+variable "bedrock_model_arns" {
+  description = <<-EOT
+    With bedrock_auth = "sigv4": the Bedrock resources the task role may invoke
+    (bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream, nothing else).
+    Foundation models: arn:<partition>:bedrock:<region>::foundation-model/<model-id>.
+    A cross-Region inference profile needs the profile ARN and the foundation model in
+    every Region it routes to (arn:<partition>:bedrock:*::foundation-model/<model-id>).
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.bedrock_model_arns : can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-*]*:[0-9]*:[a-z-]+/.+$", arn))])
+    error_message = "Each bedrock_model_arns entry must be a Bedrock ARN, such as arn:aws:bedrock:us-east-1::foundation-model/<model-id>. A bare \"*\" is not accepted."
+  }
+}
+
+variable "bedrock_guardrail_arns" {
+  description = "With bedrock_auth = \"sigv4\": Bedrock guardrails clients may apply through the X-Amzn-Bedrock-Guardrail* headers (bedrock:ApplyGuardrail and bedrock:GetGuardrail). Empty: none."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.bedrock_guardrail_arns : can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:[0-9]{12}:guardrail/.+$", arn))])
+    error_message = "Each bedrock_guardrail_arns entry must be a guardrail ARN: arn:aws:bedrock:<region>:<account>:guardrail/<id>."
+  }
 }
 
 variable "redis_url_secret_arn" {
