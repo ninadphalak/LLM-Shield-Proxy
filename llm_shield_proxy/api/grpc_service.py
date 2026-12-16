@@ -5,6 +5,7 @@ import codecs
 import json
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
@@ -80,9 +81,16 @@ class ExtProcService(ExternalProcessorBase):
                 if phase == "request_headers":
                     # Envoy forwards the client's headers itself: the reply says which to
                     # remove and which to rewrite, or answers the client and forwards nothing.
-                    headers_res = await asyncio.get_running_loop().run_in_executor(
-                        thread_pool, _request_headers_response, request.request_headers
-                    )
+                    try:
+                        headers_res = await asyncio.get_running_loop().run_in_executor(
+                            thread_pool, _request_headers_response, request.request_headers
+                        )
+                    except Exception as error:  # noqa: BLE001
+                        # Answer the client: a stream that ends with no answer leaves the
+                        # request to Envoy's failure_mode_allow, and `true` forwards it.
+                        logger.error("ext_proc request headers phase failed: %s", type(error).__name__)
+                        await stream.send_message(_dlp_failure_immediate_response())
+                        break
                     if betterproto.which_one_of(headers_res, "response")[0] == "immediate_response":
                         await stream.send_message(headers_res)
                         break
@@ -100,9 +108,17 @@ class ExtProcService(ExternalProcessorBase):
                             body,
                             vault,  # type: ignore
                         )
-                    except ScanBudgetExceeded as budget_error:
+                    except request_scan.RequestRefused as refusal:
                         # Envoy answers the client itself; nothing goes upstream.
+                        await stream.send_message(_refusal_immediate_response(refusal))
+                        break
+                    except ScanBudgetExceeded as budget_error:
                         await stream.send_message(_scan_budget_immediate_response(budget_error))
+                        break
+                    except Exception as error:  # noqa: BLE001
+                        # Type name only: the error can quote the body.
+                        logger.error("ext_proc request body phase failed: %s", type(error).__name__)
+                        await stream.send_message(_dlp_failure_immediate_response())
                         break
 
                     body_mutation = BodyMutation()
@@ -166,8 +182,9 @@ class ExtProcService(ExternalProcessorBase):
     def _process_request_body(self, raw_body: bytes, vault: Any) -> bytes:
         """The body to send upstream, from the request scan (runs in the thread pool).
 
-        Any JSON root is scanned. A body that cannot be read or scanned is replaced by an
-        error body, never forwarded. ScanBudgetExceeded propagates: Envoy answers 413.
+        Any JSON root is scanned. A body that cannot be read or scanned raises
+        RequestRefused, with the HTTP listener's status and body: Envoy answers the client
+        with it and nothing goes upstream.
         """
         return request_scan.scan_request_sync(route=request_scan.ROUTE_EXT_PROC, raw_body=raw_body, vault=vault).content
 
@@ -285,10 +302,30 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
 
 
 def _refusal_immediate_response(refusal: "request_scan.RequestRefused") -> ProcessingResponse:
-    """A request the scan refused, answered to the client by Envoy; nothing goes upstream."""
-    error = refusal.content.get("error")
-    message = str(error.get("message", "")) if isinstance(error, dict) else ""
-    return _immediate_json(refusal.status_code, refusal.error_type, message)
+    """A request the scan refused, answered to the client by Envoy; nothing goes upstream.
+
+    The status, the JSON body and the headers are the refusal's, as the HTTP listener sends
+    them: a body in another shape (problem+json, the session store's) keeps its shape.
+    """
+    headers = {"content-type": "application/json"}
+    headers.update({name.lower(): value for name, value in refusal.headers.items()})
+    immediate = ImmediateResponse(
+        status=HttpStatus(code=refusal.status_code),
+        headers=HeaderMutation(
+            set_headers=[
+                HeaderValueOption(header=HeaderValue(key=name, value=value)) for name, value in headers.items()
+            ]
+        ),
+        body=json.dumps(refusal.content).encode("utf-8"),
+        # Envoy's response code details take no whitespace.
+        details=re.sub(r"[^A-Za-z0-9_.-]", "_", refusal.error_type) or "request_refused",
+    )
+    return ProcessingResponse(immediate_response=immediate)
+
+
+def _dlp_failure_immediate_response() -> ProcessingResponse:
+    """503 dlp_failure for a phase that failed with no refusal of its own."""
+    return _refusal_immediate_response(request_scan.dlp_failure())
 
 
 def _scan_budget_immediate_response(error: ScanBudgetExceeded) -> ProcessingResponse:

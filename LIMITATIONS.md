@@ -263,6 +263,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   blocklist, and egress policy before routing tool calls.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
+- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
+  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
 
 ## Audit and attestation evidence is bounded
 
