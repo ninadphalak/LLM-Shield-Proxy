@@ -192,7 +192,7 @@ def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert "Codex CLI" in out and "exec hi" in out
-    assert "https://api.openai.com" in out.split()  # the upstream, as its own word
+    assert out.split("forwarding to ", 1)[1].split()[0] == "https://api.openai.com"
     assert PROVIDER_KEY not in out
     assert not key_file.exists()
 
