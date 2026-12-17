@@ -148,6 +148,23 @@ OpenAI key, use `llm-shield-proxy demo` above instead.
 
 <img src="website/docs/LLM-Shield-Proxy-paper-v2.gif" width="600" alt="Terminal demonstration of LLM-Shield-Proxy masking and streaming rehydration" />
 
+## Run Claude Code or Codex through it
+
+One command starts the proxy on `127.0.0.1`, opens the agent through it in the same terminal, and
+stops the proxy when the agent exits:
+
+```bash
+export ANTHROPIC_API_KEY=your-anthropic-key
+llm-shield-proxy agent claude
+
+export OPENAI_API_KEY=your-openai-key
+llm-shield-proxy agent codex exec "fix the failing test"
+```
+
+The agent gets a client key made for the run, never your provider key. Arguments after the
+agent's name go to the agent. [Coding agents](https://llmshieldproxy.com/docs/coding-agents) says
+what the command sets and what works.
+
 ## Running behind LiteLLM
 
 Already running LiteLLM? From LiteLLM 1.106.0 (released 2026-10-18) the Shield is a built-in
