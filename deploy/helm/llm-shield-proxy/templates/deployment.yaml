@@ -53,8 +53,28 @@ spec:
               value: {{ .Values.config.auditLogFormat | quote }}
             - name: FIPS_STRICT_MODE
               value: {{ .Values.config.fipsStrictMode | quote }}
+            {{- if .Values.config.redisUrlSecret.name }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.config.redisUrlSecret.name | quote }}
+                  key: {{ .Values.config.redisUrlSecret.key | default "REDIS_URL" | quote }}
+            {{- else if .Values.config.redisUrl }}
             - name: REDIS_URL
               value: {{ .Values.config.redisUrl | quote }}
+            {{- end }}
+            # The most pods that can run at once, so a pod without REDIS_URL can tell it has
+            # neighbours (see config.sharedStateCheck).
+            {{- $hpa := .Values.autoscaling | default dict }}
+            {{- $replicas := int .Values.replicaCount }}
+            {{- if $hpa.enabled }}
+            {{- $replicas = int $hpa.maxReplicas }}
+            {{- end }}
+            {{- $replicas = max 1 $replicas }}
+            - name: EXPECTED_REPLICAS
+              value: {{ .Values.config.expectedReplicas | default $replicas | quote }}
+            - name: SHARED_STATE_CHECK
+              value: {{ .Values.config.sharedStateCheck | default "warn" | quote }}
             - name: VAULT_ADDR
               value: {{ .Values.config.vaultAddr | quote }}
             - name: ENABLE_MTLS

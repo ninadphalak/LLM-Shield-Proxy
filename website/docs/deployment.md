@@ -215,7 +215,9 @@ settings against each other rather than as an end-to-end latency figure.
 ### Distributed State & Resiliency
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
+| `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). Set it whenever more than one process serves the same clients; see [More than one replica](#more-than-one-replica). |
+| `EXPECTED_REPLICAS` | `1` | Most copies of the proxy that serve the same clients: pods, ECS tasks or hosts behind one load balancer. The proxy cannot count them itself; the Helm chart sets it from `replicaCount`, or `autoscaling.maxReplicas` with the HPA. Above 1 without `REDIS_URL`, start-up follows `SHARED_STATE_CHECK`. |
+| `SHARED_STATE_CHECK` | `warn` | What the proxy does at start-up when `EXPECTED_REPLICAS` or `WORKERS` is above 1 and `REDIS_URL` is not set: `warn` logs one warning and starts, `refuse` stops with one line and exit status 2. |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
 | `MAX_SESSION_VAULTS` | `10000` | Most session vaults the in-memory cache holds. Past it the least recently used one is dropped. |
 | `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
@@ -373,3 +375,38 @@ from. The chart runs as the image's non-root user, adds a PodDisruptionBudget, a
 This is the only chart. The second one that lived in `charts/llm-shield-proxy` was removed in
 1.6.8; its values map to this one as `env.UPSTREAM_API_KEY` and `config.VALID_VIRTUAL_KEYS`
 to keys in the Secret above.
+
+### More than one replica
+
+Without `REDIS_URL` each process keeps its own session vaults, rate-limit buckets and
+agent-loop counts. A load balancer does not keep a session on one pod, so with two or more
+replicas:
+
+- a restore that reaches another replica than its redaction leaves the stand-ins in the
+  text. This happens to a `/v1/guard/rehydrate` call after `/v1/guard/redact` (LiteLLM's
+  guardrail makes both), and to a reply that uses a stand-in an earlier turn got on another
+  replica. `llm_shield_guard_restore_without_vault_total` counts the Guard API cases;
+- without `SHIELD_ENCRYPTION_KEY`, the same value gets a different stand-in on each
+  replica, since each process seeds its stand-ins from its own random key;
+- each replica applies the rate limits and the agent-loop breaker on its own.
+
+Give all replicas one Redis (or Valkey, or ElastiCache with cluster mode disabled) in
+`REDIS_URL`. Set `EXPECTED_REPLICAS` to the most replicas that can run, so a replica that
+starts without `REDIS_URL` says so in one warning; with `SHARED_STATE_CHECK=refuse` it stops
+instead. The start-up summary's `Session store:` line says which store the process uses.
+
+The chart sets `EXPECTED_REPLICAS` for you. For a URL with a password, keep it in a Secret:
+
+```bash
+kubectl create secret generic llm-shield-redis \
+  --from-literal=REDIS_URL='rediss://:<token>@<host>:6379/0'
+
+helm install llm-shield deploy/helm/llm-shield-proxy \
+  --set "envFrom[0].secretRef.name=llm-shield-keys" \
+  --set replicaCount=3 \
+  --set config.redisUrlSecret.name=llm-shield-redis \
+  --set config.sharedStateCheck=refuse
+```
+
+On AWS, `deploy/terraform/aws-elasticache` creates an ElastiCache group with TLS and an
+AUTH token and puts `REDIS_URL` in Secrets Manager.

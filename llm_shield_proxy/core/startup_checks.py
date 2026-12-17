@@ -92,6 +92,35 @@ def url_setting_problems(settings: Any) -> List[str]:
     return [problem for problem in problems if problem]
 
 
+# Ends a refusal for processes without a shared store: the setting that starts anyway.
+SHARED_STATE_WARN_HINT = "Or set SHARED_STATE_CHECK=warn to start anyway."
+
+
+def shared_state_problem(settings: Any, workers: int = 1) -> str:
+    """The line for several processes that would each keep their own state, or "".
+
+    Without REDIS_URL every process keeps its own session vaults, rate-limit buckets and
+    agent-loop counts. The proxy cannot count its replicas, so EXPECTED_REPLICAS says how
+    many there are; ``workers`` is the number of worker processes of this one.
+    """
+    if settings.REDIS_URL:
+        return ""
+    replicas = int(settings.EXPECTED_REPLICAS or 1)
+    found = []
+    if replicas > 1:
+        found.append(f"EXPECTED_REPLICAS is {replicas}")
+    if workers > 1:
+        found.append(f"{workers} worker processes run")
+    if not found:
+        return ""
+    return (
+        f"{' and '.join(found)}, and REDIS_URL is not set, so each process keeps its own session "
+        "vaults, rate limits and agent-loop counts. A restore that reaches another process than "
+        "the redaction leaves the stand-ins in the text, and each process applies the rate "
+        "limits on its own. Set REDIS_URL so all of them share one store."
+    )
+
+
 # --- Refusals raised while the app starts (its lifespan) ---------------------------------
 
 SETTINGS_FILE_WARN_HINT = "Or set STARTUP_SETTINGS_FILE_CHECK=warn to start without that file."
@@ -168,6 +197,11 @@ def check_before_serving(settings: Any) -> None:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    problem = shared_state_problem(settings)
+    if problem and settings.SHARED_STATE_CHECK == "refuse":
+        raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
+    if problem:
+        server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
 
@@ -337,6 +371,20 @@ def _open_admission(settings: Any) -> str:
     return ""
 
 
+def _session_store_state(settings: Any) -> str:
+    """Where session vaults and rate limits live. Never the Redis URL: it can hold a password.
+
+    The line does not name REDIS_URL: the warning above it does, and a URL problem is named
+    on one line only.
+    """
+    if settings.REDIS_URL:
+        return "Redis, shared by the processes that use it"
+    replicas = int(settings.EXPECTED_REPLICAS or 1)
+    if replicas > 1:
+        return f"this process only, though EXPECTED_REPLICAS is {replicas}"
+    return "this process only"
+
+
 def startup_summary(settings: Any, engine: Any) -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value."""
     names_on = bool(engine.name_redaction_active)
@@ -366,6 +414,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
     types_off = setting_items(settings.REDACTION_DISABLED_TYPES)
     if types_off:
         lines.append(f"  Types off: {', '.join(types_off)}")
+    lines.append(f"  Session store: {_session_store_state(settings)}")
     lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
     return "\n".join(lines)
 
