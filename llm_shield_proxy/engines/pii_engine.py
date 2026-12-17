@@ -881,10 +881,56 @@ _NOT_A_SECRET_VALUE = frozenset(
 ) | _PASSWORD_WORDS
 # A reference to a secret held elsewhere, not the secret: a secret manager, a vault, SOPS.
 _SECRET_REFERENCES = ("arn:", "vault:", "op://", "sm://", "ref+", "secret://", "enc[", "azurekeyvault")
-_PLACEHOLDER_PREFIX = re.compile(r"(?i)(?:your|my|enter|insert|replace|put)[ _-]?(?:own[ _-]?)?[a-z_-]*$")
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
-_CODE_CALL = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[(\[]")
+# Read with string methods, not regular expressions, so no value can make them backtrack.
+_PLACEHOLDER_WORDS = ("your", "my", "enter", "insert", "replace", "put")
+_PLACEHOLDER_REST = frozenset("abcdefghijklmnopqrstuvwxyz_-")
+
+
+def _is_placeholder(value: str) -> bool:
+    """"your_password", "YOUR-API-KEY", "enter-token", "my own password": a word that asks for one."""
+    lowered = value.lower()
+    for word in _PLACEHOLDER_WORDS:
+        if lowered.startswith(word):
+            rest = lowered[len(word) :]
+            rest = rest[1:] if rest[:1] in (" ", "_", "-") else rest
+            if rest.startswith(("own ", "own_", "own-")):
+                rest = rest[4:]
+            return all(character in _PLACEHOLDER_REST for character in rest)
+    return False
+
+
+def _is_identifier(value: str) -> bool:
+    return value.isascii() and value.isidentifier()
+
+
+def _is_dotted_name(value: str) -> bool:
+    """"settings.DB_PASSWORD", "process.env.TOKEN"."""
+    parts = value.split(".")
+    return len(parts) > 1 and all(_is_identifier(part) for part in parts)
+
+
+def _is_code_call(value: str) -> bool:
+    """"os.getenv(", "env[": a name, dots allowed, then "(" or "["."""
+    for index, character in enumerate(value):
+        if character in "([":
+            return _is_identifier(value[:index]) or _is_dotted_name(value[:index])
+        if not (character.isascii() and (character.isalnum() or character in "_.")):
+            return False
+    return False
+
+
+def _authorization_scheme(text: str, start: int) -> Optional[Tuple[str, int]]:
+    """The scheme word at `start` ("Bearer ") and where the credential after its spaces starts."""
+    index = start
+    limit = min(len(text), start + 16)
+    while index < limit and text[index].isascii() and text[index].isalpha():
+        index += 1
+    after = index
+    while after < len(text) and text[after] == " ":
+        after += 1
+    if index == start or after == index:
+        return None
+    return text[start:index].lower(), after
 _WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]")
 _ESCAPE_LETTERS = "ntrbf"
 
@@ -930,13 +976,13 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
         return False  # a YAML tag, alias or anchor ("!Ref", "*default")
     if value[0] == "/" or value.startswith(("./", "../", "~/")) or _WINDOWS_PATH.match(value):
         return False  # a file that holds the secret
-    if _PLACEHOLDER_PREFIX.match(value):
+    if _is_placeholder(value):
         return False  # "your_password", "YOUR-API-KEY", "enter-token"
     if quoted:
         return True
-    if _CODE_CALL.match(value) or _DOTTED_NAME.fullmatch(value):
+    if _is_code_call(value) or _is_dotted_name(value):
         return False  # "os.getenv(", "env[", "settings.DB_PASSWORD", "process.env.TOKEN"
-    if _IDENTIFIER.fullmatch(value):
+    if _is_identifier(value):
         if code:
             return False  # a variable: "password = user_password", "connect(password=pw)"
         if colon and (not line_ends or (value[0].isupper() and _LABEL_WORD.search(value))):
@@ -1087,10 +1133,10 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
             index += 1
     code = spaced or keyword_argument
     if kind == "AUTHORIZATION":
-        scheme = re.match(r"[A-Za-z]+ +", text[index : index + 16])
-        if scheme is None or scheme.group(0).strip().lower() not in _AUTHORIZATION_SCHEMES:
+        scheme = _authorization_scheme(text, index)
+        if scheme is None or scheme[0] not in _AUTHORIZATION_SCHEMES:
             return None, end
-        index += scheme.end()
+        index = scheme[1]
         kind = "SECRET_KEY"
         code = colon = False
     quote = ""
@@ -1223,10 +1269,10 @@ def _field_label_span(text: str, patterns: List[Tuple[str, Any]]) -> Optional[_S
         return None
     start = 0
     if kind == "AUTHORIZATION":
-        scheme = re.match(r"[A-Za-z]+ +", text[:16])
-        if scheme is None or scheme.group(0).strip().lower() not in _AUTHORIZATION_SCHEMES:
+        scheme = _authorization_scheme(text, 0)
+        if scheme is None or scheme[0] not in _AUTHORIZATION_SCHEMES:
             return None
-        start, kind = scheme.end(), "SECRET_KEY"
+        start, kind = scheme[1], "SECRET_KEY"
     finder = _LABELED_PASSWORDS if kind == "PASSWORD" else _LABELED_KEYS
     if not any(pattern is finder for _name, pattern in patterns):
         return None
