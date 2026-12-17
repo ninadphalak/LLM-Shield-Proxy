@@ -234,9 +234,9 @@ def test_the_synthetic_stand_ins_read_as_a_date_and_an_address():
 
     fake = Faker()
     fake.seed_instance(7)
-    iso = vault_module._synthetic_for(fake, "DATE_OF_BIRTH", 7, "1980-03-12")
-    us = vault_module._synthetic_for(fake, "DATE_OF_BIRTH", 7, "03/12/1980")
-    street = vault_module._synthetic_for(fake, "POSTAL_ADDRESS", 7, "742 Evergreen Terrace")
+    iso = vault_module._stand_in(fake, "DATE_OF_BIRTH", 7, "1980-03-12")
+    us = vault_module._stand_in(fake, "DATE_OF_BIRTH", 7, "03/12/1980")
+    street = vault_module._stand_in(fake, "POSTAL_ADDRESS", 7, "742 Evergreen Terrace")
 
     assert vault_module._ISO_DATE.fullmatch(iso), iso
     assert len(us.split("/")) == 3, us
