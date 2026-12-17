@@ -716,6 +716,24 @@ class Settings(BaseSettings):
             "that file and start, as 1.8.0 did. Read from the environment or ./.env only."
         ),
     )
+    EXPECTED_REPLICAS: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Most copies of the proxy that serve the same clients: pods, ECS tasks or hosts "
+            "behind one load balancer. The proxy cannot count them itself; the Helm chart and "
+            "the ECS module set it. Above 1 without REDIS_URL, start-up follows "
+            "SHARED_STATE_CHECK."
+        ),
+    )
+    SHARED_STATE_CHECK: Literal["warn", "refuse"] = Field(
+        default="warn",
+        description=(
+            "What the proxy does at start-up when EXPECTED_REPLICAS or WORKERS is above 1 and "
+            "REDIS_URL is not set, so each process keeps its own session vaults, rate limits "
+            "and agent-loop counts: warn and start, or refuse to start (exit status 2)."
+        ),
+    )
     DRAIN_TIMEOUT_SECONDS: int = Field(
         default=25,
         description=(

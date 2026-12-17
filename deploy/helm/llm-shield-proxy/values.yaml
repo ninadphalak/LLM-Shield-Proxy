@@ -71,7 +71,21 @@ extraEnv: []
 #    value: https://api.openai.com
 
 config:
+  # Redis shared by every replica: session vaults, rate limits and agent-loop counts. Set it
+  # whenever more than one pod serves the same clients (replicaCount above 1, or the HPA).
+  # Without it each pod keeps its own, so a restore that reaches another pod than its
+  # redaction leaves the stand-ins in place. A value here is written into the pod spec in
+  # plain text: for a URL with a password (rediss://:<token>@host:6379/0) use redisUrlSecret.
+  # A REDIS_URL in an envFrom Secret works too when both of these are empty.
   redisUrl: ""
+  redisUrlSecret:
+    name: ""
+    key: REDIS_URL
+  # EXPECTED_REPLICAS. Empty: replicaCount, or autoscaling.maxReplicas when the HPA is on.
+  expectedReplicas: ""
+  # SHARED_STATE_CHECK: what a pod does when EXPECTED_REPLICAS is above 1 and REDIS_URL is
+  # unset. "warn" logs one warning and starts; "refuse" stops the pod with one line.
+  sharedStateCheck: "warn"
   vaultAddr: ""
   auditLogFormat: "RFC6902_DIFF"
   fipsStrictMode: "true"
