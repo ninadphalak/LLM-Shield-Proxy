@@ -117,8 +117,10 @@ redis = [
 ]
 ner = [
     "onnxruntime>=1.17.0",
-    # Below 1.0: tokenizers 1.0.0 (Dec 2026) removed `Tokenizer.encode`, which Tier 3 calls,
-    # so every name went undetected. Its own package summary says "not for release yet".
+    # tokenizers 1.0 (December 2026) moved encode() to Tokenizer.compile() and dropped
+    # Encoding.offsets, which Tier 3 needs to place each name: every request then logged
+    # "Tier 3 ONNX inference failed" and no name was redacted. Kept below 1.0 until the
+    # engine moves to the new API.
     "tokenizers>=0.15.0,<1",
     "numpy>=1.21.0"
 ]
