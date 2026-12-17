@@ -277,9 +277,14 @@ def test_ext_proc_body_error_is_logged_without_the_value(monkeypatch, caplog):
 
     monkeypatch.setattr(pii_engine, "redact_payload", _quoting_error)
     caplog.set_level(logging.DEBUG)
+    from llm_shield_proxy.engines import request_scan
+
     body = json.dumps({"messages": [{"role": "user", "content": VALUE}]}).encode("utf-8")
-    sent = grpc_service.ExtProcService()._process_request_body(body, None)
-    _absent(sent.decode("utf-8"), "the body sent upstream")
+    with pytest.raises(request_scan.RequestRefused) as refused:
+        grpc_service.ExtProcService()._process_request_body(body, None)
+    # The refusal goes to the client, and nothing goes upstream; it still names no value.
+    assert refused.value.status_code == 503
+    _absent(json.dumps(refused.value.content), "the refusal")
     _assert_logged_without_value(caplog.records, logging.ERROR)
 
 

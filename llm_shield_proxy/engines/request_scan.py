@@ -579,28 +579,49 @@ def _scan_catch_all_body(
     )
 
 
-def _scan_ext_proc_body(raw_body: bytes, vault: Any) -> ScannedRequest:
-    """The Envoy body phase: any JSON root walked; anything unreadable replaced by an error
-    body, never forwarded. ScanBudgetExceeded propagates (Envoy answers 413)."""
-    scanned = ScannedRequest(route=ROUTE_EXT_PROC)
+def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str, request_id: Optional[str]) -> ScannedRequest:
+    """The Envoy body phase: any JSON root walked.
+
+    A body that cannot be read or scanned raises RequestRefused, with the status and body the
+    HTTP listener answers for the same body: Envoy answers the client and nothing goes
+    upstream. Until 1.12.0 such a body was replaced by an error body and sent to the provider.
+    `ext_proc` has no FAIL_OPEN fallback: an engine failure is refused in both failure modes.
+    """
     try:
         payload = json.loads(raw_body.decode("utf-8"))
-        redacted = _redact_any_json(payload, vault, None)
-        scanned.body = redacted
-        scanned.body_kind = "json-object" if isinstance(payload, dict) else "json-other"
-        scanned.content = json.dumps(redacted).encode("utf-8")
-    except ScanBudgetExceeded:
-        raise
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         # Type name only: a decode error names a position, and some name a fragment.
-        logger.error("Malformed JSON payload blocked (%s)", "JSONDecodeError")
-        # Do not fail open: a body that cannot be read is replaced, never forwarded.
-        scanned.content = json.dumps({"error": "Malformed JSON payload blocked by LLM-Shield"}).encode("utf-8")
+        logger.error("Malformed JSON payload blocked (%s)", type(error).__name__)
+        raise _refused(400, "Invalid JSON body", "invalid_request_error") from None
+    except RecursionError:
+        raise _nesting_refusal() from None
+    try:
+        redacted = _redact_any_json(payload, vault, None)
+        content = json.dumps(redacted).encode("utf-8")
+    except UnmappedBlobError as blob_error:
+        message = f"Uninspectable payload at '{blob_error.json_path}'."
+        if isinstance(payload, dict):
+            message += " Declare it in payload_skip_keys for this key, or raise PAYLOAD_MAX_REDACT_STRING_LENGTH."
+        raise _unmapped_blob_refusal(blob_error, virtual_key_id, request_id, message) from None
+    except ValueError as error:
+        # ScanBudgetExceeded (413), VaultEntryLimitExceeded (413), the nesting limit (400).
+        refusal = _walk_value_refusal(error, virtual_key_id, request_id)
+        raise (refusal if refusal is not None else _uninspectable()) from None
+    except CLIENT_SHAPE_ERRORS as error:
+        logger.warning("Request body could not be inspected (%s)", type(error).__name__)
+        raise _uninspectable() from None
     except Exception as error:  # noqa: BLE001
         # Type name only: the message of an error raised by the walk can quote the body.
         logger.error("Failed to redact request payload: %s", type(error).__name__)
-        scanned.content = b'{"error": "Internal Shield Processing Error"}'
-    return scanned
+        if isinstance(error, session_vaults.STORE_ERRORS):
+            raise store_failure_refusal(error, "openai") from None
+        raise _dlp_failure() from None
+    return ScannedRequest(
+        route=ROUTE_EXT_PROC,
+        body=redacted,
+        body_kind="json-object" if isinstance(payload, dict) else "json-other",
+        content=content,
+    )
 
 
 # MCP.
@@ -777,7 +798,7 @@ def scan_request_sync(
             walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")
         if route == ROUTE_EXT_PROC and raw_body is not None:
-            return _scan_ext_proc_body(raw_body, vault)
+            return _scan_ext_proc_body(raw_body, vault, virtual_key_id, request_id)
 
         url: Optional[UrlResult] = None
         if path is not None and route == ROUTE_CATCH_ALL:

@@ -51,11 +51,26 @@ reports may add narrower constraints; none should imply a broader assurance than
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
 - A password a person chose is short and low in entropy, so the entropy check does not find it.
-  A password is found ONLY inside a URL with a user part (`scheme://user:PASSWORD@host`, type
-  `PASSWORD`, since 1.12.0). A password after a label is NOT found (`DB_PASS=Winter2025!`,
-  `password: hunter2`, `--password X`, a JSON field named `password`, `?password=` in a query
-  string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
-  label is still replaced when the key or entropy rules find it, as before. In a URL a `/`, `?`,
+  A password is found inside a URL with a user part (`scheme://user:PASSWORD@host`, type
+  `PASSWORD`, since 1.12.0) and after a label (`DB_PASS=Winter2025!`, `password: hunter2`,
+  `--password X`, `?password=` in a query string, `Password=` in a connection string, a JSON
+  field named `password`); a key or token after a label (`API_KEY=`, `client_secret:`,
+  `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`) is found as `SECRET_KEY`. Only the value is
+  replaced. A password in prose ("my password is hunter2"), in Oracle's `user/password@host`
+  form, or after a label that is not a password or key word (`DB_CRED=`, `login:`) is NOT found.
+  After a label, a value is left alone when it is a variable or a call in code
+  (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
+  template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
+  `changeme`, `****`), a file path, a reference to a secret store (`arn:`, `vault:`, `op://`,
+  `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
+  more text follows on the line (`Password: see below`), or a value with no letters or digits
+  only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
+  cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
+  of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
+  replies, and not in JSON keys, headers, identifiers or decoded text. In a streamed reply the
+  label must be in the same scan window as the value. Labels in names such as `max_tokens`,
+  `page_token`, `next_token`, `eos_token`, `public_key` and `sort_key` are not secret labels. In a URL a `/`, `?`,
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
   `` ` ``, `\`, `{` or `]`, starts with `$` or `[`, holds a `%` not followed by two hex digits,
@@ -74,7 +89,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read
   with the Tier 1 formats only, without the entropy tier: a key that text finds only by its
-  entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is forwarded there. There
+  entropy is forwarded there. Google API keys (`AIza`), Stripe secret, restricted and webhook keys
+  (`sk_live_`, `sk_test_`, `rk_`, `whsec_`), Hugging Face tokens (`hf_`, `api_org_`) and GitLab
+  tokens (`glpat-` and the other `gl..-` prefixes) are found by their prefix since this release, in
+  text values and replies only, like other formats added after 1.8.0. There
   a phone number, an IP address, a URL password or a digit run that is not a card number is not
   replaced (an id is not a phone number). A card number written as a bare digit run counts there only as the
   whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by
@@ -263,6 +281,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   blocklist, and egress policy before routing tool calls.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
+- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
+  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
 
 ## Audit and attestation evidence is bounded
 
