@@ -46,6 +46,8 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
+from llm_shield_proxy.core.config import Settings
+
 EXIT_COULD_NOT_RUN = 2
 STARTUP_TIMEOUT_SECONDS = 90.0
 STOP_TIMEOUT_SECONDS = 10.0
@@ -59,15 +61,14 @@ CODEX_KEY_VARIABLE = "LLM_SHIELD_PROXY_KEY"
 SESSION_HEADER = "X-Session-ID"
 
 # Settings the proxy holds that the agent must never see. The agent runs shell commands,
-# so anything in its environment can be printed into a prompt.
-PROXY_SECRETS = (
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "UPSTREAM_API_KEY",
-    "FALLBACK_API_KEY",
-    "SHIELD_ENCRYPTION_KEY",
-    "VALID_VIRTUAL_KEYS",
+# so anything in its environment can be printed into a prompt. Taken from the proxy's own
+# settings (every key, token and secret it reads), so a new one is covered without a change here.
+_SECRET_SETTING = re.compile(r"(_API_KEY|_KEY|_TOKEN|_SECRET|_SECRET_ID)$")
+PROXY_SECRETS = tuple(
+    sorted(
+        {name for name in Settings.model_fields if _SECRET_SETTING.search(name)}
+        | {"ANTHROPIC_AUTH_TOKEN", "VALID_VIRTUAL_KEYS"}
+    )
 )
 
 # Claude Code provider switches that send its traffic to a cloud provider, past

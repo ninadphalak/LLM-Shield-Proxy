@@ -183,6 +183,18 @@ def test_a_missing_provider_key_stops_before_anything_is_written(tmp_path, monke
     assert not key_file.exists()
 
 
+def test_every_key_and_token_the_proxy_reads_is_kept_from_the_agent():
+    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+
+    for name in ("GEMINI_API_KEY", "DEEPSEEK_API_KEY", "VAULT_TOKEN", "VAULT_SECRET_ID", "TELEMETRY_API_KEY",
+                 "METRICS_BEARER_TOKEN", "SHIELD_WATERMARK_SECRET", *PROVIDER_KEY_MAP.values()):
+        assert name in PROXY_SECRETS, name
+    environ = {"PATH": "/bin", "ANTHROPIC_API_KEY": PROVIDER_KEY, "GEMINI_API_KEY": "g", "VAULT_TOKEN": "v"}
+    plan = build_plan("claude", [], environ, port=1234, encryption_key=KEY)
+    assert not {"GEMINI_API_KEY", "VAULT_TOKEN"} & set(plan.agent_env)
+    assert plan.proxy_env["GEMINI_API_KEY"] == "g"
+
+
 def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
     monkeypatch.delenv("SHIELD_ENCRYPTION_KEY", raising=False)
