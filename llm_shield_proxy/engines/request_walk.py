@@ -1316,7 +1316,7 @@ class RequestWalk:
                     item, vault, profile, protected, max_string_length, depth + 1, max_depth,
                     f"{json_path}[{index}]",
                     one_way_keys=one_way_keys, restorable=restorable, text_keys=text_keys,
-                    reference_keys=reference_keys, scan_numbers=scan_numbers,
+                    reference_keys=reference_keys, scan_numbers=scan_numbers, label=label,
                 )
                 for index, item in enumerate(node)
             ]

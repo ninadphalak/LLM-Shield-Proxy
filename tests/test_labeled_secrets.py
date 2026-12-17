@@ -265,6 +265,15 @@ def test_a_string_in_a_json_field_named_like_a_password_is_replaced_whole(httpx_
     }, sent
 
 
+def test_each_string_in_a_list_under_a_password_field_is_replaced(httpx_mock, monkeypatch):
+    first, second = "hunt" "er2horse", "s3cr" "3tpw9876"
+    tool_input = {"password": [first, second], "notes": [first]}
+
+    sent = _sent_tool_input(tool_input, httpx_mock, monkeypatch)
+
+    assert sent == {"password": ["[PASSWORD_1]", "[PASSWORD_2]"], "notes": [first]}, sent
+
+
 def test_a_json_field_with_a_placeholder_or_another_label_is_forwarded(httpx_mock, monkeypatch):
     tool_input = {"password": "${DB_PASS}", "token_type": "Bearer", "max_tokens": "512", "secretName": "db-creds"}
 

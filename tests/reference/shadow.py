@@ -612,6 +612,10 @@ def _skip_reason(engine: Any) -> Optional[str]:
     return None
 
 
+def _holds_a_string(value: Any) -> bool:
+    return isinstance(value, str) or (isinstance(value, list) and any(_holds_a_string(item) for item in value))
+
+
 def _has_secret_field(payload: Any, depth: int = 0) -> bool:
     """Whether `payload` holds a string under a key named like a password or a key ("password",
     "api_token"). The live walk replaces such a value whole since the copy was made (see
@@ -620,7 +624,7 @@ def _has_secret_field(payload: Any, depth: int = 0) -> bool:
         return True
     if isinstance(payload, dict):
         return any(
-            (isinstance(value, str) and labeled_field_kind(key) is not None) or _has_secret_field(value, depth + 1)
+            (labeled_field_kind(key) is not None and _holds_a_string(value)) or _has_secret_field(value, depth + 1)
             for key, value in payload.items()
         )
     if isinstance(payload, list):
