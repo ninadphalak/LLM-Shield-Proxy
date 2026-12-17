@@ -133,8 +133,17 @@ def _synthetic_seed_key() -> bytes:
     return _SYNTHETIC_SEED_KEY
 
 
-def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
+_ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+
+
+def _synthetic_for(fake: Any, entity_type: str, seed: int, original: str = "") -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
+    if entity_type == "DATE_OF_BIRTH":
+        # A date in the form most often written: ISO, or US month/day/year.
+        born = fake.date_of_birth(minimum_age=18, maximum_age=90)
+        return born.strftime("%Y-%m-%d" if _ISO_DATE.fullmatch(original) else "%m/%d/%Y")
+    if entity_type == "POSTAL_ADDRESS":
+        return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
         return fake.first_name()
     if "EMAIL" in entity_type:
@@ -251,7 +260,7 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         shaped = _same_shape(original, seed, shape)
         if shaped is not None:
             return shaped
-    return _synthetic_for(fake, entity_type, seed)
+    return _synthetic_for(fake, entity_type, seed, original)
 
 
 class VaultEntryLimitExceeded(ValueError):

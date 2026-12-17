@@ -836,6 +836,155 @@ class _PasswordFinder(_Gated):
         return found if found is not None and found.span() == (0, len(text)) else None
 
 
+# A date of birth: a date right after a label that says it is one ("DOB: 03/12/1980", "Date of
+# birth: March 12, 1980", "born on 12 March 1980", {"dob": "1980-03-12"}). Only the date is
+# replaced; the label stays. A date with no such label is an ordinary date (a deadline, a
+# release, a log line) and is left alone: the label is what tells the two apart.
+_MONTH_NAME = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
+    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+)
+_DAY_ORDINAL = r"\d{1,2}(?:st|nd|rd|th)?"
+_DOB_DATE = (
+    r"(?P<date>"
+    r"\d{1,2}(?P<s1>[/.-])\d{1,2}(?P=s1)(?:\d{4}|\d{2})"  # 03/12/1980, 12.03.80
+    r"|\d{4}(?P<s2>[/.-])\d{1,2}(?P=s2)\d{1,2}"  # 1980-03-12
+    r"|(?:19|20)\d{6}"  # 19800312
+    r"|" + _MONTH_NAME + r" " + _DAY_ORDINAL + r"(?:,? \d{4})?"  # March 12, 1980; Mar 12
+    r"|" + _DAY_ORDINAL + r"(?: of)? " + _MONTH_NAME + r",?(?: \d{4})?"  # 12 March 1980
+    r"|\d{1,2}-" + _MONTH_NAME + r"-(?:\d{4}|\d{2})"  # 12-Mar-1980
+    r")"
+)
+# The label, then what may stand between it and the date: quotes (a JSON or YAML key), a
+# format hint in brackets, ":", "=", "-", "|", "is" or "was". Every part is bounded.
+_DOB_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?i:d\.?o\.?b\.?|date[ _-]?of[ _-]?birth|birth[ _-]?date|birthday|born(?: on)?)"
+    + r"(?:[ \t]{0,3}\((?i:[a-z/. -]){1,12}\))?"
+    + r"(?:\\?[\"'])?[ \t]{0,3}(?:(?:[:=|-]|is|was)[ \t]{0,3})?(?:\\?[\"'])?[ \t]{0,3}"
+    + r"(?i:" + _DOB_DATE + r")"
+    + _ASCII_RIGHT_BOUNDARY
+)
+_DOB_GATE = re.compile(r"(?i:d\.?o\.?b|birth|born)")
+
+
+def _valid_day_month(day: int, month: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= 31
+
+
+def _dob_value(value: str) -> Optional[Tuple[int, int]]:
+    """The date in `value`, a label and a date, as (start, end), or None when it is no date."""
+    if not settings.DETECT_DATES_OF_BIRTH:
+        return None
+    found = _DOB_PATTERN.fullmatch(value)
+    if found is None:
+        return None
+    date = found.group("date")
+    numbers = [int(part) for part in re.findall(r"\d+", date)]
+    year = 0
+    if found.group("s1"):  # day and month, in either order, then the year
+        first, second, year = numbers
+        valid = _valid_day_month(first, second) or _valid_day_month(second, first)
+    elif found.group("s2"):  # year, month, day
+        year, month, day = numbers
+        valid = _valid_day_month(day, month)
+    elif date.isdigit():  # YYYYMMDD
+        year = int(date[:4])
+        valid = _valid_day_month(int(date[6:]), int(date[4:6]))
+    else:  # a day and a month name, perhaps a year
+        valid = 1 <= numbers[0] <= 31
+        year = numbers[1] if len(numbers) > 1 else 0
+    if not valid or (year >= 100 and not 1850 <= year <= 2100):
+        return None
+    return found.span("date")
+
+
+# A postal address: a house number, a street name and a street type ("1600 Pennsylvania Avenue
+# NW", "221B Baker Street"), with a unit ("Apt 4B", "Suite 200", "#12") and a city, US state and
+# ZIP code after it when they are there ("Springfield, IL 62704"); and a post office box. The
+# street name is one to four capitalised words, so lower-case prose never matches. A street type
+# that is also an ordinary word in titles (Court, Place, Way, Square) counts only with a unit or
+# a city and state after it ("9 Supreme Court" is not an address), and a street type followed by
+# another capitalised word with no comma ("5 Ways Remote Teams Drive Growth") is a title, not an
+# address.
+_STREET_WORD = r"(?!(?:The|And|Of|To|For|In|On|At|With|Or|A|An|By|Is|My|Our|Your|From) )(?:[A-Z][A-Za-z'.-]{0,24}|\d{1,3}(?:st|nd|rd|th))"
+_STREET_TYPES_ALONE = (
+    "street", "st", "avenue", "ave", "road", "rd", "boulevard", "blvd", "lane", "ln", "drive", "dr",
+    "parkway", "pkwy", "highway", "hwy", "terrace", "ter", "expressway", "expy", "turnpike", "tpke",
+)
+_STREET_TYPES_WITH_MORE = (
+    "court", "ct", "place", "pl", "way", "circle", "cir", "square", "sq", "trail", "trl", "plaza",
+    "close", "crescent", "loop", "row", "path",
+)
+# The street types that are whole words, after which a full stop ends a sentence.
+_STREET_TYPE_WORDS = frozenset(name for name in _STREET_TYPES_ALONE + _STREET_TYPES_WITH_MORE if len(name) > 4) | {
+    "road", "lane", "way", "loop", "row", "path",
+}
+_US_STATES = frozenset(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ "
+    "NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR VI GU AS MP".split()
+)
+_ADDRESS_TAIL = (
+    # A unit, then the city, the state and the ZIP code, each optional.
+    r"(?P<unit>,?[ ](?:(?i:apt|apartment|suite|ste|unit|fl|floor|rm|room|bldg|building)\.?[ ]?#?"
+    r"|\#[ ]?)[A-Za-z0-9-]{1,8}(?![A-Za-z0-9_]))?"
+    r"(?P<city>(?:,[ ]?|[ ]|\r?\n|\\n)[A-Z][A-Za-z.'-]{1,24}(?:[ ][A-Z][A-Za-z.'-]{1,24}){0,3},?[ ]"
+    r"(?P<state>[A-Z]{2})(?:[ ]{1,2}\d{5}(?:-\d{4})?)?(?![A-Za-z0-9_]))?"
+    # A capitalised word right after, which _address_value reads and leaves out of the span.
+    r"(?P<next>[ ]{1,3}[A-Z][a-z])?"
+)
+_ADDRESS_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?<![#./,-])\d{1,6}(?:[A-Za-z]|-\d{1,6}[A-Za-z]?)?[ ]"
+    + _STREET_WORD + r"(?:[ ]" + _STREET_WORD + r"){0,3}[ ]"
+    + r"(?P<type>(?i:" + "|".join(_STREET_TYPES_ALONE + _STREET_TYPES_WITH_MORE) + r"))\.?"
+    + r"(?![A-Za-z0-9_])(?:[ ](?:[NS][EW]?|[EW])\.?(?![A-Za-z0-9_]))?(?P<street_end>)"
+    + _ADDRESS_TAIL
+)
+_PO_BOX_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?i:p\.?[ ]?o\.?[ ]?box|post[ ]office[ ]box)[ ]{1,2}#?\d{1,8}(?![A-Za-z0-9_])"
+    + _ADDRESS_TAIL
+)
+_ADDRESS_GATE = re.compile(r"\d[A-Za-z]?[ ][A-Z]")
+_PO_BOX_GATE = re.compile(r"(?i:box)[ ]{1,2}#?\d")
+
+
+def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, int]]:
+    """The address in `value` as (0, end), or None.
+
+    A city whose state is no US state code is left out. A street type that is also an ordinary
+    word in titles needs a unit or a city and state after it, and a street with neither that is
+    followed by another capitalised word is read as a title.
+    """
+    if not settings.DETECT_POSTAL_ADDRESSES:
+        return None
+    found = pattern.fullmatch(value)
+    if found is None:
+        return None
+    city = found.group("state") in _US_STATES
+    unit = found.group("unit") is not None
+    whole = found.start("next") if found.group("next") is not None else len(value)
+    if city:
+        return 0, whole
+    end = found.end("unit") if unit else found.start("city") if found.group("city") else whole
+    street_type = found.groupdict().get("type")
+    if street_type is None:  # a post office box
+        return 0, end
+    if not (street_type.istitle() or street_type.isupper() or street_type.islower()):
+        return None  # "12 Main street" is read; "12 Main sTREET" is not
+    if not unit:
+        if street_type.lower() not in _STREET_TYPES_ALONE:
+            return None
+        if found.group("city") is not None and found.group("city")[0] == " ":
+            return None  # "5 Ways Teams Drive Growth In US": a title
+        if found.group("next") is not None and value[found.end("type") : found.end("type") + 1] != ".":
+            return None  # after "Rd." a capital starts the next sentence
+    if end == found.end("type") + 1 and street_type.lower() in _STREET_TYPE_WORDS:
+        end -= 1  # the full stop after "Street" ends the sentence
+    return 0, end
+
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     (
@@ -941,6 +1090,11 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
     # listed password, but never a key.
     ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
+    # A date of birth after its label, and a postal address (DETECT_DATES_OF_BIRTH,
+    # DETECT_POSTAL_ADDRESSES). Two HIPAA Safe Harbor identifiers with no fixed digit shape.
+    ("DATE_OF_BIRTH", _Checked(_DOB_PATTERN, ("",), _dob_value, _DOB_GATE)),
+    ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
+    ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
@@ -1146,6 +1300,7 @@ NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | _SCHEMA_CONTAINE
 _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
     {
         "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON", "PASSWORD",
+        "DATE_OF_BIRTH", "POSTAL_ADDRESS",
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )
