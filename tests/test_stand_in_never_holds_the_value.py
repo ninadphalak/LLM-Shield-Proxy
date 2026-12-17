@@ -24,6 +24,7 @@ VALUES = [
     ("Jane_Officer", "PERSON"),
     ("Mary Ann Lee", "PERSON"),
     ("john@example.com", "EMAIL"),
+    ("jo@example.com", "EMAIL"),
     ("\\njohn@example.com", "EMAIL"),  # the escape-aware scan hands over the escape too
     ("\\u00e9john@example.com", "EMAIL"),
     ("10.0.0.5", "IP_ADDRESS"),
@@ -57,8 +58,9 @@ def test_no_stand_in_holds_the_value(value, entity_type, one_way):
         token = mint(value, entity_type).casefold()
         assert _core(value) not in token, (session, token)
         assert token not in _core(value), (session, token)
+        compared = token.split("@")[0] if entity_type == "EMAIL" else token
         for part in _parts(value, entity_type):
-            assert part not in token, (session, token)
+            assert part not in compared, (session, token)
 
 
 def test_the_old_draw_did_hold_the_value():
@@ -147,6 +149,9 @@ def test_the_system_name_from_the_flaky_test_is_never_in_its_stand_in():
         ("wilsonjohn@example.com", "\\njohn@example.com", "EMAIL", True),
         ("johnny@example.org", "john@example.com", "EMAIL", True),
         ("maria@example.com", "john@example.com", "EMAIL", False),  # the shared domain is fine
+        ("joanna@example.org", "jo@example.com", "EMAIL", True),
+        ("maria@example.com", "ex@acme.com", "EMAIL", False),  # only the local parts are compared
+        ("maria@example.com", "a@acme.com", "EMAIL", False),  # one letter is not compared
         ("110.0.0.55", "10.0.0.5", "IP_ADDRESS", True),
         ("10.0.0.9", "10.0.0.5", "IP_ADDRESS", False),
         ("Maria", "Jane", "PERSON", False),

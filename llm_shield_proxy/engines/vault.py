@@ -271,9 +271,9 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
 
     Either one holding the other counts ("Jane" for "Janet" sends most of it). For a name,
     so does a stand-in that holds one of its words of three letters or more ("Janet" for
-    "Jane_Officer"), and for an email address, one that holds its local part ("johnny@..."
-    for "john@..."). Other parts of an address are not compared: every stand-in has a domain
-    like example.com. A leading JSON escape is no part of the value, so it is not compared.
+    "Jane_Officer"), and for an email address, one whose local part holds its local part of
+    two letters or more ("johnny@..." for "john@...", "joanna@..." for "jo@..."). Other parts
+    of an address are not compared: every stand-in has a domain like example.com. A leading JSON escape is no part of the value, so it is not compared.
     """
     value = _LEADING_JSON_ESCAPES.sub("", original).casefold()
     drawn = stand_in.casefold()
@@ -282,12 +282,14 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
     if value in drawn or drawn in value:
         return True
     if "PERSON" in entity_type or "NAME" in entity_type:
-        parts = re.split(r"[\W_]+", value)
-    elif "EMAIL" in entity_type and "@" in value:
-        parts = [value.split("@", 1)[0]]
-    else:
-        return False
-    return any(len(part) >= 3 and part in drawn for part in parts)
+        return any(len(word) >= 3 and word in drawn for word in re.split(r"[\W_]+", value))
+    if "EMAIL" in entity_type and "@" in value:
+        # The local part is the identifying piece itself, not one word of it, so two
+        # letters count ("joanna@..." for "jo@..."). It is compared with the stand-in's
+        # local part only: two letters are often found in a domain like example.com.
+        local = value.split("@", 1)[0]
+        return len(local) >= 2 and local in drawn.split("@", 1)[0]
+    return False
 
 
 class VaultEntryLimitExceeded(ValueError):
