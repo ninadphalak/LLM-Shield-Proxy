@@ -174,6 +174,11 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    ner_plugin_refusal, ner_plugin_warning = ner_plugin_check(settings, pii_engine)
+    if ner_plugin_refusal:
+        raise StartupRefusal(ner_plugin_refusal)
+    if ner_plugin_warning:
+        server_log.warning("%s", ner_plugin_warning)
     # A credential never travels in a forwarded query (a per-key value ignores such a name).
     from llm_shield_proxy.core.config import credential_query_names
 
@@ -199,6 +204,24 @@ def check_before_serving(settings: Any) -> None:
         server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def ner_plugin_check(settings: Any, engine: Any) -> Tuple[str, str]:
+    """(refusal, warning) for NER_PLUGIN_URL: unusable as written, or outside your network.
+
+    The service receives request text before redaction, so a URL that points outside the
+    operator's network is refused here, before any text is sent (the client checks again
+    before its first call, for the commands that serve no traffic).
+    """
+    if not (settings.NER_PLUGIN_URL or "").strip():
+        return "", ""
+    if engine.ner_plugin_problem:
+        return engine.ner_plugin_problem, ""
+    if not engine.enable_tier3:
+        return "", ""
+    from llm_shield_proxy.engines.ner_plugin import public_host_problem
+
+    return public_host_problem(settings.NER_PLUGIN_URL.strip(), bool(settings.NER_PLUGIN_ALLOW_PUBLIC_HOST))
 
 
 # Most names listed in the one INFO line for a file.
@@ -368,8 +391,9 @@ def startup_summary(settings: Any, engine: Any) -> str:
     tiers = ["1 (patterns)"]
     if engine.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
         tiers.append("2 (entropy)")
+    plugin = getattr(engine, "_ner_plugin", None) if engine.enable_tier3 else None
     if names_on:
-        tiers.append("3 (name model)")
+        tiers.append("3 (name model)" if getattr(engine, "_onnx_session", None) else "3 (name service)")
     files = settings.settings_files_read
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
@@ -382,6 +406,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
         f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
+        *([f"  Name service: {url_for_log(plugin.url)}"] if plugin is not None else []),
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
     ]
     from llm_shield_proxy.engines.redaction_choices import setting_items

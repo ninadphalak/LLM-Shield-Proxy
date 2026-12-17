@@ -955,6 +955,55 @@ class Settings(BaseSettings):
     ONNX_MODEL_PATH: Optional[str] = Field(
         default=None, description="Filesystem path to quantized ONNX BERT-NER model weights"
     )
+    NER_PLUGIN_URL: Optional[str] = Field(
+        default=None,
+        description=(
+            "URL of a name-detection service you run (Presidio Analyzer's /analyze, or any "
+            "service that speaks the same JSON; see engines/ner_plugin.py). Setting it turns name "
+            "(PERSON) redaction on without an ONNX file. The service receives request text before "
+            "it is redacted, so it must run inside your own network: the proxy refuses to send "
+            "text to an address outside it unless NER_PLUGIN_ALLOW_PUBLIC_HOST is true. With "
+            "ONNX_MODEL_PATH also set, both run and every name either finds is redacted."
+        ),
+    )
+    NER_PLUGIN_ON_ERROR: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does with a request when the name-detection service times out, cannot "
+            "be reached or answers outside the contract: refuse it with 503 and forward nothing, "
+            "or warn and forward it with every other redaction but no name redactions. Reply "
+            "text is always forwarded without name redactions on such a failure."
+        ),
+    )
+    NER_PLUGIN_TIMEOUT_SECONDS: float = Field(
+        default=2.0,
+        gt=0,
+        le=60,
+        description="How long the proxy waits for the name-detection service to answer for one text.",
+    )
+    NER_PLUGIN_LANGUAGE: str = Field(
+        default="en", description="The language code sent to the name-detection service with each text."
+    )
+    NER_PLUGIN_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Sent to the name-detection service as 'Authorization: Bearer <key>' when set.",
+    )
+    NER_PLUGIN_ALLOW_PUBLIC_HOST: bool = Field(
+        default=False,
+        description=(
+            "Let NER_PLUGIN_URL point at an address outside private, loopback, link-local and "
+            "cluster-internal ranges. Only for a host that is yours: it receives unredacted text."
+        ),
+    )
+    NER_PLUGIN_CACHE_ENTRIES: int = Field(
+        default=10_000,
+        ge=0,
+        description=(
+            "Answers of the name-detection service kept in memory, by a keyed digest of the text "
+            "(offsets only, never the text), so text a chat client sends again on every turn is "
+            "not sent to the service again. 0 turns it off."
+        ),
+    )
     CUSTOM_REGEX_PATH: Optional[str] = Field(
         default=None, description="Path to custom_regex.yaml containing BYOR rules"
     )

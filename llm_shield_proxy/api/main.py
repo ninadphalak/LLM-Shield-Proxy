@@ -456,7 +456,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not ner_coverage["tier3_enabled"]:
         tier3_status = "Disabled"
     elif ner_coverage["name_redaction_active"]:
-        tier3_status = f"Active (ONNX model loaded from {settings.ONNX_MODEL_PATH})"
+        sources = []
+        if ner_coverage["model_loaded"]:
+            sources.append(f"ONNX model loaded from {settings.ONNX_MODEL_PATH}")
+        if ner_coverage["plugin"]:
+            sources.append(f"name service at {ner_coverage['plugin']['url']}")
+        tier3_status = f"Active ({'; '.join(sources)})"
     else:
         tier3_status = "OFF - no model loaded, names are NOT redacted"
 

@@ -101,7 +101,11 @@ def build_assess_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--enable-tier3",
         action="store_true",
-        help="Enable the configured local ONNX NER tier. No model is downloaded automatically.",
+        help=(
+            "Enable the configured Tier 3 name detection: the local ONNX model (ONNX_MODEL_PATH) "
+            "and/or your name-detection service (NER_PLUGIN_URL), which then receives the records' "
+            "text. No model is downloaded automatically."
+        ),
     )
     parser.add_argument(
         "--assessment-plan-href",
