@@ -112,10 +112,12 @@ def main() -> None:
     from llm_shield_proxy.core import startup_checks
     from llm_shield_proxy.core.startup_checks import (
         EXIT_BAD_SETTING,
+        SHARED_STATE_WARN_HINT,
         URL_CHECK_WARN_HINT,
         StartupRefusal,
         refused_at_startup,
         settings_file_refusal,
+        shared_state_problem,
         url_setting_problems,
     )
 
@@ -143,9 +145,14 @@ def main() -> None:
         if not warn_only:
             sys.exit(EXIT_BAD_SETTING)
 
+    shared_state = shared_state_problem(settings, workers=args.workers)
+    if shared_state and settings.SHARED_STATE_CHECK == "refuse":
+        print(f"{shared_state} {SHARED_STATE_WARN_HINT}", file=sys.stderr)
+        sys.exit(EXIT_BAD_SETTING)
     if args.workers > 1 and not settings.REDIS_URL:
         # Each worker keeps its own vault: a restore that reaches another worker finds no
-        # values and the reply keeps the stand-ins. Started anyway, as 1.8.0 did.
+        # values and the reply keeps the stand-ins. Started anyway, as 1.8.0 did. The app's
+        # start-up check warns about EXPECTED_REPLICAS on its own.
         print(
             f"WARNING: {args.workers} worker processes and no REDIS_URL. Each worker keeps its own "
             "stored values, so a reply restored by another worker keeps the stand-ins. Set REDIS_URL "
