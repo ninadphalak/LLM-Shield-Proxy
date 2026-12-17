@@ -592,12 +592,31 @@ class Vault:
             prefixes = self._token_index()
             tokens = self.token_to_original
             longest = self.max_token_length
+            by_length = list(self._sorted_tokens)
         hold = 0
         for k in range(min(len(text), longest), 0, -1):
             tail = text[-k:]
             if tail in prefixes or (tail in tokens and self._is_word_char(tail[-1])):
                 hold = k
                 break
+        # A complete token that runs into the held end is held whole. `rehydrate` leaves a
+        # token that crosses the hold for later, so cutting there sent its first part out
+        # unrestored: "…:c43b:64d9:" held "64d9:", the start of another IPv6 stand-in, and
+        # the address before it reached the client as the stand-in.
+        while hold:
+            cut = len(text) - hold
+            start = next(
+                (
+                    at
+                    for at in range(max(0, cut - longest + 1), cut)
+                    if text[at:cut] in prefixes
+                    and any(len(t) > cut - at and text.startswith(t, at) for t in by_length)
+                ),
+                None,
+            )
+            if start is None:
+                break
+            hold = len(text) - start
         return hold
 
     def _saved(self) -> None:
