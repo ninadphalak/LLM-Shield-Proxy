@@ -238,6 +238,43 @@ def test_a_tool_part_with_no_faithful_form_is_refused(message):
         AnthropicAdapter.transform_request({"messages": [{"role": "user", "content": "Hi"}, message]})
 
 
+@pytest.mark.parametrize("name", ["mismatched_name", None], ids=["other-name", "no-name"])
+def test_a_function_result_is_never_paired_with_a_call_of_another_name(name):
+    """Two older function calls are open; a result whose name matches neither is refused,
+    not attached to the oldest call."""
+    result: Dict[str, Any] = {"role": "function", "content": "result"}
+    if name is not None:
+        result["name"] = name
+    with pytest.raises(ToolConversionError):
+        AnthropicAdapter.transform_request(
+            {
+                "messages": [
+                    {"role": "user", "content": "Hi"},
+                    {"role": "assistant", "content": None, "function_call": {"name": "lookup_customer_record", "arguments": "{}"}},
+                    {"role": "assistant", "content": None, "function_call": {"name": "lookup_other_record", "arguments": "{}"}},
+                    result,
+                ]
+            }
+        )
+
+
+def test_function_results_answer_the_open_call_of_their_own_name():
+    sent = AnthropicAdapter.transform_request(
+        {
+            "messages": [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": None, "function_call": {"name": "a", "arguments": "{}"}},
+                {"role": "assistant", "content": None, "function_call": {"name": "b", "arguments": "{}"}},
+                {"role": "function", "name": "b", "content": "for b"},
+                {"role": "function", "name": "a", "content": "for a"},
+            ]
+        }
+    )
+    ids = {block["name"]: block["id"] for block in sent["messages"][1]["content"]}
+    results = {block["content"]: block["tool_use_id"] for block in sent["messages"][2]["content"]}
+    assert results == {"for b": ids["b"], "for a": ids["a"]}
+
+
 def test_a_tool_that_is_not_a_function_is_left_out_with_one_warning_and_no_request_text(caplog):
     tools = _openai_tools() + [{"type": "custom", "custom": {"name": "apply_patch", "description": "Patch " + EMAIL}}]
     with caplog.at_level(logging.WARNING, logger=LOGGER):

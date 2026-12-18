@@ -37,7 +37,7 @@ REFUSAL_MESSAGES: Dict[str, str] = {
     "arguments_not_text": "a tool call's arguments are not JSON text",
     "arguments_not_json": "a tool call's arguments are not valid JSON",
     "arguments_not_object": "a tool call's arguments are not a JSON object",
-    "function_result_without_call": "a function message answers no function call",
+    "function_result_without_call": "a function message answers no open function call of its name",
     "tool_result_without_call_id": "a tool message has no tool_call_id",
     "tool_call_without_function": "a tool call has no function",
     "tool_call_without_id_or_name": "a tool call has no id or name",
@@ -181,7 +181,8 @@ class _LegacyCallIds:
     """Ids for the older `function_call` / `function` messages, which carry none.
 
     Each call gets a made-up id, and the next `function` message with the same name answers
-    the oldest call of that name still open.
+    the oldest call of that name still open. A message whose name matches no open call is
+    refused.
     """
 
     def __init__(self) -> None:
@@ -195,12 +196,12 @@ class _LegacyCallIds:
         return call_id
 
     def answer(self, name: Any) -> str:
+        # Only a call of the same name. Pairing a result with another open call would tell
+        # the model that it answers a call it does not answer, so that is refused instead.
         for position, (open_name, call_id) in enumerate(self._open):
             if open_name == name:
                 del self._open[position]
                 return call_id
-        if self._open:
-            return self._open.pop(0)[1]
         raise ToolConversionError("function_result_without_call")
 
 
