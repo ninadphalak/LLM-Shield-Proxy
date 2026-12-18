@@ -40,6 +40,7 @@ import orjson
 
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.document_scan import DocumentRefused
 from llm_shield_proxy.engines.header_scan import (
     HeaderFinding,
     identifier_entities,
@@ -145,9 +146,26 @@ def _walk_value_refusal(error: ValueError, virtual_key_id: str, request_id: Opti
         return budget_refusal(error, virtual_key_id, request_id)
     if isinstance(error, VaultEntryLimitExceeded):
         return vault_limit_refusal(error)
+    if isinstance(error, DocumentRefused):
+        return document_refusal(error, virtual_key_id, request_id)
     if str(error) == "Maximum payload nesting depth exceeded":
         return _nesting_refusal()
     return None
+
+
+def document_refusal(error: DocumentRefused, virtual_key_id: str, request_id: Optional[str]) -> RequestRefused:
+    """DOCUMENT_SCAN: a PDF or Word document with personal data under `block`, or one that
+    cannot be read under DOCUMENT_SCAN_UNREADABLE=refuse. Nothing is sent to the provider."""
+    AuditLogger.log_document_refused(
+        json_path=error.json_path,
+        kind=error.kind,
+        outcome=error.outcome,
+        entity_types=list(error.entity_types),
+        reason=error.reason,
+        virtual_key_id=virtual_key_id,
+        request_id=request_id,
+    )
+    return _refused(400, error.client_message(), "document_refused")
 
 
 @dataclass
@@ -484,6 +502,8 @@ def _scan_json_value(
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
     except VaultEntryLimitExceeded as limit_error:
         raise vault_limit_refusal(limit_error) from None
+    except DocumentRefused as document_error:
+        raise document_refusal(document_error, virtual_key_id, request_id) from None
     except ValueError as error:
         if str(error) == "Maximum payload nesting depth exceeded":
             raise _nesting_refusal() from None

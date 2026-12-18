@@ -174,6 +174,11 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    from llm_shield_proxy.engines.document_scan import reader_problem
+
+    problem = reader_problem()
+    if problem:
+        raise StartupRefusal(problem)
     ner_plugin_refusal, ner_plugin_warning = ner_plugin_check(settings, pii_engine)
     if ner_plugin_refusal:
         raise StartupRefusal(ner_plugin_refusal)
@@ -385,6 +390,15 @@ def _session_store_state(settings: Any) -> str:
     return "this process only"
 
 
+def _document_scan_state(settings: Any) -> str:
+    mode = settings.DOCUMENT_SCAN
+    if mode == "off":
+        return "sent as they are (DOCUMENT_SCAN=off)"
+    found = "replaced by their redacted text" if mode == "redact" else "refused"
+    unreadable = "sent unread" if settings.DOCUMENT_SCAN_UNREADABLE == "forward" else "refused"
+    return f"read; with personal data {found}; unreadable ones {unreadable}"
+
+
 def startup_summary(settings: Any, engine: Any) -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value."""
     names_on = bool(engine.name_redaction_active)
@@ -414,6 +428,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
     types_off = setting_items(settings.REDACTION_DISABLED_TYPES)
     if types_off:
         lines.append(f"  Types off: {', '.join(types_off)}")
+    lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
     lines.append(f"  Session store: {_session_store_state(settings)}")
     lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
     return "\n".join(lines)

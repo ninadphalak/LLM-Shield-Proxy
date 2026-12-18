@@ -586,6 +586,10 @@ def _skip_reason(engine: Any) -> Optional[str]:
     """Why this call cannot be compared faithfully, or None."""
     if not isinstance(engine, PIIEngine):
         return "engine is not a PIIEngine"
+    if live_module.settings.DOCUMENT_SCAN != "off":
+        # PDF and Word documents are read before the walk (engines/document_scan.py), which
+        # the copy predates; tests/test_documents_are_read.py covers that step.
+        return "DOCUMENT_SCAN is on"
     for name in _NER_STATE:
         if getattr(engine, name, None) is not _ner_snapshot.get(name):
             # A test's stand-in model can keep state between calls (fail once, count runs):

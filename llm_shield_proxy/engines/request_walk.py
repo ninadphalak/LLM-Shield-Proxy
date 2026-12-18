@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
+from llm_shield_proxy.engines import document_scan
 from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
@@ -756,6 +757,10 @@ class RequestWalk:
             memo = _reference_memo.set({}) if _reference_memo.get() is None else None
             explicit = _request_explicit_keys.set(_explicit_keys()) if memo is not None else None
             try:
+                if settings.DOCUMENT_SCAN != "off":
+                    # PDF and Word documents: replaced by their text when it holds personal
+                    # data, so the walk below redacts it (engines/document_scan.py).
+                    payload = document_scan.prepare(payload, self.engine, active_profile)
                 return self._request(payload, vault, active_profile, depth, max_depth)
             finally:
                 if explicit is not None:
