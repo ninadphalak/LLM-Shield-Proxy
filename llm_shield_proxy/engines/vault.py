@@ -133,8 +133,17 @@ def _synthetic_seed_key() -> bytes:
     return _SYNTHETIC_SEED_KEY
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+_US_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
+    if entity_type == "DATE_OF_BIRTH":
+        # A US month/day/year date; _stand_in writes it as an ISO date for an ISO original.
+        return fake.date_of_birth(minimum_age=18, maximum_age=90).strftime("%m/%d/%Y")
+    if entity_type == "POSTAL_ADDRESS":
+        return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
         return fake.first_name()
     if "EMAIL" in entity_type:
@@ -251,7 +260,11 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         shaped = _same_shape(original, seed, shape)
         if shaped is not None:
             return shaped
-    return _synthetic_for(fake, entity_type, seed)
+    synthetic = _synthetic_for(fake, entity_type, seed)
+    if entity_type == "DATE_OF_BIRTH" and _ISO_DATE.fullmatch(original) and _US_DATE.fullmatch(synthetic):
+        month, day, year = synthetic.split("/")
+        return f"{year}-{month}-{day}"  # an ISO date gets an ISO date
+    return synthetic
 
 
 # A JSON escape at the start of a value: the escape-aware scan replaces "\njohn@example.com"

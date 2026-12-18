@@ -85,6 +85,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
+- A date of birth is found only right after a label that says what it is (`DOB:`, `date of
+  birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
+  (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
+  value of a JSON field named `dob` that is not itself inside text is NOT found, nor are other dates
+  about a person (admission, discharge, death). A labelled date that is not a date of birth
+  (`Born on: 2019-01-01` for a project) is replaced.
+- A postal address (type `POSTAL_ADDRESS`) is found in the US shape: house number, capitalised
+  street name, street type, then a unit and a US city, state and ZIP code when they follow, and a
+  PO box. Other countries' orders, a street with no house number, a misspelt street type, and a
+  city, state or ZIP code on its own are NOT found. A title-case phrase with an address's shape
+  (`Page 3 Section Lane`, `the 4 Main St matches`) is replaced.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read

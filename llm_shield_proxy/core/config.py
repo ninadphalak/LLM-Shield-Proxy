@@ -926,6 +926,24 @@ class Settings(BaseSettings):
             "secret store is left alone. False sends these values unchanged, as 1.12.0 did."
         ),
     )
+    DETECT_DATES_OF_BIRTH: bool = Field(
+        default=True,
+        description=(
+            "Replace as DATE_OF_BIRTH a date written right after a label that says it is a date "
+            "of birth (DOB, D.O.B., date of birth, birth date, birthdate, birthday, born, born on) "
+            "in text values and replies. The label stays. A date with no such label is left "
+            "alone. False sends dates of birth unchanged, as earlier versions did."
+        ),
+    )
+    DETECT_POSTAL_ADDRESSES: bool = Field(
+        default=True,
+        description=(
+            "Replace as POSTAL_ADDRESS a street address (house number, capitalised street name "
+            "and street type, with a unit and a US city, state and ZIP code when they follow) "
+            "and a post office box, in text values and replies. False sends them unchanged, as "
+            "earlier versions did."
+        ),
+    )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(
