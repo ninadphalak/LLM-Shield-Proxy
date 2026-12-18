@@ -66,6 +66,11 @@ ADDRESSES = {
     "87 W 42nd St, #12": "87 W 42nd St, #12",
     "4 Elm Rd. Call me after.": "4 Elm Rd.",
     "450 SUNSET BLVD, LOS ANGELES, CA 90028": "450 SUNSET BLVD, LOS ANGELES, CA 90028",
+    # A street type that is also a title word, followed by a city outside the US: the street is
+    # replaced and the city stays.
+    "Ship to 9 Main Court, Toronto, ON today": "9 Main Court",
+    "12 Rosewood Close, Manchester, UK": "12 Rosewood Close",
+    "500 Oak Court\nVancouver, BC": "500 Oak Court",
 }
 
 NOT_ADDRESSES = [

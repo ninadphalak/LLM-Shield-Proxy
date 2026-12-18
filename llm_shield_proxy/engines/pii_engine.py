@@ -1420,8 +1420,11 @@ def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, 
         return 0, end
     if not (street_type.istitle() or street_type.isupper() or street_type.islower()):
         return None  # "12 Main street" is read; "12 Main sTREET" is not
+    # A city and a region code after a comma or a line break, US or not ("9 Main Court,
+    # Toronto, ON"): the street is an address, and only the city stays.
+    placed = found.group("city") is not None and found.group("city")[0] != " "
     if not unit:
-        if street_type.lower() not in _STREET_TYPES_ALONE:
+        if street_type.lower() not in _STREET_TYPES_ALONE and not placed:
             return None
         if found.group("city") is not None and found.group("city")[0] == " ":
             return None  # "5 Ways Teams Drive Growth In US": a title
