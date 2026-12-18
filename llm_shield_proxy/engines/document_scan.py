@@ -43,7 +43,7 @@ import re
 import time
 import zipfile
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from xml.parsers import expat
 
 from llm_shield_proxy.core.config import settings
@@ -91,7 +91,12 @@ REASONS: Dict[str, str] = {
     "embedded_files": "holds embedded files, which are not read",
     "malformed": "could not be read",
     "unmapped_text": "has text whose characters cannot be told (a font with no character map)",
+    "no_reader": "could not be read because this proxy has no PDF reader (pypdf is not installed)",
 }
+
+# Reasons that are the proxy's own set-up, not the document's: refused under either
+# DOCUMENT_SCAN_UNREADABLE value, because forwarding would send every PDF unread.
+_ALWAYS_REFUSED = frozenset({"no_reader"})
 
 
 class DocumentRefused(ValueError):
@@ -246,7 +251,12 @@ def _deadline_check(deadline: float) -> None:
 
 
 def _pdf_text(data: bytes, max_pages: int, deadline: float) -> str:
-    from pypdf import PdfReader
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        # Start-up refuses this when DOCUMENT_SCAN is on globally or for a key's role, but a
+        # role can turn it on later in a reloaded policies.yaml: refuse, never pass it on.
+        raise _Unreadable("no_reader") from None
 
     # pypdf's own log lines can quote names and strings from the file. Its errors reach this
     # module as exceptions, which are logged by type only.
@@ -528,6 +538,11 @@ def _read(found: _Found, limits: _Limits) -> Optional[Tuple[str, str]]:
         text = _docx_text(data, limits.max_bytes, deadline)
     except _Unreadable as error:
         raise _KindUnreadable("pdf" if kind == "pdf" else "docx", error.reason) from None
+    except Exception as error:  # noqa: BLE001
+        # Any other failure while reading is a document not read: refused like a malformed one,
+        # never left to the request's failure mode, whose fallback does not open documents.
+        logger.warning("A document could not be read (%s)", type(error).__name__)
+        raise _KindUnreadable("pdf" if kind == "pdf" else "docx", "malformed") from None
     if text is None:
         return None
     return "docx", text
@@ -570,8 +585,9 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
         try:
             read = _read(found, limits)
         except _KindUnreadable as error:
-            _count(error.kind, "unreadable_refused" if settings.DOCUMENT_SCAN_UNREADABLE == "refuse" else "unreadable_forwarded")
-            if settings.DOCUMENT_SCAN_UNREADABLE == "refuse":
+            refuse = settings.DOCUMENT_SCAN_UNREADABLE == "refuse" or error.reason in _ALWAYS_REFUSED
+            _count(error.kind, "unreadable_refused" if refuse else "unreadable_forwarded")
+            if refuse:
                 raise DocumentRefused(path, error.kind, reason=error.reason) from None
             logger.warning(
                 "A %s at '%s' %s; it was forwarded unread (DOCUMENT_SCAN_UNREADABLE=forward)",
@@ -627,15 +643,28 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
     return visit(payload, "", 0)
 
 
+def _scan_turned_on() -> str:
+    """Where DOCUMENT_SCAN is on: the global setting, or a role in policies.yaml. Empty when off."""
+    if settings.DOCUMENT_SCAN != "off":
+        return f"DOCUMENT_SCAN={settings.DOCUMENT_SCAN}"
+    policies = getattr(settings, "_flattened_policies", None) or {}
+    for policy in policies.values():
+        if isinstance(policy, Mapping) and policy.get("DOCUMENT_SCAN", "off") != "off":
+            return f"DOCUMENT_SCAN={policy['DOCUMENT_SCAN']} (set for a role in policies.yaml)"
+    return ""
+
+
 def reader_problem() -> str:
-    """Why DOCUMENT_SCAN cannot run here: the PDF reader is not installed. Empty when it can."""
-    if settings.DOCUMENT_SCAN == "off":
+    """Why DOCUMENT_SCAN cannot run here: it is on, globally or for a role, and the PDF reader
+    is not installed. Empty when it can."""
+    where = _scan_turned_on()
+    if not where:
         return ""
     try:
         import pypdf  # noqa: F401
     except ImportError:
         return (
-            f"DOCUMENT_SCAN={settings.DOCUMENT_SCAN} needs the PDF reader pypdf, which is not installed. "
+            f"{where} needs the PDF reader pypdf, which is not installed. "
             'Install it with pip install "llm-shield-proxy[documents]", or set DOCUMENT_SCAN=off.'
         )
     return ""

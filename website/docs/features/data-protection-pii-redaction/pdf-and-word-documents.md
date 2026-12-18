@@ -110,7 +110,9 @@ pip install "llm-shield-proxy[documents]"
 ```
 
 The proxy refuses to start with `DOCUMENT_SCAN` on and pypdf missing, rather than send
-documents unread.
+documents unread. That includes a role in `policies.yaml` that turns it on. If a reloaded
+`policies.yaml` turns it on later, that key's requests with a PDF are refused, whatever
+`DOCUMENT_SCAN_UNREADABLE` says.
 
 ## Audit and Metrics
 

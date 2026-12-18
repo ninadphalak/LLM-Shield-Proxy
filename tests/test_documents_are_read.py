@@ -26,7 +26,7 @@ import pytest
 
 pytest.importorskip("pypdf")
 
-from llm_shield_proxy.core.config import settings  # noqa: E402
+from llm_shield_proxy.core.config import request_policy_ctx, settings  # noqa: E402
 from llm_shield_proxy.engines import document_scan  # noqa: E402
 from llm_shield_proxy.engines.document_scan import DocumentRefused  # noqa: E402
 from llm_shield_proxy.engines.masking import MaskingMode  # noqa: E402
@@ -505,6 +505,39 @@ def test_start_up_refuses_when_the_pdf_reader_is_missing(scan):
     scan.setattr(settings, "DOCUMENT_SCAN", "off")
     with patch.dict(sys.modules, {"pypdf": None}):
         assert document_scan.reader_problem() == ""
+
+
+def test_start_up_refuses_when_a_role_turns_documents_on_and_the_reader_is_missing(scan):
+    scan.setattr(settings, "DOCUMENT_SCAN", "off")
+    scan.setattr(settings, "_flattened_policies", {"vk-docs": {"DOCUMENT_SCAN": "block"}})
+    with patch.dict(sys.modules, {"pypdf": None}):
+        problem = document_scan.reader_problem()
+    assert "pypdf" in problem and "role in policies.yaml" in problem
+
+
+def test_a_key_that_turns_documents_on_without_the_reader_is_refused_not_forwarded(scan):
+    # The global setting is off, so start-up let it through; the key's role turns it on later.
+    scan.setattr(settings, "DOCUMENT_SCAN", "off")
+    scan.setattr(settings, "DOCUMENT_SCAN_UNREADABLE", "forward")
+    scan.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    token = request_policy_ctx.set({"DOCUMENT_SCAN": "block"})
+    try:
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with pytest.raises(RequestRefused) as caught:
+                _scan_post(_anthropic(_pdf([[f"SSN {SSN}"]])))
+    finally:
+        request_policy_ctx.reset(token)
+    assert caught.value.status_code == 400
+    assert "pypdf is not installed" in caught.value.content["error"]["message"]
+
+
+def test_an_unexpected_failure_while_reading_is_a_refusal(scan):
+    scan.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    with patch.object(document_scan, "_pdf_text", side_effect=RuntimeError("boom")):
+        with pytest.raises(RequestRefused) as caught:
+            _scan_post(_anthropic(_pdf([[f"SSN {SSN}"]])))
+    assert caught.value.status_code == 400
+    assert "could not be read" in caught.value.content["error"]["message"]
 
 
 def test_the_start_up_summary_says_what_happens_to_documents(scan):
