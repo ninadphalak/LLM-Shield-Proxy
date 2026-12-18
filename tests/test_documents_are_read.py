@@ -459,6 +459,16 @@ def test_page_size_and_time_limits(scan):
     assert caught.value.reason == "too_slow"
 
 
+def test_a_mistyped_unreadable_value_from_a_role_refuses(scan):
+    token = request_policy_ctx.set({"DOCUMENT_SCAN_UNREADABLE": "block"})
+    try:
+        with pytest.raises(DocumentRefused) as caught:
+            _redact(_anthropic(_encrypted_pdf(_pdf([[EMAIL]]), "s3cret")))
+    finally:
+        request_policy_ctx.reset(token)
+    assert caught.value.reason == "encrypted"
+
+
 def test_forward_sends_an_unreadable_document_as_it_is_and_warns(scan, caplog):
     scan.setattr(settings, "DOCUMENT_SCAN_UNREADABLE", "forward")
     payload = _anthropic(_encrypted_pdf(_pdf([[EMAIL]]), "s3cret"))

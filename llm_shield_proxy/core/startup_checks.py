@@ -395,7 +395,7 @@ def _document_scan_state(settings: Any) -> str:
     if mode == "off":
         return "sent as they are (DOCUMENT_SCAN=off)"
     found = "replaced by their redacted text" if mode == "redact" else "refused"
-    unreadable = "refused" if settings.DOCUMENT_SCAN_UNREADABLE == "refuse" else "sent unread"
+    unreadable = "sent unread" if settings.DOCUMENT_SCAN_UNREADABLE == "forward" else "refused"
     return f"read; with personal data {found}; unreadable ones {unreadable}"
 
 
