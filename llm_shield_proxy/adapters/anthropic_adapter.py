@@ -30,14 +30,39 @@ def _warn_once_about_dropped_tools() -> None:
     )
 
 
+# What a refused request is told, by refusal code. Fixed text: it names the part of the
+# request, never a value from it.
+REFUSAL_MESSAGES: Dict[str, str] = {
+    "function_without_name": "a function tool has no name",
+    "arguments_not_text": "a tool call's arguments are not JSON text",
+    "arguments_not_json": "a tool call's arguments are not valid JSON",
+    "arguments_not_object": "a tool call's arguments are not a JSON object",
+    "function_result_without_call": "a function message answers no function call",
+    "tool_result_without_call_id": "a tool message has no tool_call_id",
+    "tool_call_without_function": "a tool call has no function",
+    "tool_call_without_id_or_name": "a tool call has no id or name",
+    "function_call_without_name": "a function call has no name",
+    "message_not_object": "a message is not an object",
+}
+
+
 class ToolConversionError(ValueError):
     """A tool part of an OpenAI request that has no faithful Messages form.
 
     Raised for a client's own malformed body (a tool call whose `arguments` is not a JSON
     object, a tool with no name), and answered as a 400, like any body the proxy cannot
     inspect. Guessing instead would send the model a history that is not the one the client
-    holds.
+    holds. The argument is a key of REFUSAL_MESSAGES.
     """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def refusal_message(error: ToolConversionError) -> str:
+    """The fixed text for a refusal code."""
+    return REFUSAL_MESSAGES.get(error.code, "a tool part of the request has no Claude form")
 
 
 def _extract_text(content: Any) -> str:
@@ -63,7 +88,7 @@ _EMPTY_SCHEMA: Dict[str, Any] = {"type": "object", "properties": {}}
 def _function_to_tool(function: Any) -> Dict[str, Any]:
     """One OpenAI function definition as a Messages API tool."""
     if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"]:
-        raise ToolConversionError("A function tool has no name")
+        raise ToolConversionError("function_without_name")
     tool: Dict[str, Any] = {"name": function["name"]}
     description = function.get("description")
     if isinstance(description, str) and description:
@@ -132,13 +157,13 @@ def _tool_input(arguments: Any) -> Dict[str, Any]:
     if isinstance(arguments, dict):
         return arguments
     if not isinstance(arguments, str):
-        raise ToolConversionError("A tool call's arguments are not JSON text")
+        raise ToolConversionError("arguments_not_text")
     try:
         parsed = json.loads(arguments)
     except ValueError:
-        raise ToolConversionError("A tool call's arguments are not valid JSON") from None
+        raise ToolConversionError("arguments_not_json") from None
     if not isinstance(parsed, dict):
-        raise ToolConversionError("A tool call's arguments are not a JSON object")
+        raise ToolConversionError("arguments_not_object")
     return parsed
 
 
@@ -176,7 +201,7 @@ class _LegacyCallIds:
                 return call_id
         if self._open:
             return self._open.pop(0)[1]
-        raise ToolConversionError("A function message answers no function call")
+        raise ToolConversionError("function_result_without_call")
 
 
 def _message_blocks(msg: dict, legacy_ids: _LegacyCallIds) -> Tuple[str, Any]:
@@ -185,7 +210,7 @@ def _message_blocks(msg: dict, legacy_ids: _LegacyCallIds) -> Tuple[str, Any]:
     if role == "tool":
         call_id = msg.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
-            raise ToolConversionError("A tool message has no tool_call_id")
+            raise ToolConversionError("tool_result_without_call_id")
         return "user", [{"type": "tool_result", "tool_use_id": call_id, "content": _tool_result_content(msg.get("content"))}]
     if role == "function":
         call_id = legacy_ids.answer(msg.get("name"))
@@ -204,17 +229,17 @@ def _message_blocks(msg: dict, legacy_ids: _LegacyCallIds) -> Tuple[str, Any]:
     if isinstance(tool_calls, list):
         for call in tool_calls:
             if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
-                raise ToolConversionError("A tool call has no function")
+                raise ToolConversionError("tool_call_without_function")
             function = call["function"]
             name = function.get("name")
             call_id = call.get("id")
             if not isinstance(name, str) or not name or not isinstance(call_id, str) or not call_id:
-                raise ToolConversionError("A tool call has no id or name")
+                raise ToolConversionError("tool_call_without_id_or_name")
             blocks.append({"type": "tool_use", "id": call_id, "name": name, "input": _tool_input(function.get("arguments"))})
     if isinstance(function_call, dict):
         name = function_call.get("name")
         if not isinstance(name, str) or not name:
-            raise ToolConversionError("A function call has no name")
+            raise ToolConversionError("function_call_without_name")
         blocks.append(
             {"type": "tool_use", "id": legacy_ids.new_call(name), "name": name, "input": _tool_input(function_call.get("arguments"))}
         )
@@ -300,7 +325,7 @@ class AnthropicAdapter:
 
         for msg in messages:
             if not isinstance(msg, dict):
-                raise ToolConversionError("A message is not an object")
+                raise ToolConversionError("message_not_object")
             if msg.get("role", "") == "system":
                 system_prompts.append(_extract_text(msg.get("content", "")))
                 continue

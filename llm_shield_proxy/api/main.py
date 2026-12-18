@@ -39,7 +39,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError
+from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import file_upload, session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
@@ -1561,7 +1561,7 @@ def _tool_conversion_refused_response(reason: str) -> JSONResponse:
         status_code=400,
         content={
             "error": {
-                "message": f"The request could not be converted into the Anthropic Messages format: {reason}.",
+                "message": "The request could not be converted into the Anthropic Messages format: " + reason + ".",
                 "type": "invalid_request_error",
             }
         },
@@ -2178,8 +2178,9 @@ async def _proxy_catch_all_internal(
             except ToolConversionError as e:
                 # A tool call or tool message the conversion cannot carry faithfully. The
                 # reason names the part, never a value from the request.
-                logger.warning("Request tools could not be converted for Claude (%s)", e)
-                return _tool_conversion_refused_response(str(e))
+                message = refusal_message(e)
+                logger.warning("Request tools could not be converted for Claude (%s)", message)
+                return _tool_conversion_refused_response(message)
             except ValueError:
                 raise
             except CLIENT_SHAPE_ERRORS as e:
