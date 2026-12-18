@@ -475,6 +475,47 @@ class Settings(BaseSettings):
             "ceiling are both overridable per virtual key in policies.yaml, like any other setting."
         ),
     )
+    DOCUMENT_SCAN: Literal["off", "redact", "block"] = Field(
+        default="off",
+        description=(
+            "Read the text of PDF and Word (.docx) documents a request carries inline (an Anthropic "
+            "document block with a base64 source, an OpenAI file part, a Responses input_file, a "
+            "Gemini inlineData part) and scan it like message text. 'off' sends them as they are, "
+            "as before. 'redact' sends a document in which nothing is found as it is, and replaces "
+            "one with personal data by its text with the values replaced (its layout and pictures "
+            "are not sent). 'block' refuses a request whose document holds personal data (400, "
+            "type document_refused). Needs pypdf (the documents extra; the container image has "
+            "it). Text in pictures is not read. Overridable per virtual key."
+        ),
+    )
+    DOCUMENT_SCAN_UNREADABLE: Literal["refuse", "forward"] = Field(
+        default="refuse",
+        description=(
+            "With DOCUMENT_SCAN on: what to do with a PDF or Word document whose text cannot be "
+            "read in full (encrypted, larger than DOCUMENT_SCAN_MAX_BYTES, more pages than "
+            "DOCUMENT_SCAN_MAX_PAGES, slower than DOCUMENT_SCAN_TIMEOUT_SECONDS, a page that is "
+            "only a picture, embedded files, or a file that does not parse). 'refuse' answers 400 "
+            "(type document_refused) and sends nothing; 'forward' sends it as it is and logs a "
+            "warning. Overridable per virtual key."
+        ),
+    )
+    DOCUMENT_SCAN_MAX_BYTES: int = Field(
+        default=10 * 1024 * 1024,
+        gt=0,
+        description="Largest PDF or Word document, in bytes after base64 decoding, that DOCUMENT_SCAN reads.",
+    )
+    DOCUMENT_SCAN_MAX_PAGES: int = Field(
+        default=500, gt=0, description="Most pages of a PDF document that DOCUMENT_SCAN reads."
+    )
+    DOCUMENT_SCAN_TIMEOUT_SECONDS: float = Field(
+        default=10.0,
+        gt=0,
+        le=300,
+        description=(
+            "Most time DOCUMENT_SCAN spends reading one document's text, checked between pages. "
+            "A document that takes longer is unreadable (see DOCUMENT_SCAN_UNREADABLE)."
+        ),
+    )
     PAYLOAD_MAX_REDACT_STRING_LENGTH: int = Field(
         default=8192,
         ge=0,

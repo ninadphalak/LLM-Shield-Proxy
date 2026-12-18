@@ -10,7 +10,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   labeled, representative corpus and a pinned configuration.
 - The standard detector does not inspect pixels. Base64 inspection is bounded to documented
   text-sized candidates; large encoded bodies, arbitrary attachments, images, and unsupported
-  provider fields can remain uninspected. Of base64 that encodes binary, longer than
+  provider fields can remain uninspected. PDF and Word documents are read only with
+  `DOCUMENT_SCAN` on (off by default), and then text in their pictures is not read: a picture on
+  a page that also has text goes out unread when the text is clean. Of base64 that encodes binary, longer than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
   characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
