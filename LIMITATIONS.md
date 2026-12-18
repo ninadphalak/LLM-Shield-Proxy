@@ -178,12 +178,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   streaming events, errors, retries, cancellation, and model semantics require pinned integration
   tests.
 - The OpenAI-to-Claude conversion (a `chat/completions` request converted into the Anthropic
-  Messages format) does not translate tools. `tools`, `tool_choice` and `functions` are dropped,
-  so the model cannot call a tool. The proxy logs one warning per process when a converted request
-  carries tools. To use tools with Claude, send native `/v1/messages` requests, or use an upstream
-  that serves Claude through an OpenAI-compatible API. A request is converted when it carries
-  `X-Shield-Provider: anthropic`, when it is bound for an Anthropic host with a Claude model name,
-  or when `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway keep that setting at `openai`.
+  Messages format) translates text, system messages and function tools (`tools`, `tool_choice`,
+  `parallel_tool_calls`, assistant `tool_calls`, `tool` messages, and the older `functions` and
+  `function_call`). It does not translate images, tools of another type (such as `custom` tools,
+  which are left out with one warning per process), or settings it does not list, such as `stop`,
+  `response_format` or `reasoning_effort`. A tool call whose `arguments` is not a JSON object is
+  refused with HTTP 400. A request is converted when it carries `X-Shield-Provider: anthropic`,
+  when it is bound for an Anthropic host with a Claude model name, or when
+  `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway that speaks the OpenAI format keep
+  that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
 - In a successful JSON reply that is not streamed, values are restored in every string, for

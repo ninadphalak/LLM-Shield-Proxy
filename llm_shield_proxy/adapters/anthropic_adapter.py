@@ -1,6 +1,7 @@
 import copy
+import json
 import logging
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -8,29 +9,42 @@ logger = logging.getLogger(__name__)
 _tools_warning_logged = False
 
 
-def _warn_once_about_tools(payload: dict) -> None:
-    """Log one WARNING per process when a converted request carries tools.
+def _warn_once_about_dropped_tools() -> None:
+    """Log one WARNING per process when a converted request carries a tool with no Claude form.
 
-    The conversion does not translate `tools`, `tool_choice` or `functions`, so the model
-    never sees them. The log names no part of the request.
+    Function tools are translated. A tool of another type, such as OpenAI's `custom` tools
+    with free-form input, has no equivalent in the Messages format and is left out. The log
+    names no part of the request.
     """
     global _tools_warning_logged
-    if _tools_warning_logged or not (payload.get("tools") or payload.get("functions")):
+    if _tools_warning_logged:
         return
     _tools_warning_logged = True
     logger.warning(
-        "A request converted into the Anthropic Messages format carried tools. "
-        "The conversion does not translate tools, so they were not sent and the model cannot "
-        "call them. To use tools with Claude, send native /v1/messages requests with "
+        "A request converted into the Anthropic Messages format carried a tool that is not a "
+        "function tool. Only function tools are translated, so that tool was not sent and the "
+        "model cannot call it. To send it, use native /v1/messages requests with "
         "ANTHROPIC_ADAPTER_ALL_ROUTES off, or send the request unconverted to an "
         "OpenAI-compatible endpoint (see the Anthropic adapter page). "
         "This warning is logged once per process."
     )
 
 
+class ToolConversionError(ValueError):
+    """A tool part of an OpenAI request that has no faithful Messages form.
+
+    Raised for a client's own malformed body (a tool call whose `arguments` is not a JSON
+    object, a tool with no name), and answered as a 400, like any body the proxy cannot
+    inspect. Guessing instead would send the model a history that is not the one the client
+    holds.
+    """
+
+
 def _extract_text(content: Any) -> str:
     if isinstance(content, str):
         return content
+    if content is None:
+        return ""
     if isinstance(content, list):
         parts = []
         for block in content:
@@ -40,6 +54,200 @@ def _extract_text(content: Any) -> str:
                 parts.append(block)
         return "\n".join(parts)
     return str(content)
+
+
+# The Messages API refuses an empty `input_schema`; a function with no parameters takes no input.
+_EMPTY_SCHEMA: Dict[str, Any] = {"type": "object", "properties": {}}
+
+
+def _function_to_tool(function: Any) -> Dict[str, Any]:
+    """One OpenAI function definition as a Messages API tool."""
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"]:
+        raise ToolConversionError("A function tool has no name")
+    tool: Dict[str, Any] = {"name": function["name"]}
+    description = function.get("description")
+    if isinstance(description, str) and description:
+        tool["description"] = description
+    parameters = function.get("parameters")
+    tool["input_schema"] = parameters if isinstance(parameters, dict) and parameters else dict(_EMPTY_SCHEMA)
+    return tool
+
+
+def _convert_tools(payload: dict) -> List[Dict[str, Any]]:
+    """`tools` (and the older `functions`) as Messages API tools. Other tool types are left out."""
+    tools: List[Dict[str, Any]] = []
+    dropped = False
+    raw_tools = payload.get("tools")
+    if isinstance(raw_tools, list):
+        for entry in raw_tools:
+            if isinstance(entry, dict) and entry.get("type", "function") == "function" and "function" in entry:
+                tools.append(_function_to_tool(entry["function"]))
+            else:
+                dropped = True
+    raw_functions = payload.get("functions")
+    if isinstance(raw_functions, list):
+        for function in raw_functions:
+            tools.append(_function_to_tool(function))
+    if dropped:
+        _warn_once_about_dropped_tools()
+    return tools
+
+
+def _convert_tool_choice(payload: dict, tool_names: List[str]) -> Optional[Dict[str, Any]]:
+    """`tool_choice` (or the older `function_call`) and `parallel_tool_calls` in the Messages form.
+
+    auto -> auto, none -> none, required -> any, a named function -> that tool.
+    `parallel_tool_calls: false` becomes `disable_parallel_tool_use`, which the Messages API
+    takes on every choice but none.
+    """
+    choice = payload.get("tool_choice")
+    if choice is None and "function_call" in payload:
+        choice = payload.get("function_call")
+    converted: Optional[Dict[str, Any]] = None
+    if isinstance(choice, str):
+        mapping = {"auto": "auto", "none": "none", "required": "any"}
+        if choice in mapping:
+            converted = {"type": mapping[choice]}
+    elif isinstance(choice, dict):
+        # {"type": "function", "function": {"name": ...}}, or the older {"name": ...}.
+        named = choice.get("function") if isinstance(choice.get("function"), dict) else choice
+        name = named.get("name") if isinstance(named, dict) else None
+        if isinstance(name, str) and name:
+            converted = {"type": "tool", "name": name}
+    if not tool_names:
+        # The Messages API takes tool_choice only with tools.
+        return None
+    if payload.get("parallel_tool_calls") is False:
+        if converted is None:
+            converted = {"type": "auto"}
+        if converted["type"] != "none":
+            converted["disable_parallel_tool_use"] = True
+    return converted
+
+
+def _tool_input(arguments: Any) -> Dict[str, Any]:
+    """A tool call's `arguments` (JSON text) as the object the Messages API takes as `input`."""
+    if arguments is None or arguments == "":
+        return {}
+    if isinstance(arguments, dict):
+        return arguments
+    if not isinstance(arguments, str):
+        raise ToolConversionError("A tool call's arguments are not JSON text")
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        raise ToolConversionError("A tool call's arguments are not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise ToolConversionError("A tool call's arguments are not a JSON object")
+    return parsed
+
+
+def _text_block(text: str) -> List[Dict[str, Any]]:
+    # The Messages API refuses an empty text block.
+    return [{"type": "text", "text": text}] if text else []
+
+
+def _tool_result_content(content: Any) -> Any:
+    """A tool message's content as `tool_result` content: its text, or nothing when it has none."""
+    return _extract_text(content)
+
+
+class _LegacyCallIds:
+    """Ids for the older `function_call` / `function` messages, which carry none.
+
+    Each call gets a made-up id, and the next `function` message with the same name answers
+    the oldest call of that name still open.
+    """
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._open: List[Tuple[str, str]] = []
+
+    def new_call(self, name: str) -> str:
+        self._count += 1
+        call_id = f"toolu_legacy_{self._count}"
+        self._open.append((name, call_id))
+        return call_id
+
+    def answer(self, name: Any) -> str:
+        for position, (open_name, call_id) in enumerate(self._open):
+            if open_name == name:
+                del self._open[position]
+                return call_id
+        if self._open:
+            return self._open.pop(0)[1]
+        raise ToolConversionError("A function message answers no function call")
+
+
+def _message_blocks(msg: dict, legacy_ids: _LegacyCallIds) -> Tuple[str, Any]:
+    """One OpenAI message as (Messages role, content): a string for plain text, else blocks."""
+    role = msg.get("role", "")
+    if role == "tool":
+        call_id = msg.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise ToolConversionError("A tool message has no tool_call_id")
+        return "user", [{"type": "tool_result", "tool_use_id": call_id, "content": _tool_result_content(msg.get("content"))}]
+    if role == "function":
+        call_id = legacy_ids.answer(msg.get("name"))
+        return "user", [{"type": "tool_result", "tool_use_id": call_id, "content": _tool_result_content(msg.get("content"))}]
+
+    text = _extract_text(msg.get("content", ""))
+    if role != "assistant":
+        # Anthropic only supports 'user' and 'assistant'.
+        return "user", text
+
+    tool_calls = msg.get("tool_calls")
+    function_call = msg.get("function_call")
+    if not tool_calls and not isinstance(function_call, dict):
+        return "assistant", text
+    blocks: List[Dict[str, Any]] = _text_block(text)
+    if isinstance(tool_calls, list):
+        for call in tool_calls:
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                raise ToolConversionError("A tool call has no function")
+            function = call["function"]
+            name = function.get("name")
+            call_id = call.get("id")
+            if not isinstance(name, str) or not name or not isinstance(call_id, str) or not call_id:
+                raise ToolConversionError("A tool call has no id or name")
+            blocks.append({"type": "tool_use", "id": call_id, "name": name, "input": _tool_input(function.get("arguments"))})
+    if isinstance(function_call, dict):
+        name = function_call.get("name")
+        if not isinstance(name, str) or not name:
+            raise ToolConversionError("A function call has no name")
+        blocks.append(
+            {"type": "tool_use", "id": legacy_ids.new_call(name), "name": name, "input": _tool_input(function_call.get("arguments"))}
+        )
+    return "assistant", blocks
+
+
+def _as_blocks(content: Any) -> List[Dict[str, Any]]:
+    return _text_block(content) if isinstance(content, str) else list(content)
+
+
+def _join(earlier: Any, later: Any) -> Any:
+    """Two messages of the same role as one: text joined with a blank line, or their blocks.
+
+    In a user turn, `tool_result` blocks go first, as the Messages API requires.
+    """
+    if isinstance(earlier, str) and isinstance(later, str):
+        return earlier + "\n\n" + later
+    blocks = _as_blocks(earlier) + _as_blocks(later)
+    results = [b for b in blocks if b.get("type") == "tool_result"]
+    return results + [b for b in blocks if b.get("type") != "tool_result"]
+
+
+# Anthropic stop reasons in the OpenAI form. Others go through as the provider sent them.
+FINISH_REASONS = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "max_tokens": "length",
+    "tool_use": "tool_calls",
+}
+
+
+def finish_reason(stop_reason: Any) -> Any:
+    return FINISH_REASONS.get(stop_reason, stop_reason) if isinstance(stop_reason, str) else stop_reason
 
 
 class AnthropicAdapter:
@@ -55,12 +263,15 @@ class AnthropicAdapter:
         Translates OpenAI JSON schema to Anthropic Messages API schema.
         - Deep copies to avoid mutating proxy state.
         - Extracts 'system' messages and concatenates them to top-level.
+        - Translates function tools, tool_choice, assistant tool calls and tool messages.
         - Joins consecutive messages of the same role.
         - Enforces strictly alternating roles starting with 'user'.
+
+        It runs on the redacted body, so tool arguments, tool results and tool schemas go up
+        as the redaction left them.
         """
-        _warn_once_about_tools(openai_payload)
         payload = copy.deepcopy(openai_payload)
-        anthropic_payload = {}
+        anthropic_payload: Dict[str, Any] = {}
 
         # Model mapping
         original_model = payload.get("model", "gpt-4o")
@@ -75,40 +286,44 @@ class AnthropicAdapter:
         if "stream" in payload:
             anthropic_payload["stream"] = payload["stream"]
 
+        tools = _convert_tools(payload)
+        if tools:
+            anthropic_payload["tools"] = tools
+            tool_choice = _convert_tool_choice(payload, [t["name"] for t in tools])
+            if tool_choice is not None:
+                anthropic_payload["tool_choice"] = tool_choice
+
         system_prompts = []
         messages = payload.get("messages", [])
         filtered_messages = []
+        legacy_ids = _LegacyCallIds()
 
         for msg in messages:
-            role = msg.get("role", "")
-            content_str = _extract_text(msg.get("content", ""))
-            if role == "system":
-                system_prompts.append(content_str)
-            else:
-                filtered_messages.append({"role": role, "content": content_str})
+            if not isinstance(msg, dict):
+                raise ToolConversionError("A message is not an object")
+            if msg.get("role", "") == "system":
+                system_prompts.append(_extract_text(msg.get("content", "")))
+                continue
+            role, content = _message_blocks(msg, legacy_ids)
+            filtered_messages.append({"role": role, "content": content})
 
         if system_prompts:
             anthropic_payload["system"] = "\n\n".join(system_prompts)
 
         # Collapse consecutive roles and enforce strictly alternating
-        final_messages: list[dict] = []
+        final_messages: List[Dict[str, Any]] = []
         for msg in filtered_messages:
             role = msg["role"]
             content = msg["content"]
-            # Anthropic only supports 'user' and 'assistant'
-            if role not in ("user", "assistant"):
-                role = "user"  # fallback for 'tool' etc. if not specifically handled
-
             if not final_messages:
                 if role == "assistant":
                     # Must start with user
                     final_messages.append({"role": "user", "content": "Hello"})
                 final_messages.append({"role": role, "content": content})
+            elif final_messages[-1]["role"] == role:
+                final_messages[-1]["content"] = _join(final_messages[-1]["content"], content)
             else:
-                if final_messages[-1]["role"] == role:
-                    final_messages[-1]["content"] += "\n\n" + content
-                else:
-                    final_messages.append({"role": role, "content": content})
+                final_messages.append({"role": role, "content": content})
 
         if not final_messages:
             final_messages.append({"role": "user", "content": "Hello"})
@@ -120,11 +335,36 @@ class AnthropicAdapter:
     def transform_response(anthropic_payload: dict) -> dict:
         """
         Translates Anthropic Messages API JSON to OpenAI ChatCompletion schema.
+
+        `tool_use` blocks become `tool_calls`, with their input as JSON text in `arguments`.
+        It runs after values are restored, so the arguments carry the caller's own values,
+        escaped for JSON by the serializer.
         """
         content_blocks = anthropic_payload.get("content", [])
-        text_content = "".join([block.get("text", "") for block in content_blocks if block.get("type") == "text"])
+        if not isinstance(content_blocks, list):
+            content_blocks = []
+        blocks = [b for b in content_blocks if isinstance(b, dict)]
+        text_content = "".join([str(b.get("text", "")) for b in blocks if b.get("type") == "text"])
+        tool_calls = [
+            {
+                "id": b.get("id"),
+                "type": "function",
+                "function": {
+                    "name": b.get("name"),
+                    "arguments": json.dumps(b.get("input", {}), ensure_ascii=False),
+                },
+            }
+            for b in blocks
+            if b.get("type") == "tool_use"
+        ]
 
         usage = anthropic_payload.get("usage", {})
+
+        message: Dict[str, Any] = {"role": "assistant", "content": text_content}
+        if tool_calls:
+            # As OpenAI answers a call with no text: content is null.
+            message["content"] = text_content or None
+            message["tool_calls"] = tool_calls
 
         openai_res = {
             "id": anthropic_payload.get("id", "chatcmpl-anthropic"),
@@ -134,10 +374,8 @@ class AnthropicAdapter:
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": text_content},
-                    "finish_reason": "stop"
-                    if anthropic_payload.get("stop_reason") == "end_turn"
-                    else anthropic_payload.get("stop_reason"),
+                    "message": message,
+                    "finish_reason": finish_reason(anthropic_payload.get("stop_reason")),
                 }
             ],
             "usage": {

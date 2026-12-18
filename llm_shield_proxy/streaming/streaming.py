@@ -15,6 +15,7 @@ from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Opt
 
 import orjson as json
 
+from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
@@ -125,6 +126,21 @@ MAX_SIBLING_PATHS = 64
 
 # How many distinct Anthropic content-block indices one stream may hand ordinals to.
 MAX_ANTHROPIC_TOOL_ORDINALS = 256
+
+# The event types of an Anthropic Messages stream. For an OpenAI client each is written as
+# an OpenAI chunk or left out, and none keeps its `event:` header.
+_ANTHROPIC_EVENT_TYPES = frozenset(
+    {
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+        "ping",
+        "error",
+    }
+)
 
 # A retention window's identity: `(choice index, tool-call index or None)`.
 _WindowKey = tuple
@@ -1081,6 +1097,17 @@ async def rehydrate_sse_stream(
             }
             return f"data: {json.dumps(chunk).decode('utf-8')}"
 
+        def _openai_chunk_line(delta: Dict[str, Any], finish: Any) -> str:
+            """One OpenAI chunk for choice 0, for an Anthropic event that has no text of its own."""
+            chunk = {
+                "id": cached_id,
+                "object": "chat.completion.chunk",
+                "created": cached_created,
+                "model": cached_model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+            return f"data: {json.dumps(chunk).decode('utf-8')}"
+
         # Anthropic-client streams: which block the text and thinking windows belong to,
         # and how many blocks the upstream opened (the watermark block goes after them).
         native_text_index = 0
@@ -1167,6 +1194,9 @@ async def rehydrate_sse_stream(
         cached_created = 0
         cached_model = "unknown"
         is_anthropic_stream = False
+        # True once `data: [DONE]` has gone out. An Anthropic stream sends none; an OpenAI
+        # client routed to Anthropic gets one at the end.
+        done_sent = False
         failed_open = False
         # The field lines of the event being read (`event:`, `id:`, `retry:`), held until
         # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
@@ -1257,6 +1287,11 @@ async def rehydrate_sse_stream(
                         # None, data line). A name is written as the frame's own header when
                         # the upstream stream uses headers.
                         pre_lines: List[Tuple[Optional[str], str]] = []
+                        # Bytes this event must emit before its pre_lines (held text drained
+                        # ahead of a translated finishing chunk).
+                        pre_pieces: List[bytes] = []
+                        # True once a branch has written this Anthropic event as an OpenAI chunk.
+                        translated_line = False
 
                         if stripped.startswith(":"):
                             # A comment pairs with nothing: written straight through.
@@ -1512,6 +1547,7 @@ async def rehydrate_sse_stream(
                                         raw_content = delta["text"]
                                         # One window for the whole Anthropic stream.
                                         rehydrated_content = _buffer_for((0, None)).process_delta_text(raw_content)
+                                        translated_line = True
                                         openai_chunk = {
                                             "id": cached_id,
                                             "object": "chat.completion.chunk",
@@ -1536,6 +1572,7 @@ async def rehydrate_sse_stream(
                                             delta["partial_json"] = restored
                                             line = f"data: {json.dumps(data_obj).decode('utf-8')}"
                                         else:
+                                            translated_line = True
                                             line = _tool_call_line(tool_ordinal, restored)
                                     elif isinstance(delta.get("thinking"), str):
                                         # Streamed thinking is ordered prose: its own window, so a
@@ -1546,7 +1583,12 @@ async def rehydrate_sse_stream(
                                         delta["thinking"] = _buffer_for((0, "thinking")).process_delta_text(
                                             delta["thinking"]
                                         )
-                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        if native_anthropic:
+                                            line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        else:
+                                            # An OpenAI client reads thinking as reasoning_content.
+                                            translated_line = True
+                                            line = _openai_chunk_line({"reasoning_content": delta["thinking"]}, None)
                                     elif native_anthropic and delta.get("type") == "citations_delta":
                                         # One whole citation per event: no window. With response
                                         # redaction on, the event is scanned first and the restored
@@ -1581,6 +1623,7 @@ async def rehydrate_sse_stream(
                                         raw_content = cb["text"]
                                         # Same single window as the delta branch above.
                                         rehydrated_content = _buffer_for((0, None)).process_delta_text(raw_content)
+                                        translated_line = True
                                         openai_chunk = {
                                             "id": cached_id,
                                             "object": "chat.completion.chunk",
@@ -1601,6 +1644,7 @@ async def rehydrate_sse_stream(
                                         # Opens the call so the client learns its id and name once.
                                         scanned_line = True
                                         tool_ordinal = _anthropic_tool_ordinal(_entry_index(data_obj))
+                                        translated_line = True
                                         line = _tool_call_line(tool_ordinal, "", opener=cb)
                                     else:
                                         pass  # Skip start blocks carrying neither
@@ -1611,7 +1655,11 @@ async def rehydrate_sse_stream(
                                     # This block's arguments are complete here.
                                     stopped = anthropic_tool_ordinals.get(_entry_index(data_obj))
                                     thinking_tail = _flush_window((0, "thinking"))
-                                    if thinking_tail:
+                                    if thinking_tail and is_anthropic_stream:
+                                        pre_lines.append(
+                                            (None, _openai_chunk_line({"reasoning_content": thinking_tail}, None))
+                                        )
+                                    elif thinking_tail:
                                         thinking_event = {
                                             "type": "content_block_delta",
                                             "index": data_obj.get("index", 0),
@@ -1627,6 +1675,47 @@ async def rehydrate_sse_stream(
                                             pre_lines.append((None, _tool_call_line(stopped, stopped_tail)))
                                 elif data_obj.get("type") in ("message_stop", "message_delta", "ping"):
                                     pass  # We let [DONE] be handled at stream end
+
+                                if (
+                                    not native_anthropic
+                                    and is_anthropic_stream
+                                    and data_obj.get("type") in _ANTHROPIC_EVENT_TYPES
+                                ):
+                                    # An OpenAI client routed to Anthropic reads OpenAI chunks
+                                    # only: no `event:` header, and no Anthropic-shaped event.
+                                    _take_held_fields()
+                                    event_type = data_obj.get("type")
+                                    if event_type == "message_start":
+                                        scanned_line = True
+                                        message = data_obj.get("message")
+                                        if isinstance(message, dict):
+                                            if isinstance(message.get("id"), str):
+                                                cached_id = message["id"]
+                                            if isinstance(message.get("model"), str):
+                                                cached_model = message["model"]
+                                        chunk_envelope.update({
+                                            "id": cached_id,
+                                            "object": "chat.completion.chunk",
+                                            "created": cached_created,
+                                            "model": cached_model,
+                                        })
+                                        line = _openai_chunk_line({"role": "assistant", "content": ""}, None)
+                                    elif event_type == "message_delta":
+                                        # Held text leaves before the chunk that finishes the choice.
+                                        scanned_line = True
+                                        pre_pieces.extend(_flush_all_windows())
+                                        delta_obj = data_obj.get("delta")
+                                        stop_reason = delta_obj.get("stop_reason") if isinstance(delta_obj, dict) else None
+                                        line = _openai_chunk_line({}, openai_finish_reason(stop_reason))
+                                    elif event_type == "error":
+                                        # Kept as it came, without its header: an OpenAI client
+                                        # raises on a chunk that carries `error`.
+                                        pass
+                                    elif not translated_line:
+                                        # content_block_stop, message_stop, ping, and blocks with
+                                        # no OpenAI form. What a stop releases is in pre_lines.
+                                        scanned_line = True
+                                        drop_event = True
 
                                 # Scan by default. The branches above route the shapes we know.
                                 if (
@@ -1667,6 +1756,9 @@ async def rehydrate_sse_stream(
                             except (json.JSONDecodeError, TypeError, KeyError):
                                 pass
 
+                            for pre_piece in pre_pieces:
+                                for ready in _queue_output(pre_piece):
+                                    yield ready
                             for pre_event, pre_line in pre_lines:
                                 # A frame of its own: its own header, its own blank line.
                                 header = f"event: {pre_event}\n" if pre_event and stream_has_event_headers else ""
@@ -1680,6 +1772,7 @@ async def rehydrate_sse_stream(
                             for ready in _queue_output((_take_held_fields() + line + "\n").encode("utf-8")):
                                 yield ready
                         elif sse_payload == "[DONE]":
+                            done_sent = True
                             # With or without the optional space after `data:`. Held text
                             # leaves before it: a client stops reading at [DONE].
                             if native_anthropic:
@@ -1860,6 +1953,10 @@ async def rehydrate_sse_stream(
                         }
                         yield f"data: {json.dumps(watermark_obj).decode('utf-8')}\n\n".encode()
                     watermark_text = ""
+
+                if is_anthropic_stream and not native_anthropic and not done_sent:
+                    # The OpenAI stream's end, after everything held and the watermark.
+                    yield b"data: [DONE]\n\n"
 
                 if line_accumulator:
                     # An upstream that stops mid-line leaves a fragment here.
