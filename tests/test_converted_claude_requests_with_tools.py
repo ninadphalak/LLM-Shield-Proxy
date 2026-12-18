@@ -716,3 +716,22 @@ def test_the_documented_rule_for_when_a_request_is_converted(
     else:
         assert urls == [upstream + "/v1/chat/completions"]
         assert sent[0]["tools"] == _openai_tools()
+
+
+def test_a_body_whose_messages_is_not_a_list_is_refused_with_a_fixed_message():
+    for messages in ("hello", {"role": "user"}, 3):
+        with pytest.raises(ToolConversionError) as caught:
+            AnthropicAdapter.transform_request({"model": "gpt-4o", "messages": messages})
+        assert caught.value.code == "messages_not_list"
+    assert AnthropicAdapter.transform_request({"model": "gpt-4o", "messages": None})["messages"] == [
+        {"role": "user", "content": "Hello"}
+    ]
+
+
+def test_a_reply_without_usable_usage_still_converts():
+    for usage in (None, "n/a", {"input_tokens": "12", "output_tokens": None}):
+        out = AnthropicAdapter.transform_response(
+            {"content": [{"type": "text", "text": "hi"}], "usage": usage, "stop_reason": "end_turn"}
+        )
+        assert out["usage"] == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        assert out["choices"][0]["message"]["content"] == "hi"

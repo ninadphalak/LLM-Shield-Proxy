@@ -2025,6 +2025,47 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return raw_spans
 
 
+# Types found by what stands next to the value (a label, "born on", a street word) rather
+# than by the value's own shape. The same value written again without that context is not
+# found by the rule, so it is found as a repeat of the value (_with_repeats).
+_REPEATED_TYPES = frozenset({"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS"})
+# Shorter values are left to their context: replacing every "abc12" in a text would change
+# words that only look like the value.
+_REPEAT_MIN_CHARS = 8
+
+
+def _stands_alone(text: str, start: int, end: int) -> bool:
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return not (before.isalnum() or before == "_" or after.isalnum() or after == "_")
+
+
+def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """The spans, plus a span for each other place a context-found value is written again.
+
+    "password: Tr0ub4dor&3 ... I typed Tr0ub4dor&3" found the first one only, and the second
+    reached the provider. A repeat counts only where it stands alone (not inside a longer
+    word), and gets the type of the value it repeats.
+    """
+    values: Dict[str, str] = {}
+    for start, end, entity_type, _matched in raw_spans:
+        if entity_type in _REPEATED_TYPES and end - start >= _REPEAT_MIN_CHARS:
+            values.setdefault(text[start:end], entity_type)
+    if not values:
+        return raw_spans
+    taken = {(span[0], span[1]) for span in raw_spans}
+    added: List[_Span] = []
+    for value, entity_type in values.items():
+        start = text.find(value)
+        while start != -1:
+            end = start + len(value)
+            if (start, end) not in taken and _stands_alone(text, start, end):
+                added.append((start, end, entity_type, value))
+                taken.add((start, end))
+            start = text.find(value, start + 1)
+    return raw_spans + added if added else raw_spans
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -3203,6 +3244,8 @@ class PIIEngine:
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
+        if not formats_of_1_8:
+            raw_spans = _with_repeats(text, raw_spans)
         choices = None
         if operator_choices and not (tier1_only or formats_of_1_8):
             choices = redaction_choices.current(

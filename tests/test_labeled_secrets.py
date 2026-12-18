@@ -414,3 +414,27 @@ def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):
     elapsed = time.perf_counter() - started
 
     assert elapsed < 10, elapsed
+
+
+def test_the_same_value_written_again_without_its_label_is_replaced_too():
+    # "password: X ... X": the second X has no label, and until 1.13 it reached the provider.
+    secret = "Wint" "er2025!"
+    text = f"DB_PASS={secret}\nIf that fails, log in by hand with {secret}."
+    spans = pii_engine.detect_spans(text)
+    found = [text[start:end] for start, end, entity_type, _ in spans if entity_type == "PASSWORD"]
+    assert found == [secret, secret]
+
+
+def test_a_short_value_is_not_replaced_where_it_stands_without_its_label():
+    # Under 8 characters a repeat is left alone: it may be a word that only looks like the value.
+    short = "s3cr" "et!"
+    text = f"DB_PASS={short} and {short} more"
+    spans = pii_engine.detect_spans(text)
+    assert [text[start:end] for start, end, entity_type, _ in spans if entity_type == "PASSWORD"] == [short]
+
+
+def test_a_repeat_inside_a_longer_word_is_left_alone():
+    secret = "Wint" "er2025!"
+    text = f"DB_PASS={secret} then x{secret}"
+    spans = pii_engine.detect_spans(text)
+    assert len([span for span in spans if span[2] == "PASSWORD"]) == 1

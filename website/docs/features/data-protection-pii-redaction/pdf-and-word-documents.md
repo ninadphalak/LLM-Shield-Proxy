@@ -51,8 +51,20 @@ is found keeps all of them.
 
 ## What Is Read
 
-The proxy recognises a document by its bytes (a PDF header, or a zip that holds
-`word/document.xml`), not by the media type or file name the client sent.
+The proxy recognises a document by its bytes and by what the client says it is:
+
+* A file is read as a PDF when its first 1024 bytes hold a PDF header, or when it has no
+  picture signature and holds PDF structure (`startxref`, `/Root`). A PDF whose header is
+  damaged, late or missing is still read, because readers such as pypdf read it.
+* A file is read as a Word file when it is a zip archive, found by its directory at the end
+  as zip readers find it, whose members include a `word/` folder or whose
+  `[Content_Types].xml` names a Word main part. Bytes in front of the zip do not hide it, and
+  the main part is read wherever the package puts it.
+* A file that is both (a PDF with a zip appended, for example) is read as both.
+* A Word file with two members of the same name is unreadable, because two readers can pick
+  different members.
+* A part whose media type or file name says PDF or Word, but which cannot be read as one, is
+  unreadable rather than forwarded as plain text.
 
 * **PDF:** the text of every page, comments and notes on a page, form field values, and the
   title, author, subject, keywords and creator in its metadata. A PDF encrypted with an empty

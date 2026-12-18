@@ -87,6 +87,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
+- A password, key, date of birth or address found after its label is also
+  replaced where the same value, 8 characters or longer, stands again without the label in
+  the same text (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). A repeat in another
+  field or message, a shorter value, or a repeat inside a longer word is NOT replaced.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
