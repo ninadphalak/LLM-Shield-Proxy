@@ -47,10 +47,15 @@ CARD = "4111 1111 1111 1111"
 # --- Building documents ---------------------------------------------------------------------
 
 
-def _pdf(pages: List[List[str]], info: Optional[Dict[str, str]] = None, picture_page: bool = False) -> bytes:
+def _pdf(
+    pages: List[List[str]],
+    info: Optional[Dict[str, str]] = None,
+    picture_page: bool = False,
+    catalog_extra: str = "",
+) -> bytes:
     """A small PDF: one text line per entry, a Helvetica page each; optionally a page that
     only draws an image."""
-    objects: List[str] = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    objects: List[str] = [f"<< /Type /Catalog /Pages 2 0 R {catalog_extra}>>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     kids: List[int] = []
     for lines in pages:
         escaped = [line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") for line in lines]
@@ -336,6 +341,19 @@ def test_a_word_file_is_read_body_header_comments_author_and_links(scan):
         assert EMAIL not in part["text"] and SSN not in part["text"], name
 
 
+def test_chart_labels_glossary_and_bound_data_of_a_word_file_are_read(scan):
+    extra = {
+        "word/charts/chart1.xml": f'<c:chartSpace xmlns:c="urn:c"><c:v>{EMAIL}</c:v></c:chartSpace>'.encode(),
+        "word/glossary/document.xml": f"<w:glossaryDocument {_W}>{_paragraphs(SSN)}</w:glossaryDocument>".encode(),
+        "customXml/item1.xml": f"<root><owner>{EMAIL}</owner></root>".encode(),
+    }
+    for name, data in extra.items():
+        out = _redact(_openai(_docx(body=_paragraphs("Hello"), extra={name: data}), filename="x.docx"))
+        part = out["messages"][0]["content"][1]
+        assert part["type"] == "text", name
+        assert EMAIL not in part["text"] and SSN not in part["text"], name
+
+
 def test_a_clean_word_file_goes_out_byte_for_byte(scan):
     payload = _openai(_docx(body=_paragraphs("Team offsite agenda", "Day one: planning")), filename="agenda.docx")
     assert _redact(copy.deepcopy(payload)) == payload
@@ -407,6 +425,8 @@ def test_block_sends_a_clean_document_as_it_is(scan):
         (lambda: _pdf([["Scanned letter follows"]], picture_page=True), "picture_pages"),
         (lambda: _pdf([], picture_page=True), "picture_pages"),
         (lambda: b"%PDF-1.4\n" + b"\x00garbage" * 50, "malformed"),
+        (lambda: _pdf([["\x01\x02\x03\x04\x05\x06\x07 abc"]]), "unmapped_text"),
+        (lambda: _pdf([["See the attachment"]], catalog_extra="/Names << /EmbeddedFiles << /Names [] >> >> "), "embedded_files"),
     ],
 )
 def test_an_unreadable_pdf_is_refused(scan, make, reason):

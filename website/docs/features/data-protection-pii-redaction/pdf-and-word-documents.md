@@ -59,8 +59,9 @@ The proxy recognises a document by its bytes (a PDF header, or a zip that holds
   password (common, to set permissions) is read. Reading uses
   [pypdf](https://pypi.org/project/pypdf/).
 * **Word:** the body, headers, footers, footnotes, endnotes, comments, tracked deletions, field
-  codes, the addresses the document links to (a `mailto:` link names a person) and the document
-  properties (author, last saved by, company). Read with the Python standard library; an XML
+  codes, building blocks, chart labels and values, SmartArt text, data bound to content
+  controls, the addresses the document links to (a `mailto:` link names a person) and the
+  document properties (author, last saved by, company). Read with the Python standard library; an XML
   part that declares a DTD is refused, so no entity is ever expanded.
 
 ## What Is Not Read
@@ -69,9 +70,13 @@ The proxy recognises a document by its bytes (a PDF header, or a zip that holds
   scanned page) makes the whole document unreadable, and so does a PDF with no text at all. A
   picture on a page that also has text is not looked at: a photo of an ID card next to a
   paragraph goes out unread if the text is clean.
+* **Text that does not match the page.** A PDF font with no character map gives glyph
+  numbers instead of the letters shown. When more than 5 percent of a PDF's characters are
+  control, private-use or replacement characters, the document is unreadable; a font whose
+  glyph numbers happen to be ordinary letters is not caught, and its values are not found.
 * **Other formats.** Spreadsheets, slides, legacy `.doc` files and other files are handled as
-  before (see `UNMAPPED_BLOB_POLICY` and `REFERENCE_FIELD_SCAN`). A Word file with embedded files
-  (an embedded spreadsheet, for example) is unreadable.
+  before (see `UNMAPPED_BLOB_POLICY` and `REFERENCE_FIELD_SCAN`). A PDF with attached files or a Word
+  file with embedded files (an embedded spreadsheet, for example) is unreadable.
 * **Documents sent by reference.** A `file_id` or URL source names a file the provider already
   has; its content never passes through the proxy. File uploads (multipart, and Gemini's upload
   API) are refused by the proxy.
@@ -82,8 +87,8 @@ The proxy recognises a document by its bytes (a PDF header, or a zip that holds
 A document is unreadable when it is encrypted with a password, larger than
 `DOCUMENT_SCAN_MAX_BYTES` (10 MiB after base64 decoding by default), has more pages than
 `DOCUMENT_SCAN_MAX_PAGES` (500), takes longer than `DOCUMENT_SCAN_TIMEOUT_SECONDS` (10 s,
-checked between pages) to read, has a page that is only a picture, holds embedded files, or
-does not parse. With `DOCUMENT_SCAN_UNREADABLE=refuse` (the default) the request is refused and
+checked between pages) to read, has a page that is only a picture, has text whose characters
+cannot be told, holds attached or embedded files, or does not parse. With `DOCUMENT_SCAN_UNREADABLE=refuse` (the default) the request is refused and
 nothing is sent; with `forward` the document is sent as it is and a warning is logged with its
 JSON path.
 

@@ -60,8 +60,12 @@ _ZIP_MAGIC = b"PK\x03\x04"
 # Word parts that hold text a reader of the file sees or the file carries.
 _WORD_TEXT_PART = re.compile(
     r"word/(?:document|header\d*|footer\d*|footnotes|endnotes|comments(?:Extended|Ids|Extensible)?)\.xml"
+    r"|word/glossary/document\.xml"
 )
 _WORD_PROPERTY_PARTS = ("docProps/core.xml", "docProps/app.xml", "docProps/custom.xml")
+# Parts whose text is in elements of their own (chart labels and values, SmartArt, data bound
+# to content controls): all of their text is read.
+_WORD_OTHER_TEXT_PART = re.compile(r"word/(?:charts|diagrams)/[^/]+\.xml|customXml/item\d+\.xml")
 _WORD_RELATIONSHIP_PART = re.compile(r"word/_rels/[^/]+\.rels")
 # Elements whose text is the document's text: runs, deleted runs (tracked changes keep them
 # in the file) and field codes (a mailto: link is one).
@@ -86,6 +90,7 @@ REASONS: Dict[str, str] = {
     "no_text": "has no text to read (a scan or pictures only), and text in pictures is not read",
     "embedded_files": "holds embedded files, which are not read",
     "malformed": "could not be read",
+    "unmapped_text": "has text whose characters cannot be told (a font with no character map)",
 }
 
 
@@ -243,6 +248,10 @@ def _deadline_check(deadline: float) -> None:
 def _pdf_text(data: bytes, max_pages: int, deadline: float) -> str:
     from pypdf import PdfReader
 
+    # pypdf's own log lines can quote names and strings from the file. Its errors reach this
+    # module as exceptions, which are logged by type only.
+    logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
+
     try:
         reader = PdfReader(io.BytesIO(data), strict=False)
         if reader.is_encrypted:
@@ -257,6 +266,9 @@ def _pdf_text(data: bytes, max_pages: int, deadline: float) -> str:
         pages = reader.pages
         if len(pages) > max_pages:
             raise _Unreadable("too_many_pages")
+        names = reader.trailer["/Root"].get("/Names")
+        if names is not None and "/EmbeddedFiles" in names.get_object():
+            raise _Unreadable("embedded_files")
         parts: List[str] = []
         info = reader.metadata
         if info:
@@ -279,13 +291,37 @@ def _pdf_text(data: bytes, max_pages: int, deadline: float) -> str:
                 parts.append(str(value))
         if len(pages) and not found_text:
             raise _Unreadable("no_text")
-        return "\n\n".join(part for part in parts if part)
+        text = "\n\n".join(part for part in parts if part)
+        if _unmapped_share(text) > _MAX_UNMAPPED_SHARE:
+            raise _Unreadable("unmapped_text")
+        return text
     except _Unreadable:
         raise
     except Exception as error:  # noqa: BLE001
         # Type name only: a parser error can quote the file.
         logger.warning("A PDF document could not be read (%s)", type(error).__name__)
         raise _Unreadable("malformed") from None
+
+
+# Share of a PDF's visible characters that may be glyphs with no known character (control
+# and private-use characters, the replacement character) before its text counts as unread:
+# a font with no character map gives glyph numbers, not the letters on the page, and the
+# detectors would find nothing in them.
+_MAX_UNMAPPED_SHARE = 0.05
+
+
+def _unmapped_share(text: str) -> float:
+    import unicodedata
+
+    visible = 0
+    unmapped = 0
+    for char in text:
+        if char.isspace():
+            continue
+        visible += 1
+        if char == "\ufffd" or unicodedata.category(char) in ("Cc", "Co", "Cn", "Cs"):
+            unmapped += 1
+    return unmapped / visible if visible else 0.0
 
 
 def _page_has_picture(page: Any) -> bool:
@@ -314,6 +350,8 @@ def _annotation_texts(page: Any) -> List[str]:
         return texts
     for reference in annotations.get_object() or []:
         annotation = reference.get_object()
+        if annotation.get("/Subtype") == "/FileAttachment":
+            raise _Unreadable("embedded_files")
         for key in ("/Contents", "/T", "/RC"):
             value = annotation.get(key)
             if value:
@@ -435,6 +473,8 @@ def _docx_text(data: bytes, max_bytes: int, deadline: float) -> Optional[str]:
         for name in body_parts:
             _deadline_check(deadline)
             parts.append(_word_body_text(_read_zip_member(archive, name, budget), deadline))
+        for name in sorted(name for name in names if _WORD_OTHER_TEXT_PART.fullmatch(name)):
+            parts.append(_all_text(_read_zip_member(archive, name, budget)))
         for name in sorted(name for name in names if _WORD_RELATIONSHIP_PART.fullmatch(name)):
             parts.append(_external_targets(_read_zip_member(archive, name, budget)))
         for name in _WORD_PROPERTY_PARTS:
