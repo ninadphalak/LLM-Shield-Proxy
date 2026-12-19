@@ -286,7 +286,9 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
     so does a stand-in that holds one of its words of three letters or more ("Janet" for
     "Jane_Officer"), and for an email address, one whose local part holds its local part of
     two letters or more ("johnny@..." for "john@...", "joanna@..." for "jo@..."). Other parts
-    of an address are not compared: every stand-in has a domain like example.com. A leading JSON escape is no part of the value, so it is not compared.
+    of an address are not compared: every stand-in has a domain like example.com. For a
+    number, a stand-in that holds one of its groups of four digits or more counts too. A
+    leading JSON escape is no part of the value, so it is not compared.
     """
     value = _LEADING_JSON_ESCAPES.sub("", original).casefold()
     drawn = stand_in.casefold()
@@ -302,6 +304,13 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
         # local part only: two letters are often found in a domain like example.com.
         local = value.split("@", 1)[0]
         return len(local) >= 2 and local in drawn.split("@", 1)[0]
+    if entity_type not in ("DATE_OF_BIRTH", "POSTAL_ADDRESS"):
+        # A number: a stand-in that holds one of its groups of four digits or more gives that
+        # group away ("6011000177582842" for the card digits in "219-09-1000-219-09-1001").
+        # Separators are not compared, so "6011-0001-..." counts too. A date or a street
+        # number shares a year or a house number by chance and gives nothing away.
+        digits = re.sub(r"\D", "", drawn)
+        return any(group in digits for group in re.findall(r"\d{4,}", value))
     return False
 
 
