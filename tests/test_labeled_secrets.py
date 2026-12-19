@@ -1,0 +1,440 @@
+"""A password or a key after a label is replaced, and the label stays.
+
+`DB_PASS=`, `password:`, `--password`, a JSON field named `password` and the like are replaced as
+PASSWORD; `API_KEY=`, `client_secret:`, `GITHUB_TOKEN=`, `--token` and `Authorization: Bearer`
+as SECRET_KEY. Only the value is replaced: the label, the separator and the quotes stay, so a
+config file keeps its shape and the model can still read which setting it is. A value that is
+no literal (a variable, a template, a placeholder, a path, a reference to a secret store, a type
+name) is forwarded as written. Google, Stripe, Hugging Face and GitLab keys are found by their
+prefix, as AWS_API_KEY. Secret values are written in pieces, so the file holds no whole credential.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import pii_engine
+
+OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+ANTHROPIC_MESSAGES = "https://api.anthropic.com/v1/messages"
+BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+CALLER_KEY = "sk-" + "ant-" + "api03-" + "labeled-secrets-test"
+
+client = TestClient(app)
+
+# name -> (text, the value that must not reach the provider, its type)
+LABELED = {
+    "env": ("DB_PASS=Wint" "er2025!", "Wint" "er2025!", "PASSWORD"),
+    "env, letters only": ("DB_PASSWORD=letm" "einnow", "letm" "einnow", "PASSWORD"),
+    "env, quoted with a space": ("DB_PASS='Wint" "er 2025!' # prod", "Wint" "er 2025!", "PASSWORD"),
+    "export": ("export PGPASSWORD=s3cr" "et! && psql", "s3cr" "et!", "PASSWORD"),
+    "yaml": ("database:\n  password: hunt" "er2\n  user: app", "hunt" "er2", "PASSWORD"),
+    "yaml, letters only": ("  password: letm" "einnow\n", "letm" "einnow", "PASSWORD"),
+    "properties": ("spring.datasource.password=Spr1ng" "!pw", "Spr1ng" "!pw", "PASSWORD"),
+    "ini, spaced": ("[db]\npassword = Ini!" "pass9", "Ini!" "pass9", "PASSWORD"),
+    "json": ('{"username": "bob", "password": "hunt' 'er22"}', "hunt" "er22", "PASSWORD"),
+    "json, escaped quotes": ('{\\"password\\": \\"Esc4' 'ped!\\"}', "Esc4" "ped!", "PASSWORD"),
+    "python literal": ('self.password = "Sup3' 'r!pw"', "Sup3" "r!pw", "PASSWORD"),
+    "ruby hash": ("password => 'Rub7" "y!pw'", "Rub7" "y!pw", "PASSWORD"),
+    "cli flag": ("mysqldump --user root --password Dump!" "pw7 app", "Dump!" "pw7", "PASSWORD"),
+    "cli flag with =": ("mysql --password=Dump!" "pw8 -h db", "Dump!" "pw8", "PASSWORD"),
+    "kubectl literal": ("kubectl create secret generic db --from-literal=password=Kub3" "pw!", "Kub3" "pw!", "PASSWORD"),
+    "query string": ("jdbc:mysql://db:3306/app?user=root&password=Q!pa" "ss42&ssl=true", "Q!pa" "ss42", "PASSWORD"),
+    "connection string": ("Server=db;User Id=sa;Password=Pass" "123!;Database=prod", "Pass" "123!", "PASSWORD"),
+    "keystore": ("keyPassword=Stor" "e123!", "Stor" "e123!", "PASSWORD"),
+    "passphrase": ("ssh_key_passphrase: correct-horse-" "battery-9", "correct-horse-" "battery-9", "PASSWORD"),
+    "after a JSON escape": ("line1\\nDB_PASS=abc" "123!\\nNEXT=1", "abc" "123!", "PASSWORD"),
+    "token": ("export GITHUB_TOKEN=abcd1234" "efgh5678", "abcd1234" "efgh5678", "SECRET_KEY"),
+    "client secret": ("client_secret: 'a8f7d6s5" "a4q3'", "a8f7d6s5" "a4q3", "SECRET_KEY"),
+    "api key": ('API_KEY="key-1234' '5678abcd"', "key-1234" "5678abcd", "SECRET_KEY"),
+    "camel case": ('{"apiKey": "k3y-1234' '5678"}', "k3y-1234" "5678", "SECRET_KEY"),
+    "cli token": ("vault login --token s.abcd1234" "efgh5678", "s.abcd1234" "efgh5678", "SECRET_KEY"),
+    "bearer": ("curl -H 'Authorization: Bearer abc123def" "456ghi' https://x", "abc123def" "456ghi", "SECRET_KEY"),
+    "basic": ('-H "Authorization: Basic dXNlcjpw' 'YXNzd29yZA=="', "dXNlcjpw" "YXNzd29yZA==", "SECRET_KEY"),
+}
+_STAND_IN = re.compile(r"\[(?:PASSWORD|SECRET_KEY)_\d+\]")
+
+# Prefixed keys: (text, the key). Found by the key's own pattern, as AWS_API_KEY.
+KEYS = {
+    "google": "AIza" + "SyD-1234567890abcdefghijklmnopqrstu",
+    "stripe secret": "sk_" + "live_" + "51Habcdefghijklmnopqrstuvwx",
+    "stripe test": "sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc",
+    "stripe restricted": "rk_" + "live_" + "51Habcdefghijklmnopqrstu",
+    "stripe webhook": "whsec_" + "abcdefghijklmnopqrstuvwxyz012345",
+    "hugging face": "hf_" + "abcdefghijklmnopqrstuvwxyzABCDEFGH",
+    "hugging face org": "api_" + "org_" + "abcdefghijklmnopqrstuvwxyzABCDEFGH",
+    "gitlab personal": "glpat-" + "abcdefghij1234567890",
+    "gitlab deploy": "gldt-" + "abcdefghij1234567890",
+    "gitlab runner": "glrt-" + "abcdefghij1234567890",
+    "gitlab routable": "glpat-" + "abcdefghij1234567890abcdefg" + ".01.0w1a2b3c4",
+}
+
+# Labels and values the model needs as written: none is a literal secret.
+FORWARDED = [
+    "max_tokens: 512",
+    "eos_token: </s>",
+    "page_token: CAESBggBEAEYAg",
+    "next_token=abc123def456",
+    "sort_key: created_at_2024",
+    "public_key: AAAAB3NzaC1yc2E",
+    "password_hash: abcd1234",
+    "secretKeyRef:\n  name: db",
+    "secret_name: db-creds",
+    "PASSWORD_FILE=/run/secrets/db",
+    "PWD=/home/user/project",
+    "DB_PASS=${DB_PASS}",
+    "DB_PASS=$DB_PASS",
+    'password: "{{ .Values.db.password }}"',
+    "password: %(password)s",
+    "password: ********",
+    "password: <your-password>",
+    "token: your_token_here",
+    "password: changeme",
+    '"password": null',
+    '"password": ""',
+    "password: !vault |",
+    "password: ENC[AES256_GCM,data:abc]",
+    "password: arn:aws:ssm:us-east-1:aws:parameter/db",
+    "password: op://vault/db/password",
+    "password = user_password",
+    "connect(host, password=pw)",
+    "password=os.environ['PW']",
+    "const password = process.env.DB_PASSWORD;",
+    "password = getpass()",
+    "if password == other:",
+    "password: string;",
+    "password?: string;",
+    "password: PasswordField,",
+    "Password: see below for the rules",
+    "Your password: is required",
+    "bypass=123456 compass: N12 passport: X1234567",
+    "keyboard: qwerty123 monkey=banana123",
+    "Password: [PASSWORD_1]",
+    "password: ref_abcdefgh2345",
+    "hf_hub_download(repo_id)",
+    "postgres://u:${DB_PASS}@db/x",
+]
+
+
+@pytest.fixture(autouse=True)
+def placeholders(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+
+
+def _sent(body: dict, httpx_mock) -> dict:
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    response = client.post("/v1/chat/completions", headers=BYOK, json={"model": "gpt-4o", **body})
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)
+
+
+def _sent_text(text: str, httpx_mock) -> str:
+    return _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+
+
+def _found(text: str) -> list[tuple[str, str]]:
+    return [(span[2], span[3]) for span in pii_engine.detect_spans(text, metered=False)]
+
+
+# --- Found ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(LABELED))
+def test_the_value_after_a_label_is_found_with_its_type(name):
+    text, value, kind = LABELED[name]
+
+    assert (kind, value) in _found(text), _found(text)
+
+
+@pytest.mark.parametrize("name", sorted(LABELED))
+def test_only_the_value_is_replaced_and_the_label_stays(name, httpx_mock):
+    text, value, kind = LABELED[name]
+
+    sent = _sent_text(text, httpx_mock)
+
+    assert value not in sent, sent
+    assert _STAND_IN.sub("\0", sent) == text.replace(value, "\0"), sent
+
+
+@pytest.mark.parametrize("name", sorted(LABELED))
+def test_the_value_in_tool_call_arguments_and_tool_results_is_replaced(name, httpx_mock):
+    text, value, _kind = LABELED[name]
+    arguments = json.dumps({"file": "line0\n" + text})
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": arguments}}
+    body = {
+        "messages": [
+            {"role": "user", "content": "check the config"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": text},
+        ]
+    }
+
+    sent = _sent(body, httpx_mock)["messages"]
+
+    assert value not in sent[1]["tool_calls"][0]["function"]["arguments"]
+    assert value not in json.loads(sent[1]["tool_calls"][0]["function"]["arguments"])["file"]
+    assert value not in sent[2]["content"]
+
+
+@pytest.mark.parametrize("name", sorted(KEYS))
+def test_a_prefixed_provider_key_is_replaced_as_a_key(name, httpx_mock):
+    key = KEYS[name]
+
+    assert _found(f"use {key} here") == [("AWS_API_KEY", key)]
+    assert _sent_text(f"use {key} here", httpx_mock) == "use [AWS_API_KEY_1] here"
+
+
+def test_a_prefixed_key_is_found_with_the_entropy_tier_off(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", False)
+
+    for key in KEYS.values():
+        assert _found(key) == [("AWS_API_KEY", key)], key
+
+
+@pytest.mark.parametrize("text", FORWARDED)
+def test_values_that_are_no_literal_secret_are_forwarded(text, httpx_mock):
+    assert _sent_text(text, httpx_mock) == text
+
+
+# --- Types and the entropy tier ---------------------------------------------------------------
+
+
+def test_a_key_after_a_label_keeps_the_type_of_its_own_format(httpx_mock):
+    github = "ghp_" + "Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4fGh7j"
+    stripe = KEYS["stripe secret"]
+
+    sent = _sent_text(f"DB_PASS={github}\nSTRIPE_SECRET_KEY={stripe}", httpx_mock)
+
+    assert sent == "DB_PASS=[GITHUB_PAT_1]\nSTRIPE_SECRET_KEY=[AWS_API_KEY_1]"
+
+
+def test_the_label_stays_when_the_entropy_tier_reads_the_label_and_the_value_as_one_token(httpx_mock):
+    # The entropy candidate takes "=" too, so "API_TOKEN=<value>" was one token, label and all.
+    value = "Zq8" "Xw2Lm5Rt7Yp4Kd9Hs3Nf6"
+
+    assert _sent_text(f"API_TOKEN={value}", httpx_mock) == "API_TOKEN=[SECRET_KEY_1]"
+
+
+def test_a_value_that_is_also_an_address_keeps_that_type(httpx_mock):
+    assert _sent_text("password: ops@example.com", httpx_mock) == "password: [EMAIL_1]"
+
+
+# --- JSON fields ------------------------------------------------------------------------------
+
+
+def _sent_tool_input(tool_input: dict, httpx_mock, monkeypatch) -> dict:
+    """The input object of an Anthropic tool_use block, as it reached the provider."""
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+    body = {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "connect"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "db", "input": tool_input}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+        ],
+    }
+    httpx_mock.add_response(method="POST", url=ANTHROPIC_MESSAGES, json={"content": [], "role": "assistant"})
+
+    response = client.post(
+        "/v1/messages", headers={"x-api-key": CALLER_KEY, "anthropic-version": "2023-06-01"}, json=body
+    )
+
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)["messages"][1]["content"][0]["input"]
+
+
+def test_a_string_in_a_json_field_named_like_a_password_is_replaced_whole(httpx_mock, monkeypatch):
+    secret = "Corr3ct horse!" "battery"
+    token = "tok-" "9f8e7d6c5b4a"
+    tool_input = {"host": "db.internal", "user": "app", "password": secret, "api_token": token, "port": 5432}
+
+    sent = _sent_tool_input(tool_input, httpx_mock, monkeypatch)
+
+    assert sent == {
+        "host": "db.internal", "user": "app", "password": "[PASSWORD_1]", "api_token": "[SECRET_KEY_1]", "port": 5432
+    }, sent
+
+
+def test_each_string_in_a_list_under_a_password_field_is_replaced(httpx_mock, monkeypatch):
+    first, second = "hunt" "er2horse", "s3cr" "3tpw9876"
+    tool_input = {"password": [first, second], "notes": [first]}
+
+    sent = _sent_tool_input(tool_input, httpx_mock, monkeypatch)
+
+    assert sent == {"password": ["[PASSWORD_1]", "[PASSWORD_2]"], "notes": [first]}, sent
+
+
+def test_a_json_field_with_a_placeholder_or_another_label_is_forwarded(httpx_mock, monkeypatch):
+    tool_input = {"password": "${DB_PASS}", "token_type": "Bearer", "max_tokens": "512", "secretName": "db-creds"}
+
+    assert _sent_tool_input(tool_input, httpx_mock, monkeypatch) == tool_input
+
+
+def test_a_field_value_is_not_reused_from_the_scan_cache_for_other_text(httpx_mock, monkeypatch):
+    # The same string under "password" and under "note": replaced only under the label.
+    value = "plain words, " * 3
+    tool_input = {"note": value, "password": value, "other": value}
+
+    sent = _sent_tool_input(tool_input, httpx_mock, monkeypatch)
+
+    assert sent == {"note": value, "password": "[PASSWORD_1]", "other": value}, sent
+
+
+# --- Restore ----------------------------------------------------------------------------------
+
+RESTORING_MODES = {
+    "tags": ("STRUCTURAL_TAG", False),
+    "synthetic": ("SYNTHETIC", True),
+    "stateless crypto": ("STATELESS_CRYPTO", False),
+}
+ALL_LABELED = "\n".join(text for text, _value, _kind in LABELED.values())
+
+
+def _echo(stream: bool):
+    def callback(request: httpx.Request) -> httpx.Response:
+        received = json.loads(request.content)["messages"][0]["content"]
+        if not stream:
+            return httpx.Response(
+                200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": received}}]}
+            )
+        events = "".join(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n"
+            for piece in received
+        )
+        return httpx.Response(
+            200, content=(events + "data: [DONE]\n\n").encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    return callback
+
+
+def _reply(response, stream: bool) -> str:
+    if not stream:
+        return response.json()["choices"][0]["message"]["content"]
+    return "".join(
+        (choice.get("delta") or {}).get("content") or ""
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", [])
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("mode", sorted(RESTORING_MODES))
+def test_every_labeled_value_is_restored_in_every_restoring_mode(mode, stream, httpx_mock, monkeypatch):
+    header, synthetic = RESTORING_MODES[mode]
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    httpx_mock.add_callback(_echo(stream), method="POST", url=OPENAI_CHAT)
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": ALL_LABELED}], "stream": stream}
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers={**BYOK, "X-Session-ID": f"labeled-{mode}-{stream}", "X-Shield-Masking-Mode": header},
+        json=body,
+    )
+
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
+    for _text, value, _kind in LABELED.values():
+        assert value not in sent, (value, sent)
+    assert _reply(response, stream) == ALL_LABELED
+
+
+# --- Settings ---------------------------------------------------------------------------------
+
+TWO = "DB_PASS=Wint" "er2025!\nGITHUB_TOKEN=abcd1234" "efgh5678!"
+
+
+def test_detect_labeled_secrets_false_sends_labeled_values_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_LABELED_SECRETS", False)
+    plain = 'DB_PASS=Wint' 'er2025!\nAPI_KEY="notmuch' 'entropy"'
+
+    assert _sent_text(plain, httpx_mock) == plain
+
+
+def test_detect_passwords_false_sends_labeled_passwords_and_keeps_labeled_keys(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "DETECT_PASSWORDS", False)
+
+    assert _sent_text(TWO, httpx_mock) == "DB_PASS=Wint" "er2025!\nGITHUB_TOKEN=[SECRET_KEY_1]"
+
+
+def test_an_allowed_password_is_kept_and_a_labeled_key_never_is(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "Wint" "er2025!,abcd1234" "efgh5678!")
+
+    assert _sent_text(TWO, httpx_mock) == "DB_PASS=Wint" "er2025!\nGITHUB_TOKEN=[SECRET_KEY_1]"
+
+
+def test_disabling_the_password_type_sends_labeled_passwords(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "PASSWORD")
+
+    assert _sent_text(TWO, httpx_mock) == "DB_PASS=Wint" "er2025!\nGITHUB_TOKEN=[SECRET_KEY_1]"
+
+
+def test_a_labeled_value_in_a_tool_call_id_is_sent_as_written(httpx_mock):
+    call_id = "call_DB_PASS=Wint" "er2025q"
+    call = {"id": call_id, "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    body = {
+        "messages": [
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call_id, "content": "ok"},
+        ]
+    }
+
+    sent = _sent(body, httpx_mock)["messages"]
+
+    assert sent[1]["tool_calls"][0]["id"] == call_id
+    assert sent[2]["tool_call_id"] == call_id
+
+
+# --- Speed ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["password=", "a_token=b", "password: x ", 'password="', "password='a ", "--password ", "\\npassword=a",
+     "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer "],
+    ids=repr,
+)
+def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):
+    text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+
+    started = time.perf_counter()
+    pii_engine.detect_spans(text, metered=False)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 10, elapsed
+
+
+def test_the_same_value_written_again_without_its_label_is_replaced_too():
+    # "password: X ... X": the second X has no label, and until 1.13 it reached the provider.
+    secret = "Wint" "er2025!"
+    text = f"DB_PASS={secret}\nIf that fails, log in by hand with {secret}."
+    spans = pii_engine.detect_spans(text)
+    found = [text[start:end] for start, end, entity_type, _ in spans if entity_type == "PASSWORD"]
+    assert found == [secret, secret]
+
+
+def test_a_short_value_is_not_replaced_where_it_stands_without_its_label():
+    # Under 8 characters a repeat is left alone: it may be a word that only looks like the value.
+    short = "s3cr" "et!"
+    text = f"DB_PASS={short} and {short} more"
+    spans = pii_engine.detect_spans(text)
+    assert [text[start:end] for start, end, entity_type, _ in spans if entity_type == "PASSWORD"] == [short]
+
+
+def test_a_repeat_inside_a_longer_word_is_left_alone():
+    secret = "Wint" "er2025!"
+    text = f"DB_PASS={secret} then x{secret}"
+    spans = pii_engine.detect_spans(text)
+    assert len([span for span in spans if span[2] == "PASSWORD"]) == 1

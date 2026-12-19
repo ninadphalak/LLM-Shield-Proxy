@@ -6,21 +6,21 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Docs & Playground](https://img.shields.io/badge/docs-browser%20playground-00a878)](https://llmshieldproxy.com)
 
-**Stop personal data and secrets from reaching your LLM provider, without changing your app.**
+**Replace the personal data and secrets it detects before a request reaches your LLM provider.**
 
-LLM-Shield-Proxy is a self-hosted, Apache 2.0 proxy for OpenAI-compatible APIs. It replaces card
-numbers, emails, phone numbers, SSNs, API keys and other secrets with realistic stand-ins before a
-request leaves your network, then puts the real values back into the reply, streamed or not, before
-your application sees it. Your app changes one line: its `base_url`.
+LLM-Shield-Proxy is a self-hosted, Apache 2.0 proxy for OpenAI-compatible APIs. It replaces the card
+numbers, emails, phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a
+request leaves your network. It then puts the real values back into the reply, streamed or not,
+before your application sees it. Your app changes only its `base_url` and the key it sends.
+Detection is not complete: read [Know the limits](#know-the-limits) before you rely on it.
 
 | | |
 |---|---|
-| **Added latency** | ~7 to 9 ms at p50, 8 to 14 ms at p99 per request ([how we measured](#benchmarks)) |
-| **Footprint** | ~92 MB memory per worker; no ML model or GPU needed by default |
-| **Detection** | [11 built-in types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) validated by pattern and checksum, entropy-based secret detection, optional on-prem NER for names, your own rules |
+| **Footprint** | About 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)); no ML model or GPU needed by default |
+| **Detection** | [16 built-in types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) found by pattern, including keys and tokens, passwords, dates of birth and postal addresses; entropy-based secret detection; optional name detection; your own rules |
 | **Streaming** | Restores values even when the provider splits a stand-in across stream events |
 | **Failure mode** | Fails closed by default: if a request cannot be masked, it is not sent |
-| **Data path** | Detection runs in your process. Nothing else leaves your network unless you turn it on |
+| **Data path** | Detection runs in your process. Out of the box the proxy calls only the provider; other outbound calls stay off until you configure them |
 | **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail |
 
 ---
@@ -107,8 +107,27 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 
 **Already running LiteLLM 1.106.0 or later?** Add `guardrail: llm_shield_proxy` with
 `mode: [pre_call, post_call]`. LiteLLM keeps its routing and the Shield masks and restores. See
-[Running behind LiteLLM](website/docs/features/litellm-integration.md); an older LiteLLM starts
-without the guardrail and logs one error line, so check for it.
+[Running behind LiteLLM](website/docs/features/litellm-integration.md). An older LiteLLM does not
+stop on that config. It logs one error line, `Skipping guardrail 'llm-shield': invalid
+configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail: llm_shield_proxy`,
+starts, and every request reaches the provider unredacted. Check that this line is absent from the startup log.
+
+## Run Claude Code or Codex through it
+
+One command starts the proxy on `127.0.0.1`, opens the agent through it in the same terminal, and
+stops the proxy when the agent exits:
+
+```bash
+export ANTHROPIC_API_KEY=your-anthropic-key
+llm-shield-proxy agent claude
+
+export OPENAI_API_KEY=your-openai-key
+llm-shield-proxy agent codex exec "fix the failing test"
+```
+
+The agent gets a client key made for the run, never your provider key. Arguments after the
+agent's name go to the agent. [Coding agents](https://llmshieldproxy.com/docs/coding-agents) says
+what the command sets and what works.
 
 ## Architecture
 
@@ -119,7 +138,7 @@ flowchart LR
         GW["Optional: your AI gateway<br/>(LiteLLM, Kong, Envoy)"]
         subgraph Shield["LLM-Shield-Proxy"]
             Detect["1. Detect<br/>patterns, checksums,<br/>entropy, optional NER"]
-            Mask["2. Replace with<br/>realistic stand-ins"]
+            Mask["2. Replace with<br/>stand-ins"]
             Vault[("Session vault<br/>stand-in to real value<br/>(memory or Redis)")]
             Restore["4. Restore real values<br/>in the reply, including<br/>split stream events"]
             Audit[("Audit records<br/>types and counts only,<br/>hash-linked")]
@@ -129,82 +148,84 @@ flowchart LR
 
     App -->|"prompt with real data"| GW --> Detect --> Mask
     Mask -.-> Vault
-    Mask -->|"3. masked prompt only"| LLM
+    Mask -->|"3. masked prompt"| LLM
     LLM -->|"reply with stand-ins"| Restore
     Vault -.-> Restore
     Restore -->|"reply with real data"| App
     Mask -.-> Audit
 ```
 
-The provider only ever sees stand-ins. The mapping from stand-in to real value stays in the session
-vault inside your network: in memory for one worker, or in Redis when you run several. In
+The provider gets the request with every value the detectors found replaced by a stand-in. A value
+they miss is sent as written. The mapping from stand-in to real value stays in the session vault
+inside your network: in memory for one worker, or in Redis when you run several. In
 [air-gapped mode](website/docs/features/air-gapped-egress.md) the masked request goes to an
 internal model gateway instead of a public provider. More detail:
 [architecture guide](website/docs/architecture.md).
 
 ## Benchmarks
 
-**Added latency.** Measured with [`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py),
-which needs no model account. Each run sends 300 non-streaming chat requests (after 20 warm-ups)
-straight to a local stub provider, then the same 300 through the proxy, and reports the
-difference. The prompt is 580 bytes and holds 20 sensitive values (card numbers, emails, phone
-numbers, SSNs and AWS keys). Release 1.12.0, one proxy worker, NER off, Python 3.13, a shared
-4-vCPU Linux cloud container. Range over four runs:
-
-| Time added by the proxy | p50 | p95 | p99 |
-|---|---|---|---|
-| Fastest run | 6.6 ms | 7.8 ms | 8.4 ms |
-| Slowest run | 9.0 ms | 12.6 ms | 14.1 ms |
-
-In every run, none of the 20 values reached the stub provider and the client got all of them back.
-On the same machine, `llm-shield-proxy demo` reported medians from 4.1 to 8.0 ms over five requests each. For scale, a hosted model
-usually takes hundreds of milliseconds to send its first token.
-
-Run it on your own hardware:
+**Added time.** This repository does not publish a timing figure yet.
+[LIMITATIONS.md](LIMITATIONS.md#performance-and-availability-are-environment-specific) says what a
+published figure needs. To measure on your own hardware, run
+[`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py). It needs no model account.
+It sends non-streaming chat requests straight to a local stub provider, then the same requests
+through the proxy (one worker, name detection off), and prints p50, p95 and p99 for both and the
+difference. It also checks that no planted value reached the stub and that the client got every
+value back.
 
 ```bash
 pip install llm-shield-proxy
 python benchmarks/added_latency_quick.py --requests 300
 ```
 
-Not measured and published yet: streamed responses, throughput under concurrency, and latency with
-the NER model on. For long coding-agent sessions, the
-[scan cache](website/docs/coding-agents.md#added-time) cut the per-turn cost of a 200-message
-history from 113 ms to 23 ms.
+It does not measure streamed responses, throughput under concurrency, or name detection. Long
+coding-agent sessions have a [scan cache](website/docs/coding-agents.md#added-time).
 
 **Leak testing.** [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
 gateway sends test values to its provider, and whether the client gets them back. It needs no
 model account. See the [method, full results and how to submit a run](website/docs/conformance/results.md).
-Every published product result so far was run once by this project's maintainer and is marked
-unreplicated until three independent people repeat it.
 
-## Why LLM-Shield-Proxy vs. alternatives
+| Target | Outcome | Runs / distinct submitters |
+| :--- | :--- | :--- |
+| Raw capture endpoint (control) | `fail` - three literal matches | 1 / 1 - control, not a product |
+| **LLM-Shield-Proxy** | `pass` - 5/5 | **1 / 1 - unreplicated** |
+| LiteLLM 1.99.0, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
+| LiteLLM 1.99.0 + Presidio | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
+| Portkey OSS 1.15.2, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
+| Portkey OSS 1.15.2 + regexReplace | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
 
-These tools solve different problems and often work together. LLM-Shield-Proxy does one thing,
-reversible masking of personal data and secrets on the wire, and is built to sit behind the gateway
-you already run.
+Every product result above was run once by this project's maintainer, on one workstation. A result
+becomes `replicated` only after three different people each submit a run of the same gateway and
+configuration.
 
-| | LLM-Shield-Proxy | Microsoft Presidio | Portkey Gateway | NVIDIA NeMo Guardrails |
-|---|---|---|---|---|
-| **What it is** | Drop-in proxy for PII and secrets | Python PII detection library | Full AI gateway (routing, caching, observability) | Framework for programmable rails (topics, jailbreaks, PII) |
-| **How you adopt it** | Change `base_url`, or turn on the LiteLLM guardrail | Write integration code | Point clients at the gateway | Wrap the app in a rails config |
-| **Puts real values back in the reply** | Yes, streamed and non-streamed | Only if you build the decrypt step | No, redaction is one-way | Not documented |
-| **Values split across stream events** | Handled | Out of scope | Not documented | Not documented |
-| **Catches people's names** | With optional NER (off by default) | Yes, by default (spaCy) | Depends on the partner guardrail | Depends on the engine (Presidio, GLiNER, Private AI) |
-| **Added latency** | ~7 to 9 ms p50 (measured above) | Not measured here; NER-based | Depends on the guardrail provider | Not measured here; LLM-based rails add model calls |
-| **Needs a model download** | No | Yes (spaCy model) | No (guardrails often hosted) | Depends on the engine |
-| **Audit evidence** | Hash-linked records, signed receipts | None built in | Logs and observability | Logs |
-| **License** | Apache 2.0 | MIT | MIT (OSS gateway) | Apache 2.0 |
+What the benchmark found along the way:
 
-- **Choose LLM-Shield-Proxy** when your app needs the real values in the answer, you stream
-  responses, and you want masking without a model or a new gateway.
-- **Choose Presidio** when you need the broadest free-text and name detection and will write the
-  integration yourself. Moving over? See [migration from Presidio](website/docs/migration-from-presidio.md).
-- **Choose Portkey or LiteLLM** for routing, fallbacks and cost controls, and run the Shield behind them.
-- **Choose NeMo Guardrails** for conversational and topical rails, and use the Shield for the data layer.
+- The first version of the test used three invalid values: an email at `.invalid`, the well-known
+  invalid SSN `123-45-6789`, and a card number that fails the Luhn checksum. LLM-Shield-Proxy
+  matched their shapes without checking validity, which gave it an unfair advantage over detectors
+  that validate values. A LiteLLM and Presidio run exposed this. The affected result was not
+  published. The three values were replaced with valid, reserved test values and all six
+  configurations were run again. See the [fixture threat model](website/docs/conformance/fixture-threat-model.md).
+- It found two streaming bugs in LLM-Shield-Proxy. The proxy created an OpenTelemetry span for every
+  SSE event even when export was off, and it sent each event's blank terminator as a separate
+  write. Both are fixed and covered by
+  [`tests/test_streaming_write_efficiency.py`](tests/test_streaming_write_efficiency.py). The
+  [run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
+- New stream-shape tests exposed two streamed-response redaction cases in the proxy. Release
+  [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1) fixed them.
 
-Facts about other projects come from their public documentation as of December 2026. If something
-here is wrong or out of date, please open an issue or a pull request.
+**Known limitation:** the test uses three fixed data formats. A small program written specifically
+for those formats can pass without being a general PII detector. The values change on every run,
+but the formats do not. Testing more formats caused two false failures in six trials. See the
+[fixture threat model](website/docs/conformance/fixture-threat-model.md) for the measurements.
+
+## How it relates to other tools
+
+LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
+built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
+guardrail (see above). Moving over from Presidio? See
+[migration from Presidio](website/docs/migration-from-presidio.md). The table above shows how
+LiteLLM and Portkey handled the benchmark's test values in one unreplicated run each.
 
 ## Running it in production
 
@@ -227,10 +248,19 @@ Read these before you rely on it:
 
 - Detection is not complete. No figure for how much it catches applies to your traffic until you
   test it on a sample of your own.
-- People's names are caught only when the optional NER model is configured (`ONNX_MODEL_PATH`).
-- Passwords are caught only inside URLs (`scheme://user:password@host`), not after a label such as
-  `password: X`.
-- Images, binary attachments and large base64 payloads are only partly inspected.
+- People's names are found only when name detection is configured: a local ONNX model
+  (`ENABLE_TIER3_ONNX_NER` and `ONNX_MODEL_PATH`) or a name-detection service you run
+  (`NER_PLUGIN_URL`). That service receives request text before it is redacted, so it must run
+  inside your network.
+- Passwords are found inside URLs (`scheme://user:password@host`) and after a label such as
+  `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
+  as "my password is hunter2", is not found.
+- Dates of birth are found only after a label such as `DOB:` or `date of birth`. Postal addresses
+  are found only in the street-address and post-office-box shapes listed in
+  [supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md).
+- PDF and Word documents in a request are read only with `DOCUMENT_SCAN` on (off by default), and
+  then text in their pictures is not read. Images, other binary attachments and large base64
+  payloads are only partly inspected.
 - Real values exist in the proxy's memory while it works, so run it inside your trust boundary.
 - It does not replace network policy that blocks direct access to providers.
 

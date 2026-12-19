@@ -7,7 +7,9 @@ no planted value reached the stub and that the client got its original values ba
     pip install llm-shield-proxy
     python benchmarks/added_latency_quick.py --requests 300
 
-The figures in README.md came from this script (non-streaming, one worker, NER off).
+Requests are not streamed. The proxy runs with one worker and name detection off: the script
+sets that in the proxy's environment, whatever your shell or a .env file says. If the proxy does
+not start, its log is printed.
 """
 
 import argparse
@@ -17,6 +19,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 import httpx
@@ -68,9 +71,11 @@ def run_stub(port: int, seen: list[str]) -> None:
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
-def wait_ready(url: str, timeout: float = 60) -> None:
+def wait_ready(url: str, timeout: float = 60, proc: subprocess.Popen | None = None) -> None:
     end = time.time() + timeout
     while time.time() < end:
+        if proc is not None and proc.poll() is not None:
+            raise SystemExit(f"the process serving {url} exited with status {proc.returncode}")
         try:
             httpx.get(url, timeout=1)
             return
@@ -121,15 +126,27 @@ def main() -> int:
         UPSTREAM_API_KEY="unused",
         VALID_VIRTUAL_KEYS="sk-bench",
         LOG_LEVEL="warning",
+        # One worker, name detection off. Empty values also override a .env file.
+        WORKERS="1",
+        ENABLE_TIER3_ONNX_NER="false",
+        ONNX_MODEL_PATH="",
+        NER_PLUGIN_URL="",
     )
+    # The proxy's log goes to a file, not a pipe nobody reads, so it can never block the proxy.
+    proxy_log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     proxy = subprocess.Popen(
-        ["llm-shield-proxy", "--host", "127.0.0.1", "--port", str(proxy_port)],
+        ["llm-shield-proxy", "--host", "127.0.0.1", "--port", str(proxy_port), "--workers", "1"],
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=proxy_log,
+        stderr=subprocess.STDOUT,
     )
     try:
-        wait_ready(f"http://127.0.0.1:{proxy_port}/healthz")
+        try:
+            wait_ready(f"http://127.0.0.1:{proxy_port}/healthz", proc=proxy)
+        except SystemExit:
+            proxy_log.seek(0)
+            sys.stderr.write("The proxy did not start. Its output:\n" + proxy_log.read())
+            raise
         direct, _ = measure(f"http://127.0.0.1:{stub_port}/v1/chat/completions", "x", args.requests)
         httpx.post(f"http://127.0.0.1:{stub_port}/reset")
         via, reply = measure(f"http://127.0.0.1:{proxy_port}/v1/chat/completions", "sk-bench", args.requests)
@@ -139,6 +156,7 @@ def main() -> int:
         stub.terminate()
         proxy.wait(10)
         stub.wait(10)
+        proxy_log.close()
 
     content = reply["choices"][0]["message"]["content"]
     restored = all(v in content for v in VALUES)

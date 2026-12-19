@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
+from llm_shield_proxy.engines import document_scan
 from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
@@ -46,6 +47,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_media_field,
     _reference_memo,
     _token_minter,
+    field_label,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -755,6 +757,10 @@ class RequestWalk:
             memo = _reference_memo.set({}) if _reference_memo.get() is None else None
             explicit = _request_explicit_keys.set(_explicit_keys()) if memo is not None else None
             try:
+                if settings.DOCUMENT_SCAN != "off":
+                    # PDF and Word documents: replaced by their text when it holds personal
+                    # data, so the walk below redacts it (engines/document_scan.py).
+                    payload = document_scan.prepare(payload, self.engine, active_profile)
                 return self._request(payload, vault, active_profile, depth, max_depth)
             finally:
                 if explicit is not None:
@@ -1205,6 +1211,7 @@ class RequestWalk:
                 text_keys=REPLAYED_TEXT_KEYS,
                 reference_keys=NESTED_REFERENCE_KEYS,
                 scan_numbers=scan_numbers and key not in NO_NUMBER_SCAN_KEYS,
+                label=key,
             )
         # Keys are forwarded too: an identifier used as a field name is scanned.
         renamed = self._rename_keys(node, protected | handled, vault, profile, restorable)
@@ -1228,6 +1235,7 @@ class RequestWalk:
         text_keys: frozenset[str] = frozenset(),
         reference_keys: frozenset[str] = frozenset(),
         scan_numbers: bool = True,
+        label: Optional[str] = None,
     ) -> Any:
         """Every string beneath `node`, skipping structure and opaque blobs.
 
@@ -1242,7 +1250,8 @@ class RequestWalk:
         (SCHEMA_VALUE_KEYWORDS) no key is a keyword. A string directly under a key in
         `text_keys` is scanned in full, past the blob ceiling too; one directly under a key in
         `reference_keys` gets the reference scan. `scan_numbers` False leaves every number in
-        the subtree unchanged.
+        the subtree unchanged. `label` is the key `node` is the value of: a string under a key
+        that names a password or a key is replaced whole (pii_engine.field_label).
         """
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -1255,9 +1264,10 @@ class RequestWalk:
                 )
             if max_string_length is not None and _is_blob(node, max_string_length):
                 return engine._handle_unmapped_blob(node, json_path, profile)
-            if restorable:
-                return engine.redact_text(node, vault, profile)
-            return engine.redact_text(node, vault, profile, restorable=False)
+            with field_label(label):
+                if restorable:
+                    return engine.redact_text(node, vault, profile)
+                return engine.redact_text(node, vault, profile, restorable=False)
 
         if isinstance(node, dict):
             redacted: Dict[str, Any] = {}
@@ -1294,6 +1304,7 @@ class RequestWalk:
                         text_keys=text_keys,
                         reference_keys=reference_keys,
                         scan_numbers=scan_numbers and (keys_are_names or key not in NO_NUMBER_SCAN_KEYS),
+                        label=None if keys_are_names else key,
                     )
                 # A key is forwarded like a value: an email or card number used as a key (or as
                 # a schema property name) is scanned. Structural keywords are not.
@@ -1310,7 +1321,7 @@ class RequestWalk:
                     item, vault, profile, protected, max_string_length, depth + 1, max_depth,
                     f"{json_path}[{index}]",
                     one_way_keys=one_way_keys, restorable=restorable, text_keys=text_keys,
-                    reference_keys=reference_keys, scan_numbers=scan_numbers,
+                    reference_keys=reference_keys, scan_numbers=scan_numbers, label=label,
                 )
                 for index, item in enumerate(node)
             ]
