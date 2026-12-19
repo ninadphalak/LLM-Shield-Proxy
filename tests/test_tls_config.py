@@ -64,13 +64,40 @@ async def test_get_http_client_ca_bundle_file(monkeypatch):
     request.app.state = MagicMock()
     request.app.state.http_client = None
 
-    with patch("httpx.AsyncClient") as mock_client:
+    with patch("httpx.AsyncClient") as mock_client, patch("ssl.create_default_context") as mock_ssl:
         mock_client.return_value = MagicMock()
         main.get_http_client(request)
 
         mock_client.assert_called_once()
         kwargs = mock_client.call_args[1]
-        assert kwargs["verify"] == "/tmp/ca.pem"
+        mock_ssl.assert_called_once_with(cafile="/tmp/ca.pem")
+        assert kwargs["verify"] is mock_ssl.return_value
+        mock_ssl.return_value.load_cert_chain.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_http_client_ca_bundle_with_outbound_cert_presents_the_cert(monkeypatch):
+    # httpx 0.28 drops `cert` when `verify` is a path, so the CA bundle and the client
+    # certificate have to arrive in one SSL context or the upstream never sees the cert.
+    from llm_shield_proxy.api import main
+    monkeypatch.setattr(main.settings, "INSECURE_SKIP_VERIFY", False)
+    monkeypatch.setattr(main.settings, "CA_BUNDLE_FILE", "/tmp/ca.pem")
+    monkeypatch.setattr(main.settings, "OUTBOUND_CLIENT_CERT", "/tmp/client.crt")
+    monkeypatch.setattr(main.settings, "OUTBOUND_CLIENT_KEY", "/tmp/client.key")
+
+    request = MagicMock()
+    request.app.state = MagicMock()
+    request.app.state.http_client = None
+
+    with patch("httpx.AsyncClient") as mock_client, patch("ssl.create_default_context") as mock_ssl:
+        mock_client.return_value = MagicMock()
+        main.get_http_client(request)
+
+        kwargs = mock_client.call_args[1]
+        mock_ssl.assert_called_once_with(cafile="/tmp/ca.pem")
+        mock_ssl.return_value.load_cert_chain.assert_called_once_with("/tmp/client.crt", "/tmp/client.key")
+        assert kwargs["verify"] is mock_ssl.return_value
+        assert kwargs["cert"] is None
 
 
 @pytest.mark.asyncio

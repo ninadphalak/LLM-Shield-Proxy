@@ -22,6 +22,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import time
 import traceback
 import uuid
@@ -202,7 +203,7 @@ class ConfigHandler(FileSystemEventHandler):
 
 def build_upstream_client() -> httpx.AsyncClient:
     """Construct the shared upstream HTTP client. Centralized to prevent HTTP/2 downgrade bugs."""
-    verify: bool | str = True
+    verify: bool | str | ssl.SSLContext = True
     if settings.INSECURE_SKIP_VERIFY:
         verify = False
     elif settings.CA_BUNDLE_FILE:
@@ -215,6 +216,19 @@ def build_upstream_client() -> httpx.AsyncClient:
         cert = (settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY)
     elif settings.ENABLE_MTLS and settings.SSL_CLIENT_CERT_PATH and settings.SSL_CLIENT_KEY_PATH:
         cert = (settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH)
+
+    # httpx 0.28 returns early when `verify` is a path and never loads `cert`, so a CA
+    # bundle plus a client certificate connected without presenting the certificate and
+    # the upstream's mTLS check refused it. Build the context here so both always apply,
+    # and so the direct and any proxy transports share the same one.
+    if isinstance(verify, str):
+        if os.path.isdir(verify):
+            context = ssl.create_default_context(capath=verify)
+        else:
+            context = ssl.create_default_context(cafile=verify)
+        if cert is not None:
+            context.load_cert_chain(*cert)
+        verify, cert = context, None
 
     return httpx.AsyncClient(
         timeout=httpx.Timeout(

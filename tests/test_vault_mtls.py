@@ -109,12 +109,12 @@ async def test_fail_open_background_refresh():
 
 
 @pytest.mark.asyncio
-async def test_http_client_mtls_config():
+async def test_http_client_mtls_config(monkeypatch):
     # Test that get_http_client configures mTLS properly
-    settings.ENABLE_MTLS = True
-    settings.SSL_CA_BUNDLE_PATH = "/path/to/ca.pem"
-    settings.SSL_CLIENT_CERT_PATH = "/path/to/cert.pem"
-    settings.SSL_CLIENT_KEY_PATH = "/path/to/key.pem"
+    monkeypatch.setattr(settings, "ENABLE_MTLS", True)
+    monkeypatch.setattr(settings, "SSL_CA_BUNDLE_PATH", "/path/to/ca.pem")
+    monkeypatch.setattr(settings, "SSL_CLIENT_CERT_PATH", "/path/to/cert.pem")
+    monkeypatch.setattr(settings, "SSL_CLIENT_KEY_PATH", "/path/to/key.pem")
 
     from fastapi import Request
 
@@ -125,10 +125,12 @@ async def test_http_client_mtls_config():
 
     with patch("ssl.create_default_context") as mock_ssl:
         client = get_http_client(mock_request)
-        mock_ssl.assert_called_once()
 
-    # verify and cert are internal to httpx, we can check if it has the properties setup or just ensure it didn't crash
+    # One context, shared by the direct transport and any proxy transport httpx picks up
+    # from HTTPS_PROXY, so the count does not depend on the environment. It must trust the
+    # configured CA and present the configured client certificate.
+    mock_ssl.assert_called_once_with(cafile="/path/to/ca.pem")
+    mock_ssl.return_value.load_cert_chain.assert_called_once_with("/path/to/cert.pem", "/path/to/key.pem")
+
     assert client is not None
     await client.aclose()
-
-    settings.ENABLE_MTLS = False
