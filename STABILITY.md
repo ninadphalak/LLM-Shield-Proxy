@@ -134,7 +134,7 @@ Not exercised end-to-end against the infrastructure it targets, or a deliberate 
 | Decision trace exporter | A library primitive. Runtime proxy routes do not invoke it. |
 | GRC webhook and file transport | Caller-wired primitives with no environment-based wiring or vendor connector. |
 | Multi-provider upstream key registry | Matches four exact hostnames. Azure hostname/header handling is not implemented. |
-| Reproducible benchmarks and signed supply chain | The local benchmark is covered separately by the supported conformance harness. Cosign/OIDC signing and SBOM attestation live in CI workflows and have no implementing package module or covering test under `tests/`. |
+| Reproducible benchmarks and signed supply chain | The local benchmark is covered separately by the supported conformance harness. Keyless cosign signing, SBOM attestation and the Helm chart on GHCR run only on a published release. `tests/test_supply_chain_publish.py` checks the workflow and runs the same tools and chart script against a local registry with a test key, so the keyless signing step itself is first exercised by a real release. |
 
 ## Research
 

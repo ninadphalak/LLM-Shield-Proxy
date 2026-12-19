@@ -12,11 +12,41 @@ The `.github/workflows/benchmark.yml` workflow runs on every push to `main` and 
 * Results are written to `CONFORMANCE_LATEST.json` and uploaded as an artifact.
 * Note: Component timings reflect the CI runner's performance, not absolute production latency or memory capacity.
 
-### 2. Signed Container Images and SBOM
-The `.github/workflows/docker-publish.yml` workflow runs on releases.
-* Builds and pushes the image to GitHub Container Registry (GHCR).
-* Uses GitHub OIDC and Sigstore for keyless image signing.
-* Attaches an SPDX SBOM as a signed in-toto attestation.
+### 2. Signed Container Images, SBOM and Helm Chart
+The `.github/workflows/docker-publish.yml` workflow runs when a proxy release `vX.Y.Z` is published.
+* Builds one image index for `linux/amd64` and `linux/arm64` and pushes it to GitHub Container Registry (GHCR) and Docker Hub. It is tagged `vX.Y.Z` and `X.Y.Z`.
+* Signs the index digest with cosign, keyless: the certificate comes from GitHub's OIDC token through Sigstore, so no signing key is stored anywhere. The signature is written to both registries.
+* Writes an SPDX SBOM for each platform image with syft and attaches it to that image as a signed in-toto attestation, on both registries. The SBOM files are also attached to the GitHub Release.
+* Packages the Helm chart under the release version, pushes it to `oci://ghcr.io/ninadphalak/charts`, and signs it the same way. Before it pushes, it checks that the chart installs the image of the same release, and it never replaces a chart version that is already published.
+* Verifies every signature and attestation before the job ends.
+
+The CI job `supply-chain-dry-run` runs the same tools and the same chart script on every pull request, against a registry inside the job, with a throwaway key and nothing sent to a transparency log.
+
+### Verify it yourself
+Replace `v1.13.0` with the release you are installing. The identity names the one workflow file that may sign, at that release's tag, so an image signed by any other workflow does not verify.
+
+```bash
+IDENTITY="https://github.com/ninadphalak/LLM-Shield-Proxy/.github/workflows/docker-publish.yml@refs/tags/v1.13.0"
+ISSUER="https://token.actions.githubusercontent.com"
+
+# The image (the same command works for docker.io/<user>/llm-shield-proxy)
+cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/ninadphalak/llm-shield-proxy:v1.13.0
+
+# The SBOM is attached to each platform image, not to the index, so look up that digest first
+AMD64=$(docker buildx imagetools inspect ghcr.io/ninadphalak/llm-shield-proxy:v1.13.0 --format '{{json .Manifest}}' \
+  | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+cosign verify-attestation --type spdxjson --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+  "ghcr.io/ninadphalak/llm-shield-proxy@$AMD64" \
+  | head -1 | jq -r '.payload' | base64 -d | jq '.predicate'
+
+# The chart, then install it
+cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/ninadphalak/charts/llm-shield-proxy:1.13.0
+helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version 1.13.0
+```
+
+In a cluster, an admission policy (Kyverno, or the Sigstore policy-controller) can run the same image check on every pod, with the same identity and issuer.
 
 ### 3. PyPI Package
 The `.github/workflows/publish-pypi.yml` workflow runs when a proxy release `vX.Y.Z` is published.
@@ -35,11 +65,13 @@ flowchart LR
     E[Release published] --> F[docker-publish.yml]
     E --> K[publish-pypi.yml]
     K --> L[TestPyPI, then PyPI]
-    F --> G[Build and push to GHCR]
+    F --> G[Build and push to GHCR and Docker Hub]
     G --> H[Keyless signature]
     G --> I[SPDX SBOM attestation]
+    G --> M[Helm chart on GHCR, signed]
     H --> J[Verification]
     I --> J
+    M --> J
 ```
 
 ## Performance Profile
@@ -62,6 +94,8 @@ These CI/CD controls provide transparency and cryptographic provenance for the p
 - `benchmarks/conformance.py`
 - `.github/workflows/benchmark.yml`
 - `.github/workflows/docker-publish.yml`
+- `scripts/publish_helm_chart.py`
+- `tests/test_supply_chain_publish.py`
 - `.github/workflows/publish-pypi.yml`
 - `scripts/verify_pypi_release.py`
 - `.github/actions/prompt-linter`

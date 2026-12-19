@@ -410,6 +410,11 @@ set `webhook.sidecarSecretName` to the Secret each injected sidecar should load 
 from. The chart runs as the image's non-root user, adds a PodDisruptionBudget, and requests
 128Mi of memory with a 256Mi limit: the proxy holds about 75-100 MiB idle.
 
+From a release on, the chart is also published to GHCR, signed, under the release version.
+`helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version X.Y.Z`
+installs it without a checkout; [Signed supply chain](features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security.md)
+shows how to check its signature and the image's first.
+
 This is the only chart. The second one that lived in `charts/llm-shield-proxy` was removed in
 1.6.8; its values map to this one as `env.UPSTREAM_API_KEY` and `config.VALID_VIRTUAL_KEYS`
 to keys in the Secret above.
