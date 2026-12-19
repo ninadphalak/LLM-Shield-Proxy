@@ -75,6 +75,17 @@ def test_only_the_two_publish_jobs_can_mint_an_oidc_token():
     assert "repository-url" not in jobs["publish-llm-shield-proxy-pypi"]["steps"][-1]["with"]
 
 
+def test_a_published_release_only_builds_and_checks_the_wheel():
+    """Releases are uploaded by hand; only a manual run reaches the upload jobs."""
+    jobs = _load(PUBLISH)["jobs"]
+
+    assert jobs["publish-llm-shield-proxy-testpypi"]["if"] == "github.event_name == 'workflow_dispatch'"
+    # The other three jobs need the TestPyPI upload, directly or through its check, so
+    # GitHub skips them whenever it is skipped. None may run on its own.
+    for name in ("verify-llm-shield-proxy-testpypi", "publish-llm-shield-proxy-pypi", "verify-llm-shield-proxy-pypi"):
+        assert "if" not in jobs[name], name
+
+
 def test_pypi_upload_waits_for_a_verified_testpypi_upload():
     jobs = _load(PUBLISH)["jobs"]
 
