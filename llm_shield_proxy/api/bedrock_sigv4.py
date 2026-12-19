@@ -28,6 +28,7 @@ botocore logs the canonical request at DEBUG, and that text holds the session to
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import re
 import threading
@@ -163,9 +164,11 @@ _credentials: Any = None
 # in the instance metadata and container endpoint timeouts, and every retry would repeat it.
 _NO_CREDENTIALS_RETRY_SECONDS = 30.0
 _no_credentials_until = 0.0
-# The last set handed out: read by secrets_in_use without touching botocore's properties,
-# which would refresh (and so block) on the event loop.
-_last_frozen: Any = None
+# The last sets handed out, newest last: read by secrets_in_use without touching botocore's
+# properties, which would refresh (and so block) on the event loop. More than one, because a
+# request signed just before a refresh can still be answered after it, with the older token.
+_RECENT_SETS = 4
+_recent_frozen: "collections.deque[Any]" = collections.deque(maxlen=_RECENT_SETS)
 
 
 def _resolve() -> Any:
@@ -201,31 +204,41 @@ def _due_for_refresh(credentials: Any) -> bool:
 
 async def frozen_credentials() -> Any:
     """The current access key, secret key and session token, as one consistent set."""
-    global _last_frozen
     credentials = _credentials
     if credentials is not None and not _due_for_refresh(credentials):
         frozen = credentials.get_frozen_credentials()
     else:
         frozen = await asyncio.to_thread(_resolve)
-    _last_frozen = frozen
+    if not any(_same_set(frozen, seen) for seen in _recent_frozen):
+        _recent_frozen.append(frozen)
     return frozen
 
 
+def _same_set(a: Any, b: Any) -> bool:
+    return (getattr(a, "access_key", None), getattr(a, "token", None)) == (
+        getattr(b, "access_key", None), getattr(b, "token", None))
+
+
 def secrets_in_use() -> Tuple[str, ...]:
-    """The session token and access key the proxy signs with now, to scrub from error text."""
-    frozen = _last_frozen
-    if frozen is None:
-        return ()
-    values = (getattr(frozen, "token", None), getattr(frozen, "access_key", None))
-    return tuple(v for v in values if isinstance(v, str) and v)
+    """The session tokens and access keys of the last credential sets, to scrub from error text.
+
+    Not only the newest: a request signed before a refresh can be answered after it, and its
+    error text then holds the older token.
+    """
+    values = []
+    for frozen in reversed(_recent_frozen):
+        for value in (getattr(frozen, "token", None), getattr(frozen, "access_key", None)):
+            if isinstance(value, str) and value and value not in values:
+                values.append(value)
+    return tuple(values)
 
 
 def reset() -> None:
     """Forget the resolved credentials (tests, and a process that changed its role)."""
-    global _credentials, _last_frozen, _no_credentials_until
+    global _credentials, _no_credentials_until
     with _lock:
         _credentials = None
-        _last_frozen = None
+        _recent_frozen.clear()
         _no_credentials_until = 0.0
 
 

@@ -538,3 +538,23 @@ def test_the_default_is_api_key():
     from llm_shield_proxy.core.config import Settings
 
     assert Settings.model_fields["BEDROCK_AUTH"].default == "api_key"
+
+
+def test_a_token_from_before_a_refresh_is_still_scrubbed(aws_role, monkeypatch):
+    """Request A is signed with token T1, request B gets T2 after a refresh, then A's error
+    comes back holding T1: T1 must still be in the scrub list."""
+    import asyncio
+
+    from botocore.credentials import ReadOnlyCredentials
+
+    first = ReadOnlyCredentials(ACCESS_KEY, SECRET_KEY, SESSION_TOKEN)
+    second = ReadOnlyCredentials(ACCESS_KEY, SECRET_KEY, SESSION_TOKEN[::-1])
+    handed_out = iter([first, second])
+    monkeypatch.setattr(bedrock_sigv4, "_resolve", lambda: next(handed_out))
+    monkeypatch.setattr(bedrock_sigv4, "_credentials", None)
+
+    asyncio.run(bedrock_sigv4.frozen_credentials())
+    asyncio.run(bedrock_sigv4.frozen_credentials())
+
+    in_use = bedrock_sigv4.secrets_in_use()
+    assert SESSION_TOKEN in in_use and SESSION_TOKEN[::-1] in in_use and ACCESS_KEY in in_use
