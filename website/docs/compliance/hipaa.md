@@ -20,6 +20,10 @@ authorization, revocation, key custody, routing, and monitoring.
 
 - Tier 1 uses configured RE2 patterns for structured shapes such as SSNs, medical-record numbers,
   phone numbers, and IP addresses.
+- Dates of birth are found when a label says what the date is (`DOB:`, `Date of birth`, `born
+  on`), and US street addresses and PO boxes by their shape (`DATE_OF_BIRTH`, `POSTAL_ADDRESS`).
+  Other dates the Safe Harbor method lists (admission, discharge, death) and a city, county or ZIP
+  code on its own are not found by Tier 1.
 - Tier 2 uses an entropy heuristic for selected secret-like candidates.
 - Tier 3 name (PERSON) detection requires an operator-supplied ONNX model. If no model is loaded, name redaction is completely inactive and does not fall back to heuristics. Accuracy depends on the exact model, tokenizer, threshold, language, and clinical evaluation corpus.
 - `STATELESS_CRYPTO` can encrypt selected detected values inside the payload with AES-256-GCM.

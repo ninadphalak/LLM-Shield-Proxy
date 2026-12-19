@@ -513,15 +513,18 @@ def _render_markdown_summary(
                 f"(engine state unavailable: `{coverage.get('error', 'unspecified')}`)"
             )
         elif coverage["name_redaction_active"]:
-            lines.append(
-                "- Name (PERSON) redaction: **ACTIVE** (Tier 3 ONNX NER model loaded from "
-                f"`{coverage.get('model_path')}`)"
-            )
+            sources = []
+            if coverage.get("model_loaded", True):
+                sources.append(f"Tier 3 ONNX NER model loaded from `{coverage.get('model_path')}`")
+            if coverage.get("plugin"):
+                sources.append(f"name-detection service at `{coverage['plugin'].get('url')}`")
+            lines.append(f"- Name (PERSON) redaction: **ACTIVE** ({'; '.join(sources)})")
         else:
             lines.append("- Name (PERSON) redaction: **NOT ACTIVE**")
             lines.append(
-                "  - No Tier 3 ONNX NER model is loaded, and this build has no heuristic "
-                "name fallback. No PERSON span is produced for any request."
+                "  - No Tier 3 ONNX NER model is loaded and no name-detection service "
+                "(NER_PLUGIN_URL) is set, and this build has no heuristic name fallback. "
+                "No PERSON span is produced for any request."
             )
             if coverage.get("profiles_expecting_ner"):
                 lines.append(

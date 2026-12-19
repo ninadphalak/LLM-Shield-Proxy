@@ -83,13 +83,17 @@ def _tool_stream(token: str) -> List[dict]:
     ]
 
 
-async def _run(raw: bytes, vault: Vault, width: Optional[int]) -> str:
+async def _run(raw: bytes, vault: Vault, width: Optional[int], client_format: str = "anthropic") -> str:
+    """The stream as a client reads it: an Anthropic SDK by default, as on v1/messages."""
     async def source():
         step = width or len(raw)
         for start in range(0, len(raw), step):
             yield raw[start : start + step]
 
-    return "".join([c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path="v1/messages")])
+    path = "v1/messages" if client_format == "anthropic" else "v1/chat/completions"
+    return "".join(
+        [c.decode("utf-8") async for c in rehydrate_sse_stream(source(), vault, path=path, client_format=client_format)]
+    )
 
 
 def _frames(output: str) -> List[Tuple[List[str], List[str]]]:
@@ -143,6 +147,7 @@ def test_a_thinking_tail_released_at_the_stop_gets_its_own_header(width, header,
 
 @pytest.mark.parametrize("width", WIDTHS, ids=lambda w: f"width-{w or 'whole'}")
 def test_a_tool_argument_tail_released_at_the_stop_does_not_take_the_stop_header(width, monkeypatch):
+    """An Anthropic client: the released tail is an input_json_delta under its own header."""
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     vault, token = _vault()
     raw = "".join(_event(body) for body in _tool_stream(token)).encode()
@@ -153,12 +158,34 @@ def test_a_tool_argument_tail_released_at_the_stop_does_not_take_the_stop_header
     stop_frames = [events for events, data in _frames(output) if '"content_block_stop"' in data[0]]
     assert stop_frames == [["content_block_stop"]]
     arguments = "".join(
-        call["function"]["arguments"]
-        for body in bodies
-        if "choices" in body
-        for call in body["choices"][0]["delta"].get("tool_calls", [])
+        body["delta"].get("partial_json", "") for body in bodies if body["type"] == "content_block_delta"
     )
     assert json.loads(arguments) == {"to": EMAIL}
+    types = [body["type"] for body in bodies]
+    last_delta = max(i for i, t in enumerate(types) if t == "content_block_delta")
+    assert last_delta < types.index("content_block_stop"), "the tail must precede the stop"
+
+
+@pytest.mark.parametrize("width", WIDTHS, ids=lambda w: f"width-{w or 'whole'}")
+def test_an_openai_client_gets_no_anthropic_header_or_event(width, monkeypatch):
+    """An OpenAI client routed to Anthropic: OpenAI chunks only, the tail before the finish."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    vault, token = _vault()
+    raw = "".join(_event(body) for body in _tool_stream(token)).encode()
+
+    output = asyncio.run(_run(raw, vault, width, client_format="openai"))
+
+    frames = _frames(output)
+    assert all(events == [] for events, _ in frames), "an OpenAI client gets no event header"
+    assert [len(data) for _, data in frames] == [1] * len(frames)
+    assert frames[-1][1] == ["[DONE]"]
+    chunks = [json.loads(data[0]) for _, data in frames[:-1]]
+    assert all(chunk["object"] == "chat.completion.chunk" for chunk in chunks)
+    arguments = "".join(
+        call["function"]["arguments"] for chunk in chunks for call in chunk["choices"][0]["delta"].get("tool_calls", [])
+    )
+    assert json.loads(arguments) == {"to": EMAIL}
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
 
 
 @pytest.mark.parametrize("width", WIDTHS, ids=lambda w: f"width-{w or 'whole'}")

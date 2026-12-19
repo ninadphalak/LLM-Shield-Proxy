@@ -5,6 +5,8 @@
 ## What It Does
 The **Tier 3 Quantized ONNX BERT-NER** is the contextual layer of the redaction cascade. While Tier 1 and 2 rely on rigid structures and entropy, Tier 3 uses an operator-supplied Named Entity Recognition (NER) model to understand natural language context. This allows it to identify conversational entities like `PERSON`, `ORGANIZATION`, and `LOCATION`.
 
+Prefer Presidio, spaCy or a model of your own? See [Bring Your Own Name Model](bring-your-own-name-model.md): set `NER_PLUGIN_URL` to a name-detection service you run, and no ONNX file is needed.
+
 ## How It Works
 Tier 3 executes model inference locally within the proxy using ONNX Runtime, ensuring no data leaves the environment.
 
