@@ -1,3 +1,4 @@
+{{- include "llm-shield-proxy.validateAws" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -132,6 +133,13 @@ spec:
             # leaving an Envoy that points here without an answer.
             - name: ENABLE_EXT_PROC
               value: {{ .Values.extProc.enabled | quote }}
+            # "sigv4": Bedrock requests are signed with the pod's AWS role (IRSA or Pod Identity).
+            - name: BEDROCK_AUTH
+              value: {{ .Values.aws.bedrockAuth | quote }}
+            {{- with .Values.aws.region }}
+            - name: AWS_REGION
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.webhook.sidecarSecretName }}
             - name: K8S_SIDECAR_SECRET_NAME
               value: {{ . | quote }}

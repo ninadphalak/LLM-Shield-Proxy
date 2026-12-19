@@ -18,11 +18,32 @@ serviceAccount:
   # can bind a role to this workload alone.
   create: true
   name: ""
+  # For an IRSA role use aws.roleArn below rather than an annotation here.
   annotations: {}
-  #  eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/llm-shield-proxy
   # The proxy calls no Kubernetes API unless the webhook is on. Leave the token
-  # unmounted unless Vault's Kubernetes auth method reads it from the pod.
+  # unmounted unless Vault's Kubernetes auth method reads it from the pod. IRSA and EKS
+  # Pod Identity do not need it: their webhooks mount a token of their own.
   automountServiceAccountToken: false
+
+# --- AWS (Amazon Bedrock with the pod's role) -------------------------------------
+aws:
+  # BEDROCK_AUTH. "api_key": Bedrock is called with a Bedrock API key from your keys
+  # Secret, like any other provider. "sigv4": the proxy signs each Bedrock request with
+  # the pod's AWS role, so no Bedrock key is stored. Needs a proxy image after 1.12.0.
+  # Point UPSTREAM_BASE_URL (extraEnv) at https://bedrock-runtime.<region>.amazonaws.com.
+  bedrockAuth: api_key
+  # IAM role for IAM roles for service accounts (IRSA): sets eks.amazonaws.com/role-arn
+  # on the chart's ServiceAccount. The role's trust policy must allow this ServiceAccount
+  # (system:serviceaccount:<namespace>:<serviceAccount name>), and its permissions need
+  # bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream on your models.
+  # Leave empty with EKS Pod Identity, whose association is made outside the chart.
+  roleArn: ""
+  # EKS Pod Identity: with networkPolicy.enabled, also allow egress to the Pod Identity
+  # Agent (169.254.170.23 and fd00:ec2::23, port 80), where the pod gets its credentials.
+  podIdentity: false
+  # AWS_REGION. Empty: not set by the chart. A bedrock-runtime.<region> host names its
+  # own Region, so it is read only for a host that does not.
+  region: ""
 
 # Extra annotations on every pod. The Vault Agent Injector block below adds its own.
 podAnnotations: {}

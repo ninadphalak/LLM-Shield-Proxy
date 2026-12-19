@@ -30,3 +30,8 @@ output "service_name" {
 output "log_group_name" {
   value = aws_cloudwatch_log_group.this.name
 }
+
+output "task_role_name" {
+  description = "Name of the task role, to attach more policies to."
+  value       = aws_iam_role.task.name
+}

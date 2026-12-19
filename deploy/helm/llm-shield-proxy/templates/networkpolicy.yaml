@@ -49,6 +49,17 @@ spec:
         - port: {{ .Values.networkPolicy.vaultPort }}
           protocol: TCP
         {{- end }}
+    {{- if .Values.aws.podIdentity }}
+    # EKS Pod Identity Agent on the node, where the pod's AWS SDK gets its credentials.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+        - ipBlock:
+            cidr: fd00:ec2::23/128
+      ports:
+        - port: 80
+          protocol: TCP
+    {{- end }}
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
