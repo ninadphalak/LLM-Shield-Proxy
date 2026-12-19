@@ -1,0 +1,19 @@
+# Open WebUI on a VM / ECS, pointed at an already-deployed LLM-Shield-Proxy.
+#   SHIELD_BASE_URL=https://llm-shield.internal.example.com  (no /v1)
+#   SHIELD_VIRTUAL_KEY=<one of the proxy's VALID_VIRTUAL_KEYS>
+services:
+  open-webui:
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}  # pin a release tag
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      OPENAI_API_BASE_URL: ${SHIELD_BASE_URL:?Set SHIELD_BASE_URL}/v1
+      OPENAI_API_KEY: ${SHIELD_VIRTUAL_KEY:?Set SHIELD_VIRTUAL_KEY}
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "true"
+    volumes:
+      - open-webui-data:/app/backend/data
+    restart: unless-stopped
+
+volumes:
+  open-webui-data:
