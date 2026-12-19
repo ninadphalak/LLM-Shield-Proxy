@@ -250,16 +250,18 @@ jobs:
       - name: Log in to GHCR for Helm
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+          ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
 
-      - name: Package and push the chart
-        id: chart
+      # Every check runs before the push: a chart version once pushed is not replaced.
+      - name: Package and check the chart
+        id: packaged
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           python -m pip install pyyaml
-          python scripts/publish_helm_chart.py --version "$RELEASE_TAG" --registry "$CHART_REGISTRY" --dist dist
+          python scripts/publish_helm_chart.py --version "$RELEASE_TAG" --registry "$CHART_REGISTRY" --package-only
 
       # cosign reads the registry login from Docker's config, not Helm's.
       - name: Log in to GHCR for Cosign
@@ -273,7 +275,7 @@ jobs:
       # that image exists and is the index the job before signed, not an older push.
       - name: The chart's image is the signed release image
         env:
-          IMAGES: ${{ steps.chart.outputs.images }}
+          IMAGES: ${{ steps.packaged.outputs.images }}
           SIGNED_DIGEST: ${{ needs.build-sign-attest.outputs.digest }}
         run: |
           set -euo pipefail
@@ -286,6 +288,14 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Package and push the chart
+        id: chart
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python scripts/publish_helm_chart.py --version "$RELEASE_TAG" --registry "$CHART_REGISTRY" --dist dist
 
       - name: Keyless-sign the chart digest
         run: cosign sign --yes "${{ steps.chart.outputs.ref }}@${{ steps.chart.outputs.digest }}"

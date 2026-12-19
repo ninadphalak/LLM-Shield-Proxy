@@ -165,6 +165,15 @@ data: {image: "ghcr.io/o/p:latest"}
         publish_helm_chart.check_images_pinned(manifest, "1.2.3")
 
 
+def test_image_pinning_takes_the_v_prefixed_release_tag():
+    manifest = """
+kind: Deployment
+metadata: {name: proxy}
+spec: {template: {spec: {containers: [{name: p, image: "ghcr.io/o/p:v1.2.3"}]}}}
+"""
+    assert publish_helm_chart.check_images_pinned(manifest, "1.2.3") == ["ghcr.io/o/p:v1.2.3"]
+
+
 def test_image_pinning_does_not_take_a_version_prefix_for_a_pin():
     manifest = """
 kind: Deployment
@@ -276,15 +285,20 @@ def test_chart_is_published_only_for_a_proxy_release_after_the_image():
     assert "--plain-http" not in package["run"]
     assert "CHART_REGISTRY=oci://ghcr.io/" in steps["Compute the chart registry path"]["run"]
 
+    packaged = steps["Package and check the chart"]
+    assert packaged["id"] == "packaged"
+    assert "--package-only" in packaged["run"]
     image_check = steps["The chart's image is the signed release image"]
     assert image_check["env"]["SIGNED_DIGEST"] == "${{ needs.build-sign-attest.outputs.digest }}"
-    assert image_check["env"]["IMAGES"] == "${{ steps.chart.outputs.images }}"
+    assert image_check["env"]["IMAGES"] == "${{ steps.packaged.outputs.images }}"
     sign = steps["Keyless-sign the chart digest"]
     assert 'cosign sign --yes "${{ steps.chart.outputs.ref }}@${{ steps.chart.outputs.digest }}"' in sign["run"]
 
     names = list(steps)
-    assert names.index("Package and push the chart") < names.index("The chart's image is the signed release image")
-    assert names.index("The chart's image is the signed release image") < names.index("Keyless-sign the chart digest")
+    # Every check before the push: a pushed chart version is not replaced.
+    assert names.index("Package and check the chart") < names.index("The chart's image is the signed release image")
+    assert names.index("The chart's image is the signed release image") < names.index("Package and push the chart")
+    assert names.index("Package and push the chart") < names.index("Keyless-sign the chart digest")
     assert names.index("Keyless-sign the chart digest") < names.index("Verify the chart signature")
 
 

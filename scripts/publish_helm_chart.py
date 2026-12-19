@@ -113,15 +113,15 @@ def check_images_pinned(manifest_text: str, version: str) -> list[str]:
     unpinned = [
         f"{workload}: {image}"
         for workload, image in images
-        if "@sha256:" not in image and not image.endswith(f":{version}")
+        if "@sha256:" not in image and not image.endswith((f":{version}", f":v{version}"))
     ]
     if unpinned:
         raise PublishError(
             f"with its default values the chart does not run proxy {version}:\n  "
             + "\n  ".join(unpinned)
             + "\nA published chart version has to install the release it is named for. Leave "
-            "`image.tag` empty so the chart uses its appVersion (the release version here), or "
-            "set it to the release version."
+            "`image.tag` empty so the chart uses the release tag for its appVersion, or set it "
+            f"to v{version} or {version}."
         )
     return [image for _, image in images]
 
@@ -184,7 +184,8 @@ def publish(args: argparse.Namespace) -> dict[str, str]:
         if already_published(helm, ref, version, args.plain_http):
             raise PublishError(
                 f"{ref}:{version} is already in the registry. A published chart version is not "
-                "replaced. To publish it again, delete that version from the package first."
+                "replaced. If an earlier run pushed it but did not sign it, delete that version "
+                "from the package and run the job again."
             )
 
         push = [helm, "push", str(package), registry]

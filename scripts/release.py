@@ -70,8 +70,19 @@ def bump_version_files(bump_type: str) -> tuple[str, str]:
         with open(chart_path, "w", encoding="utf-8") as f:
             f.write(chart_content)
 
+    # 5. The ECS module's default image
+    ecs_path = os.path.join("deploy", "terraform", "aws-ecs", "variables.tf")
+    changed = [chart_path]
+    if os.path.exists(ecs_path):
+        with open(ecs_path, "r", encoding="utf-8") as f:
+            ecs_content = f.read()
+        ecs_content = ecs_content.replace(f"llm-shield-proxy:v{current_version}\"", f"llm-shield-proxy:v{new_version}\"")
+        with open(ecs_path, "w", encoding="utf-8") as f:
+            f.write(ecs_content)
+        changed.append(ecs_path)
+
     # Git commit and tag
-    run_command(["git", "add", "pyproject.toml", main_path, "README.md", chart_path, "scripts/release.py"])
+    run_command(["git", "add", "pyproject.toml", main_path, "README.md", *changed, "scripts/release.py"])
     run_command(["git", "commit", "--no-verify", "-m", f"chore(release): bump version to {new_version}"])
     run_command(["git", "tag", f"v{new_version}"])
 
