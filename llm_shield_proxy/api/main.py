@@ -1268,6 +1268,18 @@ def build_target_url(upstream_base: str, path: str, wire_path: Optional[str] = N
     return f"{base}/{p}"
 
 
+def _upstream_target(upstream_base: str, path: str, raw_path: Optional[bytes]) -> str:
+    """build_target_url for the path as it is now, with an encoded `/` kept encoded.
+
+    Worked out on every call from the current `path`: once the path scan has redacted
+    something, the raw path no longer decodes to `path`, so the redacted `path` is used.
+    """
+    wire_path = upstream_wire_path(raw_path, path)
+    if wire_path is None:
+        return build_target_url(upstream_base, path)
+    return build_target_url(upstream_base, path, wire_path)
+
+
 # Gemini API methods. google-genai calls them under /v1/ by default (its api_version).
 _GEMINI_NATIVE_METHODS = frozenset(
     {"generateContent", "streamGenerateContent", "countTokens", "embedContent", "batchEmbedContents"}
@@ -1728,7 +1740,7 @@ async def _proxy_catch_all_internal(
     policy_resolver: Optional[BasePolicyResolver] = None,
 ) -> Response:
     # An encoded `/` in a model ID (a Bedrock ARN) stays encoded on the way out.
-    wire_path = upstream_wire_path(request.scope.get("raw_path"), path)
+    raw_path = request.scope.get("raw_path")
 
     # CORS Preflight
     if request.method == "OPTIONS":
@@ -1809,7 +1821,7 @@ async def _proxy_catch_all_internal(
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
 
     try:
-        target_url = build_target_url(upstream_base, path, wire_path)
+        target_url = _upstream_target(upstream_base, path, raw_path)
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -2074,7 +2086,7 @@ async def _proxy_catch_all_internal(
     # From here on the path is the scanned one: forwarded, retried, logged and audited.
     path = scanned.path if scanned.path is not None else path
     setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
-    target_url = build_target_url(upstream_base, path, wire_path)
+    target_url = _upstream_target(upstream_base, path, raw_path)
 
     # Handle POST Payload Redaction
     if request.method == "POST":
@@ -2433,7 +2445,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path, wire_path)
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2627,7 +2639,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path, wire_path)
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.

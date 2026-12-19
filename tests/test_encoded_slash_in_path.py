@@ -66,3 +66,19 @@ def test_bedrock_with_an_api_key_gets_the_arn_in_one_segment(httpx_mock, monkeyp
     assert response.status_code == 200, response.text
     sent = httpx_mock.get_requests()[0]
     assert sent.url.raw_path.decode() == f"/model/{ENCODED}/converse"
+
+
+def test_a_redacted_path_with_an_encoded_slash_goes_out_redacted(httpx_mock, monkeypatch):
+    """The path scan's redaction wins: the raw path is not put back once the scan changed it."""
+    email = "jane.doe@example.com"
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.example.com")
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", PROVIDER_KEY)
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", VIRTUAL_KEY)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({VIRTUAL_KEY}))
+    httpx_mock.add_response(method="GET", json={"ok": True})
+
+    response = client.get(f"/v1/a%2Fb/{email}", headers={"authorization": f"Bearer {VIRTUAL_KEY}"})
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert email not in sent.url.raw_path.decode() and email not in str(sent.url)
