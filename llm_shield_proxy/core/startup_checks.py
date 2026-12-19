@@ -196,6 +196,11 @@ def check_before_serving(settings: Any) -> None:
     refusal, warning = redaction_choices_check(settings, pii_engine)
     if refusal:
         raise StartupRefusal(refusal)
+    refusal, warning_sigv4 = bedrock_sigv4_check(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if warning_sigv4:
+        server_log.warning("%s", warning_sigv4)
     if warning:
         server_log.warning("%s", warning)
     if settings.CUSTOM_REGEX_PATH:
@@ -209,6 +214,31 @@ def check_before_serving(settings: Any) -> None:
         server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def bedrock_sigv4_check(settings: Any) -> Tuple[str, str]:
+    """(refusal, warning) for BEDROCK_AUTH=sigv4. Either may be "". No value is shown.
+
+    Refused without botocore: every Bedrock request would fail. A warning when neither
+    UPSTREAM_BASE_URL nor FALLBACK_BASE_URL is an https Bedrock runtime host, since then
+    nothing is signed.
+    """
+    if getattr(settings, "BEDROCK_AUTH", "api_key") != "sigv4":
+        return "", ""
+    from llm_shield_proxy.api import bedrock_sigv4
+
+    try:
+        import botocore.auth  # noqa: F401
+    except ImportError:
+        return bedrock_sigv4.MISSING_BOTOCORE, ""
+    for url in (settings.UPSTREAM_BASE_URL, settings.FALLBACK_BASE_URL):
+        parsed = urlparse(url or "")
+        if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
+            return "", ""
+    return "", (
+        "BEDROCK_AUTH=sigv4 is set, but neither UPSTREAM_BASE_URL nor FALLBACK_BASE_URL is an https "
+        "Bedrock runtime host (bedrock-runtime.<region>.amazonaws.com), so no request is signed."
+    )
 
 
 def ner_plugin_check(settings: Any, engine: Any) -> Tuple[str, str]:
@@ -352,6 +382,12 @@ def url_for_log(url: str) -> str:
 
 
 def _provider_key_state(settings: Any) -> str:
+    if getattr(settings, "BEDROCK_AUTH", "api_key") == "sigv4":
+        from llm_shield_proxy.api import bedrock_sigv4
+
+        parsed = urlparse(settings.UPSTREAM_BASE_URL or "")
+        if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
+            return "not needed (Bedrock requests are signed with the proxy's AWS credentials, BEDROCK_AUTH=sigv4)"
     if settings.ENABLE_VAULT_SECRETS:
         return "from Vault (loaded after this summary)"
     from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
