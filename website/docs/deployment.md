@@ -361,6 +361,11 @@ Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenA
 - Signing needs `botocore`. The container image has it. With pip, install `llm-shield-proxy[aws]`. Without it, the proxy does not start with `BEDROCK_AUTH=sigv4`.
 - The Envoy `ext_proc` listener does not sign: Envoy sends the request itself. Use Envoy's own AWS request signing filter there.
 
+The deployment kits wire the role for you:
+
+- **Helm** (`deploy/helm/llm-shield-proxy`): `aws.bedrockAuth=sigv4` sets `BEDROCK_AUTH`. For IAM roles for service accounts, `aws.roleArn` puts `eks.amazonaws.com/role-arn` on the chart's ServiceAccount. For EKS Pod Identity, associate the role with that ServiceAccount and set `aws.podIdentity=true`, so the chart's NetworkPolicy lets the pod reach the Pod Identity Agent. Point `UPSTREAM_BASE_URL` (in `extraEnv`) at the Bedrock host.
+- **Terraform on ECS** (`deploy/terraform/aws-ecs`): `bedrock_auth = "sigv4"` sets `BEDROCK_AUTH` and gives the task role `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on `bedrock_model_arns`, and nothing else. `examples/bedrock` is a complete setup.
+
 ## TLS/HTTPS Deployment
 
 In production, run the proxy behind TLS. You can terminate TLS directly at the proxy using standard certificate files:
