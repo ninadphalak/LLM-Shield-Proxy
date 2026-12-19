@@ -73,6 +73,30 @@ errors, and decoding or normalisation gaps all count.
 - Benchmark results you consider unfair or wrong. Those are a public discussion, not a
   vulnerability - open an issue.
 
+## Security model at a glance
+
+For a security review, start here:
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): data flow, where data lives, every outbound
+  connection, trust boundaries, what is in and out of scope, and a hardening checklist.
+- [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md): how the proxy supports HIPAA, GDPR and SOC 2,
+  including a HIPAA Safe Harbor identifier coverage table.
+- [`LIMITATIONS.md`](LIMITATIONS.md): the authoritative boundary statement.
+
+In short:
+
+| Property | Status |
+| :--- | :--- |
+| Hosting | Self-hosted only. No vendor service, no account, no telemetry or update check by default. |
+| Prompt and reply storage | None. Bodies exist in process memory for the length of a request. |
+| Value mapping | In memory with a TTL (default 3,600 s), or Redis if configured. None with `STATELESS_CRYPTO` or `SCRUB`. |
+| Outbound connections | Only to destinations the operator configures (the LLM provider, and optionally Redis, Vault, OPA, telemetry). |
+| Custom regex | Compiled with `google-re2` (linear time); refused if RE2 is not installed. |
+| Name detection | Local ONNX model, operator-supplied; off without one. Nothing is downloaded. |
+| Audit | SHA-256 hash-chained, Ed25519-signed; holds categories and decisions, not values. |
+| Detection completeness | Not claimed. Values the detectors miss reach the provider. |
+| Certifications | None. The proxy supports compliance programs; it does not certify them. |
+
 ## Related
 
 This file is the vulnerability *disclosure policy*. For the threat model, the OWASP LLM
