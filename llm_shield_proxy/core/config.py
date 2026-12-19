@@ -370,6 +370,95 @@ class Settings(BaseSettings):
     AUDIT_ENQUEUE_TIMEOUT_SECONDS: float = Field(
         default=5.0, description="Maximum wait for durable/required audit queue acknowledgement"
     )
+    # SIEM sink: forwards each signed audit record over the network (observability/siem_sink.py).
+    AUDIT_SIEM_SINK: Literal["none", "splunk_hec", "syslog"] = Field(
+        default="none",
+        description=(
+            "Forward audit records to a SIEM as well as stdout: splunk_hec (Splunk HTTP Event Collector) "
+            "or syslog (RFC 5424 over TLS, octet-counted framing). none, the default, forwards nothing. "
+            "The sink carries the same records as stdout, never a request or reply value."
+        ),
+    )
+    AUDIT_SIEM_URL: Optional[str] = Field(
+        default=None,
+        description=(
+            "Where the SIEM sink sends: for splunk_hec the collector URL "
+            "(https://splunk.example.com:8088/services/collector/event); for syslog tls://host:port "
+            "(6514 is the registered port)."
+        ),
+    )
+    AUDIT_SIEM_FORMAT: Literal["raw", "ocsf", "ecs"] = Field(
+        default="raw",
+        description=(
+            "raw sends each signed record exactly as written. ocsf (OCSF 1.3) and ecs (Elastic Common "
+            "Schema 8.x) send a mapped event that carries the signed record in raw_data / event.original, "
+            "so signatures stay verifiable."
+        ),
+    )
+    AUDIT_SIEM_TOKEN: Optional[str] = Field(
+        default=None, description="Splunk HEC token. Prefer AUDIT_SIEM_TOKEN_FILE. Never logged."
+    )
+    AUDIT_SIEM_TOKEN_FILE: Optional[str] = Field(
+        default=None, description="File holding the Splunk HEC token (a mounted secret); wins over AUDIT_SIEM_TOKEN."
+    )
+    AUDIT_SIEM_SPLUNK_INDEX: Optional[str] = Field(
+        default=None, description="Splunk index for the events; the token's default index when unset."
+    )
+    AUDIT_SIEM_SPLUNK_SOURCETYPE: Optional[str] = Field(
+        default=None,
+        description="Splunk sourcetype; llm_shield:audit, llm_shield:audit:ocsf or llm_shield:audit:ecs by format when unset.",
+    )
+    AUDIT_SIEM_SOURCE: str = Field(default="llm-shield-proxy", description="Splunk source field of the events.")
+    AUDIT_SIEM_SYSLOG_FACILITY: int = Field(
+        default=13, description="Syslog facility number, 0 to 23. 13 is 'log audit' (RFC 5424); local0-7 are 16-23."
+    )
+    AUDIT_SIEM_CA_FILE: Optional[str] = Field(
+        default=None, description="CA bundle (PEM) that signs the SIEM's certificate; the system store when unset."
+    )
+    AUDIT_SIEM_CLIENT_CERT_FILE: Optional[str] = Field(
+        default=None, description="Client certificate (PEM) for mutual TLS to the SIEM."
+    )
+    AUDIT_SIEM_CLIENT_KEY_FILE: Optional[str] = Field(
+        default=None, description="Private key (PEM) of AUDIT_SIEM_CLIENT_CERT_FILE, when not in the same file."
+    )
+    AUDIT_SIEM_ALLOW_INSECURE: bool = Field(
+        default=False,
+        description="Permit http:// (splunk_hec) or tcp:// (syslog) without TLS. For a local collector only.",
+    )
+    AUDIT_SIEM_QUEUE_SIZE: int = Field(
+        default=10_000, description="Records the SIEM sink holds in memory per process while the SIEM is slow or down."
+    )
+    AUDIT_SIEM_BATCH_SIZE: int = Field(default=100, description="Records sent to the SIEM in one request or write.")
+    AUDIT_SIEM_FLUSH_INTERVAL_SECONDS: float = Field(
+        default=1.0, description="Longest wait to fill a batch before it is sent."
+    )
+    AUDIT_SIEM_TIMEOUT_SECONDS: float = Field(default=5.0, description="Connect and send timeout for one SIEM batch.")
+    AUDIT_SIEM_MAX_RETRIES: int = Field(
+        default=5,
+        description=(
+            "AUDIT_DURABILITY=best_effort only: retries of a failed batch before it is dropped and counted in "
+            "audit_events_dropped_total. durable and required retry until the batch is delivered."
+        ),
+    )
+    AUDIT_SIEM_ENQUEUE_TIMEOUT_SECONDS: float = Field(
+        default=1.0,
+        description=(
+            "durable and required: how long the audit writer waits for room in a full SIEM queue (back pressure) "
+            "before durable drops the SIEM copy and required refuses the request. Capped at half of "
+            "AUDIT_ENQUEUE_TIMEOUT_SECONDS."
+        ),
+    )
+    METRICS_MAX_VIRTUAL_KEY_LABELS: int = Field(
+        default=500,
+        description=(
+            "Distinct virtual_key_id values llm_shield_tokens_total takes per process; later keys are counted "
+            "as other. Bounds the series a BYOK client can create, one fingerprint per key. 0 for no cap."
+        ),
+    )
+    METRICS_MAX_MODEL_LABELS: int = Field(
+        default=200,
+        description="Distinct model values llm_shield_tokens_total takes per process; later ones read other. 0 for no cap.",
+    )
     ENABLE_EXT_PROC: bool = Field(default=True, description="Enable Envoy ext_proc gRPC hook")
     EXT_PROC_SOCK_PATH: str = Field(
         default="/var/run/llm-shield/ext_proc.sock", description="Path to the ext_proc UDS socket"

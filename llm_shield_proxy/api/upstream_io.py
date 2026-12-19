@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 import weakref
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
@@ -28,6 +29,7 @@ import httpx
 from starlette.types import Receive
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.observability import request_metrics
 from llm_shield_proxy.streaming.native_formats import GEMINI, OLLAMA, native_error_frame
 
 _Piece = TypeVar("_Piece", bytes, str)
@@ -247,6 +249,30 @@ async def send_bounded(
     return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit), client_receive, request)
 
 
+def _metric_host(request: httpx.Request) -> Optional[str]:
+    """The provider's host name for the metrics: the TLS name when the URL was pinned to an
+    address, then the Host header, then the URL's host. Only ever reduced to a provider
+    class (metric_labels.provider_class), never used as a label as it is."""
+    sni = request.extensions.get("sni_hostname") if request.extensions else None
+    if isinstance(sni, bytes):
+        sni = sni.decode("ascii", "replace")
+    return sni or request.headers.get("host") or request.url.host
+
+
+async def _timed_send(client: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+    """`client.send(request, stream=True)`, observing llm_shield_upstream_latency_seconds:
+    the time until the response headers arrived, or until the attempt failed."""
+    started = time.perf_counter()
+    try:
+        response = await client.send(request, stream=True)
+    except BaseException:
+        # A cancelled attempt (client gone, drain) is observed as an error too: it took this long.
+        request_metrics.observe_upstream_attempt(_metric_host(request), None, time.perf_counter() - started)
+        raise
+    request_metrics.observe_upstream_attempt(_metric_host(request), response.status_code, time.perf_counter() - started)
+    return response
+
+
 async def _send_bounded(
     client: httpx.AsyncClient,
     request: httpx.Request,
@@ -256,7 +282,7 @@ async def _send_bounded(
     response: Optional[httpx.Response] = None
     try:
         async with _attempt_deadline(request):
-            response = await client.send(request, stream=True)
+            response = await _timed_send(client, request)
             if response.status_code >= 400:
                 body, _ = await read_capped(response, error_body_limit)
                 return response, body
@@ -298,7 +324,7 @@ async def _send_stream(
     keep_open = False
     try:
         async with _attempt_deadline(request):
-            response = await client.send(request, stream=True)
+            response = await _timed_send(client, request)
             if response.status_code < 400:
                 keep_open = True
                 return response, None
