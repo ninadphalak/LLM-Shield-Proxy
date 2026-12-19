@@ -54,9 +54,9 @@ module "llm_shield_proxy" {
   }
 
   environment = {
-    # Inject the Bedrock key and drop the client's virtual key on the way out.
-    OVERRIDE_CLIENT_AUTH = "true"
-    UPSTREAM_KEY_HEADER  = "authorization"
+    # A caller with a key from VALID_VIRTUAL_KEYS gets the Bedrock key put in its place.
+    # Do not set OVERRIDE_CLIENT_AUTH: it accepts callers that send no key at all.
+    UPSTREAM_KEY_HEADER = "authorization"
   }
 }
 
