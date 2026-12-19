@@ -1,0 +1,16 @@
+# Values excerpt for a LiteLLM Kubernetes deployment (e.g. the litellm-helm chart).
+# Key names differ between chart versions: check `helm show values` for yours.
+# The Secret `litellm-keys` holds LITELLM_MASTER_KEY, OPENAI_API_KEY and
+# LLM_SHIELD_PROXY_API_KEY (sync it with External Secrets like the proxy's own).
+masterkeySecretName: litellm-keys
+masterkeySecretKey: LITELLM_MASTER_KEY
+
+environmentSecrets:
+  - litellm-keys
+
+envVars:
+  LLM_SHIELD_PROXY_API_BASE: http://shield-llm-shield-proxy.llm-shield.svc:8000
+
+# Mount config.yaml from this folder:
+#   kubectl -n litellm create configmap litellm-config --from-file=config.yaml
+proxy_config_from_configmap: litellm-config
