@@ -30,6 +30,7 @@ VALUES = [
     ("10.0.0.5", "IP_ADDRESS"),
     ("219-09-1000-219-09-1001", "CREDIT_CARD"),  # card digits that two SSNs also cover
     ("1-415-555-2671", "PHONE"),
+    ("4532015112830366", "CREDIT_CARD"),
 ]
 
 
@@ -159,6 +160,10 @@ def test_the_system_name_from_the_flaky_test_is_never_in_its_stand_in():
         ("6011000177582842", "219-09-1000-219-09-1001", "CREDIT_CARD", True),  # a 4-digit group
         ("6011-0001-7758-2842", "219-09-1000-219-09-1001", "CREDIT_CARD", True),  # separators
         ("6011234577582842", "219-09-1000-219-09-1001", "CREDIT_CARD", False),
+        ("9999999999830366", "4532015112830366", "CREDIT_CARD", True),  # last four, no separators
+        ("9999-9999-9983-0366", "4532015112830366", "CREDIT_CARD", True),
+        ("9999999999990151", "4532-0151-1283-0366", "CREDIT_CARD", True),
+        ("5555555555554444", "4532015112830366", "CREDIT_CARD", False),
         ("555-219-0942", "219-09-1000", "SSN", False),  # groups under four digits
         ("1-212-555-2671", "1-415-555-2671", "PHONE", True),
         ("03/14/1990", "1990-05-02", "DATE_OF_BIRTH", False),  # a shared year gives nothing away
