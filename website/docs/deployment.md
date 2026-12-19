@@ -354,7 +354,9 @@ Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenA
 - Only requests the proxy supplies the credential for are signed: a virtual key, or `OVERRIDE_CLIENT_AUTH`. A client that sends its own Bedrock API key (`ENABLE_OPEN_BYOK_PASSTHROUGH`) keeps it.
 - Only `https` requests to the Bedrock runtime host in `UPSTREAM_BASE_URL` or `FALLBACK_BASE_URL` are signed. A host a client picks with `X-Upstream-Base-Url` or `X-Shield-Fallback-Url` is not.
 - Interface VPC endpoints (`vpce-....bedrock-runtime.<region>.vpce.amazonaws.com`), FIPS endpoints and the China regions are recognised. With private DNS on, the regular host name already reaches the endpoint.
-- When the proxy has no AWS credentials, the request is not sent and the client gets HTTP 503 with the reason.
+- When the proxy has no AWS credentials, the request is not sent and the client gets HTTP 503 with the reason. After a lookup finds none, the proxy waits 30 seconds before it looks again.
+- Every request is signed with the proxy's one AWS identity. A role's own `upstream_api_key` in `policies.yaml` is not used for a signed host, so roles cannot be split across AWS accounts this way. Use one proxy per account.
+- The proxy sends the model ID's `:` as `%3A`, as the AWS SDKs do. A model ID that is an ARN with `/` in it (an inference profile or provisioned throughput ARN) does not work yet: use the profile ID (`us.anthropic...`) instead.
 - The role needs permission to call the models it serves. The native routes use `bedrock:InvokeModel` and, for streams, `bedrock:InvokeModelWithResponseStream`. Check Bedrock's IAM documentation for the routes you use.
 - Signing needs `botocore`. The container image has it. With pip, install `llm-shield-proxy[aws]`. Without it, the proxy does not start with `BEDROCK_AUTH=sigv4`.
 - The Envoy `ext_proc` listener does not sign: Envoy sends the request itself. Use Envoy's own AWS request signing filter there.

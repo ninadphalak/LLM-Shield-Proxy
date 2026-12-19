@@ -202,7 +202,60 @@ def test_a_converse_path_with_a_colon_in_the_model_id_is_signed_as_sent(httpx_mo
     assert response.status_code == 200, response.text
     sent = httpx_mock.get_requests()[0]
     _verified(sent)
-    assert sent.url.path == CONVERSE_PATH
+    # The ':' goes out as '%3A', as the AWS SDKs send it; AWS signs that path encoded again.
+    assert sent.url.raw_path.decode() == CONVERSE_PATH.replace(":", "%3A")
+
+
+def _canonical_paths(monkeypatch):
+    """Records the canonical URI line of every request botocore signs."""
+    import botocore.auth
+
+    seen = []
+    original = botocore.auth.SigV4Auth.canonical_request
+
+    def recording(self, request):
+        text = original(self, request)
+        seen.append(text.split("\n")[1])
+        return text
+
+    monkeypatch.setattr(botocore.auth.SigV4Auth, "canonical_request", recording)
+    return seen
+
+
+@pytest.mark.parametrize("client_path", [CONVERSE_PATH, CONVERSE_PATH.replace(":", "%3A")])
+def test_a_converse_request_goes_out_and_is_signed_as_the_aws_sdk_does_it(httpx_mock, sigv4, monkeypatch, client_path):
+    """Compared with botocore's own bedrock-runtime client, not with a SigV4 written here."""
+    import botocore.session
+
+    canonical = _canonical_paths(monkeypatch)
+    sdk_wire = []
+    session = botocore.session.get_session()
+    sdk = session.create_client("bedrock-runtime", region_name="us-west-2")
+
+    def stop(request, **_):
+        sdk_wire.append(httpx.URL(request.url).raw_path.decode())
+        raise RuntimeError("not sent")
+
+    sdk.meta.events.register("before-send", stop)
+    with pytest.raises(RuntimeError, match="not sent"):
+        sdk.converse(modelId="anthropic.claude-3-5-sonnet-20241022-v2:0",
+                     messages=[{"role": "user", "content": [{"text": "hi"}]}])
+    sdk_canonical = canonical.pop()
+
+    response = _chat(httpx_mock, path=client_path, body=CONVERSE_BODY, reply=CONVERSE_REPLY)
+
+    assert response.status_code == 200, response.text
+    sent = httpx_mock.get_requests()[0]
+    assert sent.url.raw_path.decode() == sdk_wire[0]
+    assert canonical[-1] == sdk_canonical
+    _verified(sent)
+
+
+def test_wire_path_encodes_each_segment_once():
+    assert bedrock_sigv4.wire_path("/model/a-v2:0/converse") == "/model/a-v2%3A0/converse"
+    assert bedrock_sigv4.wire_path("/model/a-v2%3A0/converse") == "/model/a-v2%3A0/converse"
+    assert bedrock_sigv4.wire_path("/model/a%2Fb/invoke?x=1") == "/model/a%2Fb/invoke?x=1"
+    assert bedrock_sigv4.wire_path("/openai/v1/chat/completions") == "/openai/v1/chat/completions"
 
 
 def test_a_query_is_part_of_the_signature(httpx_mock, sigv4, monkeypatch):
@@ -365,6 +418,29 @@ def test_without_aws_credentials_nothing_is_sent_and_the_client_is_told_why(http
     assert response.status_code == 503, response.text
     assert response.json()["error"]["message"] == bedrock_sigv4.NO_CREDENTIALS
     assert httpx_mock.get_requests() == []
+
+
+def test_a_failed_credential_lookup_is_not_repeated_on_every_request(sigv4, monkeypatch):
+    import asyncio
+
+    import botocore.session
+
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    bedrock_sigv4.reset()
+    lookups = []
+    original = botocore.session.Session.get_credentials
+
+    def counting(self):
+        lookups.append(1)
+        return original(self)
+
+    monkeypatch.setattr(botocore.session.Session, "get_credentials", counting)
+    for _ in range(3):
+        with pytest.raises(bedrock_sigv4.SigningUnavailable):
+            asyncio.run(bedrock_sigv4.frozen_credentials())
+
+    assert len(lookups) == 1
 
 
 def test_without_botocore_the_client_is_told_to_install_it(httpx_mock, sigv4, monkeypatch):

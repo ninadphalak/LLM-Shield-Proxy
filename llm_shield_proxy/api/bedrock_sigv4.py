@@ -31,8 +31,9 @@ import asyncio
 import logging
 import re
 import threading
+import time
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import httpx
 
@@ -158,21 +159,28 @@ def should_sign(request: httpx.Request) -> bool:
 
 _lock = threading.Lock()
 _credentials: Any = None
+# After a lookup that found no credentials, the next one waits this long: the lookup can sit
+# in the instance metadata and container endpoint timeouts, and every retry would repeat it.
+_NO_CREDENTIALS_RETRY_SECONDS = 30.0
+_no_credentials_until = 0.0
 # The last set handed out: read by secrets_in_use without touching botocore's properties,
 # which would refresh (and so block) on the event loop.
 _last_frozen: Any = None
 
 
 def _resolve() -> Any:
-    global _credentials
+    global _credentials, _no_credentials_until
     with _lock:
         if _credentials is None:
+            if time.monotonic() < _no_credentials_until:
+                raise SigningUnavailable(NO_CREDENTIALS)
             try:
                 import botocore.session
             except ImportError:
                 raise SigningUnavailable(MISSING_BOTOCORE) from None
             found = botocore.session.get_session().get_credentials()
             if found is None:
+                _no_credentials_until = time.monotonic() + _NO_CREDENTIALS_RETRY_SECONDS
                 raise SigningUnavailable(NO_CREDENTIALS)
             _credentials = found
         try:
@@ -214,13 +222,26 @@ def secrets_in_use() -> Tuple[str, ...]:
 
 def reset() -> None:
     """Forget the resolved credentials (tests, and a process that changed its role)."""
-    global _credentials, _last_frozen
+    global _credentials, _last_frozen, _no_credentials_until
     with _lock:
         _credentials = None
         _last_frozen = None
+        _no_credentials_until = 0.0
 
 
 # --- Signing ----------------------------------------------------------------------------
+
+
+def wire_path(raw_path: str) -> str:
+    """`raw_path` (path and query) with each path segment percent-encoded as the AWS SDKs send it.
+
+    A Bedrock model ID holds a `:` (`...-v2:0`). The SDKs send it as `%3A`, and AWS signs the
+    path with each segment encoded again (`%253A`). A request that sends a bare `:` and signs
+    `%3A` fails with SignatureDoesNotMatch, so the path is rewritten before it is signed and sent.
+    """
+    path, sep, query = raw_path.partition("?")
+    segments = (quote(unquote(segment), safe="-_.~") for segment in path.split("/"))
+    return "/".join(segments) + sep + query
 
 
 def _signed_headers(request: httpx.Request, host: str) -> Dict[str, str]:
@@ -256,7 +277,9 @@ async def sign(request: httpx.Request) -> None:
         raise SigningUnavailable(MISSING_BOTOCORE, request=request) from None
 
     # The path and query exactly as they go on the wire: the signature covers those bytes.
-    url = f"https://{host}{request.url.raw_path.decode('ascii')}"
+    raw_path = wire_path(request.url.raw_path.decode("ascii"))
+    request.url = request.url.copy_with(raw_path=raw_path.encode("ascii"))
+    url = f"https://{host}{raw_path}"
     aws_request = AWSRequest(method=request.method, url=url, data=_body(request), headers=_signed_headers(request, host))
     SigV4Auth(frozen, SERVICE, region).add_auth(aws_request)
     for name in ("Authorization", "X-Amz-Date", "X-Amz-Security-Token"):
