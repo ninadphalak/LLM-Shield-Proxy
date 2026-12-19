@@ -1,8 +1,12 @@
 name: Publish llm-shield-proxy to PyPI
 
-# Builds llm-shield-proxy from a proxy release tag `vX.Y.Z`, publishes it to TestPyPI and
-# then PyPI with PyPI trusted publishing (GitHub OIDC, no stored token), and checks that
-# each index serves exactly the files that were built.
+# Builds llm-shield-proxy from a proxy release tag `vX.Y.Z` and checks the built wheel.
+# A published release runs only that build and check. Releases are uploaded to TestPyPI
+# and PyPI by hand from the maintainer's machine (CONTRIBUTING.md, "Uploading by hand"),
+# because trusted publishing is not set up on test.pypi.org and pypi.org.
+# A manual run (workflow_dispatch) also publishes to TestPyPI and then PyPI with trusted
+# publishing (GitHub OIDC, no stored token), and checks that each index serves exactly the
+# files that were built. It works only after the one-time setup in CONTRIBUTING.md.
 #
 # A separate workflow from release.yml on purpose:
 #   - A manual run (workflow_dispatch) for an existing tag runs only these jobs. It cannot
@@ -205,6 +209,9 @@ jobs:
   publish-llm-shield-proxy-testpypi:
     name: Publish llm-shield-proxy to TestPyPI
     needs: build-llm-shield-proxy
+    # Only a manual run uploads. On a published release this job and the three after it
+    # are skipped, so the run checks the wheel and stays green without trusted publishing.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: testpypi
