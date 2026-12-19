@@ -46,7 +46,7 @@ variable "certificate_arn" {
 variable "image" {
   description = "Container image, pinned to a version or digest."
   type        = string
-  default     = "ghcr.io/ninadphalak/llm-shield-proxy:1.12.0"
+  default     = "ghcr.io/ninadphalak/llm-shield-proxy:v1.12.0"
 }
 
 variable "cpu" {
@@ -83,7 +83,7 @@ variable "cpu_target_percent" {
 }
 
 variable "upstream_provider" {
-  description = "openai, azure, anthropic or bedrock. Sets DEFAULT_UPSTREAM_PROVIDER. Note: in 1.12.0 the proxy routes by UPSTREAM_BASE_URL host, and \"bedrock\" has no effect yet (see HANDOFF.md)."
+  description = "openai, azure, anthropic or bedrock. Sets DEFAULT_UPSTREAM_PROVIDER. Note: in 1.12.0 the proxy routes by UPSTREAM_BASE_URL host, and \"bedrock\" has no effect yet."
   type        = string
   default     = "openai"
 

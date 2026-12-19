@@ -3,7 +3,7 @@ replicaCount: 1
 image:
   repository: ghcr.io/ninadphalak/llm-shield-proxy
   pullPolicy: IfNotPresent
-  # Empty means the chart's appVersion. Pin a version (or a digest below) in production:
+  # Empty means the release tag for the chart's appVersion (v<appVersion>). Pin a version (or a digest below) in production:
   # "latest" makes two pods of one Deployment run different code after a node replacement.
   tag: ""
   # Optional immutable digest (sha256:...). When set it wins over the tag.
@@ -231,6 +231,14 @@ prometheus:
     bearerTokenSecret: {}
     #  name: llm-shield-keys
     #  key: METRICS_BEARER_TOKEN
+    # TLS settings for the scrape when webhook.enabled serves HTTPS. Empty means
+    # serverName <fullname>.<namespace>.svc and the default trust store.
+    tlsConfig: {}
+    #  serverName: llm-shield-proxy.llm-shield.svc
+    #  ca:
+    #    secret:
+    #      name: llm-shield-proxy-webhook-tls
+    #      key: ca.crt
 
 networkPolicy:
   # Off by default: egress must reach your provider, and its IP ranges vary.
@@ -241,3 +249,19 @@ networkPolicy:
   # egress gateway. DNS (53) to kube-system is always allowed.
   egressCIDRs:
     - 0.0.0.0/0
+  # Vault's port, opened to egressCIDRs when vaultAgent.enabled.
+  vaultPort: 8200
+  # Extra NetworkPolicy rules, appended as written. Add them for:
+  #  - an upstream or OTLP collector on a port other than 443;
+  #  - in-cluster Redis or Vault, where an ipBlock may not match pod IPs (Cilium);
+  #  - Prometheus scrapes, when ingressNamespaceSelector is set;
+  #  - the Kubernetes API server, when webhook.enabled (with failurePolicy Fail a blocked
+  #    API server blocks pod creation in the namespaces the webhook covers).
+  extraIngress: []
+  #  - from:
+  #      - namespaceSelector:
+  #          matchLabels:
+  #            kubernetes.io/metadata.name: monitoring
+  #    ports:
+  #      - port: http
+  extraEgress: []

@@ -2,7 +2,7 @@
 # OpenAI-compatible Chat Completions endpoint authenticated with a Bedrock API key.
 #
 # Why not IAM/SigV4? LLM-Shield-Proxy 1.12.0 does not sign requests itself, so the
-# task role cannot be used for Bedrock yet (tracked in HANDOFF.md as a code gap).
+# task role cannot be used for Bedrock yet (the proxy does not sign Bedrock requests in this release).
 # Verify the endpoint path and the model IDs offered on it for your region before use:
 #   https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
 #

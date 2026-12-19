@@ -34,7 +34,7 @@ spec:
         vault.hashicorp.com/agent-inject-template-keys.env: |
           {{`{{- with secret "`}}{{ .Values.vaultAgent.secretPath }}{{`" -}}
           {{- range $k, $v := .Data.data }}
-          export {{ $k }}={{ $v | toJSON }}
+          export {{ $k }}='{{ printf "%v" $v | replaceAll "'" "'\\''" }}'
           {{- end }}
           {{- end }}`}}
         {{- with .Values.vaultAgent.annotations }}
@@ -62,13 +62,14 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if and .Values.vaultAgent.enabled (not .Values.webhook.enabled) }}
-          # Source the dotenv file Vault Agent rendered, then exec the normal entrypoint.
-          command: ["/bin/sh", "-c"]
-          args: [". /vault/secrets/keys.env && exec llm-shield-proxy"]
+          {{- if .Values.vaultAgent.enabled }}
+          # Source the dotenv file Vault Agent rendered, then exec the normal entrypoint
+          # with any arguments below ("$@").
+          command: ["/bin/sh", "-c", ". /vault/secrets/keys.env && exec llm-shield-proxy \"$@\"", "--"]
+          {{- else if .Values.webhook.enabled }}
+          command: ["llm-shield-proxy"]
           {{- end }}
           {{- if .Values.webhook.enabled }}
-          command: ["llm-shield-proxy"]
           args:
             - "--host"
             - "0.0.0.0"

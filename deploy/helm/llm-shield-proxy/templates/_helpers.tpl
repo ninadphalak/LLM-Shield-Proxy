@@ -65,13 +65,14 @@ ServiceAccount name.
 {{- end }}
 
 {{/*
-Container image. A digest wins over a tag; an empty tag falls back to appVersion.
+Container image. A digest wins over a tag; an empty tag falls back to the release tag
+for appVersion. Release images are tagged vX.Y.Z, so 1.12.0 becomes v1.12.0.
 */}}
 {{- define "llm-shield-proxy.image" -}}
 {{- if .Values.image.digest }}
 {{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
 {{- else }}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- printf "%s:%s" .Values.image.repository (default (printf "v%s" .Chart.AppVersion) .Values.image.tag) }}
 {{- end }}
 {{- end }}
 

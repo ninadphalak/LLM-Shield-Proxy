@@ -20,6 +20,9 @@ spec:
             matchLabels:
               {{- toYaml . | nindent 14 }}
       {{- end }}
+    {{- with .Values.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:
@@ -41,4 +44,12 @@ spec:
         # Redis, if REDIS_URL points in-cluster or at ElastiCache.
         - port: 6379
           protocol: TCP
+        {{- if .Values.vaultAgent.enabled }}
+        # Vault Agent's init container fetches the keys before the proxy starts.
+        - port: {{ .Values.networkPolicy.vaultPort }}
+          protocol: TCP
+        {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 {{- end }}

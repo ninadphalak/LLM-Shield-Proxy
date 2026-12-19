@@ -16,6 +16,8 @@ locals {
     ENABLE_EXT_PROC   = "false"
     TELEMETRY_ENABLED = "false"
     LOG_LEVEL         = "INFO"
+    # Lets start-up warn or refuse when tasks scale out without REDIS_URL (SHARED_STATE_CHECK).
+    EXPECTED_REPLICAS = tostring(var.max_capacity)
   }
   environment = merge(local.base_environment, var.environment)
 
@@ -88,7 +90,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
 }
 
 # Task role: what the proxy process itself may call. Empty by default; attach a
-# Bedrock policy here only if you add native SigV4 signing (see HANDOFF.md gaps).
+# Bedrock policy here only if you add native SigV4 signing (not in this release).
 resource "aws_iam_role" "task" {
   name               = "${var.name}-task"
   assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
@@ -203,6 +205,13 @@ resource "aws_lb_listener" "this" {
   protocol          = local.https ? "HTTPS" : "HTTP"
   ssl_policy        = local.https ? "ELBSecurityPolicy-TLS13-1-2-2021-06" : null
   certificate_arn   = local.https ? var.certificate_arn : null
+
+  lifecycle {
+    precondition {
+      condition     = var.internal_alb || local.https
+      error_message = "An internet-facing ALB needs certificate_arn: plain HTTP would carry keys and prompts in clear text."
+    }
+  }
 
   default_action {
     type             = "forward"
