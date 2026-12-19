@@ -56,7 +56,7 @@ value from `VALID_VIRTUAL_KEYS` as their API key.
 | `secrets` | required | env var => Secrets Manager / SSM ARN; must include `VALID_VIRTUAL_KEYS` |
 | `upstream_base_url` | `https://api.openai.com` | `UPSTREAM_BASE_URL` |
 | `environment` | `{}` | Any other setting from `.env.example` |
-| `image` | `ghcr.io/ninadphalak/llm-shield-proxy:1.12.0` | Pin a version or digest |
+| `image` | `ghcr.io/ninadphalak/llm-shield-proxy:v1.12.0` | Pin a version or digest |
 | `certificate_arn` | `""` | ACM cert; empty = HTTP on 80 (testing only) |
 | `internal_alb` | `true` | Keep it internal |
 | `redis_url_secret_arn` | `""` | Shared session vault / rate limits across tasks |

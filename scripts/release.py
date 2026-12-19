@@ -70,13 +70,15 @@ def bump_version_files(bump_type: str) -> tuple[str, str]:
         with open(chart_path, "w", encoding="utf-8") as f:
             f.write(chart_content)
 
-    # 5. The ECS module's default image
-    ecs_path = os.path.join("deploy", "terraform", "aws-ecs", "variables.tf")
+    # 5. The ECS module's default image, and its README
     changed = [chart_path]
-    if os.path.exists(ecs_path):
+    for ecs_path in (os.path.join("deploy", "terraform", "aws-ecs", "variables.tf"),
+                     os.path.join("deploy", "terraform", "aws-ecs", "README.md")):
+        if not os.path.exists(ecs_path):
+            continue
         with open(ecs_path, "r", encoding="utf-8") as f:
             ecs_content = f.read()
-        ecs_content = ecs_content.replace(f"llm-shield-proxy:v{current_version}\"", f"llm-shield-proxy:v{new_version}\"")
+        ecs_content = ecs_content.replace(f"llm-shield-proxy:v{current_version}", f"llm-shield-proxy:v{new_version}")
         with open(ecs_path, "w", encoding="utf-8") as f:
             f.write(ecs_content)
         changed.append(ecs_path)
