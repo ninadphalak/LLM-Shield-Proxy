@@ -3,8 +3,9 @@
 Each test sends a request through the proxy to a stub provider and reads what the provider
 received, or what the client got back. The password is replaced: the scheme, the user and the
 port stay as written, and so does the host unless the e-mail rule also reads it. A password after a label
-(DB_PASS=, password:, --password) is not looked for, and is forwarded as before. Password values
-are written in pieces, so the file holds no whole credential.
+(DB_PASS=, password:, --password) is read by the label rule (tests/test_labeled_secrets.py), and is
+forwarded as before with DETECT_LABELED_SECRETS=false. Password values are written in pieces, so the
+file holds no whole credential.
 """
 
 from __future__ import annotations
@@ -57,8 +58,8 @@ NOT_PASSWORDS = [
     "parts = '://u:Secr3t!x@h'",
 ]
 
-# A password after a label is not looked for: these reach the provider as written.
-LABELS_FORWARDED = [
+# A password after a label: read by the label rule, not by the URL rule.
+LABELED = [
     "DB_PASS=Wint" "er2025!",
     "password: hunt" "er2",
     "mysqldump --user root --password Dump!" "pw7 app",
@@ -143,11 +144,20 @@ def test_a_url_written_with_json_escaped_slashes_is_read(httpx_mock):
     assert sent["messages"][0]["content"] == text.replace("Esc4ped" "!pw", "[PASSWORD_1]")
 
 
-@pytest.mark.parametrize("text", NOT_PASSWORDS + LABELS_FORWARDED)
-def test_urls_without_a_literal_password_and_passwords_after_labels_are_forwarded(text, httpx_mock):
+@pytest.mark.parametrize("text", NOT_PASSWORDS)
+def test_urls_without_a_literal_password_are_forwarded(text, httpx_mock):
     sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)
 
     assert sent["messages"][0]["content"] == text
+
+
+@pytest.mark.parametrize("text", LABELED)
+def test_a_password_after_a_label_is_replaced_by_the_label_rule_alone(text, httpx_mock, monkeypatch):
+    sent = _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
+    assert sent.count("[PASSWORD_1]") == 1 and "[PASSWORD_2]" not in sent, sent
+
+    monkeypatch.setattr(settings, "DETECT_LABELED_SECRETS", False)
+    assert _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"] == text
 
 
 def test_a_key_after_a_label_is_still_replaced_by_the_key_rules(httpx_mock):

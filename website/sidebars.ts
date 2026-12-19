@@ -18,6 +18,7 @@ const sidebars: SidebarsConfig = {
     'features-overview',
     'architecture',
     'security',
+    'pentest-scope',
     'security-announcements',
     {
       type: 'category',

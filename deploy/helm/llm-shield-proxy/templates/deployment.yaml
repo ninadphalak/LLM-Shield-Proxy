@@ -1,12 +1,14 @@
+{{- include "llm-shield-proxy.validateAws" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "llm-shield-proxy.fullname" . }}
   labels:
-    app.kubernetes.io/name: {{ include "llm-shield-proxy.name" . }}
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "llm-shield-proxy.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "llm-shield-proxy.name" . }}
@@ -16,21 +18,59 @@ spec:
       labels:
         app.kubernetes.io/name: {{ include "llm-shield-proxy.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or .Values.podAnnotations .Values.vaultAgent.enabled }}
+      annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.vaultAgent.enabled }}
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/role: {{ .Values.vaultAgent.role | quote }}
+        vault.hashicorp.com/agent-run-as-user: "10001"
+        vault.hashicorp.com/agent-inject-secret-keys.env: {{ .Values.vaultAgent.secretPath | quote }}
+        vault.hashicorp.com/agent-inject-template-keys.env: |
+          {{`{{- with secret "`}}{{ .Values.vaultAgent.secretPath }}{{`" -}}
+          {{- range $k, $v := .Data.data }}
+          export {{ $k }}='{{ printf "%v" $v | replaceAll "'" "'\\''" }}'
+          {{- end }}
+          {{- end }}`}}
+        {{- with .Values.vaultAgent.annotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
     spec:
+      serviceAccountName: {{ include "llm-shield-proxy.serviceAccountName" . }}
+      automountServiceAccountToken: {{ or .Values.serviceAccount.automountServiceAccountToken .Values.webhook.enabled .Values.vaultAgent.enabled }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.podSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "llm-shield-proxy.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.webhook.enabled }}
+          {{- if .Values.vaultAgent.enabled }}
+          # Source the dotenv file Vault Agent rendered, then exec the normal entrypoint
+          # with any arguments below ("$@").
+          command: ["/bin/sh", "-c", ". /vault/secrets/keys.env && exec llm-shield-proxy \"$@\"", "--"]
+          {{- else if .Values.webhook.enabled }}
           command: ["llm-shield-proxy"]
+          {{- end }}
+          {{- if .Values.webhook.enabled }}
           args:
             - "--host"
             - "0.0.0.0"
@@ -53,8 +93,28 @@ spec:
               value: {{ .Values.config.auditLogFormat | quote }}
             - name: FIPS_STRICT_MODE
               value: {{ .Values.config.fipsStrictMode | quote }}
+            {{- if .Values.config.redisUrlSecret.name }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.config.redisUrlSecret.name | quote }}
+                  key: {{ .Values.config.redisUrlSecret.key | default "REDIS_URL" | quote }}
+            {{- else if .Values.config.redisUrl }}
             - name: REDIS_URL
               value: {{ .Values.config.redisUrl | quote }}
+            {{- end }}
+            # The most pods that can run at once, so a pod without REDIS_URL can tell it has
+            # neighbours (see config.sharedStateCheck).
+            {{- $hpa := .Values.autoscaling | default dict }}
+            {{- $replicas := int .Values.replicaCount }}
+            {{- if $hpa.enabled }}
+            {{- $replicas = int $hpa.maxReplicas }}
+            {{- end }}
+            {{- $replicas = max 1 $replicas }}
+            - name: EXPECTED_REPLICAS
+              value: {{ .Values.config.expectedReplicas | default $replicas | quote }}
+            - name: SHARED_STATE_CHECK
+              value: {{ .Values.config.sharedStateCheck | default "warn" | quote }}
             - name: VAULT_ADDR
               value: {{ .Values.config.vaultAddr | quote }}
             - name: ENABLE_MTLS
@@ -66,13 +126,20 @@ spec:
             - name: SSL_CLIENT_KEY_PATH
               value: {{ .Values.mTLS.clientKeyPath | quote }}
             - name: K8S_SIDECAR_IMAGE
-              value: {{ default (printf "%s:%s" .Values.image.repository .Values.image.tag) .Values.webhook.sidecarImage | quote }}
+              value: {{ default (include "llm-shield-proxy.image" .) .Values.webhook.sidecarImage | quote }}
             - name: ENABLE_K8S_WEBHOOK
               value: {{ .Values.webhook.enabled | quote }}
             # Set explicitly, so a listener that cannot start stops the pod instead of
             # leaving an Envoy that points here without an answer.
             - name: ENABLE_EXT_PROC
               value: {{ .Values.extProc.enabled | quote }}
+            # "sigv4": Bedrock requests are signed with the pod's AWS role (IRSA or Pod Identity).
+            - name: BEDROCK_AUTH
+              value: {{ .Values.aws.bedrockAuth | quote }}
+            {{- with .Values.aws.region }}
+            - name: AWS_REGION
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.webhook.sidecarSecretName }}
             - name: K8S_SIDECAR_SECRET_NAME
               value: {{ . | quote }}
@@ -80,9 +147,15 @@ spec:
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with .Values.envFrom }}
+          {{- if or .Values.envFrom .Values.externalSecret.enabled }}
           envFrom:
+            {{- with .Values.envFrom }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- if .Values.externalSecret.enabled }}
+            - secretRef:
+                name: {{ include "llm-shield-proxy.externalSecretTarget" . }}
+            {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
@@ -90,26 +163,38 @@ spec:
             preStop:
               exec:
                 command: ["sh", "-c", "sleep 5"]
+          {{- $scheme := ternary "HTTPS" "HTTP" .Values.webhook.enabled }}
+          {{- if .Values.probes.startup.enabled }}
+          startupProbe:
+            httpGet:
+              path: {{ .Values.probes.startup.path | default "/livez" }}
+              port: http
+              scheme: {{ $scheme }}
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+          {{- end }}
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: {{ .Values.probes.readiness.path | default "/readyz" }}
               port: http
-              {{- if .Values.webhook.enabled }}
-              scheme: HTTPS
-              {{- end }}
-            initialDelaySeconds: 5
-            periodSeconds: 10
+              scheme: {{ $scheme }}
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /livez
+              path: {{ .Values.probes.liveness.path | default "/livez" }}
               port: http
-              {{- if .Values.webhook.enabled }}
-              scheme: HTTPS
-              {{- end }}
-            initialDelaySeconds: 15
-            periodSeconds: 20
-          {{- if or .Values.webhook.enabled .Values.extProc.enabled }}
+              scheme: {{ $scheme }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
           volumeMounts:
+            # Writable scratch space: the root filesystem is read-only.
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.webhook.enabled }}
             - name: webhook-tls
               mountPath: /var/run/llm-shield-webhook
@@ -120,9 +205,10 @@ spec:
             - name: ext-proc-socket
               mountPath: /var/run/llm-shield
             {{- end }}
-          {{- end }}
-      {{- if or .Values.webhook.enabled .Values.extProc.enabled }}
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         {{- if .Values.webhook.enabled }}
         - name: webhook-tls
           secret:
@@ -132,4 +218,19 @@ spec:
         - name: ext-proc-socket
           emptyDir: {}
         {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
       {{- end }}

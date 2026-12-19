@@ -1,0 +1,35 @@
+LLM-Shield-Proxy {{ .Chart.AppVersion }} is installed as {{ include "llm-shield-proxy.fullname" . }}.
+
+In-cluster base URL for OpenAI-compatible clients:
+  http://{{ include "llm-shield-proxy.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.httpPort }}/v1
+
+Check it is ready:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "llm-shield-proxy.fullname" . }} 8000:{{ .Values.service.httpPort }}
+  curl -s localhost:8000/readyz
+
+{{- if not (or .Values.envFrom .Values.externalSecret.enabled .Values.vaultAgent.enabled) }}
+
+WARNING: no keys are configured (envFrom, externalSecret or vaultAgent). The proxy
+rejects every request until VALID_VIRTUAL_KEYS and a provider key are set
+(no provider key with aws.bedrockAuth=sigv4).
+{{- end }}
+{{- if and (not .Values.autoscaling.enabled) (lt (int .Values.replicaCount) 2) }}
+
+NOTE: one replica and no HPA. The PodDisruptionBudget cannot keep the proxy up during
+a node drain; set autoscaling.enabled=true or replicaCount>=2 in production.
+{{- end }}
+
+{{- if eq .Values.aws.bedrockAuth "sigv4" }}
+
+Bedrock requests are signed with the pod's AWS role (BEDROCK_AUTH=sigv4).
+{{- if .Values.aws.roleArn }}
+  IRSA role: {{ .Values.aws.roleArn }}
+{{- else if .Values.aws.podIdentity }}
+  EKS Pod Identity: associate a role with ServiceAccount {{ include "llm-shield-proxy.serviceAccountName" . }}
+  in namespace {{ .Release.Namespace }} (aws eks create-pod-identity-association).
+{{- else }}
+NOTE: no role is set here (aws.roleArn for IRSA, aws.podIdentity for EKS Pod Identity),
+so the proxy signs with whatever AWS credentials the pod finds, such as the node's role.
+{{- end }}
+UPSTREAM_BASE_URL must be https://bedrock-runtime.<region>.amazonaws.com (or its /openai path).
+{{- end }}

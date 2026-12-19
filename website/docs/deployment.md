@@ -37,7 +37,8 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 | `LOG_LEVEL` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
 | `DEFAULT_UPSTREAM_PROVIDER` | `openai` | The provider type (`openai`, `azure`, `anthropic` or `bedrock`) used when the request has no `X-Shield-Provider` header and is not sent to an Anthropic host with a model name that contains `claude`. |
-| `AWS_REGION` | `us-east-1` | AWS region for Bedrock. No code reads this setting in this version, so it has no effect. |
+| `AWS_REGION` | `us-east-1` | Under `BEDROCK_AUTH=sigv4`, the AWS region a Bedrock request is signed for when its host name does not name one. `bedrock-runtime.<region>.amazonaws.com` names its region, so with that host this setting is not read. |
+| `BEDROCK_AUTH` | `api_key` | How a request to a Bedrock runtime host is authenticated. `api_key`: with a provider key (a Bedrock API key), as for any other provider. `sigv4`: signed with AWS Signature Version 4 using the proxy's own AWS credentials, so no Bedrock API key is configured. See [Bedrock with an AWS role](#bedrock-with-an-aws-role). |
 | `ANTHROPIC_ADAPTER_ALL_ROUTES` | `False` | With the upstream at an Anthropic host, only `chat/completions` requests are converted from the OpenAI format. A native `/v1/messages` or `/v1/messages/count_tokens` request goes up in its own format and its reply keeps the Anthropic shape. `True` converts every request and answers in the OpenAI shape, as 1.8.0 did. |
 | `FINOPS_STREAM_OPTIONS_ALL_ROUTES` | `False` | With `ENABLE_FINOPS_METERING` on, `stream_options.include_usage` is added only to streamed requests whose path ends in `completions`. `True` adds it to every streamed JSON request, as 1.8.0 did. Only the OpenAI chat and legacy completions APIs define that field: the Anthropic Messages API answers an unknown field with HTTP 400, and the OpenAI Responses API defines `stream_options` with `include_obfuscation` only. |
 | `FINOPS_STREAM_USAGE_TO_ALL_CLIENTS` | `False` | When the proxy adds `stream_options.include_usage` and the client did not ask for usage, the client gets the stream without the usage: no last chunk with `choices: []` and no `"usage": null` on the chunks that carry choices. Metering still counts the tokens. A client that sends `stream_options.include_usage: true` gets the usage as the provider sends it. `True` sends the usage to every client, as earlier releases did. |
@@ -140,11 +141,16 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `SHANNON_ENTROPY_THRESHOLD` | `4.5` | Minimum entropy bits/char to trigger detection. |
 | `SYNTAX_HASHES` | `redact` | `redact` replaces hashes in their own syntax (`sha256:<hex>` and other algorithm prefixes, image digests, `sha512-` integrity strings, git `commit`, `index` and `Merge:` lines) as 1.8.0 did. `keep` sends them unchanged when they sit inside larger text with no key-like word or credential label near them. That includes a password hash written with its algorithm prefix, so `keep` is for traffic such as coding agents. A value that is only a hash, a hash after a key-like word or label, and bare hex are replaced either way. Settable per role. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
 | `DETECT_IPV6_ADDRESSES` | `True` | Replace IPv6 addresses in text values and replies as `IP_ADDRESS` (since 1.10.0). `False` sends IPv6 addresses as 1.9 did and keeps IPv4 addresses replaced. `REDACTION_DISABLED_TYPES=IP_ADDRESS` turns off both. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
-| `DETECT_PASSWORDS` | `True` | Replace as `PASSWORD` the password of a URL with a user part (`scheme://user:PASSWORD@host`) in text values and replies (since 1.12.0). It covers the password of a URL only: a value after a label such as `DB_PASS=` or `password:` is not found. `False` sends URL passwords unchanged, as earlier versions did. `REDACTION_DISABLED_TYPES=PASSWORD` does the same. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
+| `DETECT_PASSWORDS` | `True` | Replace as `PASSWORD` the password of a URL with a user part (`scheme://user:PASSWORD@host`) in text values and replies (since 1.12.0), and the value after a password label (`DB_PASS=`, `password:`, `--password`, a JSON field named `password`) when `DETECT_LABELED_SECRETS` is on. `False` sends both unchanged, as earlier versions did. `REDACTION_DISABLED_TYPES=PASSWORD` does the same. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
+| `DETECT_LABELED_SECRETS` | `True` | Replace the value after a password or key label in text values and replies: `PASSWORD` after `DB_PASS=`, `password:`, `--password`, `?password=`; `SECRET_KEY` after `API_KEY=`, `client_secret:`, `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`. The string of a JSON field named like one (`"password"`, `"api_token"`) in a request is replaced whole. The label stays; variables, templates, placeholders, paths and secret-store references are left alone. `False` sends those values as earlier versions did. |
+| `DETECT_DATES_OF_BIRTH` | `True` | Replace as `DATE_OF_BIRTH` a date written right after a label that says it is a date of birth (`DOB`, `D.O.B.`, `date of birth`, `birth date`, `birthdate`, `birthday`, `born`, `born on`) in text values and replies. Only the date is replaced; the label stays. A date with no such label is left alone. `False` sends dates of birth unchanged, as earlier versions did. `REDACTION_DISABLED_TYPES=DATE_OF_BIRTH` does the same. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
+| `DETECT_POSTAL_ADDRESSES` | `True` | Replace as `POSTAL_ADDRESS` a street address (house number, capitalised street name and street type, with a unit and a US city, state and ZIP code when they follow) and a post office box, in text values and replies. `False` sends them unchanged, as earlier versions did. `REDACTION_DISABLED_TYPES=POSTAL_ADDRESS` does the same. See [supported types](features/data-protection-pii-redaction/supported-pii-types.md). |
 | `REDACTION_ALLOW_VALUES` | `""` | Values never replaced in text values, the fields `REFERENCE_FIELD_SCAN` reads (ids, model names, media URLs) and replies, comma-separated (a list in `config.yaml` or `policies.yaml`). A detection is kept only when its whole text equals an entry, with ASCII letters compared case-insensitively. `*@example.com` keeps every address at exactly that domain, and `*.internal.example.com` every host name ending in that suffix. A detection that holds or overlaps an allowed value is still replaced. Keys, tokens and encoded values are always replaced, and an entry shaped like one stops start-up. At most 1,000 entries of at most 256 characters; more stops start-up. Settable per role. See [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep). |
 | `REDACTION_DISABLED_TYPES` | `""` | Entity types not replaced in text values, the fields `REFERENCE_FIELD_SCAN` reads and replies, comma-separated (a list in `config.yaml` or `policies.yaml`), by their exact names (`EMAIL`, `PHONE`, `IP_ADDRESS`, a custom pattern name). An unknown name stops start-up and the line lists the valid names. Turning off a key or token type sends those keys to the provider, and start-up logs a warning naming it. Settable per role. |
 | `ENABLE_TIER3_ONNX_NER` | `False` | Enable local ONNX BERT-NER processing. |
 | `ONNX_MODEL_PATH` | `None` | Path to the ONNX model weights. |
+| `NER_PLUGIN_URL` | `None` | A name-detection service you run inside your network (Presidio's `/analyze`, spaCy, your own). Turns name redaction on without an ONNX file. It receives request text before redaction, so the proxy refuses a host outside private ranges unless `NER_PLUGIN_ALLOW_PUBLIC_HOST=true`. See [Bring Your Own Name Model](features/data-protection-pii-redaction/bring-your-own-name-model.md) for the contract and the other `NER_PLUGIN_*` settings. |
+| `NER_PLUGIN_ON_ERROR` | `refuse` | When the name service fails: `refuse` answers the request 503 and forwards nothing; `warn` forwards it with every other redaction but no name redactions. |
 | `CUSTOM_REGEX_PATH` | `None` | Path to `custom_regex.yaml` for Bring-Your-Own-Regex rules. |
 | `CUSTOM_REGEX_ON_ERROR` | `refuse` | When `CUSTOM_REGEX_PATH` is set but the file is missing, cannot be read, is empty, has a top-level key other than `custom_patterns`, `profiles` and `tenant_mappings`, or has an entry the proxy cannot use: `refuse` stops the start with one line naming the file and the entry (exit status 2); `warn` logs that line and starts with the entries that did load. Up to 1.8.0 the proxy always started. See [custom rules](features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md). |
 | `ENABLE_SYNTHETIC_SWAPPING` | `True` | Replace detected entities with format-preserving synthetic data. |
@@ -159,6 +165,11 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `REFERENCE_FIELD_SCAN` | `structured` | How identifiers, type tags, model names, signatures and the text fields of a media payload are read: tool call and item ids, tool names, `type`, `role`, `model`, an image URL, a `file_id`. `structured` reads them with the structured detectors only (email, SSN, card with a valid check digit, IBAN, AWS key ids, OpenAI and Anthropic keys, GitHub and Slack tokens, JWTs, private keys; a bare digit run inside a longer value is an id, not a card), and a value written there is replaced. Bytes (`data`, `file_data`, a signature, a `data:` URL) go out unchanged when they are encoded binary; otherwise `data` and `file_data` are scanned as text. `off` forwards all of them as sent, as 1.11.0 did. `PAYLOAD_PROTECTED_KEYS` and `payload_skip_keys` still skip a key whole. Overridable per virtual key. See [Identifiers, type tags and media](features/data-protection-pii-redaction/request-field-coverage.md#identifiers-type-tags-and-media). |
 | `PAYLOAD_MAX_REDACT_STRING_LENGTH` | `8192` | Applies to blobs only, outside a field known to hold media: a base64 `data:` URI, or a string longer than this that behaves like encoded binary (one base64 alphabet throughout, both letter cases, at most 30 percent digits, the same length on every wrapped line, a valid base64 length, and sample windows that decode to bytes that are not mostly printable text). Only its first and last 256 characters are inspected. Everything else is text and is scanned in full whatever its length: message text in every provider shape, tool-call arguments, tool results, and lists of numbers or identifiers one per line. |
 | `UNMAPPED_BLOB_POLICY` | `warn` | What happens to such a blob (a base64 `data:` URI counts only when its payload is binary; a `data:` URI holding text is scanned, and refused under `block`). `skip` forwards it silently, `warn` forwards it and writes a signed audit record naming the JSON path (a blob whose edges carry PII is replaced, not forwarded), `block` rejects the request with `HTTP 413`. Media in known media fields (`image_url`, `input_audio`, `file`, a base64 `source`) is not a blob: encoded binary there goes out unchanged, text there is scanned (see `REFERENCE_FIELD_SCAN`). |
+| `DOCUMENT_SCAN` | `off` | Read the text of PDF and Word (`.docx`) documents a request carries inline (an Anthropic `document` block with a base64 source, an OpenAI `file` part, a Responses `input_file`, a Gemini `inlineData` part) and scan it like message text. `off` sends them as they are. `redact` sends a document in which nothing is found byte for byte and replaces one with personal data by its redacted text (its layout and pictures are not sent). `block` refuses a request whose document holds personal data with `HTTP 400` (`document_refused`). Needs pypdf (the `documents` extra; the container image has it). Text in pictures is not read. Overridable per virtual key. See [PDF and Word Documents](features/data-protection-pii-redaction/pdf-and-word-documents.md). |
+| `DOCUMENT_SCAN_UNREADABLE` | `refuse` | With `DOCUMENT_SCAN` on, a PDF or Word document whose text cannot be read in full (encrypted, over a limit below, a page that is only a picture, embedded files, a file that does not parse): `refuse` answers `HTTP 400` (`document_refused`) and sends nothing, `forward` sends it as it is and logs a warning. Overridable per virtual key. |
+| `DOCUMENT_SCAN_MAX_BYTES` | `10485760` | Largest document, in bytes after base64 decoding, that `DOCUMENT_SCAN` reads. A larger one is unreadable. |
+| `DOCUMENT_SCAN_MAX_PAGES` | `500` | Most pages of a PDF that `DOCUMENT_SCAN` reads. A longer one is unreadable. |
+| `DOCUMENT_SCAN_TIMEOUT_SECONDS` | `10` | Most time spent reading one document's text, checked between pages. A slower one is unreadable. |
 | `PAYLOAD_MAX_SCAN_CHARS` | `10485760` | The most characters of request text one request may pass through the detectors, on every route that scans request text (the provider routes for any method and body type, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`). A request past it is rejected with `HTTP 413` (`scan_budget_exceeded`) and nothing is forwarded, under `FAIL_OPEN` too. Text scanned on the way back (provider replies, upstream error messages, MCP tool results) is not counted. Characters are counted after Unicode normalization, once per scan; the default admits any body `MAX_PAYLOAD_SIZE_BYTES` admits, except text that normalization lengthens or that is scanned twice. Lower it to bound the CPU time one request can cost (about 0.3 to 0.7 s per MB of text). See [the scan budget](features/data-protection-pii-redaction/request-field-coverage.md#scan-budget). |
 | `REQUEST_HEADER_PII_POLICY` | `redact` | What happens to personal data in a request header the proxy forwards to the provider. `redact` replaces each detected value with a fixed marker such as `[REDACTED_EMAIL]`, never restored, and writes a `REQUEST_HEADER_PII` audit record naming the header and entity type. `block` rejects the request with `HTTP 400` (`request_header_pii`) and forwards nothing. `pass` forwards header values unscanned, as 1.7.3 did. Credential and protocol headers are never scanned. See [request headers](features/data-protection-pii-redaction/request-field-coverage.md#request-headers). |
 | `REQUEST_HEADER_SCAN_EXEMPT` | `""` | Comma-separated header names forwarded unscanned, added to the built-in credential and protocol headers. A trailing `*` matches a prefix (`x-my-gateway-*`). |
@@ -213,7 +224,9 @@ settings against each other rather than as an end-to-end latency figure.
 ### Distributed State & Resiliency
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). |
+| `REDIS_URL` | `None` | Connection string for Redis (used for distributed state and rate limiting). Set it whenever more than one process serves the same clients; see [More than one replica](#more-than-one-replica). |
+| `EXPECTED_REPLICAS` | `1` | Most copies of the proxy that serve the same clients: pods, ECS tasks or hosts behind one load balancer. The proxy cannot count them itself; the Helm chart sets it from `replicaCount`, or `autoscaling.maxReplicas` with the HPA. Above 1 without `REDIS_URL`, start-up follows `SHARED_STATE_CHECK`. |
+| `SHARED_STATE_CHECK` | `warn` | What the proxy does at start-up when `EXPECTED_REPLICAS` or `WORKERS` is above 1 and `REDIS_URL` is not set: `warn` logs one warning and starts, `refuse` stops with one line and exit status 2. |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings. |
 | `MAX_SESSION_VAULTS` | `10000` | Most session vaults the in-memory cache holds. Past it the least recently used one is dropped. |
 | `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
@@ -324,6 +337,35 @@ updates:
       interval: "weekly"
 ```
 
+## Bedrock with an AWS role
+
+With `BEDROCK_AUTH=sigv4` the proxy signs each request to Amazon Bedrock with AWS Signature Version 4, using the AWS credentials it runs under. It finds them the way the AWS SDKs do: environment variables, a shared profile, the ECS task role, the EKS pod role (IAM roles for service accounts or EKS Pod Identity) or the EC2 instance role. No Bedrock API key is configured, so there is no long-lived key to approve or rotate.
+
+```bash
+UPSTREAM_BASE_URL=https://bedrock-runtime.us-east-1.amazonaws.com
+BEDROCK_AUTH=sigv4
+VALID_VIRTUAL_KEYS=vk-team-a
+```
+
+Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenAI-compatible `/openai/v1/chat/completions`, or the native `/model/<model-id>/converse` and `/model/<model-id>/invoke` routes and their streaming forms.
+
+- The request is signed after redaction, so the signature covers the body Bedrock receives. Each retry is signed again.
+- The client's key is removed. No provider key is added.
+- Only requests the proxy supplies the credential for are signed: a virtual key, or `OVERRIDE_CLIENT_AUTH`. A client that sends its own Bedrock API key (`ENABLE_OPEN_BYOK_PASSTHROUGH`) keeps it.
+- Only `https` requests to the Bedrock runtime host in `UPSTREAM_BASE_URL` or `FALLBACK_BASE_URL` are signed. A host a client picks with `X-Upstream-Base-Url` or `X-Shield-Fallback-Url` is not.
+- Interface VPC endpoints (`vpce-....bedrock-runtime.<region>.vpce.amazonaws.com`), FIPS endpoints and the China regions are recognised. With private DNS on, the regular host name already reaches the endpoint.
+- When the proxy has no AWS credentials, the request is not sent and the client gets HTTP 503 with the reason. After a lookup finds none, the proxy waits 30 seconds before it looks again.
+- Every request is signed with the proxy's one AWS identity. A role's own `upstream_api_key` in `policies.yaml` is not used for a signed host, so roles cannot be split across AWS accounts this way. Use one proxy per account.
+- The proxy sends the model ID's `:` as `%3A` and keeps an encoded `/` encoded, as the AWS SDKs do. So an inference profile or provisioned throughput ARN works as a model ID when the client sends its `/` as `%2F` (the AWS SDKs do).
+- The role needs permission to call the models it serves. The native routes use `bedrock:InvokeModel` and, for streams, `bedrock:InvokeModelWithResponseStream`. Check Bedrock's IAM documentation for the routes you use.
+- Signing needs `botocore`. The container image has it. With pip, install `llm-shield-proxy[aws]`. Without it, the proxy does not start with `BEDROCK_AUTH=sigv4`.
+- The Envoy `ext_proc` listener does not sign: Envoy sends the request itself. Use Envoy's own AWS request signing filter there.
+
+The deployment kits wire the role for you:
+
+- **Helm** (`deploy/helm/llm-shield-proxy`): `aws.bedrockAuth=sigv4` sets `BEDROCK_AUTH`. For IAM roles for service accounts, `aws.roleArn` puts `eks.amazonaws.com/role-arn` on the chart's ServiceAccount. For EKS Pod Identity, associate the role with that ServiceAccount and set `aws.podIdentity=true`, so the chart's NetworkPolicy lets the pod reach the Pod Identity Agent. Point `UPSTREAM_BASE_URL` (in `extraEnv`) at the Bedrock host.
+- **Terraform on ECS** (`deploy/terraform/aws-ecs`): `bedrock_auth = "sigv4"` sets `BEDROCK_AUTH` and gives the task role `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on `bedrock_model_arns`, and nothing else. `examples/bedrock` is a complete setup.
+
 ## TLS/HTTPS Deployment
 
 In production, run the proxy behind TLS. You can terminate TLS directly at the proxy using standard certificate files:
@@ -368,6 +410,46 @@ set `webhook.sidecarSecretName` to the Secret each injected sidecar should load 
 from. The chart runs as the image's non-root user, adds a PodDisruptionBudget, and requests
 128Mi of memory with a 256Mi limit: the proxy holds about 75-100 MiB idle.
 
+From a release on, the chart is also published to GHCR, signed, under the release version.
+`helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version X.Y.Z`
+installs it without a checkout; [Signed supply chain](features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security.md)
+shows how to check its signature and the image's first.
+
 This is the only chart. The second one that lived in `charts/llm-shield-proxy` was removed in
 1.6.8; its values map to this one as `env.UPSTREAM_API_KEY` and `config.VALID_VIRTUAL_KEYS`
 to keys in the Secret above.
+
+### More than one replica
+
+Without `REDIS_URL` each process keeps its own session vaults, rate-limit buckets and
+agent-loop counts. A load balancer does not keep a session on one pod, so with two or more
+replicas:
+
+- a restore that reaches another replica than its redaction leaves the stand-ins in the
+  text. This happens to a `/v1/guard/rehydrate` call after `/v1/guard/redact` (LiteLLM's
+  guardrail makes both), and to a reply that uses a stand-in an earlier turn got on another
+  replica. `llm_shield_guard_restore_without_vault_total` counts the Guard API cases;
+- without `SHIELD_ENCRYPTION_KEY`, the same value gets a different stand-in on each
+  replica, since each process seeds its stand-ins from its own random key;
+- each replica applies the rate limits and the agent-loop breaker on its own.
+
+Give all replicas one Redis (or Valkey, or ElastiCache with cluster mode disabled) in
+`REDIS_URL`. Set `EXPECTED_REPLICAS` to the most replicas that can run, so a replica that
+starts without `REDIS_URL` says so in one warning; with `SHARED_STATE_CHECK=refuse` it stops
+instead. The start-up summary's `Session store:` line says which store the process uses.
+
+The chart sets `EXPECTED_REPLICAS` for you. For a URL with a password, keep it in a Secret:
+
+```bash
+kubectl create secret generic llm-shield-redis \
+  --from-literal=REDIS_URL='rediss://:<token>@<host>:6379/0'
+
+helm install llm-shield deploy/helm/llm-shield-proxy \
+  --set "envFrom[0].secretRef.name=llm-shield-keys" \
+  --set replicaCount=3 \
+  --set config.redisUrlSecret.name=llm-shield-redis \
+  --set config.sharedStateCheck=refuse
+```
+
+On AWS, `deploy/terraform/aws-elasticache` creates an ElastiCache group with TLS and an
+AUTH token and puts `REDIS_URL` in Secrets Manager.

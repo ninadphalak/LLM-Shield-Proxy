@@ -3,7 +3,8 @@
 Implements a high-throughput multi-tier detection cascade:
 - Tier 1: Microsecond pre-compiled DFA regular expressions for structured secrets & numbers.
 - Tier 2: Shannon Entropy filter (tau_H >= 4.5 bits/symbol) for unformatted raw cryptographic keys.
-- Tier 3: Contextual Named Entity Recognition (NER) via a loaded ONNX model, or nothing at all.
+- Tier 3: Contextual Named Entity Recognition (NER) via a loaded ONNX model, a name-detection
+  service the operator runs (NER_PLUGIN_URL, engines/ner_plugin.py), both, or nothing at all.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import base64
 import bisect
 import contextvars
 import difflib
+import functools
 import html
 import ipaddress
 import logging
@@ -35,7 +37,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import redaction_choices, scan_cache, syntax_hashes
+from llm_shield_proxy.engines import ner_plugin, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
@@ -835,6 +837,604 @@ class _PasswordFinder(_Gated):
         found = self.search(text)
         return found if found is not None and found.span() == (0, len(text)) else None
 
+# A password or a key after a label: "DB_PASS=...", "password: ...", "--token ...", a JSON
+# field named "api_key", "Authorization: Bearer ...". The label is read from its words
+# ("DB_PASS" is db + pass, "apiKey" is api + key): its last word says what the value is. Only
+# the value is replaced; the label, the separator and the quotes stay, so a config file keeps
+# its shape. A value that is no literal (a variable, a template, a reference to a secret store,
+# a path, a type name, a placeholder) is left alone, as the URL rule above leaves it.
+_LABEL_WORD = re.compile(r"(?i)pass|pw|secret|token|key|auth")
+_LABEL_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+_LABEL_MAX_CHARS = 64
+_LABEL_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+# The last word of a password's label; a word that ends in one of the long ones too ("PGPASSWORD").
+_PASSWORD_LABEL_WORDS = frozenset({"password", "passwd", "passphrase", "pass", "pwd", "pw", "pword"})
+_PASSWORD_LABEL_ENDINGS = ("password", "passwd", "passphrase")
+# "token" and "secret" name a key, except after these words: pagination cursors and the
+# special tokens of a tokenizer's config ("eos_token: </s>").
+_NOT_SECRET_TOKENS = frozenset(
+    {
+        "page", "next", "prev", "previous", "continuation", "cursor", "sync", "resume", "start", "end",
+        "max", "min", "stop", "eos", "bos", "pad", "unk", "sep", "cls", "mask", "special", "num",
+    }
+)
+_SECRET_LABEL_ENDINGS = ("token", "secret", "apikey", "accesskey", "secretkey", "privatekey")
+# "key" names a secret only after one of these words: "sort_key", "primary_key" and "public_key" do not.
+_SECRET_KEY_QUALIFIERS = frozenset(
+    {
+        "api", "access", "secret", "private", "signing", "encryption", "master", "auth", "client", "app",
+        "consumer", "subscription", "admin", "account", "storage", "shared", "hmac", "deploy", "service",
+        "webhook", "license", "session",
+    }
+)
+_AUTHORIZATION_SCHEMES = frozenset({"bearer", "basic", "token", "bot", "apikey"})
+_LABELED_VALUE_MAX_CHARS = 256
+# Whole values that are no secret: keywords, type names and placeholders.
+_NOT_A_SECRET_VALUE = frozenset(
+    {
+        "null", "none", "nil", "true", "false", "undefined", "yes", "no", "on", "off", "empty", "blank",
+        "required", "optional", "default", "string", "str", "bytes", "int", "integer", "number", "bool",
+        "boolean", "any", "unknown", "object", "secret", "secretstr", "secretbytes", "token", "key",
+        "apikey", "api_key", "changeme", "change_me", "changeit", "redacted", "hidden", "masked",
+        "placeholder", "example", "sample", "dummy", "todo", "tbd", "n/a", "notset", "unset", "env",
+        "auto", "generated", "random",
+    }
+) | _PASSWORD_WORDS
+# A reference to a secret held elsewhere, not the secret: a secret manager, a vault, SOPS.
+_SECRET_REFERENCES = ("arn:", "vault:", "op://", "sm://", "ref+", "secret://", "enc[", "azurekeyvault")
+# Read with string methods, not regular expressions, so no value can make them backtrack.
+_PLACEHOLDER_WORDS = ("your", "my", "enter", "insert", "replace", "put")
+_PLACEHOLDER_REST = frozenset("abcdefghijklmnopqrstuvwxyz_-")
+
+
+def _is_placeholder(value: str) -> bool:
+    """"your_password", "YOUR-API-KEY", "enter-token", "my own password": a word that asks for one."""
+    lowered = value.lower()
+    for word in _PLACEHOLDER_WORDS:
+        if lowered.startswith(word):
+            rest = lowered[len(word) :]
+            rest = rest[1:] if rest[:1] in (" ", "_", "-") else rest
+            if rest.startswith(("own ", "own_", "own-")):
+                rest = rest[4:]
+            return all(character in _PLACEHOLDER_REST for character in rest)
+    return False
+
+
+def _is_identifier(value: str) -> bool:
+    return value.isascii() and value.isidentifier()
+
+
+def _is_dotted_name(value: str) -> bool:
+    """"settings.DB_PASSWORD", "process.env.TOKEN"."""
+    parts = value.split(".")
+    return len(parts) > 1 and all(_is_identifier(part) for part in parts)
+
+
+def _is_code_call(value: str) -> bool:
+    """"os.getenv(", "env[": a name, dots allowed, then "(" or "["."""
+    for index, character in enumerate(value):
+        if character in "([":
+            return _is_identifier(value[:index]) or _is_dotted_name(value[:index])
+        if not (character.isascii() and (character.isalnum() or character in "_.")):
+            return False
+    return False
+
+
+def _authorization_scheme(text: str, start: int) -> Optional[Tuple[str, int]]:
+    """The scheme word at `start` ("Bearer ") and where the credential after its spaces starts."""
+    index = start
+    limit = min(len(text), start + 16)
+    while index < limit and text[index].isascii() and text[index].isalpha():
+        index += 1
+    after = index
+    while after < len(text) and text[after] == " ":
+        after += 1
+    if index == start or after == index:
+        return None
+    return text[start:index].lower(), after
+_WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]")
+_ESCAPE_LETTERS = "ntrbf"
+
+
+@functools.lru_cache(maxsize=4096)
+def _label_kind(label: str) -> Optional[str]:
+    """PASSWORD or SECRET_KEY for a label that names one, "AUTHORIZATION" for an
+    Authorization header, None for any other label."""
+    words = [word.lower() for word in _LABEL_WORDS.findall(label)]
+    if not words or len(label) > _LABEL_MAX_CHARS:
+        return None
+    last = words[-1]
+    previous = words[-2] if len(words) > 1 else ""
+    if last in _PASSWORD_LABEL_WORDS or last.endswith(_PASSWORD_LABEL_ENDINGS):
+        return "PASSWORD"
+    if last == "authorization":
+        return "AUTHORIZATION"
+    if last == "key":
+        return "SECRET_KEY" if previous in _SECRET_KEY_QUALIFIERS else None
+    if last in ("token", "secret"):
+        return None if previous in _NOT_SECRET_TOKENS else "SECRET_KEY"
+    if last.endswith(_SECRET_LABEL_ENDINGS):
+        return "SECRET_KEY"
+    return None
+
+
+def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bool, line_ends: bool) -> bool:
+    """Whether `value`, written after a label of `kind`, is a literal secret.
+
+    `quoted`: written in quotes, or a JSON field's whole string. `code`: the label reads as code
+    (an assignment with spaces, a keyword argument, ":=" or "=>"), where a bare name is a
+    variable. `colon`: the separator is ":", as in YAML and in a TypeScript type. `line_ends`:
+    nothing but closing punctuation or a comment follows the value on its line.
+    """
+    if not (3 if kind == "PASSWORD" else 8) <= len(value) <= _LABELED_VALUE_MAX_CHARS:
+        return False
+    lowered = value.lower()
+    if lowered in _NOT_A_SECRET_VALUE or lowered.startswith(_SECRET_REFERENCES) or "://" in value:
+        return False
+    if value[0] in "$[{<" or _TEMPLATE.search(value) or _MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value):
+        return False  # "$DB_PASS", "${PW}", "{{ .Values.pw }}", "<your-token>", "%s", "****", a stand-in
+    if value[0] in "!*&" and value[1:].isalpha():
+        return False  # a YAML tag, alias or anchor ("!Ref", "*default")
+    if value[0] == "/" or value.startswith(("./", "../", "~/")) or _WINDOWS_PATH.match(value):
+        return False  # a file that holds the secret
+    if _is_placeholder(value):
+        return False  # "your_password", "YOUR-API-KEY", "enter-token"
+    if quoted:
+        return True
+    if _is_code_call(value) or _is_dotted_name(value):
+        return False  # "os.getenv(", "env[", "settings.DB_PASSWORD", "process.env.TOKEN"
+    if _is_identifier(value):
+        if code:
+            return False  # a variable: "password = user_password", "connect(password=pw)"
+        if colon and (not line_ends or (value[0].isupper() and _LABEL_WORD.search(value))):
+            return False  # a type or prose: "password: PasswordField", "Password: see below"
+    return True
+
+
+def _label_start(text: str, end: int) -> Optional[int]:
+    """Where the label that ends at `end` starts: past label characters, and past a JSON
+    escape before it ("\\nDB_PASS"). None when the label is longer than _LABEL_MAX_CHARS."""
+    start = end
+    floor = max(0, end - _LABEL_MAX_CHARS - 1)
+    while start > floor and text[start - 1] in _LABEL_CHARACTERS:
+        start -= 1
+    if start == floor and start and text[start - 1] in _LABEL_CHARACTERS:
+        return None
+    if start and text[start - 1] == "\\" and start < end:
+        if text[start] in _ESCAPE_LETTERS:
+            start += 1
+        elif text[start] == "u" and end - start > 5 and all(c in "0123456789abcdefABCDEF" for c in text[start + 1 : start + 5]):
+            start += 5
+    return start
+
+
+# The body of a quoted value, up to its closing quote on the same line, with backslash escapes.
+_QUOTED_BODIES = {
+    quote: re.compile(r"(?:[^%s\\\r\n]|\\.){0,%d}(?=%s)" % (quote, _LABELED_VALUE_MAX_CHARS, quote))
+    for quote in ("'", '"', "`")
+}
+
+
+# A quote escaped once or more inside JSON strings: \" in JSON text, \\\" in JSON text that a
+# JSON string holds (a tool call's arguments that hold a file of JSON).
+_ESCAPED_QUOTE = re.compile(r'(?:\\\\){0,3}\\"')
+
+
+def _quoted_value(text: str, start: int, quote: str) -> Optional[int]:
+    """The end of a value that starts at `start`, after `quote`, before the closing quote."""
+    if quote.startswith("\\"):
+        end = text.find(quote, start, start + _LABELED_VALUE_MAX_CHARS + len(quote))
+        return None if end < 0 or "\n" in text[start:end] else end
+    body = _QUOTED_BODIES[quote].match(text, start)
+    return None if body is None else body.end()
+
+
+_VALUE_STOP = re.compile(r"[\s\"'`<>&;]")
+
+
+def _unquoted_value(text: str, start: int) -> Optional[int]:
+    """The end of a bare value: at a space, a quote, "&" or ";" (a query string, a connection
+    string), ", " (a list), a JSON escape, or unbalanced closing brackets. A negative number
+    for a run longer than any password: minus where the scan may go on, past that run."""
+    index = start
+    limit = min(len(text), start + _LABELED_VALUE_MAX_CHARS + 1)
+    while index < limit:
+        character = text[index]
+        if character.isspace() or character in "\"'`<>&;":
+            break
+        if character == "\\" and text[index + 1 : index + 2] in tuple(_ESCAPE_LETTERS) + ('"', "'", "u", "\\"):
+            break
+        if character == "," and (index + 1 == len(text) or text[index + 1].isspace()):
+            break
+        index += 1
+    else:
+        if index < len(text):
+            stop = _VALUE_STOP.search(text, index)
+            return -(stop.start() if stop else len(text))
+    end = index
+    for opener, closer in (("(", ")"), ("[", "]"), ("{", "}")):
+        while end > start and text[end - 1] == closer and text.count(opener, start, end) < text.count(closer, start, end):
+            end -= 1
+    return end if end > start else None
+
+
+def _line_ends(text: str, index: int) -> bool:
+    """Only closing punctuation, spaces or a comment follow `index` on its line."""
+    while index < len(text) and text[index] in " \t,;)]}\"'":
+        index += 1
+    return index == len(text) or text[index] in "\r\n#" or text.startswith(("//", "\\n", "\\r"), index)
+
+
+def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
+    """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
+    found: List[Tuple[int, int, str]] = []
+    size = len(text)
+    position = 0
+    while True:
+        hit = _LABEL_WORD.search(text, position)
+        if hit is None:
+            return found
+        end = hit.end()
+        while end < size and text[end] in _LABEL_CHARACTERS:
+            end += 1
+        position = end
+        if end - hit.start() > _LABEL_MAX_CHARS:
+            continue
+        start = _label_start(text, hit.start())
+        if start is None:
+            continue
+        while start < hit.start() and text[start] in ".-":
+            start += 1  # "--password", ".env"
+        if text.endswith(("://", ":\\/\\/"), 0, start):
+            continue  # the user of a URL ("https://x-access-token:PW@host"): the URL rule reads it
+        label = text[start:end].rstrip(".-")
+        kind = _label_kind(label) if label else None
+        if kind is None:
+            continue
+        span, resume = _value_after_label(text, start, end, kind)
+        if span is not None:
+            found.append(span)
+        position = max(position, resume)
+
+
+def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Optional[Tuple[int, int, str]], int]:
+    """The value after the label text[start:end], or None when no literal value follows, and
+    where the scan goes on."""
+    size = len(text)
+    flag = start >= 2 and text[start - 2 : start] == "--"
+    before = start - (2 if flag else 0)
+    while before and text[before - 1] in " \t":
+        before -= 1
+    keyword_argument = before > 0 and text[before - 1] in "(,"
+    index = end
+    escaped = _ESCAPED_QUOTE.match(text, index)
+    if escaped is not None:
+        index = escaped.end()
+    elif index < size and text[index] in "\"'":
+        index += 1
+    spaced = index < size and text[index] in " \t"
+    while index < size and text[index] in " \t":
+        index += 1
+    colon = False
+    if text.startswith((":=", "=>"), index):
+        index += 2
+        spaced = True
+    elif index < size and text[index] == "=" and not text.startswith("==", index):
+        index += 1
+    elif index < size and text[index] == ":" and text[index + 1 : index + 2] not in (":", "/", "\\"):
+        index += 1
+        colon = True
+    elif flag and spaced and index < size and text[index] != "-":
+        spaced = False  # "--password VALUE"
+    else:
+        return None, end
+    if index < size and text[index] in " \t":
+        spaced = spaced or not colon
+        while index < size and text[index] in " \t":
+            index += 1
+    code = spaced or keyword_argument
+    if kind == "AUTHORIZATION":
+        scheme = _authorization_scheme(text, index)
+        if scheme is None or scheme[0] not in _AUTHORIZATION_SCHEMES:
+            return None, end
+        index = scheme[1]
+        kind = "SECRET_KEY"
+        code = colon = False
+    quote = ""
+    escaped = _ESCAPED_QUOTE.match(text, index)
+    if escaped is not None:
+        quote = escaped.group(0)
+    elif index < size and text[index] in "\"'`":
+        quote = text[index]
+    if quote:
+        value_start = index + len(quote)
+        value_end = _quoted_value(text, value_start, quote)
+    else:
+        value_start = index
+        value_end = _unquoted_value(text, value_start)
+    if value_end is not None and value_end < 0:
+        return None, -value_end
+    if value_end is None or value_end <= value_start:
+        return None, end
+    value = text[value_start:value_end]
+    line_ends = bool(quote) or _line_ends(text, value_end)
+    # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
+    if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
+        return None, end
+    return (value_start, value_end, kind), value_end
+
+
+# The text _labeled_secrets read last and what it found: the PASSWORD and the SECRET_KEY finder
+# read the same text one after the other. Held by reference, so `is` cannot match another text.
+_LABELED_MEMO: contextvars.ContextVar[Optional[Tuple[str, List[Tuple[int, int, str]]]]] = contextvars.ContextVar(
+    "labeled_secrets_memo", default=None
+)
+
+
+def _labeled_secrets_of(text: str) -> List[Tuple[int, int, str]]:
+    memo = _LABELED_MEMO.get()
+    if memo is not None and memo[0] is text:
+        return memo[1]
+    found = _labeled_secrets(text)
+    _LABELED_MEMO.set((text, found))
+    return found
+
+
+class _LabeledFinder(_Gated):
+    """The values of one kind (PASSWORD or SECRET_KEY) after a label. Scanned only while
+    DETECT_LABELED_SECRETS is on, and for PASSWORD while DETECT_PASSWORDS is on too. Its
+    spans go after the spans of every other detector with the same bounds (detect_spans), so
+    a value that is also a key, an address or a number keeps that type."""
+
+    __slots__ = ("kind",)
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(_LABEL_WORD, ("=", ":", "--"))
+        self.kind = kind
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _possible(self, text: str) -> bool:
+        if not settings.DETECT_LABELED_SECRETS or (self.kind == "PASSWORD" and not settings.DETECT_PASSWORDS):
+            return False
+        return super()._possible(text) and _LABEL_WORD.search(text) is not None
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        for start, end, kind in _labeled_secrets_of(text):
+            if kind == self.kind:
+                yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        found = self.search(text)
+        return found if found is not None and found.span() == (0, len(text)) else None
+
+
+_LABELED_PASSWORDS = _LabeledFinder("PASSWORD")
+_LABELED_KEYS = _LabeledFinder("SECRET_KEY")
+
+
+def labeled_field_kind(label: Any) -> Optional[str]:
+    """PASSWORD or SECRET_KEY when a JSON field named `label` holds one, else None."""
+    if not isinstance(label, str) or not label or len(label) > _LABEL_MAX_CHARS:
+        return None
+    if not settings.DETECT_LABELED_SECRETS:
+        return None
+    kind = _label_kind(label.strip(".-_ "))
+    if kind == "PASSWORD" and not settings.DETECT_PASSWORDS:
+        return None
+    return kind
+
+
+# The label of the JSON field whose string value the engine is scanning (request_walk), or None.
+_FIELD_LABEL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("labeled_field", default=None)
+
+
+@contextmanager
+def field_label(label: Any) -> Iterator[None]:
+    """Scan the string value of a JSON field named `label`: when the label names a password or
+    a key, the whole value is replaced as one (see _field_label_span)."""
+    if labeled_field_kind(label) is None:
+        yield
+        return
+    reset = _FIELD_LABEL.set(label)
+    try:
+        yield
+    finally:
+        _FIELD_LABEL.reset(reset)
+
+
+def _without_labels_in_entropy_spans(text: str, raw_spans: List[_Span], labeled: List[_Span]) -> List[_Span]:
+    """`raw_spans` without an entropy span that holds a label and its value ("API_KEY=<key>", as
+    the entropy candidate takes "=" too) when the value is a labeled span: the label stays as
+    written and the value is replaced as the labeled span."""
+    ends = {span[0]: span[1] for span in labeled}
+    kept: List[_Span] = []
+    for span in raw_spans:
+        start, end, entity_type, _matched = span
+        if entity_type == "SECRET_KEY":
+            equals = text.find("=", start, end)
+            if 0 < equals - start <= _LABEL_MAX_CHARS and ends.get(equals + 1, -1) >= end:
+                continue
+        kept.append(span)
+    return kept
+
+
+def _field_label_span(text: str, patterns: List[Tuple[str, Any]]) -> Optional[_Span]:
+    """The whole of `text` as one span, when it is the value of a JSON field whose label names
+    a password or a key (field_label) and the active patterns hold that finder."""
+    label = _FIELD_LABEL.get()
+    kind = labeled_field_kind(label) if label is not None else None
+    if kind is None:
+        return None
+    start = 0
+    if kind == "AUTHORIZATION":
+        scheme = _authorization_scheme(text, 0)
+        if scheme is None or scheme[0] not in _AUTHORIZATION_SCHEMES:
+            return None
+        start, kind = scheme[1], "SECRET_KEY"
+    finder = _LABELED_PASSWORDS if kind == "PASSWORD" else _LABELED_KEYS
+    if not any(pattern is finder for _name, pattern in patterns):
+        return None
+    value = text[start:]
+    if not _labeled_value(value, kind, quoted=True, code=False, colon=False, line_ends=True):
+        return None
+    return start, len(text), kind, value
+
+
+
+# A date of birth: a date right after a label that says it is one ("DOB: 03/12/1980", "Date of
+# birth: March 12, 1980", "born on 12 March 1980", {"dob": "1980-03-12"}). Only the date is
+# replaced; the label stays. A date with no such label is an ordinary date (a deadline, a
+# release, a log line) and is left alone: the label is what tells the two apart.
+_MONTH_NAME = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
+    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+)
+_DAY_ORDINAL = r"\d{1,2}(?:st|nd|rd|th)?"
+_DOB_DATE = (
+    r"(?P<date>"
+    r"\d{1,2}(?P<s1>[/.-])\d{1,2}(?P=s1)(?:\d{4}|\d{2})"  # 03/12/1980, 12.03.80
+    r"|\d{4}(?P<s2>[/.-])\d{1,2}(?P=s2)\d{1,2}"  # 1980-03-12
+    r"|(?:19|20)\d{6}"  # 19800312
+    r"|" + _MONTH_NAME + r" " + _DAY_ORDINAL + r"(?:,? \d{4})?"  # March 12, 1980; Mar 12
+    r"|" + _DAY_ORDINAL + r"(?: of)? " + _MONTH_NAME + r",?(?: \d{4})?"  # 12 March 1980
+    r"|\d{1,2}-" + _MONTH_NAME + r"-(?:\d{4}|\d{2})"  # 12-Mar-1980
+    r")"
+)
+# The label, then what may stand between it and the date: quotes (a JSON or YAML key), a
+# format hint in brackets, ":", "=", "-", "|", "is" or "was". Every part is bounded.
+_DOB_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?i:d\.?o\.?b\.?|date[ _-]?of[ _-]?birth|birth[ _-]?date|birthday|born(?: on)?)"
+    + r"(?:[ \t]{0,3}\((?i:[a-z/. -]){1,12}\))?"
+    + r"(?:\\?[\"'])?[ \t]{0,3}(?:(?:[:=|-]|is|was)[ \t]{0,3})?(?:\\?[\"'])?[ \t]{0,3}"
+    + r"(?i:" + _DOB_DATE + r")"
+    + _ASCII_RIGHT_BOUNDARY
+)
+_DOB_GATE = re.compile(r"(?i:d\.?o\.?b|birth|born)")
+
+
+def _valid_day_month(day: int, month: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= 31
+
+
+def _dob_value(value: str) -> Optional[Tuple[int, int]]:
+    """The date in `value`, a label and a date, as (start, end), or None when it is no date."""
+    if not settings.DETECT_DATES_OF_BIRTH:
+        return None
+    found = _DOB_PATTERN.fullmatch(value)
+    if found is None:
+        return None
+    date = found.group("date")
+    numbers = [int(part) for part in re.findall(r"\d+", date)]
+    year = 0
+    if found.group("s1"):  # day and month, in either order, then the year
+        first, second, year = numbers
+        valid = _valid_day_month(first, second) or _valid_day_month(second, first)
+    elif found.group("s2"):  # year, month, day
+        year, month, day = numbers
+        valid = _valid_day_month(day, month)
+    elif date.isdigit():  # YYYYMMDD
+        year = int(date[:4])
+        valid = _valid_day_month(int(date[6:]), int(date[4:6]))
+    else:  # a day and a month name, perhaps a year
+        valid = 1 <= numbers[0] <= 31
+        year = numbers[1] if len(numbers) > 1 else 0
+    if not valid or (year >= 100 and not 1850 <= year <= 2100):
+        return None
+    return found.span("date")
+
+
+# A postal address: a house number, a street name and a street type ("1600 Pennsylvania Avenue
+# NW", "221B Baker Street"), with a unit ("Apt 4B", "Suite 200", "#12") and a city, US state and
+# ZIP code after it when they are there ("Springfield, IL 62704"); and a post office box. The
+# street name is one to four capitalised words, so lower-case prose never matches. A street type
+# that is also an ordinary word in titles (Court, Place, Way, Square) counts only with a unit or
+# a city and state after it ("9 Supreme Court" is not an address), and a street type followed by
+# another capitalised word with no comma ("5 Ways Remote Teams Drive Growth") is a title, not an
+# address.
+_STREET_WORD = r"(?!(?:The|And|Of|To|For|In|On|At|With|Or|A|An|By|Is|My|Our|Your|From) )(?:[A-Z][A-Za-z'.-]{0,24}|\d{1,3}(?:st|nd|rd|th))"
+_STREET_TYPES_ALONE = (
+    "street", "st", "avenue", "ave", "road", "rd", "boulevard", "blvd", "lane", "ln", "drive", "dr",
+    "parkway", "pkwy", "highway", "hwy", "terrace", "ter", "expressway", "expy", "turnpike", "tpke",
+)
+_STREET_TYPES_WITH_MORE = (
+    "court", "ct", "place", "pl", "way", "circle", "cir", "square", "sq", "trail", "trl", "plaza",
+    "close", "crescent", "loop", "row", "path",
+)
+# The street types that are whole words, after which a full stop ends a sentence.
+_STREET_TYPE_WORDS = frozenset(name for name in _STREET_TYPES_ALONE + _STREET_TYPES_WITH_MORE if len(name) > 4) | {
+    "road", "lane", "way", "loop", "row", "path",
+}
+_US_STATES = frozenset(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ "
+    "NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR VI GU AS MP".split()
+)
+_ADDRESS_TAIL = (
+    # A unit, then the city, the state and the ZIP code, each optional.
+    r"(?P<unit>,?[ ](?:(?i:apt|apartment|suite|ste|unit|fl|floor|rm|room|bldg|building)\.?[ ]?#?"
+    r"|\#[ ]?)[A-Za-z0-9-]{1,8}(?![A-Za-z0-9_]))?"
+    r"(?P<city>(?:,[ ]?|[ ]|\r?\n|\\n)[A-Z][A-Za-z.'-]{1,24}(?:[ ][A-Z][A-Za-z.'-]{1,24}){0,3},?[ ]"
+    r"(?P<state>[A-Z]{2})(?:[ ]{1,2}\d{5}(?:-\d{4})?)?(?![A-Za-z0-9_]))?"
+    # A capitalised word right after, which _address_value reads and leaves out of the span.
+    r"(?P<next>[ ]{1,3}[A-Z][a-z])?"
+)
+_ADDRESS_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?<![#./,-])\d{1,6}(?:[A-Za-z]|-\d{1,6}[A-Za-z]?)?[ ]"
+    + _STREET_WORD + r"(?:[ ]" + _STREET_WORD + r"){0,3}[ ]"
+    + r"(?P<type>(?i:" + "|".join(_STREET_TYPES_ALONE + _STREET_TYPES_WITH_MORE) + r"))\.?"
+    + r"(?![A-Za-z0-9_])(?:[ ](?:[NS][EW]?|[EW])\.?(?![A-Za-z0-9_]))?(?P<street_end>)"
+    + _ADDRESS_TAIL
+)
+_PO_BOX_PATTERN = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?i:p\.?[ ]?o\.?[ ]?box|post[ ]office[ ]box)[ ]{1,2}#?\d{1,8}(?![A-Za-z0-9_])"
+    + _ADDRESS_TAIL
+)
+_ADDRESS_GATE = re.compile(r"\d[A-Za-z]?[ ][A-Z]")
+_PO_BOX_GATE = re.compile(r"(?i:box)[ ]{1,2}#?\d")
+
+
+def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, int]]:
+    """The address in `value` as (0, end), or None.
+
+    A city whose state is no US state code is left out. A street type that is also an ordinary
+    word in titles needs a unit or a city and state after it, and a street with neither that is
+    followed by another capitalised word is read as a title.
+    """
+    if not settings.DETECT_POSTAL_ADDRESSES:
+        return None
+    found = pattern.fullmatch(value)
+    if found is None:
+        return None
+    city = found.group("state") in _US_STATES
+    unit = found.group("unit") is not None
+    whole = found.start("next") if found.group("next") is not None else len(value)
+    if city:
+        return 0, whole
+    end = found.end("unit") if unit else found.start("city") if found.group("city") else whole
+    street_type = found.groupdict().get("type")
+    if street_type is None:  # a post office box
+        return 0, end
+    if not (street_type.istitle() or street_type.isupper() or street_type.islower()):
+        return None  # "12 Main street" is read; "12 Main sTREET" is not
+    # A city and a region code after a comma or a line break, US or not ("9 Main Court,
+    # Toronto, ON"): the street is an address, and only the city stays.
+    placed = found.group("city") is not None and found.group("city")[0] != " "
+    if not unit:
+        if street_type.lower() not in _STREET_TYPES_ALONE and not placed:
+            return None
+        if found.group("city") is not None and found.group("city")[0] == " ":
+            return None  # "5 Ways Teams Drive Growth In US": a title
+        if found.group("next") is not None and value[found.end("type") : found.end("type") + 1] != ".":
+            return None  # after "Rd." a capital starts the next sentence
+    if end == found.end("type") + 1 and street_type.lower() in _STREET_TYPE_WORDS:
+        end -= 1  # the full stop after "Street" ends the sentence
+    return 0, end
+
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
@@ -941,6 +1541,35 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
     # listed password, but never a key.
     ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
+    # Provider keys with a prefix of their own. The entropy check reads them only when their
+    # characters are random enough, and never in a profile that turns the entropy tier off: a
+    # GitLab token is 26 characters, a Hugging Face token holds letters only. A Stripe
+    # publishable key (pk_) is public and is not one of them.
+    (
+        "AWS_API_KEY",
+        _Gated(
+            re.compile(
+                _ASCII_LEFT_BOUNDARY
+                + r"(?:AIza[0-9A-Za-z_-]{35}"  # Google API key
+                + r"|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,247}|whsec_[0-9A-Za-z]{32,128}"  # Stripe
+                + r"|hf_[A-Za-z0-9]{34}|api_org_[A-Za-z0-9]{34}"  # Hugging Face
+                # GitLab: personal, deploy, runner, CI job, pipeline trigger, feed, incoming mail,
+                # agent, OAuth application, service account and feature flag tokens.
+                + r"|gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|oas|soat|ffct)-[0-9A-Za-z_-]{20,256}(?:\.[0-9A-Za-z_-]{1,64}){0,3})"
+                + _ASCII_RIGHT_BOUNDARY
+            ),
+            ("AIza", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_", "hf_", "api_org_")
+            + tuple(f"gl{kind}-" for kind in ("pat", "dt", "rt", "cbt", "ptt", "ft", "imt", "agent", "oas", "soat", "ffct")),
+        ),
+    ),
+    # A password or a key after a label (see _labeled_secrets).
+    ("PASSWORD", _LABELED_PASSWORDS),
+    ("SECRET_KEY", _LABELED_KEYS),
+    # A date of birth after its label, and a postal address (DETECT_DATES_OF_BIRTH,
+    # DETECT_POSTAL_ADDRESSES). Two HIPAA Safe Harbor identifiers with no fixed digit shape.
+    ("DATE_OF_BIRTH", _Checked(_DOB_PATTERN, ("",), _dob_value, _DOB_GATE)),
+    ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
+    ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
 ]
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
@@ -979,7 +1608,8 @@ NER_DISABLED_WARNING = (
     "Name redaction is off. The Tier 3 NER model is not loaded, so people's names will "
     "not be redacted. Email addresses, card numbers, SSNs and other structured "
     "identifiers are still redacted normally. To redact names, set "
-    "ENABLE_TIER3_ONNX_NER=true and point ONNX_MODEL_PATH at the model file."
+    "ENABLE_TIER3_ONNX_NER=true and point ONNX_MODEL_PATH at the model file, or set "
+    "NER_PLUGIN_URL to a name-detection service you run inside your network."
 )
 
 # Candidate pattern for Shannon Entropy evaluation
@@ -1146,6 +1776,7 @@ NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | _SCHEMA_CONTAINE
 _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
     {
         "PHONE", "LONG_DIGIT_RUN", "IP_ADDRESS", "MRN", "SECRET_KEY", "PERSON", "PASSWORD",
+        "DATE_OF_BIRTH", "POSTAL_ADDRESS",
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
 )
@@ -1392,6 +2023,47 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
             raw_spans, syntax_hashes.syntax_hash_regions(text), syntax_hashes.HASH_EXEMPT_TYPES
         )
     return raw_spans
+
+
+# Types found by what stands next to the value (a label, "born on", a street word) rather
+# than by the value's own shape. The same value written again without that context is not
+# found by the rule, so it is found as a repeat of the value (_with_repeats).
+_REPEATED_TYPES = frozenset({"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS"})
+# Shorter values are left to their context: replacing every "abc12" in a text would change
+# words that only look like the value.
+_REPEAT_MIN_CHARS = 8
+
+
+def _stands_alone(text: str, start: int, end: int) -> bool:
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return not (before.isalnum() or before == "_" or after.isalnum() or after == "_")
+
+
+def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """The spans, plus a span for each other place a context-found value is written again.
+
+    "password: Tr0ub4dor&3 ... I typed Tr0ub4dor&3" found the first one only, and the second
+    reached the provider. A repeat counts only where it stands alone (not inside a longer
+    word), and gets the type of the value it repeats.
+    """
+    values: Dict[str, str] = {}
+    for start, end, entity_type, _matched in raw_spans:
+        if entity_type in _REPEATED_TYPES and end - start >= _REPEAT_MIN_CHARS:
+            values.setdefault(text[start:end], entity_type)
+    if not values:
+        return raw_spans
+    taken = {(span[0], span[1]) for span in raw_spans}
+    added: List[_Span] = []
+    for value, entity_type in values.items():
+        start = text.find(value)
+        while start != -1:
+            end = start + len(value)
+            if (start, end) not in taken and _stands_alone(text, start, end):
+                added.append((start, end, entity_type, value))
+                taken.add((start, end))
+            start = text.find(value, start + 1)
+    return raw_spans + added if added else raw_spans
 
 
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
@@ -2022,7 +2694,8 @@ class PIIEngine:
 
     - Tier 1: Microsecond regex for structured identifiers.
     - Tier 2: Shannon Entropy filter for high-entropy secrets and keys.
-    - Tier 3: Contextual Named Entity Recognition via a loaded ONNX model.
+    - Tier 3: Contextual Named Entity Recognition via a loaded ONNX model and/or a
+      name-detection service the operator runs (NER_PLUGIN_URL).
     """
 
     def __init__(
@@ -2042,7 +2715,12 @@ class PIIEngine:
         self._tenant_mappings: Dict[str, str] = {}
         self._global_strict_profile: CompiledProfile = CompiledProfile(name="global_strict")
 
+        self._ner_plugin: Optional[ner_plugin.NamePlugin] = None
+        # Why NER_PLUGIN_URL could not be used, for the start-up check; "" when it could.
+        self.ner_plugin_problem = ""
+
         self._init_onnx_model()
+        self._init_ner_plugin()
         self._init_custom_regex()
 
     def _init_onnx_model(self) -> None:
@@ -2072,6 +2750,12 @@ class PIIEngine:
             logger.error("Failed to initialize ONNX NER pipeline: %s", exc)
             self._onnx_session = None
             self._tokenizer = None
+
+    def _init_ner_plugin(self) -> None:
+        """The name-detection service NER_PLUGIN_URL names, when Tier 3 is on. No call is made here."""
+        if not self.enable_tier3:
+            return
+        self._ner_plugin, self.ner_plugin_problem = ner_plugin.from_settings(settings)
 
     def _init_custom_regex(self) -> None:
         """Loads and compiles BYOR (Bring Your Own Regex) patterns via re2 and builds Policy Profiles."""
@@ -2166,8 +2850,8 @@ class PIIEngine:
 
     @property
     def name_redaction_active(self) -> bool:
-        """True only when a Tier 3 NER model is actually loaded and usable."""
-        return bool(self.enable_tier3 and self._onnx_session and self._tokenizer)
+        """True only when a Tier 3 NER model is loaded or a name-detection service is configured."""
+        return bool(self.enable_tier3 and ((self._onnx_session and self._tokenizer) or self._ner_plugin))
 
     def describe_ner_coverage(self) -> Dict[str, Any]:
         """Report whether name (PERSON) redaction is actually in force, and for whom."""
@@ -2179,19 +2863,32 @@ class PIIEngine:
             if profile.tier3_ner_entities
         )
         active = self.name_redaction_active
+        plugin = self._ner_plugin if self.enable_tier3 else None
+        if plugin is not None:
+            from llm_shield_proxy.core.startup_checks import url_for_log
+
+            plugin_report: Optional[Dict[str, Any]] = {
+                "url": url_for_log(plugin.url),
+                "on_error": "refuse" if plugin.refuse_on_error else "warn",
+                "failing": plugin.failing,
+                "last_failure_reason": plugin.last_failure_reason,
+            }
+        else:
+            plugin_report = None
         return {
             "name_redaction_active": active,
             "model_loaded": bool(self._onnx_session and self._tokenizer),
             "tier3_enabled": bool(self.enable_tier3),
             "model_path": settings.ONNX_MODEL_PATH or None,
+            "plugin": plugin_report,
             "declared_entities": sorted(TIER3_NER_ENTITIES),
             "profiles_expecting_ner": expecting,
             "unbacked_profiles": [] if active else expecting,
             "reason": None
             if active
             else (
-                "no ONNX NER model is loaded; there is no heuristic fallback, so no "
-                "PERSON spans are produced for any profile"
+                "no ONNX NER model is loaded and no name-detection service (NER_PLUGIN_URL) is "
+                "set; there is no heuristic fallback, so no PERSON spans are produced for any profile"
             ),
         }
 
@@ -2314,20 +3011,29 @@ class PIIEngine:
         # text, a long run's interior too: the ceilings above bound decoding and the entropy
         # tier, not the structured patterns, which found nothing in the middle of a path or
         # token list over 8,192 characters.
+        # A value after a label is added after every other detection (below), so a detection of
+        # another type with the same bounds goes first and keeps its type.
+        labeled: List[Tuple[int, int, str, str]] = []
         with tracer.start_as_current_span("regex_tier"):
             for entity_type, pattern in _patterns_that_can_match(tier1_patterns, text):
+                found_in = labeled if isinstance(pattern, _LabeledFinder) else raw_spans
                 for match in pattern.finditer(text):
                     matched_text = match.group(0)
                     # classify_tier1_match is deliberately NOT called here.
-                    raw_spans.append((match.start(), match.end(), entity_type, matched_text))
+                    found_in.append((match.start(), match.end(), entity_type, matched_text))
+            if not (tier1_only or formats_of_1_8):
+                whole_field = _field_label_span(text, tier1_patterns)
+                if whole_field is not None:
+                    labeled.append(whole_field)
 
         # Tier 1b: the same patterns over a confusables-folded copy.
         if not text.isascii():
             folded = text.translate(_CONFUSABLE_TRANSLATION)
             if len(folded) == len(text) and folded != text:
                 for entity_type, pattern in _patterns_that_can_match(tier1_patterns, folded):
+                    found_in = labeled if isinstance(pattern, _LabeledFinder) else raw_spans
                     for match in pattern.finditer(folded):
-                        raw_spans.append((match.start(), match.end(), entity_type, text[match.start():match.end()]))
+                        found_in.append((match.start(), match.end(), entity_type, text[match.start():match.end()]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
         if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
@@ -2494,10 +3200,52 @@ class PIIEngine:
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
 
+        # Tier 3 through the operator's own name-detection service (NER_PLUGIN_URL). It runs
+        # alongside the ONNX model when both are set; the overlap rule below merges them.
+        plugin = self._ner_plugin
+        if not self.enable_tier3 or tier1_only or "PERSON" not in active_profile.tier3_ner_entities:
+            plugin = None  # names not wanted here: the text is not sent
+        if plugin is not None and not metered and ner_plugin.on_event_loop():
+            # A streamed reply is scanned on the event loop: a network call here would hold up
+            # every other request. Its names are not checked; never cache this result.
+            ner_plugin.skipped_on_event_loop()
+            scan_cache.scan_incomplete()
+            plugin = None
+        if plugin is not None:
+            with tracer.start_as_current_span("ner_plugin_tier"):
+                try:
+                    for start_char, end_char, entity in plugin.find_names(text):
+                        raw_spans.append((start_char, end_char, entity, text[start_char:end_char]))
+                except ner_plugin.NamePluginFailed as exc:
+                    # Request text under NER_PLUGIN_ON_ERROR=refuse: the request is answered
+                    # 503 and not forwarded (the request paths' handling of an engine error).
+                    # Other text is forwarded unscanned on any error by its callers, so a
+                    # failure there drops the names only, never the other detectors' spans.
+                    if metered and plugin.refuse_on_error:
+                        logger.error(
+                            "Name-detection service failed (%s: %s); the request is refused "
+                            "(NER_PLUGIN_ON_ERROR=refuse)",
+                            exc.reason,
+                            exc,
+                        )
+                        raise
+                    logger.warning(
+                        "Name-detection service failed (%s: %s); NO name (PERSON) spans were "
+                        "produced for this text",
+                        exc.reason,
+                        exc,
+                    )
+                    scan_cache.scan_incomplete()  # never repeat this result from the cache
+
+        if labeled:
+            raw_spans = _without_labels_in_entropy_spans(text, raw_spans, labeled) + labeled
+
         # Request text only: a reply scan reads a held window of a stream, too short for the
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
+        if not formats_of_1_8:
+            raw_spans = _with_repeats(text, raw_spans)
         choices = None
         if operator_choices and not (tier1_only or formats_of_1_8):
             choices = redaction_choices.current(
@@ -2607,6 +3355,10 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
+        # The value of a field named like a password is read with its label, which the key of a
+        # cached scan does not hold.
+        if _FIELD_LABEL.get() is not None:
+            return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)
         if not scope.unchanged():

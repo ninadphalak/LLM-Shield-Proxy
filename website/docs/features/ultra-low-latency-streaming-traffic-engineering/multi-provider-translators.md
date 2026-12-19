@@ -32,7 +32,7 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Role Alternation:** Some providers (like Anthropic) enforce strictly alternating `user` and `assistant` roles. The translator automatically collapses consecutive `user` messages into a single block to prevent API `400` errors.
-* **Feature Parity:** The proxy adapts a documented subset of fields. Unsupported parameters are stripped, which may change semantics. For Anthropic, tools are among them: see [Anthropic Adapter Implementation](./anthropic-adapter-implementation.md).
+* **Feature Parity:** The proxy adapts a documented subset of fields. Unsupported parameters are stripped, which may change semantics. For Anthropic, images are among them; function tools are translated. See [Anthropic Adapter Implementation](./anthropic-adapter-implementation.md).
 
 ## FAQ
 
