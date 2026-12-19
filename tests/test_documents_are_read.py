@@ -322,6 +322,40 @@ def test_other_files_are_left_to_the_rules_that_applied_before(scan):
     assert _redact(copy.deepcopy(payload)) == payload
 
 
+def test_a_pdf_with_a_damaged_late_or_missing_header_is_still_read(scan):
+    # Lenient readers (pypdf among them) open all three from the file's objects and trailer.
+    # Until 1.13 the proxy looked only for "%PDF-" in the first 1024 bytes and sent these unread.
+    pdf = _pdf([[f"Contact {EMAIL}"]])
+    for name, data in {
+        "damaged": b"$" + pdf[1:],
+        "late": b"\x00" * 1500 + pdf,
+        "missing": pdf.replace(b"%PDF-1.4\n", b""),
+    }.items():
+        out = _redact(_openai(data, filename="notes.bin", media_type="application/octet-stream"))
+        part = out["messages"][0]["content"][1]
+        assert part["type"] == "text" and EMAIL not in part["text"], name
+
+
+def test_a_part_that_says_it_is_a_pdf_is_refused_when_it_cannot_be_read(scan):
+    with pytest.raises(DocumentRefused) as caught:
+        _redact(_anthropic(b"Plain bytes that no reader opens as a PDF"))
+    assert caught.value.reason == "malformed" and caught.value.kind == "pdf"
+
+
+def test_a_picture_is_not_read_as_a_pdf_for_bytes_inside_it(scan):
+    png = b"\x89PNG\r\n\x1a\n" + b"pixels /Root startxref " * 10
+    payload = _openai(png, filename="photo.png", media_type="image/png")
+    assert _redact(copy.deepcopy(payload)) == payload
+
+
+def test_a_file_that_is_both_a_pdf_and_a_word_file_is_read_as_both(scan):
+    clean_word = _docx(body=_paragraphs("Agenda"))
+    for data in (clean_word + _pdf([[f"Contact {EMAIL}"]]), _pdf([["Agenda"]]) + _docx(body=_paragraphs(EMAIL))):
+        out = _redact(_openai(data, filename="x.docx"))
+        part = out["messages"][0]["content"][1]
+        assert part["type"] == "text" and EMAIL not in part["text"]
+
+
 # --- Word ---------------------------------------------------------------------------------------
 
 
@@ -365,6 +399,52 @@ def test_a_zip_that_is_not_a_word_file_is_left_alone(scan):
         archive.writestr("notes.txt", "nothing")
     payload = _openai(out.getvalue(), filename="bundle.zip", media_type="application/zip")
     assert _redact(copy.deepcopy(payload)) == payload
+
+
+def test_a_word_file_with_bytes_before_its_zip_is_read(scan):
+    # A zip reader finds the archive by the directory at its end, so bytes in front of it
+    # (a self-extracting stub, or junk) do not stop another reader from opening it.
+    data = b"\x00" * 300 + _docx(body=_paragraphs(f"Write to {EMAIL}"))
+    part = _redact(_openai(data, filename="x.bin", media_type="application/octet-stream"))["messages"][0]["content"][1]
+    assert part["type"] == "text" and EMAIL not in part["text"]
+
+
+def test_a_word_file_whose_body_is_not_at_word_document_xml_is_read(scan):
+    # Word finds the main part through the package's content types, at any path.
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/main.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        )
+        archive.writestr("word/main.xml", f"<w:document {_W}><w:body>{_paragraphs(EMAIL)}</w:body></w:document>")
+    part = _redact(_openai(out.getvalue(), filename="x.docx"))["messages"][0]["content"][1]
+    assert part["type"] == "text" and EMAIL not in part["text"]
+
+
+def test_a_word_file_with_two_members_of_one_name_is_unreadable(scan):
+    out = io.BytesIO()
+    with pytest.warns(UserWarning), zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("word/document.xml", f"<w:document {_W}><w:body>{_paragraphs(EMAIL)}</w:body></w:document>")
+        archive.writestr("word/document.xml", f"<w:document {_W}><w:body>{_paragraphs('Agenda')}</w:body></w:document>")
+    with pytest.raises(DocumentRefused) as caught:
+        _redact(_openai(out.getvalue(), filename="x.docx"))
+    assert caught.value.reason == "malformed" and caught.value.kind == "docx"
+
+
+def test_a_part_that_says_it_is_a_word_file_is_refused_when_it_is_not_one(scan):
+    for data in (b"not a zip at all", _docx_less_zip()):
+        with pytest.raises(DocumentRefused) as caught:
+            _redact(_openai(data, filename="letter.docx", media_type="application/octet-stream"))
+        assert caught.value.reason == "malformed" and caught.value.kind == "docx"
+
+
+def _docx_less_zip() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("notes.txt", "nothing")
+    return out.getvalue()
 
 
 def test_a_word_file_with_a_dtd_is_unreadable(scan):

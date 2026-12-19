@@ -55,7 +55,16 @@ _MAX_DEPTH = 64
 
 # A PDF's header may sit anywhere in its first 1024 bytes.
 _PDF_HEADER_WINDOW = 1024
-_ZIP_MAGIC = b"PK\x03\x04"
+# Bytes that only a PDF carries: its header (or the rest of it, when its first byte is
+# damaged), its cross-reference marker and its catalog key.
+_PDF_MARKERS = (b"%PDF", b"PDF-1.", b"PDF-2.", b"startxref", b"/Root")
+# PNG, JPEG, GIF and WebP (RIFF) files.
+_PICTURE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF")
+# A zip's end-of-directory record sits in its last 22 bytes plus a comment of up to 64 KiB.
+_ZIP_DIRECTORY_WINDOW = 22 + 65535
+_WORD_EXTENSIONS = (".docx", ".docm", ".dotx", ".dotm")
+# A package whose content types or relationships name a Word main part.
+_WORD_PACKAGE_MARKERS = (b"wordprocessingml.document.main", b"wordprocessingml.template.main")
 
 # Word parts that hold text a reader of the file sees or the file carries.
 _WORD_TEXT_PART = re.compile(
@@ -151,6 +160,8 @@ class _Found:
     encoded: str
     filename: str
     replace: Callable[[Dict[str, Any], str], Dict[str, Any]]
+    # The media type the part names for itself (source.media_type, mimeType), if any.
+    media_type: str = ""
 
 
 # --- Where documents are, and what replaces one -------------------------------------------
@@ -193,7 +204,7 @@ def _document_at(node: Dict[str, Any]) -> Optional[_Found]:
     if kind == "document":
         source = node.get("source")
         if isinstance(source, dict) and source.get("type") == "base64" and isinstance(source.get("data"), str):
-            return _Found(source["data"], "", _anthropic_text_source)
+            return _Found(source["data"], "", _anthropic_text_source, str(source.get("media_type") or ""))
     if kind == "file":
         file = node.get("file")
         if isinstance(file, dict) and isinstance(file.get("file_data"), str):
@@ -203,7 +214,8 @@ def _document_at(node: Dict[str, Any]) -> Optional[_Found]:
     for key in ("inlineData", "inline_data"):
         inline = node.get(key)
         if isinstance(inline, dict) and isinstance(inline.get("data"), str):
-            return _Found(inline["data"], "", _gemini_text_part(key))
+            media_type = inline.get("mimeType", inline.get("mime_type"))
+            return _Found(inline["data"], "", _gemini_text_part(key), str(media_type or ""))
     return None
 
 
@@ -236,13 +248,66 @@ def _decode(payload: str, limit: Optional[int] = None) -> Optional[bytes]:
         return None
 
 
-def _sniff(head: bytes) -> Optional[str]:
-    """'pdf', 'zip' or None, from a file's first bytes."""
-    if b"%PDF-" in head[:_PDF_HEADER_WINDOW]:
+def _declared(found: _Found, uri_media_type: str) -> str:
+    """'pdf', 'docx' or '': what the part says it is, by its media type or its file name."""
+    named = " ".join((found.media_type, uri_media_type)).lower()
+    filename = found.filename.lower().rstrip()
+    if "pdf" in named or filename.endswith(".pdf"):
         return "pdf"
-    if head.startswith(_ZIP_MAGIC):
-        return "zip"
-    return None
+    if "wordprocessingml" in named or filename.endswith(_WORD_EXTENSIONS):
+        return "docx"
+    return ""
+
+
+def _looks_like_pdf(data: bytes) -> bool:
+    """True when the bytes may be read as a PDF by some reader.
+
+    Not only a header in the first 1024 bytes: lenient readers (pypdf among them) open a PDF
+    whose header is late, damaged or missing, from its objects and trailer. A file with any
+    of these markers is read as a PDF; one that then cannot be read is refused.
+    """
+    if b"%PDF-" in data[:_PDF_HEADER_WINDOW]:
+        return True
+    if data.startswith(_PICTURE_MAGIC):
+        # A picture is not read as a PDF for a marker inside its compressed pixels; a
+        # picture that declares itself a PDF is (see _kinds).
+        return False
+    return any(marker in data for marker in _PDF_MARKERS)
+
+
+def _zip_names(data: bytes) -> Optional[List[str]]:
+    """The member names of a zip archive anywhere in the bytes (a reader finds a zip by the
+    directory at its end, not by its first bytes); None when there is none."""
+    if b"PK\x05\x06" not in data[-(_ZIP_DIRECTORY_WINDOW):]:
+        return None
+    try:
+        return zipfile.ZipFile(io.BytesIO(data)).namelist()
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError, NotImplementedError):
+        return None
+
+
+def _is_word_package(archive: zipfile.ZipFile, names: List[str], budget: List[int]) -> bool:
+    """True when a zip is a Word document: it has parts under word/ (a damaged or renamed
+    main part is still a Word file to a lenient reader), or its content types name a Word
+    main part, which Word opens wherever in the package it is."""
+    if any(name.startswith("word/") for name in names):
+        return True
+    name = "[Content_Types].xml"
+    return name in names and any(marker in _read_zip_member(archive, name, budget) for marker in _WORD_PACKAGE_MARKERS)
+
+
+def _kinds(data: bytes, declared: str) -> List[str]:
+    """The formats the bytes are read as, in order: 'pdf', 'zip', or both (a file can be
+    both, and which one a reader sees depends on the reader)."""
+    kinds: List[str] = []
+    is_zip = _zip_names(data) is not None
+    # A part that says it is a PDF is read as one unless its bytes are a zip: a Word file
+    # sent with a PDF media type is read as the Word file it is.
+    if _looks_like_pdf(data) or (declared == "pdf" and not is_zip):
+        kinds.append("pdf")
+    if is_zip or declared == "docx":
+        kinds.append("zip")
+    return kinds
 
 
 def _deadline_check(deadline: float) -> None:
@@ -459,37 +524,55 @@ def _external_targets(data: bytes) -> str:
     return "\n".join(targets)
 
 
-def _docx_text(data: bytes, max_bytes: int, deadline: float) -> Optional[str]:
-    """A Word file's text; None when the zip is not a Word document."""
+def _looks_like_xml(data: bytes) -> bool:
+    return data.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+
+
+def _docx_text(data: bytes, max_bytes: int, deadline: float, declared: bool = False) -> Optional[str]:
+    """A Word file's text; None when the zip is not a Word document.
+
+    `declared`: the part says it is a Word file, so a zip that is not one, or bytes that are
+    not a zip, are unreadable rather than left alone.
+    """
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-        names = archive.namelist()
-    except (zipfile.BadZipFile, ValueError, OSError):
+        infos = archive.infolist()
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError, NotImplementedError):
+        if declared:
+            raise _Unreadable("malformed") from None
         return None
-    if "word/document.xml" not in names:
-        return None
+    names = [info.filename for info in infos]
     if len(data) > max_bytes:
         raise _Unreadable("too_large")
     try:
-        if any(name.startswith("word/embeddings/") for name in names):
-            raise _Unreadable("embedded_files")
-        if any(info.flag_bits & 0x1 for info in archive.infolist()):
+        if len(set(names)) != len(names):
+            # Two members with one name: readers differ on which one they open (this one
+            # opens the last), so the text read here may not be the text another reads.
+            raise _Unreadable("malformed")
+        if any(info.flag_bits & 0x1 for info in infos):
             raise _Unreadable("encrypted")
         budget = [_WORD_MAX_EXPANDED_BYTES]
+        if not _is_word_package(archive, names, budget):
+            if declared:
+                raise _Unreadable("malformed")
+            return None
+        if any(name.startswith("word/embeddings/") for name in names):
+            raise _Unreadable("embedded_files")
         parts: List[str] = []
-        body_parts = ["word/document.xml"] + sorted(
-            name for name in names if name != "word/document.xml" and _WORD_TEXT_PART.fullmatch(name)
-        )
-        for name in body_parts:
+        # The main part first, then every other XML part of the package: Word finds its parts
+        # through relationships, so a header or the body itself may sit at any path.
+        ordered = sorted(names, key=lambda name: (name != "word/document.xml", name))
+        for name in ordered:
+            if name.endswith("/"):
+                continue
             _deadline_check(deadline)
-            parts.append(_word_body_text(_read_zip_member(archive, name, budget), deadline))
-        for name in sorted(name for name in names if _WORD_OTHER_TEXT_PART.fullmatch(name)):
-            parts.append(_all_text(_read_zip_member(archive, name, budget)))
-        for name in sorted(name for name in names if _WORD_RELATIONSHIP_PART.fullmatch(name)):
-            parts.append(_external_targets(_read_zip_member(archive, name, budget)))
-        for name in _WORD_PROPERTY_PARTS:
-            if name in names:
-                parts.append(_all_text(_read_zip_member(archive, name, budget)))
+            member = _read_zip_member(archive, name, budget)
+            if name.endswith(".rels"):
+                parts.append(_external_targets(member))
+            elif _WORD_OTHER_TEXT_PART.fullmatch(name) or name in _WORD_PROPERTY_PARTS:
+                parts.append(_all_text(member))
+            elif _looks_like_xml(member):
+                parts.append(_word_body_text(member, deadline))
         return "\n\n".join(part.strip("\n") for part in parts if part.strip())
     except _Unreadable:
         raise
@@ -519,33 +602,42 @@ def _limits() -> _Limits:
 def _read(found: _Found, limits: _Limits) -> Optional[Tuple[str, str]]:
     """(kind, text) of a document; None when the bytes are not a PDF or Word file.
 
-    Raises _KindUnreadable when they are one and it cannot be read in full.
+    Raises _KindUnreadable when they are one and it cannot be read in full. Bytes that can
+    be read as both a PDF and a Word file are read as both, and the text of each is scanned.
     """
-    _declared, payload = _payload_of(found.encoded)
-    head = _decode(payload, _PDF_HEADER_WINDOW)
-    kind = _sniff(head) if head is not None else None
-    if kind is None:
-        return None
+    uri_media_type, payload = _payload_of(found.encoded)
+    declared = _declared(found, uri_media_type)
     data = _decode(payload)
     if data is None:
+        # Not base64: the request walk handles the string as text (it is not a file anyone
+        # can open as sent).
+        return None
+    kinds = _kinds(data, declared)
+    if not kinds:
         return None
     deadline = time.monotonic() + limits.seconds
-    try:
-        if kind == "pdf":
-            if len(data) > limits.max_bytes:
-                raise _Unreadable("too_large")
-            return "pdf", _pdf_text(data, limits.max_pages, deadline)
-        text = _docx_text(data, limits.max_bytes, deadline)
-    except _Unreadable as error:
-        raise _KindUnreadable("pdf" if kind == "pdf" else "docx", error.reason) from None
-    except Exception as error:  # noqa: BLE001
-        # Any other failure while reading is a document not read: refused like a malformed one,
-        # never left to the request's failure mode, whose fallback does not open documents.
-        logger.warning("A document could not be read (%s)", type(error).__name__)
-        raise _KindUnreadable("pdf" if kind == "pdf" else "docx", "malformed") from None
-    if text is None:
+    texts: List[Tuple[str, str]] = []
+    for kind in kinds:
+        label = "pdf" if kind == "pdf" else "docx"
+        try:
+            if kind == "pdf":
+                if len(data) > limits.max_bytes:
+                    raise _Unreadable("too_large")
+                texts.append(("pdf", _pdf_text(data, limits.max_pages, deadline)))
+                continue
+            text = _docx_text(data, limits.max_bytes, deadline, declared=declared == "docx")
+        except _Unreadable as error:
+            raise _KindUnreadable(label, error.reason) from None
+        except Exception as error:  # noqa: BLE001
+            # Any other failure while reading is a document not read: refused like a malformed
+            # one, never left to the request's failure mode, whose fallback does not open documents.
+            logger.warning("A document could not be read (%s)", type(error).__name__)
+            raise _KindUnreadable(label, "malformed") from None
+        if text is not None:
+            texts.append(("docx", text))
+    if not texts:
         return None
-    return "docx", text
+    return texts[0][0], "\n\n".join(text for _kind, text in texts if text)
 
 
 class _KindUnreadable(Exception):

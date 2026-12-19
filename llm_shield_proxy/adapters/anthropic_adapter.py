@@ -43,6 +43,7 @@ REFUSAL_MESSAGES: Dict[str, str] = {
     "tool_call_without_id_or_name": "a tool call has no id or name",
     "function_call_without_name": "a function call has no name",
     "message_not_object": "a message is not an object",
+    "messages_not_list": "messages is not a list",
 }
 
 
@@ -272,6 +273,10 @@ FINISH_REASONS = {
 }
 
 
+def _token_count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
 def finish_reason(stop_reason: Any) -> Any:
     return FINISH_REASONS.get(stop_reason, stop_reason) if isinstance(stop_reason, str) else stop_reason
 
@@ -301,7 +306,9 @@ class AnthropicAdapter:
 
         # Model mapping
         original_model = payload.get("model", "gpt-4o")
-        anthropic_payload["model"] = AnthropicAdapter.MODEL_ALIASES.get(original_model, original_model)
+        anthropic_payload["model"] = (
+            AnthropicAdapter.MODEL_ALIASES.get(original_model, original_model) if isinstance(original_model, str) else original_model
+        )
 
         # Top-level settings
         anthropic_payload["max_tokens"] = payload.get("max_tokens", 4096)
@@ -320,7 +327,9 @@ class AnthropicAdapter:
                 anthropic_payload["tool_choice"] = tool_choice
 
         system_prompts = []
-        messages = payload.get("messages", [])
+        messages = payload.get("messages") or []
+        if not isinstance(messages, list):
+            raise ToolConversionError("messages_not_list")
         filtered_messages = []
         legacy_ids = _LegacyCallIds()
 
@@ -384,7 +393,12 @@ class AnthropicAdapter:
             if b.get("type") == "tool_use"
         ]
 
-        usage = anthropic_payload.get("usage", {})
+        # A reply from a gateway in front of the provider can carry `usage: null` or counts
+        # that are not numbers; the reply is still converted, with counts it cannot read as 0.
+        usage = anthropic_payload.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        input_tokens = _token_count(usage.get("input_tokens"))
+        output_tokens = _token_count(usage.get("output_tokens"))
 
         message: Dict[str, Any] = {"role": "assistant", "content": text_content}
         if tool_calls:
@@ -405,9 +419,9 @@ class AnthropicAdapter:
                 }
             ],
             "usage": {
-                "prompt_tokens": usage.get("input_tokens", 0),
-                "completion_tokens": usage.get("output_tokens", 0),
-                "total_tokens": usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
+                "prompt_tokens": input_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
             },
         }
         return openai_res
