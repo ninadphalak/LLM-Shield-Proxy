@@ -1223,15 +1223,42 @@ async def _sign_for_bedrock(req: httpx.Request, aws_sign: bool) -> None:
         await bedrock_sigv4.sign(req)
 
 
-def build_target_url(upstream_base: str, path: str) -> str:
+def upstream_wire_path(raw_path: Optional[bytes], path: str) -> Optional[str]:
+    """`path` with each `/` the client sent encoded (`%2F`) kept encoded, or None.
+
+    The ASGI server decodes the catch-all path, so a Bedrock model ID that is an ARN
+    (`arn:...:inference-profile%2Fus.anthropic...`) arrives with a real `/` and would reach
+    the provider as two path segments. Only `%2F` is restored: every other character goes
+    out as it does without this. None when the raw path does not decode to `path` (the
+    caller then uses `path` as before).
+    """
+    from urllib.parse import unquote
+
+    if not raw_path:
+        return None
+    try:
+        raw = raw_path.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if "%2f" not in raw.lower():
+        return None
+    segments = raw.lstrip("/").split("/")
+    if "/".join(unquote(segment) for segment in segments) != path.lstrip("/"):
+        return None
+    return "/".join(unquote(segment).replace("/", "%2F") for segment in segments)
+
+
+def build_target_url(upstream_base: str, path: str, wire_path: Optional[str] = None) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
     Raises UnsafeUpstreamPath for a path with `?`, `#`, a backslash, a control
     character or a dot segment, so the result always stays under `upstream_base`.
+    The checks run on the decoded `path`; `wire_path` (see upstream_wire_path), when
+    given, is what goes on the wire.
     """
     _check_client_path(path)
     base = upstream_base.rstrip("/")
-    p = path.lstrip("/")
+    p = (wire_path or path).lstrip("/")
     if p.startswith("v1/"):
         if base.endswith("/v1"):
             p = p[3:]
@@ -1700,6 +1727,9 @@ async def _proxy_catch_all_internal(
     background_tasks: Optional[BackgroundTasks] = None,
     policy_resolver: Optional[BasePolicyResolver] = None,
 ) -> Response:
+    # An encoded `/` in a model ID (a Bedrock ARN) stays encoded on the way out.
+    wire_path = upstream_wire_path(request.scope.get("raw_path"), path)
+
     # CORS Preflight
     if request.method == "OPTIONS":
         origin = request.headers.get("origin", "")
@@ -1779,7 +1809,7 @@ async def _proxy_catch_all_internal(
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
 
     try:
-        target_url = build_target_url(upstream_base, path)
+        target_url = build_target_url(upstream_base, path, wire_path)
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -2044,7 +2074,7 @@ async def _proxy_catch_all_internal(
     # From here on the path is the scanned one: forwarded, retried, logged and audited.
     path = scanned.path if scanned.path is not None else path
     setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
-    target_url = build_target_url(upstream_base, path)
+    target_url = build_target_url(upstream_base, path, wire_path)
 
     # Handle POST Payload Redaction
     if request.method == "POST":
@@ -2403,7 +2433,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path, wire_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2597,7 +2627,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = build_target_url(fallback_url, path, wire_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.

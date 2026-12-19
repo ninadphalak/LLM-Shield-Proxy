@@ -222,8 +222,22 @@ def _canonical_paths(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize("client_path", [CONVERSE_PATH, CONVERSE_PATH.replace(":", "%3A")])
-def test_a_converse_request_goes_out_and_is_signed_as_the_aws_sdk_does_it(httpx_mock, sigv4, monkeypatch, client_path):
+PROFILE_ARN = "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0"
+
+
+@pytest.mark.parametrize(
+    "model_id, client_path",
+    [
+        ("anthropic.claude-3-5-sonnet-20241022-v2:0", CONVERSE_PATH),
+        ("anthropic.claude-3-5-sonnet-20241022-v2:0", CONVERSE_PATH.replace(":", "%3A")),
+        # An inference profile ARN, as an AWS SDK sends it: ':' and '/' both encoded.
+        (PROFILE_ARN, "/model/" + PROFILE_ARN.replace(":", "%3A").replace("/", "%2F") + "/converse"),
+        # The same with ':' bare: only the '/' has to arrive encoded.
+        (PROFILE_ARN, "/model/" + PROFILE_ARN.replace("/", "%2F") + "/converse"),
+    ],
+)
+def test_a_converse_request_goes_out_and_is_signed_as_the_aws_sdk_does_it(
+        httpx_mock, sigv4, monkeypatch, model_id, client_path):
     """Compared with botocore's own bedrock-runtime client, not with a SigV4 written here."""
     import botocore.session
 
@@ -238,8 +252,7 @@ def test_a_converse_request_goes_out_and_is_signed_as_the_aws_sdk_does_it(httpx_
 
     sdk.meta.events.register("before-send", stop)
     with pytest.raises(RuntimeError, match="not sent"):
-        sdk.converse(modelId="anthropic.claude-3-5-sonnet-20241022-v2:0",
-                     messages=[{"role": "user", "content": [{"text": "hi"}]}])
+        sdk.converse(modelId=model_id, messages=[{"role": "user", "content": [{"text": "hi"}]}])
     sdk_canonical = canonical.pop()
 
     response = _chat(httpx_mock, path=client_path, body=CONVERSE_BODY, reply=CONVERSE_REPLY)
