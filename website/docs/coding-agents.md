@@ -9,12 +9,76 @@ description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at L
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. The agents themselves were not run. Their settings come
-from their own public documentation, so check it for your version.
+proxy with a local stand-in provider. Apart from the `llm-shield-proxy agent` runs named below,
+the agents themselves were not run. Their settings come from their own public documentation, so
+check it for your version.
+
+## One command for Claude Code and Codex CLI
+
+`llm-shield-proxy agent` starts the proxy, opens the agent through it in the same terminal, and
+stops the proxy when the agent exits. Put your provider key in the environment and name the agent:
+
+```bash
+pip install llm-shield-proxy
+
+export ANTHROPIC_API_KEY=your-anthropic-key
+llm-shield-proxy agent claude
+
+export OPENAI_API_KEY=your-openai-key
+llm-shield-proxy agent codex
+```
+
+Anything after the agent's name goes to the agent unchanged, so
+`llm-shield-proxy agent claude -p "explain this repo"` and
+`llm-shield-proxy agent codex exec "fix the failing test"` work as they do without the proxy.
+Options for the command itself go before the agent's name.
+
+What it does on each run:
+
+- **Starts the proxy on `127.0.0.1` only**, on a free port, with one worker and a client key made
+  for this run. Nothing else on the network can reach it.
+- **Points the agent at the proxy.** Claude Code gets `ANTHROPIC_BASE_URL` and
+  `ANTHROPIC_AUTH_TOKEN`, in its environment and in a settings file passed with `--settings`, which
+  wins over the `env` block of your own settings files. A `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` switch is cleared for the run, so its
+  requests cannot go to a cloud provider past the proxy. Codex gets a model provider of its own,
+  given with `-c` on its command line (base URL, key variable and `wire_api = "responses"`), so
+  your `~/.codex/config.toml` is not changed and a ChatGPT login is not used.
+- **Keeps your keys out of the agent.** The agent's environment holds no provider key
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `UPSTREAM_API_KEY`, `FALLBACK_API_KEY`), no
+  `SHIELD_ENCRYPTION_KEY` and no `VALID_VIRTUAL_KEYS`. The agent runs shell commands, so a command
+  it runs cannot print them into the conversation.
+- **Keeps the encryption key.** It uses `SHIELD_ENCRYPTION_KEY` when you set it. Otherwise it makes
+  one on the first run and keeps it in `llm-shield-proxy/agent-encryption-key` in your config
+  folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only. The
+  stand-ins then stay the same after a restart, so a resumed session still matches the provider's
+  prompt cache. `--key-file` names another file.
+- **Sets the defaults this page recommends.** `SYNTAX_HASHES=keep` and `SCAN_CACHE_ENABLED=true`,
+  with an `X-Session-ID` for the run sent by the agent (Claude Code through
+  `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`). A value you set in the
+  environment wins.
+- **Reads no settings file from your project.** The proxy runs in a private temporary folder, so
+  a `.env`, `config.yaml` or `policies.yaml` in the folder the agent works on is not read. Other
+  proxy settings come from your environment, as when you start the proxy yourself.
+- **Fails closed.** If the proxy stops while the agent runs, the agent's requests fail and none
+  reaches the provider. The command then shows the proxy's last output.
+
+Ctrl-C reaches the agent only, so it does what it does in the agent. The proxy's own output goes
+to a file that is removed at the end; `--proxy-log FILE` keeps a copy. `--dry-run` prints what
+would run, with the keys shortened, and starts nothing. `--upstream URL` sends the requests to
+another provider or gateway; the proxy then sends `UPSTREAM_API_KEY` to it.
+
+Only the model requests go through the proxy. Other connections the agent makes itself, such as
+update checks, telemetry and MCP servers, go where they always did. A claude.ai login cannot be
+used: see [What does not work yet](#what-does-not-work-yet).
+
+The command was run with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0 (`codex exec`)
+against a local stand-in provider. Each request reached the stand-in with an e-mail address and
+an AWS key replaced, and the agent showed the reply.
 
 ## Before you start
 
-Start the proxy with a client key, your provider key and an encryption key:
+To start the proxy yourself instead, give it a client key, your provider key and an encryption key:
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-agent-key

@@ -69,6 +69,20 @@ custom patterns show. It starts no server, needs no key and logs no value. With 
 reads standard input (up to 20,000 characters). `--json` prints one JSON object with `text`,
 `found` and `names_detected`.
 
+## agent
+
+```bash
+llm-shield-proxy agent claude
+llm-shield-proxy agent codex exec "explain this repo"
+llm-shield-proxy agent --dry-run claude
+```
+
+Starts the proxy on a free local port, runs Claude Code or Codex CLI through it, and stops the
+proxy when the agent exits. Everything after the agent name goes to the agent unchanged. It
+needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI).
+`--dry-run` prints what it would run without starting anything. See
+[Coding agents](coding-agents.md#one-command-for-claude-code-and-codex-cli).
+
 ## Other subcommands
 
 | Subcommand | What it does | More |

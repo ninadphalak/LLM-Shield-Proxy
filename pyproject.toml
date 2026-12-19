@@ -127,6 +127,11 @@ ner = [
 onnx = [
     "onnxruntime>=1.17.0"
 ]
+# DOCUMENT_SCAN: reads the text of PDF documents in requests (Word files are read with the
+# standard library). 6.0 bounds what a compressed stream may expand to.
+documents = [
+    "pypdf>=6.0.0"
+]
 # There is deliberately no `litellm` extra. The guardrail adapter lives in
 # `examples/integrations/litellm/` instead of in this package, because it imports
 # LiteLLM at module scope and this distribution must not declare a dependency it
@@ -146,6 +151,9 @@ dev = [
     "jsonschema>=4.0.0",
     "openai>=1.0.0",
     "psutil>=5.0.0",
+    "pypdf>=6.0.0",
+    # tests/fuzz/ is skipped without it.
+    "hypothesis>=6.100.0",
     "redis>=5.0.0",
     "build",
     "twine",

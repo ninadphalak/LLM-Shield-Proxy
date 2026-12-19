@@ -133,8 +133,17 @@ def _synthetic_seed_key() -> bytes:
     return _SYNTHETIC_SEED_KEY
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+_US_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
+    if entity_type == "DATE_OF_BIRTH":
+        # A US month/day/year date; _stand_in writes it as an ISO date for an ISO original.
+        return fake.date_of_birth(minimum_age=18, maximum_age=90).strftime("%m/%d/%Y")
+    if entity_type == "POSTAL_ADDRESS":
+        return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
         return fake.first_name()
     if "EMAIL" in entity_type:
@@ -251,7 +260,49 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         shaped = _same_shape(original, seed, shape)
         if shaped is not None:
             return shaped
-    return _synthetic_for(fake, entity_type, seed)
+    synthetic = _synthetic_for(fake, entity_type, seed)
+    if entity_type == "DATE_OF_BIRTH" and _ISO_DATE.fullmatch(original) and _US_DATE.fullmatch(synthetic):
+        month, day, year = synthetic.split("/")
+        return f"{year}-{month}-{day}"  # an ISO date gets an ISO date
+    return synthetic
+
+
+# A JSON escape at the start of a value: the escape-aware scan replaces "\njohn@example.com"
+# whole, escape included (see pii_engine._on_an_escape), so the value it hands the vault can
+# start with one.
+_LEADING_JSON_ESCAPES = re.compile(r"^(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))+")
+
+
+def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
+    """Whether the stand-in gives away the value it replaces, ignoring case.
+
+    Faker draws from a fixed list, and nothing stopped it from drawing a stand-in that holds
+    the value: "Janet" for "Jane", "wilsonjohn@example.com" for "john@example.com",
+    "110.0.0.55" for "10.0.0.5". The provider then received the value inside its own
+    stand-in. The draw depends on the secret seed key, so this happened for a few values in
+    some processes and not in others.
+
+    Either one holding the other counts ("Jane" for "Janet" sends most of it). For a name,
+    so does a stand-in that holds one of its words of three letters or more ("Janet" for
+    "Jane_Officer"), and for an email address, one whose local part holds its local part of
+    two letters or more ("johnny@..." for "john@...", "joanna@..." for "jo@..."). Other parts
+    of an address are not compared: every stand-in has a domain like example.com. A leading JSON escape is no part of the value, so it is not compared.
+    """
+    value = _LEADING_JSON_ESCAPES.sub("", original).casefold()
+    drawn = stand_in.casefold()
+    if not value or not drawn:
+        return False
+    if value in drawn or drawn in value:
+        return True
+    if "PERSON" in entity_type or "NAME" in entity_type:
+        return any(len(word) >= 3 and word in drawn for word in re.split(r"[\W_]+", value))
+    if "EMAIL" in entity_type and "@" in value:
+        # The local part is the identifying piece itself, not one word of it, so two
+        # letters count ("joanna@..." for "jo@..."). It is compared with the stand-in's
+        # local part only: two letters are often found in a domain like example.com.
+        local = value.split("@", 1)[0]
+        return len(local) >= 2 and local in drawn.split("@", 1)[0]
+    return False
 
 
 class VaultEntryLimitExceeded(ValueError):
@@ -439,7 +490,7 @@ class Vault:
                 _faker_ctx.set(fake)
             fake.seed_instance(retry_seed)
             candidate = _stand_in(fake, entity_type, retry_seed, original_val)
-            if not self._token_taken(candidate):
+            if self._usable_stand_in(candidate, original_val, entity_type):
                 return candidate
         return f"[{entity_type}_{current_count}]"
 
@@ -457,6 +508,10 @@ class Vault:
             retry_seed = self._synthetic_seed(f"{original_val}\x00{attempt}", entity_type)
             fake.seed_instance(retry_seed)
             yield _stand_in(fake, entity_type, retry_seed, original_val)
+
+    def _usable_stand_in(self, candidate: str, original_val: str, entity_type: str) -> bool:
+        """Free in this session, and does not give the value away (see `_shares_text`)."""
+        return not self._token_taken(candidate) and not _shares_text(candidate, original_val, entity_type)
 
     def _token_taken(self, token: str) -> bool:
         # Another value of the session is refused too: the provider would receive it as a
@@ -492,8 +547,9 @@ class Vault:
         # finite list, so this happens with ordinary data, not just adversarial
         # data -- 16 distinct names were enough. Re-seed until the stand-in is
         # free, then give up and fall back to a tagged token, which is unique by
-        # construction.
-        if self._token_taken(token):
+        # construction. A stand-in that gives the value away ("Janet" for "Jane") is
+        # re-seeded the same way, or the value would reach the provider inside it.
+        if self._token_taken(token) or (self.synthetic and _shares_text(token, original_val, entity_type)):
             token = self._resolve_collision(original_val, entity_type, token, current_count)
         return token
 
@@ -549,12 +605,31 @@ class Vault:
             prefixes = self._token_index()
             tokens = self.token_to_original
             longest = self.max_token_length
+            by_length = list(self._sorted_tokens)
         hold = 0
         for k in range(min(len(text), longest), 0, -1):
             tail = text[-k:]
             if tail in prefixes or (tail in tokens and self._is_word_char(tail[-1])):
                 hold = k
                 break
+        # A complete token that runs into the held end is held whole. `rehydrate` leaves a
+        # token that crosses the hold for later, so cutting there sent its first part out
+        # unrestored: "…:c43b:64d9:" held "64d9:", the start of another IPv6 stand-in, and
+        # the address before it reached the client as the stand-in.
+        while hold:
+            cut = len(text) - hold
+            start = next(
+                (
+                    at
+                    for at in range(max(0, cut - longest + 1), cut)
+                    if text[at:cut] in prefixes
+                    and any(len(t) > cut - at and text.startswith(t, at) for t in by_length)
+                ),
+                None,
+            )
+            if start is None:
+                break
+            hold = len(text) - start
         return hold
 
     def _saved(self) -> None:
@@ -1296,7 +1371,7 @@ class RedisVault(Vault):
     def _claim_a_token(self, original_val: str, entity_type: str, claim: str) -> Tuple[str, str]:
         if self.synthetic:
             for candidate in self._synthetic_candidates(original_val, entity_type):
-                if not self._token_taken(candidate):
+                if self._usable_stand_in(candidate, original_val, entity_type):
                     outcome = self._claim(candidate, claim)
                     if outcome:
                         return candidate, outcome
