@@ -123,11 +123,20 @@ aws = [
 ]
 ner = [
     "onnxruntime>=1.17.0",
-    "tokenizers>=0.15.0",
+    # tokenizers 1.0 (December 2026) moved encode() to Tokenizer.compile() and dropped
+    # Encoding.offsets, which Tier 3 needs to place each name: every request then logged
+    # "Tier 3 ONNX inference failed" and no name was redacted. Kept below 1.0 until the
+    # engine moves to the new API.
+    "tokenizers>=0.15.0,<1",
     "numpy>=1.21.0"
 ]
 onnx = [
     "onnxruntime>=1.17.0"
+]
+# DOCUMENT_SCAN: reads the text of PDF documents in requests (Word files are read with the
+# standard library). 6.0 bounds what a compressed stream may expand to.
+documents = [
+    "pypdf>=6.0.0"
 ]
 # There is deliberately no `litellm` extra. The guardrail adapter lives in
 # `examples/integrations/litellm/` instead of in this package, because it imports
@@ -148,6 +157,9 @@ dev = [
     "jsonschema>=4.0.0",
     "openai>=1.0.0",
     "psutil>=5.0.0",
+    "pypdf>=6.0.0",
+    # tests/fuzz/ is skipped without it.
+    "hypothesis>=6.100.0",
     "redis>=5.0.0",
     # tests/test_bedrock_sigv4.py signs requests the way the proxy does under BEDROCK_AUTH=sigv4.
     "botocore>=1.34.0",

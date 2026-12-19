@@ -1,0 +1,442 @@
+"""`llm-shield-proxy agent claude|codex` starts the proxy and runs the agent through it.
+
+The plan tests check what each side gets without starting anything. The run tests start
+the real proxy as a subprocess, a stand-in provider in this process, and a small Python
+program in the agent's place, which sends one request the way the agent would.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+import tomllib
+
+from llm_shield_proxy import cli, coding_agent
+from llm_shield_proxy.coding_agent import (
+    CODEX_KEY_VARIABLE,
+    CODEX_PROVIDER_ID,
+    PROXY_SECRETS,
+    LaunchError,
+    build_plan,
+    load_or_create_key,
+)
+
+PROVIDER_KEY = "sk-provider-" + "k" * 24
+KEY = "ab" * 32
+EMAIL = "jane.doe@example.com"
+AWS_KEY = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+
+
+def _environ(**extra: str) -> Dict[str, str]:
+    base = {"PATH": os.environ.get("PATH", ""), "HOME": "/home/someone"}
+    base.update(extra)
+    return base
+
+
+# ---- The plan ----------------------------------------------------------------------------
+
+
+def test_claude_reaches_the_proxy_and_holds_no_provider_key():
+    environ = _environ(
+        ANTHROPIC_API_KEY=PROVIDER_KEY,
+        ANTHROPIC_AUTH_TOKEN="a-login-token",
+        UPSTREAM_API_KEY="other",
+        SHIELD_ENCRYPTION_KEY=KEY,
+        VALID_VIRTUAL_KEYS="sk-old",
+        NO_PROXY="corp.example",
+    )
+    plan = build_plan("claude", ["-p", "hi"], environ, port=4321, encryption_key=KEY)
+
+    assert plan.upstream == "https://api.anthropic.com"
+    assert plan.agent_argv == ["claude", "-p", "hi"]
+    for name in PROXY_SECRETS:
+        if name == "ANTHROPIC_AUTH_TOKEN":
+            continue
+        assert name not in plan.agent_env, name
+    assert PROVIDER_KEY not in json.dumps(plan.agent_env)
+    assert plan.agent_env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:4321"
+    assert plan.agent_env["ANTHROPIC_AUTH_TOKEN"] == plan.client_key
+    assert plan.agent_env["ANTHROPIC_CUSTOM_HEADERS"] == f"X-Session-ID: {plan.session_id}"
+    assert plan.agent_env["NO_PROXY"].split(",") == ["corp.example", "127.0.0.1", "localhost"]
+
+    # The settings file wins over an env block in the person's own settings files.
+    env = plan.claude_settings["env"]  # type: ignore[index]
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:4321"
+    assert env["ANTHROPIC_AUTH_TOKEN"] == plan.client_key
+    for switch in coding_agent.CLAUDE_PROVIDER_SWITCHES:
+        assert env[switch] == ""
+
+
+def test_the_proxy_gets_the_keys_and_the_agent_defaults():
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY, VALID_VIRTUAL_KEYS="sk-old")
+    plan = build_plan("claude", [], environ, port=4321, encryption_key=KEY)
+
+    assert plan.proxy_env["ANTHROPIC_API_KEY"] == PROVIDER_KEY
+    assert plan.proxy_env["VALID_VIRTUAL_KEYS"] == plan.client_key
+    assert plan.proxy_env["UPSTREAM_BASE_URL"] == "https://api.anthropic.com"
+    assert plan.proxy_env["SHIELD_ENCRYPTION_KEY"] == KEY
+    assert plan.proxy_env["SYNTAX_HASHES"] == "keep"
+    assert plan.proxy_env["SCAN_CACHE_ENABLED"] == "true"
+    assert plan.client_key.startswith("sk-shield-agent-")
+
+    mine = build_plan("claude", [], dict(environ, SYNTAX_HASHES="redact", SCAN_CACHE_ENABLED="false"),
+                      port=1, encryption_key=KEY)
+    assert mine.proxy_env["SYNTAX_HASHES"] == "redact"
+    assert mine.proxy_env["SCAN_CACHE_ENABLED"] == "false"
+
+
+def test_a_cloud_provider_switch_is_cleared_and_named():
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY, CLAUDE_CODE_USE_BEDROCK="1", CLAUDE_CODE_USE_SOMETHING="1")
+    plan = build_plan("claude", [], environ, port=1, encryption_key=KEY)
+
+    assert "CLAUDE_CODE_USE_BEDROCK" not in plan.agent_env
+    assert "CLAUDE_CODE_USE_SOMETHING" not in plan.agent_env
+    assert plan.claude_settings["env"]["CLAUDE_CODE_USE_SOMETHING"] == ""  # type: ignore[index]
+    assert any("CLAUDE_CODE_USE_BEDROCK" in note for note in plan.notes)
+
+
+def test_claude_with_its_own_settings_flag_gets_no_second_one():
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY)
+    plan = build_plan("claude", ["--settings", "mine.json"], environ, port=1, encryption_key=KEY)
+
+    assert plan.claude_settings is None
+    assert plan.agent_argv == ["claude", "--settings", "mine.json"]
+    assert plan.agent_env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:1"
+    assert any("--settings" in note for note in plan.notes)
+
+
+def test_codex_gets_a_provider_of_its_own_on_the_command_line():
+    environ = _environ(OPENAI_API_KEY=PROVIDER_KEY)
+    plan = build_plan("codex", ["exec", "fix it"], environ, port=4321, encryption_key=KEY)
+
+    assert plan.upstream == "https://api.openai.com"
+    assert plan.claude_settings is None
+    assert plan.agent_argv[0] == "codex"
+    assert plan.agent_argv[-2:] == ["exec", "fix it"]
+    assert "OPENAI_API_KEY" not in plan.agent_env
+    assert plan.agent_env[CODEX_KEY_VARIABLE] == plan.client_key
+
+    overrides = [plan.agent_argv[i + 1] for i, arg in enumerate(plan.agent_argv[:-2]) if arg == "-c"]
+    # Each value is TOML, as Codex parses it.
+    flat = {}
+    for override in overrides:
+        key, value = override.split("=", 1)
+        flat[key] = tomllib.loads(f"v = {value}")["v"]
+    assert flat["model_provider"] == CODEX_PROVIDER_ID
+    prefix = f"model_providers.{CODEX_PROVIDER_ID}."
+    assert flat[prefix + "base_url"] == "http://127.0.0.1:4321/v1"
+    assert flat[prefix + "env_key"] == CODEX_KEY_VARIABLE
+    assert flat[prefix + "wire_api"] == "responses"
+    assert flat[prefix + "http_headers"] == {"X-Session-ID": plan.session_id}
+
+
+def test_another_upstream_needs_upstream_api_key():
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY)
+    with pytest.raises(LaunchError, match="UPSTREAM_API_KEY"):
+        build_plan("claude", [], environ, port=1, encryption_key=KEY, upstream="https://gateway.example/anthropic")
+
+    plan = build_plan("claude", [], dict(environ, UPSTREAM_API_KEY="x"), port=1, encryption_key=KEY,
+                      upstream="https://gateway.example/anthropic/")
+    assert plan.proxy_env["UPSTREAM_BASE_URL"] == "https://gateway.example/anthropic"
+
+
+@pytest.mark.parametrize("upstream", ["ftp://host", "api.openai.com", "https://user:pw@host"])
+def test_a_bad_upstream_is_refused(upstream):
+    with pytest.raises(LaunchError, match="--upstream"):
+        build_plan("codex", [], _environ(UPSTREAM_API_KEY="x"), port=1, encryption_key=KEY, upstream=upstream)
+
+
+def test_the_key_table_matches_the_proxy():
+    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+
+    for host, name in coding_agent.PROVIDER_KEY_FOR_HOST.items():
+        assert PROVIDER_KEY_MAP[host] == name
+
+
+# ---- The command line --------------------------------------------------------------------
+
+
+def test_agent_is_a_subcommand():
+    assert "agent" in cli.SUBCOMMANDS
+
+
+def test_a_missing_provider_key_stops_before_anything_is_written(tmp_path, monkeypatch, capsys):
+    for name in ("ANTHROPIC_API_KEY", "UPSTREAM_API_KEY", "ENABLE_VAULT_SECRETS", "SHIELD_ENCRYPTION_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    key_file = tmp_path / "key"
+
+    assert coding_agent.agent_main(["--key-file", str(key_file), "claude"]) == coding_agent.EXIT_COULD_NOT_RUN
+
+    err = capsys.readouterr().err
+    assert "Set ANTHROPIC_API_KEY" in err
+    assert "claude.ai login" in err
+    assert not key_file.exists()
+
+
+def test_every_key_and_token_the_proxy_reads_is_kept_from_the_agent():
+    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+
+    for name in ("GEMINI_API_KEY", "DEEPSEEK_API_KEY", "VAULT_TOKEN", "VAULT_SECRET_ID", "TELEMETRY_API_KEY",
+                 "METRICS_BEARER_TOKEN", "SHIELD_WATERMARK_SECRET", *PROVIDER_KEY_MAP.values()):
+        assert name in PROXY_SECRETS, name
+    environ = {"PATH": "/bin", "ANTHROPIC_API_KEY": PROVIDER_KEY, "GEMINI_API_KEY": "g", "VAULT_TOKEN": "v"}
+    plan = build_plan("claude", [], environ, port=1234, encryption_key=KEY)
+    assert not {"GEMINI_API_KEY", "VAULT_TOKEN"} & set(plan.agent_env)
+    assert plan.proxy_env["GEMINI_API_KEY"] == "g"
+
+
+def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
+    monkeypatch.delenv("SHIELD_ENCRYPTION_KEY", raising=False)
+    key_file = tmp_path / "key"
+
+    assert coding_agent.agent_main(["--dry-run", "--key-file", str(key_file), "codex", "exec", "hi"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Codex CLI" in out and "exec hi" in out
+    assert out.split("forwarding to ", 1)[1].split()[0] == "https://api.openai.com"
+    assert PROVIDER_KEY not in out
+    assert not key_file.exists()
+
+
+def test_the_key_file_is_made_once_and_kept(tmp_path):
+    path = tmp_path / "dir" / "key"
+    first, created = load_or_create_key(path)
+    second, created_again = load_or_create_key(path)
+
+    assert created and not created_again
+    assert first == second and len(first) == 64
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    path.write_text("not a key")
+    with pytest.raises(LaunchError, match="64-character"):
+        load_or_create_key(path)
+
+
+# ---- Running it --------------------------------------------------------------------------
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="the stand-in agent is a #! script")
+
+
+class _Provider:
+    """A stand-in provider on a free port that records every body and answers briefly."""
+
+    def __init__(self) -> None:
+        self.bodies: List[str] = []
+        self.port = 0
+
+    def app(self) -> Any:
+        from starlette.applications import Starlette
+        from starlette.requests import Request
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        async def messages(request: Request) -> Any:
+            self.bodies.append((await request.body()).decode())
+            return JSONResponse({
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
+            })
+
+        async def responses(request: Request) -> Any:
+            self.bodies.append((await request.body()).decode())
+            return JSONResponse({
+                "id": "resp_1", "object": "response", "status": "completed", "model": "m",
+                "output": [{"id": "m1", "type": "message", "role": "assistant", "status": "completed",
+                            "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
+            })
+
+        return Starlette(routes=[
+            Route("/v1/messages", messages, methods=["POST"]),
+            Route("/v1/responses", responses, methods=["POST"]),
+        ])
+
+    def __enter__(self) -> "_Provider":
+        import uvicorn
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        self.server = uvicorn.Server(uvicorn.Config(self.app(), log_level="error", lifespan="off"))
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, daemon=True)
+        self.thread.start()
+        deadline = time.monotonic() + 10
+        while not self.server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.server.should_exit = True
+        self.thread.join(timeout=10)
+
+
+# The stand-in agent: finds the proxy and key the way the real agent would, sends one
+# request with personal data in it, writes what it saw to REPORT and exits with code 7.
+_FAKE_AGENT = """\
+#!{python}
+import json, os, signal, sys, urllib.request
+
+args = sys.argv[1:]
+report = {{"args": args, "env_names": sorted(os.environ)}}
+if "--settings" in args:
+    settings = json.load(open(args[args.index("--settings") + 1]))
+    base, token = settings["env"]["ANTHROPIC_BASE_URL"], settings["env"]["ANTHROPIC_AUTH_TOKEN"]
+    session = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].split(": ", 1)[1]
+    url, body = base + "/v1/messages", {{"model": "m", "max_tokens": 5,
+        "messages": [{{"role": "user", "content": "mail {email} key {aws}"}}]}}
+else:
+    flat = {{}}
+    for i, arg in enumerate(args):
+        if arg == "-c":
+            key, value = args[i + 1].split("=", 1)
+            flat[key] = value
+    prefix = "model_providers.{provider}."
+    base = json.loads(flat[prefix + "base_url"])
+    token = os.environ[json.loads(flat[prefix + "env_key"])]
+    session = "s"
+    url, body = base + "/responses", {{"model": "m", "input": "mail {email} key {aws}"}}
+
+if os.environ.get("WAIT_FOR_SIGINT"):
+    got = []
+    signal.signal(signal.SIGINT, lambda *a: got.append(1))
+    open(os.environ["READY_FILE"], "w").close()
+    while not got:
+        signal.pause()
+    report["sigint"] = True
+
+request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={{
+    "Authorization": "Bearer " + token, "Content-Type": "application/json", "X-Session-ID": session}})
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+with opener.open(request, timeout=30) as response:
+    report["reply"] = json.loads(response.read())
+report["url"] = url
+json.dump(report, open(os.environ["REPORT"], "w"))
+sys.exit(7)
+"""
+
+
+def _fake_agent(tmp_path: Path) -> Path:
+    path = tmp_path / "fake-agent"
+    path.write_text(_FAKE_AGENT.format(python=sys.executable, email=EMAIL, aws=AWS_KEY,
+                                       provider=CODEX_PROVIDER_ID))
+    path.chmod(0o755)
+    return path
+
+
+def _port_is_closed(port: int) -> bool:
+    with socket.socket() as sock:
+        return sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _prepare(monkeypatch, tmp_path: Path, provider: _Provider) -> None:
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "VALID_VIRTUAL_KEYS", "SHIELD_ENCRYPTION_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("UPSTREAM_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv("REPORT", str(tmp_path / "report.json"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+
+@posix_only
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_the_agent_runs_through_the_proxy_and_the_proxy_stops_after(agent, tmp_path, monkeypatch):
+    with _Provider() as provider:
+        _prepare(monkeypatch, tmp_path, provider)
+        port = coding_agent.free_port()
+        code = coding_agent.agent_main([
+            "--upstream", f"http://127.0.0.1:{provider.port}", "--port", str(port), "--quiet",
+            "--agent-command", str(_fake_agent(tmp_path)), "--proxy-log", str(tmp_path / "proxy.log"),
+            agent, "--extra", "arg",
+        ])
+
+        assert code == 7, (tmp_path / "proxy.log").read_text()
+        report = json.loads((tmp_path / "report.json").read_text())
+        assert report["url"].startswith(f"http://127.0.0.1:{port}/")
+        assert report["args"][-2:] == ["--extra", "arg"]
+        for name in PROXY_SECRETS:
+            if agent == "claude" and name == "ANTHROPIC_AUTH_TOKEN":
+                continue
+            assert name not in report["env_names"], name
+
+        # The provider got stand-ins, and the agent got the reply.
+        assert len(provider.bodies) == 1
+        assert EMAIL not in provider.bodies[0] and AWS_KEY not in provider.bodies[0]
+        assert "ok" in json.dumps(report["reply"])
+        assert _port_is_closed(port)
+        assert (tmp_path / "config" / "llm-shield-proxy" / "agent-encryption-key").exists()
+
+
+@posix_only
+def test_ctrl_c_reaches_the_agent_and_not_the_proxy(tmp_path, monkeypatch):
+    """Claude Code and Codex use Ctrl-C themselves. The proxy must outlive it."""
+    import subprocess
+
+    with _Provider() as provider:
+        _prepare(monkeypatch, tmp_path, provider)
+        ready = tmp_path / "ready"
+        port = coding_agent.free_port()
+        env = dict(os.environ, WAIT_FOR_SIGINT="1", READY_FILE=str(ready))
+        wrapper = subprocess.Popen(
+            [sys.executable, "-m", "llm_shield_proxy.cli", "agent", "--quiet",
+             "--upstream", f"http://127.0.0.1:{provider.port}", "--port", str(port),
+             "--agent-command", str(_fake_agent(tmp_path)), "claude"],
+            env=env, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 120
+            while not ready.exists() and time.monotonic() < deadline and wrapper.poll() is None:
+                time.sleep(0.1)
+            assert ready.exists(), "the agent did not start"
+            # What the terminal does on Ctrl-C: SIGINT to every process of its foreground group.
+            os.killpg(wrapper.pid, signal.SIGINT)
+            assert wrapper.wait(timeout=60) == 7
+        finally:
+            if wrapper.poll() is None:
+                os.killpg(wrapper.pid, signal.SIGKILL)
+
+        report = json.loads((tmp_path / "report.json").read_text())
+        assert report["sigint"] is True
+        assert len(provider.bodies) == 1 and EMAIL not in provider.bodies[0]
+        assert _port_is_closed(port)
+
+
+@posix_only
+def test_a_proxy_that_cannot_start_stops_the_run_before_the_agent(tmp_path, monkeypatch, capsys):
+    with _Provider() as provider:
+        _prepare(monkeypatch, tmp_path, provider)
+        # The port is taken, so the proxy cannot listen.
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            port = taken.getsockname()[1]
+            code = coding_agent.agent_main([
+                "--upstream", f"http://127.0.0.1:{provider.port}", "--port", str(port), "--quiet",
+                "--agent-command", str(_fake_agent(tmp_path)), "claude",
+            ])
+
+    assert code == coding_agent.EXIT_COULD_NOT_RUN
+    assert "was not started" in capsys.readouterr().err
+    assert not (tmp_path / "report.json").exists()
+    assert provider.bodies == []
+
+
+def test_a_missing_agent_program_is_named(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", KEY)
+    code = coding_agent.agent_main(["--agent-command", str(tmp_path / "no-such-codex"), "codex"])
+
+    assert code == coding_agent.EXIT_COULD_NOT_RUN
+    assert "--agent-command" in capsys.readouterr().err

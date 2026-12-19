@@ -459,10 +459,11 @@ async def test_anthropic_streamed_tool_call_carries_its_id_and_name():
 
 @pytest.mark.asyncio
 async def test_anthropic_tool_tail_flushes_before_the_block_stops():
-    """A held tail must precede `content_block_stop`, not follow it.
+    """A held tail leaves when the block stops, not at some later point.
 
-    The stop event is where the call finishes growing, so a client parses the joined
-    arguments there. This is the Anthropic counterpart of the `finish_reason` rule.
+    The stop event is where the call finishes growing. An OpenAI client gets no stop
+    event, so the tail leaves in its place, as a tool_calls chunk, before the stream ends.
+    The Anthropic-client side is in test_sse_frames_keep_their_headers.py.
     """
     vault = Vault(synthetic=False)
     vault.get_or_create_token("sarah@skynet.com", "EMAIL")
@@ -470,13 +471,12 @@ async def test_anthropic_tool_tail_flushes_before_the_block_stops():
     # Ends mid-token, so the window is still holding when the block stops.
     output = await _collect_stream(_anthropic_tool_stream('{"to": "[EMA'), vault)
 
+    # An OpenAI client gets no Anthropic stop event: the tail leaves where the stop was,
+    # before the end of the stream.
     events = [ln for ln in output.splitlines() if ln.startswith("data: ")]
-    stops = [i for i, ln in enumerate(events) if "content_block_stop" in ln]
-    assert stops, "expected a content_block_stop event"
-    # Something carrying tool arguments precedes the stop...
-    assert any("tool_calls" in ln for ln in events[: stops[0]])
-    # ...and nothing carrying them follows it.
-    assert not [ln for ln in events[stops[0] + 1 :] if "tool_calls" in ln]
+    assert not [ln for ln in events if "content_block_stop" in ln or "message_stop" in ln]
+    assert events[-1] == "data: [DONE]"
+    assert any("tool_calls" in ln for ln in events[:-1])
     assert _tool_arguments(output)[(0, 0)] == '{"to": "[EMA'
 
 
@@ -567,5 +567,7 @@ async def test_a_flushed_anthropic_tail_is_its_own_sse_event():
         data_lines = [ln for ln in event.splitlines() if ln.startswith("data: ")]
         assert len(data_lines) <= 1, f"event carries {len(data_lines)} data lines: {event!r}"
         for data_line in data_lines:
+            if data_line == "data: [DONE]":
+                continue
             # Every payload must be a JSON document on its own.
             stdlib_json.loads(data_line[6:])
