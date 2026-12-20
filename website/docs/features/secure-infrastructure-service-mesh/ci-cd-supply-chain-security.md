@@ -51,9 +51,8 @@ In a cluster, an admission policy (Kyverno, or the Sigstore policy-controller) c
 ### 3. PyPI Package
 The `.github/workflows/publish-pypi.yml` workflow runs when a proxy release `vX.Y.Z` is published.
 * Builds the wheel and the sdist from the release tag, installs the wheel in a clean virtual environment, and runs `pii-leak-benchmark selfcheck` against it.
-* Uploads to TestPyPI and then to PyPI with PyPI trusted publishing (GitHub OIDC). No PyPI token is stored in the repository.
-* After each upload, checks that the index serves the same SHA-256 for both files as the build, and that `pip download` returns the same wheel.
-* The upload action also publishes a PyPI attestation for each file, which ties the file to this repository and workflow.
+* On a published release it uploads nothing. The maintainer uploads the package to TestPyPI and then PyPI by hand with `twine`, and checks each upload with `scripts/verify_pypi_release.py`. The steps are in `CONTRIBUTING.md`, "Uploading by hand". No PyPI token is stored in the repository.
+* A manual run of the workflow can upload instead, with PyPI trusted publishing (GitHub OIDC), once trusted publishing is set up on both indexes. After each upload it checks that the index serves the same SHA-256 for both files as the build, and that `pip download` returns the same wheel. The upload action then also publishes a PyPI attestation for each file.
 
 ### 4. Prompt-Template Linter
 A reusable GitHub Action (`.github/actions/prompt-linter`) allows downstream consumers to run the proxy's regex and entropy checks against their prompt-template files in their own CI pipelines before deployment.
@@ -64,7 +63,7 @@ flowchart LR
     B --> C[CONFORMANCE_LATEST.json]
     E[Release published] --> F[docker-publish.yml]
     E --> K[publish-pypi.yml]
-    K --> L[TestPyPI, then PyPI]
+    K --> L[Wheel built and checked]
     F --> G[Build and push to GHCR and Docker Hub]
     G --> H[Keyless signature]
     G --> I[SPDX SBOM attestation]
