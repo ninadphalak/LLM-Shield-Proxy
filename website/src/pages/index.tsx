@@ -136,6 +136,12 @@ function Hero(): ReactNode {
             See it in your browser
           </Link>
         </div>
+        <p className={styles.heroLinks}>
+          Using LiteLLM? <Link to="/docs/features/litellm-integration">It is a built-in guardrail</Link>.
+          Sending patient data? <Link to="/docs/compliance/patient-data">Start here</Link>.
+          Want help trying it? <Link to="/docs/design-partner-pilot">Ask for a 30-day pilot</Link>.
+          Already running it? <Link to="/docs/adopters">Add yourself</Link>.
+        </p>
       </div>
     </header>
   );
