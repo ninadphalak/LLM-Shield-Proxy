@@ -7,7 +7,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Regex, entropy heuristics, and optional NER models can produce false positives and false
   negatives. No population-level recall, precision, F1, or coverage rate applies without a
-  labeled, representative corpus and a pinned configuration.
+  labeled, representative corpus and a pinned configuration. The
+  [detection scorecard](website/docs/features/detection-scorecard.md) gives recall and precision
+  per data type on one labeled synthetic test set, which says how the detectors do on those
+  formats, not on your traffic.
 - The standard detector does not inspect pixels. Base64 inspection is bounded to documented
   text-sized candidates; large encoded bodies, arbitrary attachments, images, and unsupported
   provider fields can remain uninspected. PDF and Word documents are read only with

@@ -181,6 +181,12 @@ python benchmarks/added_latency_quick.py --requests 300
 It does not measure streamed responses, throughput under concurrency, or name detection. Long
 coding-agent sessions have a [scan cache](website/docs/coding-agents.md#added-time).
 
+**Detection.** The [detection scorecard](website/docs/features/detection-scorecard.md) gives
+recall and precision for 16 kinds of personal data and secret, for this proxy, Presidio and LLM
+Guard, on one labeled synthetic test set. It says where other tools do better. CI re-measures
+the proxy on every pull request and fails if a figure drops. To rerun it, see
+[`benchmarks/scorecard`](benchmarks/scorecard/README.md).
+
 **Leak testing.** [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
 gateway sends test values to its provider, and whether the client gets them back. It needs no
 model account. See the [method, full results and how to submit a run](website/docs/conformance/results.md).
