@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
 
@@ -248,11 +249,37 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
     return None
 
 
+# A public draw comes within a few tries. If none does, the last draw is kept and the
+# egress gate refuses it, which is the safe side.
+_PUBLIC_IP_DRAWS = 16
+
+
+def _public_ip_stand_in(fake: Any, *, ipv6: bool) -> str:
+    """A public address for a public original, drawn from the already-seeded `fake`.
+
+    `fake.ipv4()` and `fake.ipv6()` draw from the whole address space, so a public
+    address could get a private, loopback or multicast stand-in. The MCP gateway checks
+    the URLs that sanitization introduced against the egress denylist, and refused such a
+    call as an SSRF attempt although the caller sent a public address. Which draw a value
+    got depends on the seed key and the session, so it happened in some processes only.
+    "Public" is the egress gate's own test (`is_public_ip`), so the two cannot disagree.
+    """
+    draw = fake.ipv6 if ipv6 else fake.ipv4_public
+    candidate = draw()
+    for _ in range(_PUBLIC_IP_DRAWS):
+        if is_public_ip(candidate):
+            break
+        candidate = draw()
+    return candidate
+
+
 def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     """The synthetic stand-in for `original`: an IPv6 address gets an IPv6 address, so a
     reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
     a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
     as an AWS key id or a build number as a phone number."""
+    if entity_type == "IP_ADDRESS" and is_public_ip(_LEADING_JSON_ESCAPES.sub("", original)):
+        return _public_ip_stand_in(fake, ipv6=":" in original)
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
     shape = _KEPT_SHAPE.get(entity_type)
