@@ -249,8 +249,8 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
     return None
 
 
-# A public draw comes within a few tries. If none does, the last draw is kept and the
-# egress gate refuses it, which is the safe side.
+# A public draw comes within a few tries. Past this many, the stand-in is built in a
+# range that is public by construction (see _public_ip_stand_in).
 _PUBLIC_IP_DRAWS = 16
 
 
@@ -263,14 +263,18 @@ def _public_ip_stand_in(fake: Any, *, ipv6: bool) -> str:
     call as an SSRF attempt although the caller sent a public address. Which draw a value
     got depends on the seed key and the session, so it happened in some processes only.
     "Public" is the egress gate's own test (`is_public_ip`), so the two cannot disagree.
+    If no draw is public, the address is built in 93.0.0.0/8 or 2a00::/16, which no
+    baseline range covers, so the result is always public.
     """
     draw = fake.ipv6 if ipv6 else fake.ipv4_public
-    candidate = draw()
     for _ in range(_PUBLIC_IP_DRAWS):
-        if is_public_ip(candidate):
-            break
         candidate = draw()
-    return candidate
+        if is_public_ip(candidate):
+            return candidate
+    rng = fake.random
+    if ipv6:
+        return "2a00:" + ":".join(f"{rng.randrange(1 << 16):x}" for _ in range(7))
+    return "93." + ".".join(str(rng.randrange(1, 255)) for _ in range(3))
 
 
 def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:

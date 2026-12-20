@@ -56,3 +56,16 @@ def test_the_stand_in_for_a_public_address_is_stable_for_one_seed():
     first = _stand_in(fake, "IP_ADDRESS", 7, "93.184.216.34")
     fake.seed_instance(7)
     assert _stand_in(fake, "IP_ADDRESS", 7, "93.184.216.34") == first
+
+
+@pytest.mark.parametrize("original", ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"])
+def test_a_public_stand_in_is_built_when_no_draw_is_public(original, monkeypatch):
+    """Even a Faker that only ever draws private addresses yields a public stand-in."""
+    fake = Faker()
+    monkeypatch.setattr(fake, "ipv4_public", lambda: "10.0.0.1", raising=False)
+    monkeypatch.setattr(fake, "ipv6", lambda: "fe80::1", raising=False)
+    for seed in range(200):
+        fake.seed_instance(seed)
+        stand_in = _stand_in(fake, "IP_ADDRESS", seed, original)
+        assert is_public_ip(stand_in), stand_in
+        assert (":" in stand_in) == (":" in original)
