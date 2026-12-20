@@ -1,36 +1,67 @@
 # 30-Day Design Partner Pilot
 
-The LLM-Shield-Proxy project accepts a limited number of design partners evaluating streaming privacy controls in regulated environments. This is a technical evaluation program, not a compliance certification.
+The maintainer helps a small number of teams try LLM-Shield-Proxy on their own test setup for 30
+days. It is for teams that send regulated data to an LLM provider, such as patient data,
+financial data or client documents. It is a technical evaluation. It does not certify a
+deployment as compliant with anything.
 
-## Target Audience
-This pilot is designed for technical teams in:
-- Healthcare/Life Sciences handling PHI.
-- Financial Services handling NPI or PCI data.
-- Legal/Professional Services handling confidential client documents.
-- Security consultancies deploying LLM gateways.
+## Who it is for
 
-## Requirements
-Participants must provide:
-- A designated technical evaluator.
-- A non-production testing environment.
-- A representative LLM or MCP workload (or synthetic fixtures).
-- One 30-minute sync per week.
+- Healthcare and life sciences teams handling patient data.
+- Financial services teams handling customer financial or card data.
+- Legal and professional services teams handling client documents.
+- Security consultancies that set up LLM gateways for clients.
+- Startups that build LLM features for any of the above.
 
-**Do not send production data or live credentials to the project maintainers.** All testing happens securely within your own environment.
+## What you provide
 
-## 30-Day Schedule
+- One person on your side who runs the evaluation.
+- A test environment that is not production.
+- A typical LLM or MCP workload, or synthetic data that looks like it.
+- A 30-minute call once a week.
 
-### Week 1: Scope & Baseline
-Define the test workloads, select masking strategies, pin deployment configurations, and establish concrete success/failure criteria.
+**Do not send production data or live credentials to the maintainer.** All testing runs inside
+your own environment.
 
-### Week 2: Integration
-Connect a representative application. Verify the proxy correctly applies redaction and successfully reconstructs fragmented streaming (SSE) chunks. Document any unsupported payloads.
+## The 30 days
 
-### Week 3: Security & Operations
-Execute load tests and conformance benchmarks. Test fail-closed security gates, verify audit log durability, and measure latency/memory overhead in your specific infrastructure.
+### Week 1: scope and baseline
 
-### Week 4: Decision
-Evaluate results against Week 1 criteria. Compile a PII-free technical summary and decide whether to proceed with a production deployment.
+Choose the test workloads and the masking settings, pin the deployment configuration, and write
+down what counts as a pass or a fail.
 
-## Next Steps
-To apply, email `ninad.phalak@gmail.com` with the subject **LLM-Shield-Proxy 30-Day Pilot**. Include your industry, the privacy challenge you are addressing, your current LLM stack, and your preferred start date.
+### Week 2: integration
+
+Connect one application. Check that values are replaced in the request and restored in the
+reply, including streamed replies. Write down any request shape the proxy does not handle.
+
+### Week 3: security and operations
+
+Run load tests and the [conformance benchmark](/docs/conformance/reproducing). Check that requests
+are refused when they cannot be masked, that audit records are kept, and how much latency and
+memory the proxy adds in your environment.
+
+### Week 4: decision
+
+Compare the results with the Week 1 criteria. Write a short technical summary with no personal
+data in it, and decide whether to go on to production.
+
+## Before you start
+
+- [Using it with patient data](/docs/compliance/patient-data) lists the settings a healthcare
+  team usually needs.
+- [Answers for a security review](/docs/compliance/security-review) covers the questions a
+  customer or your own security team will ask.
+- The [pilot assessment](/docs/guides/pilot-assessment) tool measures a sample of your traffic
+  offline, with no model call.
+
+## Apply
+
+Email `ninad.phalak@gmail.com` with the subject **LLM-Shield-Proxy 30-Day Pilot**. Say which
+industry you work in, what data you need to protect, which LLM stack you use, and when you would
+like to start.
+
+Questions before you apply can go to
+[GitHub Discussions](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions).
+
+Already running it? [Add yourself to the adopters list](/docs/adopters).
