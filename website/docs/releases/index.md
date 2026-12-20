@@ -12,6 +12,12 @@ affected versions of each security fix, and, for a release that changes behaviou
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.13.0](1.13.0.md): minor release that changes behaviour. A stand-in never holds the value it
+  replaces; passwords and keys after a label are replaced (`DETECT_LABELED_SECRETS`); dates of birth
+  and US postal addresses are replaced; a refused `ext_proc` request is answered to the client; tool
+  calls are translated on the OpenAI-to-Claude path; Bedrock requests can be signed with an AWS role
+  (`BEDROCK_AUTH=sigv4`); your own name service (`NER_PLUGIN_URL`); PDF and Word documents
+  (`DOCUMENT_SCAN`, off by default); Helm and Terraform kits; the container runs Python 3.15.
 - [1.12.0](1.12.0.md): minor release that changes behaviour. Ids, type tags, model names and media
   fields are scanned (`REFERENCE_FIELD_SCAN`); a reply that is not streamed is restored in every
   field; the password of a URL is replaced (`DETECT_PASSWORDS`); Gemini file uploads are refused; a

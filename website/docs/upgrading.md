@@ -69,3 +69,11 @@ Full notes: [1.11.0, who should upgrade and upgrade](releases/1.11.0.md#upgrade)
 - From 1.11.x nothing else is needed. If you set `TELEMETRY_ENDPOINT_URL` with `TELEMETRY_ENABLED=false`, the usage count is no longer sent. Each behaviour change on the release page says how to keep the old behaviour.
 
 Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade).
+
+## 1.13.0
+
+- Upgrade if you use synthetic stand-ins (the default): a stand-in could hold the real value or four of its digits in a row. Upgrade if you run the Envoy `ext_proc` listener, use mTLS with a CA bundle, or send OpenAI-format requests with tools to a Claude host.
+- Passwords and keys after a label, dates of birth and US postal addresses are now replaced. `DETECT_LABELED_SECRETS=false`, `DETECT_DATES_OF_BIRTH=false` and `DETECT_POSTAL_ADDRESSES=false` send them as written.
+- The container runs Python 3.15. If you build an image `FROM` ours, check that your packages install on 3.15. The Helm chart now sets `EXPECTED_REPLICAS`, so several replicas without `REDIS_URL` log a warning.
+
+Full notes: [1.13.0, who should upgrade and upgrade](releases/1.13.0.md#upgrade).
