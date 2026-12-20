@@ -1,9 +1,31 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+message: "If you use this software, please cite it as below. To cite a result, also give the commit hash you ran."
+type: software
 authors:
   - family-names: "Phalak"
     given-names: "Ninad"
     orcid: "https://orcid.org/0009-0004-8037-5466"
-title: "ninadphalak/LLM-Shield-Proxy: v1.3.0: Stateless Cryptography, MCP Governance, Air-Gapped Egress, and System Hardening"
-version: "v1.3.0"
-date-released: "2026-08-28"
+title: "LLM-Shield-Proxy"
+abstract: "A self-hosted proxy that replaces personal data and secrets in LLM API requests with stand-ins and restores them in the reply, streamed or not."
+license: Apache-2.0
+repository-code: "https://github.com/ninadphalak/LLM-Shield-Proxy"
+url: "https://llmshieldproxy.com"
+references:
+  - type: report
+    title: "Split-Boundary Leaks in Streaming Guardrails"
+    authors:
+      - family-names: "Phalak"
+        given-names: "Ninad"
+    year: 2026
+    publisher:
+      name: "Zenodo"
+    doi: "10.5281/zenodo.22909585"
+  - type: report
+    title: "Quantifying Latency and Token Overhead in Real-Time LLM Stream Sanitization: A Tiered Detection Approach"
+    authors:
+      - family-names: "Phalak"
+        given-names: "Ninad"
+    year: 2026
+    publisher:
+      name: "Zenodo"
+    doi: "10.5281/zenodo.21955770"
