@@ -298,8 +298,11 @@ python -m pytest
 ```
 
 Source code is Apache 2.0; documentation and diagrams may carry CC BY 4.0 terms. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the architecture or benchmark method, use
-[CITATION.cff](CITATION.cff):
+[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the software, use [CITATION.cff](CITATION.cff)
+and give the commit hash you ran. To cite one of the two reports:
+
+> Phalak, N. (2026). *Split-Boundary Leaks in Streaming Guardrails*. Zenodo.
+> https://doi.org/10.5281/zenodo.22909585
 
 > Phalak, N. (2026). *Quantifying Latency and Token Overhead in Real-Time LLM Stream
-> Sanitization: A Tiered Detection Approach*. https://doi.org/10.5281/zenodo.21955770
+> Sanitization: A Tiered Detection Approach*. Zenodo. https://doi.org/10.5281/zenodo.21955770
