@@ -131,6 +131,56 @@ def test_the_same_span_is_counted_once_in_overall_precision():
     assert metrics["precision"]["OTHER"]["found"] == 1
 
 
+def test_one_flipped_value_is_within_the_drift_allowed_for_a_model_based_tool():
+    # 64 of 68 against 65 of 68 is 1.5 points: a single borderline score moving on another CPU.
+    assert abs(64 / 68 - 65 / 68) <= scorecard.allowed_drift(68)
+    assert abs(62 / 68 - 65 / 68) > scorecard.allowed_drift(68)
+    # On a large total the one-point floor applies.
+    assert scorecard.allowed_drift(2311) == 0.01
+
+
+def _result_with(caught: int, labeled: int = 68) -> dict:
+    metrics = {
+        "recall": {"AWS_ACCESS_KEY": {"labeled": labeled, "caught": caught, "partial": 0}},
+        "precision": {"SECRET": {"found": 0, "correct": 0}},
+        "overall": {"found": 0, "correct": 0, "out_of_scope": 0},
+        "negatives": {"records": 0, "with_a_finding": 0},
+    }
+    return {
+        "tool": "llm-guard",
+        "name": "LLM Guard",
+        "version": "0.3.16",
+        "corpus_sha256": corpus.CORPUS_SHA256,
+        "variants": [{"id": "llm-guard", "metrics": metrics, "summary": scorecard.summarize(metrics)}],
+    }
+
+
+@pytest.mark.parametrize(("committed", "fresh", "fails"), [(65, 64, False), (65, 65, False), (65, 62, True)])
+def test_compare_allows_a_value_or_two_to_flip_and_no_more(tmp_path, monkeypatch, committed, fresh, fails):
+    results = tmp_path / "results"
+    results.mkdir()
+    (results / "llm-guard.json").write_text(json.dumps(_result_with(committed)))
+    fresh_path = tmp_path / "llm-guard.json"
+    fresh_path.write_text(json.dumps(_result_with(fresh)))
+    monkeypatch.setattr(scorecard, "RESULTS", results)
+    assert scorecard.compare(str(fresh_path), None) == int(fails)
+
+
+def test_code_ahead_of_a_release_is_not_labeled_as_that_release(monkeypatch):
+    import subprocess
+
+    def described(output):
+        def run(*_args, **_kwargs):
+            return subprocess.CompletedProcess([], 0, stdout=output + "\n", stderr="")
+
+        return run
+
+    monkeypatch.setattr(subprocess, "run", described("v1.12.0-36-ga64a121"))
+    assert scorecard._proxy_version() == "1.12.0 plus unreleased changes on main"
+    monkeypatch.setattr(subprocess, "run", described("v1.12.0-0-g4ccbf65"))
+    assert "unreleased" not in scorecard._proxy_version()
+
+
 # --------------------------------------------------------------------------- committed results
 
 

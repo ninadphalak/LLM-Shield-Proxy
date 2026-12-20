@@ -31,6 +31,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import statistics
 import sys
 import time
@@ -216,17 +217,44 @@ def _timed(
     return findings, round(statistics.median(timings), 3)
 
 
+def _proxy_version() -> str:
+    """The released version measured, or the commit when the code is ahead of a release.
+
+    A result measured on main after a release must not be shown as that release, because the
+    package people install can score lower than the code that was measured.
+    """
+    try:
+        from importlib.metadata import version
+
+        package = version("llm-shield-proxy")
+    except Exception:  # pragma: no cover - an uninstalled checkout
+        package = "working tree"
+    import subprocess
+
+    try:
+        described = subprocess.run(
+            ["git", "describe", "--tags", "--match", "v[0-9]*", "--long"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except Exception:  # no git, no tags (a shallow CI checkout) or not a checkout
+        return package
+    match = re.fullmatch(r"v(?P<tag>.+)-(?P<ahead>\d+)-g(?P<sha>[0-9a-f]+)", described)
+    if not match or match["ahead"] == "0":
+        return package
+    # No commit id: a squash merge gives the measured code a different one.
+    return f"{match['tag']} plus unreleased changes on main"
+
+
 def run_proxy(records: Sequence[corpus.Record]) -> Dict[str, Any]:
     sys.path.insert(0, str(ROOT))
     os.environ.setdefault("AUDIT_SIGNING_PRIVATE_KEY", "")
     from llm_shield_proxy.engines.pii_engine import PIIEngine
 
-    try:
-        from importlib.metadata import version
-
-        proxy_version = version("llm-shield-proxy")
-    except Exception:  # pragma: no cover - an uninstalled checkout
-        proxy_version = "working tree"
+    proxy_version = _proxy_version()
     engine = PIIEngine()
 
     def detect(text: str) -> List[Finding]:
@@ -494,7 +522,13 @@ def render_page(results: List[Dict[str, Any]]) -> str:
     w("")
     for r in results:
         env = r["environment"]
-        w(f"- **{r['name']} {r['version']}.** {r['configuration']} Python {env['python']} on {env['platform']}.")
+        note = ""
+        if "unreleased" in str(r["version"]):
+            note = (
+                " These figures include changes on the main branch that are not in a release yet, "
+                "so the latest released package can score lower."
+            )
+        w(f"- **{r['name']} {r['version']}.** {r['configuration']} Python {env['python']} on {env['platform']}.{note}")
     w("")
     w("## What this shows")
     w("")
@@ -599,11 +633,29 @@ def check(summary_path: Optional[str]) -> int:
     return 1 if problems else 0
 
 
-def compare(fresh_path: str, summary_path: Optional[str], tolerance: float = 0.01) -> int:
+def _denominators(metrics: Dict[str, Any]) -> Dict[str, int]:
+    """How many values or findings each headline figure is a share of."""
+    out = {f"recall.{k}": row["labeled"] for k, row in metrics["recall"].items()}
+    out.update({f"precision.{k}": row["found"] for k, row in metrics["precision"].items()})
+    out["recall.all"] = sum(row["labeled"] for row in metrics["recall"].values())
+    out["precision.all"] = metrics["overall"]["found"]
+    return out
+
+
+def allowed_drift(denominator: int, points: float = 0.01, values: int = 2) -> float:
+    """How far a figure may move between two runs of a model-based tool before it counts.
+
+    The larger of `points` (one percentage point) and `values` values out of `denominator`.
+    Model inference on another CPU can flip a borderline score, and on a data type with 68
+    labeled values one flipped value alone moves recall by 1.5 points.
+    """
+    return max(points, values / denominator) if denominator else points
+
+
+def compare(fresh_path: str, summary_path: Optional[str]) -> int:
     """Compare a fresh run of another tool with its committed result.
 
-    Model inference on another CPU can move a borderline score, so figures may differ by up
-    to `tolerance` (one percentage point by default) before this fails.
+    Figures may differ by up to `allowed_drift` before this fails.
     """
     fresh = json.loads(Path(fresh_path).read_text())
     committed_path = RESULTS / Path(fresh_path).name
@@ -626,13 +678,16 @@ def compare(fresh_path: str, summary_path: Optional[str], tolerance: float = 0.0
     lines += ["| Figure | Committed | This run |", "| :--- | ---: | ---: |"]
     for index, variant in enumerate(fresh["variants"]):
         old = committed["variants"][index]["summary"] if committed else {}
+        sizes = _denominators(variant["metrics"])
+        old_sizes = _denominators(committed["variants"][index]["metrics"]) if committed else {}
         for key, after in sorted(variant["summary"].items()):
             before = old.get(key)
             lines.append(f"| `{variant['id']}` `{key}` | {_pct(before)} | {_pct(after)} |")
             if committed is None:
                 continue
+            drift = allowed_drift(old_sizes.get(key) or sizes.get(key, 0))
             if (before is None) != (after is None) or (
-                before is not None and after is not None and abs(after - before) > tolerance
+                before is not None and after is not None and abs(after - before) > drift + 1e-9
             ):
                 problems.append(f"{variant['id']} {key}: committed {_pct(before)}, this run {_pct(after)}")
     if committed and committed.get("version") != fresh.get("version"):

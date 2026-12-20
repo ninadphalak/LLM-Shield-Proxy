@@ -9,7 +9,8 @@ name: Detection Scorecard
 # The comparison jobs install Presidio (with a spaCy model) and LLM Guard (with PyTorch and a
 # transformer model), which takes several minutes, so they run only when the scorecard itself
 # changes, every Monday, and on demand. They rerun each tool, compare it with the committed
-# result, and upload the fresh result file as an artifact so it can be committed.
+# result, allowing a value or two to flip (see allowed_drift in scorecard.py), and upload the
+# fresh result file as an artifact so it can be committed.
 
 on:
   push:
@@ -110,8 +111,9 @@ jobs:
       - name: Install LLM Guard
         run: |
           python -m pip install --upgrade pip
-          # The CPU build of PyTorch, so the job does not download the CUDA libraries.
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          # The CPU build of PyTorch, so the job does not download the CUDA libraries. Pinned to
+          # the version in results/llm-guard.json, so a new release cannot move the figures.
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
           pip install llm-guard==0.3.16
       - name: Measure LLM Guard
         run: python benchmarks/scorecard/scorecard.py run llm-guard --out llm-guard.json

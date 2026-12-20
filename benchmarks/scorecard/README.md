@@ -51,7 +51,7 @@ python -m venv /tmp/presidio && /tmp/presidio/bin/pip install presidio-analyzer=
 
 # LLM Guard (Python 3.9 to 3.12; downloads its name model from Hugging Face on first use)
 python3.11 -m venv /tmp/llm-guard
-/tmp/llm-guard/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
+/tmp/llm-guard/bin/pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
 /tmp/llm-guard/bin/pip install llm-guard==0.3.16
 /tmp/llm-guard/bin/python benchmarks/scorecard/scorecard.py run llm-guard --out benchmarks/scorecard/results/llm-guard.json
 
@@ -61,8 +61,16 @@ python benchmarks/scorecard/scorecard.py page
 
 The Detection Scorecard workflow (`.github/workflows/scorecard.yml`) reruns Presidio and LLM
 Guard whenever this directory changes, every Monday and on demand. It compares each fresh
-run with the committed file, allowing one percentage point for model scores that move on a
-different CPU, and uploads the fresh file as an artifact.
+run with the committed file and uploads the fresh file as an artifact. Model inference on
+another CPU can flip a borderline score, so each figure may move by one percentage point or by
+two values, whichever is more. On a data type with 68 labeled values, one flipped value moves
+recall by 1.5 points.
+
+## Measured on unreleased code
+
+When the proxy is measured on a commit after its last release, its result and the page say
+"plus unreleased changes on main", because the package people install can score lower. After a
+release, rerun the proxy row from the release commit so the page names that version.
 
 ## When the proxy changes
 
