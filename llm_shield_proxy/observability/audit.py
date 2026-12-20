@@ -18,6 +18,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,6 +49,9 @@ def _error_names(exc: BaseException) -> str:
 # Structured audit logger configuration
 audit_logger = logging.getLogger("llm_shield.audit")
 audit_logger.setLevel(logging.INFO)
+
+# The queue the stdout listener reads, when this module set it up (see wait_for_pending_output).
+_stdout_queue: "Optional[queue.Queue[logging.LogRecord]]" = None
 
 if not audit_logger.handlers:
     import queue
@@ -82,6 +86,7 @@ if not audit_logger.handlers:
     # The listener runs on a dedicated background thread
     _queue_listener = QueueListener(_log_queue, _stream_handler, respect_handler_level=True)
     _queue_listener.start()
+    _stdout_queue = _log_queue
 
     audit_logger.addHandler(_queue_handler)
 
@@ -390,6 +395,26 @@ class AuditLogger:
                 raise AuditPersistenceError("Required audit persistence acknowledgement timed out")
             if item.error:
                 raise AuditPersistenceError("Required audit persistence failed") from item.error[0]
+
+    @classmethod
+    def wait_for_pending_output(cls, timeout: float = 2.0) -> bool:
+        """Waits until every audit event queued so far is written to stdout, at most `timeout`.
+
+        Two background threads write an event: the hash-chain worker, then the stdout
+        listener. A line queued before the server reports a refused start could therefore
+        come out after "Application startup failed", and the refusal was no longer the last
+        thing an operator read. The worker hands a record to the stdout queue before it marks
+        its own item done, so the two counts are never both zero while a record is in
+        between. Returns False when the time ran out.
+        """
+        deadline = time.monotonic() + timeout
+        queues = [q for q in (cls._log_queue, _stdout_queue) if q is not None]
+        while any(q.unfinished_tasks for q in queues):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+        sys.stdout.flush()
+        return True
 
     @classmethod
     def log_startup_event(cls) -> None:

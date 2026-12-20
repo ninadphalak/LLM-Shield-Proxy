@@ -526,6 +526,16 @@ class StartupRefusalReporter:
                 import sys
 
                 error = sys.exc_info()[1]
+                # The server prints the failure as soon as it gets this message. Audit lines
+                # queued before it (the start-up record) are written by background threads,
+                # so they are let out first: a refused start ends with the refusal.
+                try:
+                    from llm_shield_proxy.observability.audit import AuditLogger
+
+                    AuditLogger.wait_for_pending_output()
+                except Exception:  # nosec B110 noqa: S110
+                    # The report must go out even if the audit module cannot be waited on.
+                    pass
                 if isinstance(error, StartupRefusal):
                     _refused.append(str(error))
                     if not logging.getLogger("uvicorn.error").isEnabledFor(logging.DEBUG):
