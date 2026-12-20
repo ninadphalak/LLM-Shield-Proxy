@@ -86,6 +86,15 @@ shield_proxy_tokens_saved_total = Counter(
     ["model", "tenant_id"]
 )
 
+# PDF and Word documents read under DOCUMENT_SCAN (engines/document_scan.py). kind: pdf or
+# docx. outcome: clean (nothing found, sent as it was), redacted (replaced by its redacted
+# text), refused_pii (DOCUMENT_SCAN=block), unreadable_refused, unreadable_forwarded.
+llm_shield_documents_scanned_total = Counter(
+    "llm_shield_documents_scanned_total",
+    "PDF and Word documents in requests read by DOCUMENT_SCAN, by format and outcome",
+    ["kind", "outcome"],
+)
+
 # Per-session scan cache (SCAN_CACHE_ENABLED). Fixed label sets only: never a session id, key or text.
 SCAN_CACHE_SKIP_REASONS = ("reload", "incomplete", "too_large", "mismatch", "offset")
 SCAN_CACHE_EVICT_REASONS = ("size", "expired")

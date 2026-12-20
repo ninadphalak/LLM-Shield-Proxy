@@ -388,7 +388,24 @@ class Settings(BaseSettings):
             "/v1/messages request goes up in its own format."
         ),
     )
-    AWS_REGION: str = Field(default="us-east-1", description="AWS Region for Bedrock")
+    AWS_REGION: str = Field(
+        default="us-east-1",
+        description=(
+            "AWS Region a Bedrock request is signed for under BEDROCK_AUTH=sigv4 when the host name "
+            "does not say it (bedrock-runtime.<region>.amazonaws.com does)."
+        ),
+    )
+    BEDROCK_AUTH: Literal["api_key", "sigv4"] = Field(
+        default="api_key",
+        description=(
+            "How a request to a Bedrock runtime host is authenticated. 'api_key': with a provider key "
+            "(a Bedrock API key), like any other provider. 'sigv4': signed with AWS Signature Version 4 "
+            "using the proxy's own AWS credentials (environment, profile, ECS task role, EKS pod role or "
+            "instance role), after redaction, and no provider key is added. Only https requests to the "
+            "Bedrock host in UPSTREAM_BASE_URL or FALLBACK_BASE_URL are signed, and only when the proxy "
+            "supplies the credential (a virtual key or OVERRIDE_CLIENT_AUTH). Needs botocore."
+        ),
+    )
     UPSTREAM_BASE_URL: str = Field(
         default="https://api.openai.com", description="Default upstream LLM provider base URL"
     )
@@ -473,6 +490,47 @@ class Settings(BaseSettings):
             "paths to add to payload_skip_keys. 'block' rejects the request with 413. Roll out on "
             "warn, tune payload_skip_keys from the audit trail, then move to block. This and the "
             "ceiling are both overridable per virtual key in policies.yaml, like any other setting."
+        ),
+    )
+    DOCUMENT_SCAN: Literal["off", "redact", "block"] = Field(
+        default="off",
+        description=(
+            "Read the text of PDF and Word (.docx) documents a request carries inline (an Anthropic "
+            "document block with a base64 source, an OpenAI file part, a Responses input_file, a "
+            "Gemini inlineData part) and scan it like message text. 'off' sends them as they are, "
+            "as before. 'redact' sends a document in which nothing is found as it is, and replaces "
+            "one with personal data by its text with the values replaced (its layout and pictures "
+            "are not sent). 'block' refuses a request whose document holds personal data (400, "
+            "type document_refused). Needs pypdf (the documents extra; the container image has "
+            "it). Text in pictures is not read. Overridable per virtual key."
+        ),
+    )
+    DOCUMENT_SCAN_UNREADABLE: Literal["refuse", "forward"] = Field(
+        default="refuse",
+        description=(
+            "With DOCUMENT_SCAN on: what to do with a PDF or Word document whose text cannot be "
+            "read in full (encrypted, larger than DOCUMENT_SCAN_MAX_BYTES, more pages than "
+            "DOCUMENT_SCAN_MAX_PAGES, slower than DOCUMENT_SCAN_TIMEOUT_SECONDS, a page that is "
+            "only a picture, embedded files, or a file that does not parse). 'refuse' answers 400 "
+            "(type document_refused) and sends nothing; 'forward' sends it as it is and logs a "
+            "warning. Overridable per virtual key."
+        ),
+    )
+    DOCUMENT_SCAN_MAX_BYTES: int = Field(
+        default=10 * 1024 * 1024,
+        gt=0,
+        description="Largest PDF or Word document, in bytes after base64 decoding, that DOCUMENT_SCAN reads.",
+    )
+    DOCUMENT_SCAN_MAX_PAGES: int = Field(
+        default=500, gt=0, description="Most pages of a PDF document that DOCUMENT_SCAN reads."
+    )
+    DOCUMENT_SCAN_TIMEOUT_SECONDS: float = Field(
+        default=10.0,
+        gt=0,
+        le=300,
+        description=(
+            "Most time DOCUMENT_SCAN spends reading one document's text, checked between pages. "
+            "A document that takes longer is unreadable (see DOCUMENT_SCAN_UNREADABLE)."
         ),
     )
     PAYLOAD_MAX_REDACT_STRING_LENGTH: int = Field(
@@ -716,6 +774,24 @@ class Settings(BaseSettings):
             "that file and start, as 1.8.0 did. Read from the environment or ./.env only."
         ),
     )
+    EXPECTED_REPLICAS: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Most copies of the proxy that serve the same clients: pods, ECS tasks or hosts "
+            "behind one load balancer. The proxy cannot count them itself; the Helm chart and "
+            "the ECS module set it. Above 1 without REDIS_URL, start-up follows "
+            "SHARED_STATE_CHECK."
+        ),
+    )
+    SHARED_STATE_CHECK: Literal["warn", "refuse"] = Field(
+        default="warn",
+        description=(
+            "What the proxy does at start-up when EXPECTED_REPLICAS or WORKERS is above 1 and "
+            "REDIS_URL is not set, so each process keeps its own session vaults, rate limits "
+            "and agent-loop counts: warn and start, or refuse to start (exit status 2)."
+        ),
+    )
     DRAIN_TIMEOUT_SECONDS: int = Field(
         default=25,
         description=(
@@ -891,9 +967,39 @@ class Settings(BaseSettings):
     DETECT_PASSWORDS: bool = Field(
         default=True,
         description=(
-            "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) in text "
-            "values and replies. It covers the password of a URL only, not a value after a "
-            "label such as DB_PASS= or password:. False sends it unchanged, as earlier versions did."
+            "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) and, while "
+            "DETECT_LABELED_SECRETS is on, a password after a label (DB_PASS=, password:, "
+            "--password, a JSON field named password) in text values and replies. False sends "
+            "both unchanged, as 1.11 did."
+        ),
+    )
+    DETECT_LABELED_SECRETS: bool = Field(
+        default=True,
+        description=(
+            "Replace the value after a label that names a password or a key, in text values, "
+            "the string values of JSON fields and replies: DB_PASS=, password:, --password and "
+            "a JSON field named password as PASSWORD; API_KEY=, client_secret:, GITHUB_TOKEN=, "
+            "--token and Authorization: Bearer as SECRET_KEY. Only the value is replaced; the "
+            "label stays. A variable, a template, a placeholder, a path or a reference to a "
+            "secret store is left alone. False sends these values unchanged, as 1.12.0 did."
+        ),
+    )
+    DETECT_DATES_OF_BIRTH: bool = Field(
+        default=True,
+        description=(
+            "Replace as DATE_OF_BIRTH a date written right after a label that says it is a date "
+            "of birth (DOB, D.O.B., date of birth, birth date, birthdate, birthday, born, born on) "
+            "in text values and replies. The label stays. A date with no such label is left "
+            "alone. False sends dates of birth unchanged, as earlier versions did."
+        ),
+    )
+    DETECT_POSTAL_ADDRESSES: bool = Field(
+        default=True,
+        description=(
+            "Replace as POSTAL_ADDRESS a street address (house number, capitalised street name "
+            "and street type, with a unit and a US city, state and ZIP code when they follow) "
+            "and a post office box, in text values and replies. False sends them unchanged, as "
+            "earlier versions did."
         ),
     )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
@@ -924,6 +1030,55 @@ class Settings(BaseSettings):
     )
     ONNX_MODEL_PATH: Optional[str] = Field(
         default=None, description="Filesystem path to quantized ONNX BERT-NER model weights"
+    )
+    NER_PLUGIN_URL: Optional[str] = Field(
+        default=None,
+        description=(
+            "URL of a name-detection service you run (Presidio Analyzer's /analyze, or any "
+            "service that speaks the same JSON; see engines/ner_plugin.py). Setting it turns name "
+            "(PERSON) redaction on without an ONNX file. The service receives request text before "
+            "it is redacted, so it must run inside your own network: the proxy refuses to send "
+            "text to an address outside it unless NER_PLUGIN_ALLOW_PUBLIC_HOST is true. With "
+            "ONNX_MODEL_PATH also set, both run and every name either finds is redacted."
+        ),
+    )
+    NER_PLUGIN_ON_ERROR: Literal["refuse", "warn"] = Field(
+        default="refuse",
+        description=(
+            "What the proxy does with a request when the name-detection service times out, cannot "
+            "be reached or answers outside the contract: refuse it with 503 and forward nothing, "
+            "or warn and forward it with every other redaction but no name redactions. Reply "
+            "text is always forwarded without name redactions on such a failure."
+        ),
+    )
+    NER_PLUGIN_TIMEOUT_SECONDS: float = Field(
+        default=2.0,
+        gt=0,
+        le=60,
+        description="How long the proxy waits for the name-detection service to answer for one text.",
+    )
+    NER_PLUGIN_LANGUAGE: str = Field(
+        default="en", description="The language code sent to the name-detection service with each text."
+    )
+    NER_PLUGIN_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Sent to the name-detection service as 'Authorization: Bearer <key>' when set.",
+    )
+    NER_PLUGIN_ALLOW_PUBLIC_HOST: bool = Field(
+        default=False,
+        description=(
+            "Let NER_PLUGIN_URL point at an address outside private, loopback, link-local and "
+            "cluster-internal ranges. Only for a host that is yours: it receives unredacted text."
+        ),
+    )
+    NER_PLUGIN_CACHE_ENTRIES: int = Field(
+        default=10_000,
+        ge=0,
+        description=(
+            "Answers of the name-detection service kept in memory, by a keyed digest of the text "
+            "(offsets only, never the text), so text a chat client sends again on every turn is "
+            "not sent to the service again. 0 turns it off."
+        ),
     )
     CUSTOM_REGEX_PATH: Optional[str] = Field(
         default=None, description="Path to custom_regex.yaml containing BYOR rules"

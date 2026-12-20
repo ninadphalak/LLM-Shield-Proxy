@@ -22,6 +22,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import time
 import traceback
 import uuid
@@ -39,9 +40,9 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter
+from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -202,7 +203,7 @@ class ConfigHandler(FileSystemEventHandler):
 
 def build_upstream_client() -> httpx.AsyncClient:
     """Construct the shared upstream HTTP client. Centralized to prevent HTTP/2 downgrade bugs."""
-    verify: bool | str = True
+    verify: bool | str | ssl.SSLContext = True
     if settings.INSECURE_SKIP_VERIFY:
         verify = False
     elif settings.CA_BUNDLE_FILE:
@@ -215,6 +216,19 @@ def build_upstream_client() -> httpx.AsyncClient:
         cert = (settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY)
     elif settings.ENABLE_MTLS and settings.SSL_CLIENT_CERT_PATH and settings.SSL_CLIENT_KEY_PATH:
         cert = (settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH)
+
+    # httpx 0.28 returns early when `verify` is a path and never loads `cert`, so a CA
+    # bundle plus a client certificate connected without presenting the certificate and
+    # the upstream's mTLS check refused it. Build the context here so both always apply,
+    # and so the direct and any proxy transports share the same one.
+    if isinstance(verify, str):
+        if os.path.isdir(verify):
+            context = ssl.create_default_context(capath=verify)
+        else:
+            context = ssl.create_default_context(cafile=verify)
+        if cert is not None:
+            context.load_cert_chain(*cert)
+        verify, cert = context, None
 
     return httpx.AsyncClient(
         timeout=httpx.Timeout(
@@ -456,7 +470,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not ner_coverage["tier3_enabled"]:
         tier3_status = "Disabled"
     elif ner_coverage["name_redaction_active"]:
-        tier3_status = f"Active (ONNX model loaded from {settings.ONNX_MODEL_PATH})"
+        sources = []
+        if ner_coverage["model_loaded"]:
+            sources.append(f"ONNX model loaded from {settings.ONNX_MODEL_PATH}")
+        if ner_coverage["plugin"]:
+            sources.append(f"name service at {ner_coverage['plugin']['url']}")
+        tier3_status = f"Active ({'; '.join(sources)})"
     else:
         tier3_status = "OFF - no model loaded, names are NOT redacted"
 
@@ -845,8 +864,11 @@ def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
             values.append(bare)
             if bare.lower().startswith("bearer "):
                 values.append(bare[7:].strip())
+    # Under BEDROCK_AUTH=sigv4 no key is sent: the AWS session token and access key the proxy
+    # signs with are removed instead (the signature itself is good for that one request only).
     for configured in (settings.UPSTREAM_API_KEY, settings.FALLBACK_API_KEY, settings.OPENAI_API_KEY,
-                       settings.GEMINI_API_KEY, settings.ANTHROPIC_API_KEY, getattr(settings, "DEEPSEEK_API_KEY", None)):
+                       settings.GEMINI_API_KEY, settings.ANTHROPIC_API_KEY, getattr(settings, "DEEPSEEK_API_KEY", None),
+                       *bedrock_sigv4.secrets_in_use()):
         if isinstance(configured, str) and configured.strip():
             values.append(configured.strip())
     return sorted({v for v in values if len(v) >= 4}, key=len, reverse=True)
@@ -1204,15 +1226,53 @@ def _attempt_error(err: Exception) -> str:
     return type(err).__name__
 
 
-def build_target_url(upstream_base: str, path: str) -> str:
+async def _sign_for_bedrock(req: httpx.Request, aws_sign: bool) -> None:
+    """Signs a built upstream request with the proxy's AWS credentials, when it is due one.
+
+    Called on every attempt, after the body is final, so a retry gets a fresh signature and a
+    failover to a host that is not the operator's Bedrock host gets none (see bedrock_sigv4).
+    Raises bedrock_sigv4.SigningUnavailable (an httpx.RequestError) when it cannot sign.
+    """
+    if aws_sign and bedrock_sigv4.should_sign(req):
+        await bedrock_sigv4.sign(req)
+
+
+def upstream_wire_path(raw_path: Optional[bytes], path: str) -> Optional[str]:
+    """`path` with each `/` the client sent encoded (`%2F`) kept encoded, or None.
+
+    The ASGI server decodes the catch-all path, so a Bedrock model ID that is an ARN
+    (`arn:...:inference-profile%2Fus.anthropic...`) arrives with a real `/` and would reach
+    the provider as two path segments. Only `%2F` is restored: every other character goes
+    out as it does without this. None when the raw path does not decode to `path` (the
+    caller then uses `path` as before).
+    """
+    from urllib.parse import unquote
+
+    if not raw_path:
+        return None
+    try:
+        raw = raw_path.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if "%2f" not in raw.lower():
+        return None
+    segments = raw.lstrip("/").split("/")
+    if "/".join(unquote(segment) for segment in segments) != path.lstrip("/"):
+        return None
+    return "/".join(unquote(segment).replace("/", "%2F") for segment in segments)
+
+
+def build_target_url(upstream_base: str, path: str, wire_path: Optional[str] = None) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
     Raises UnsafeUpstreamPath for a path with `?`, `#`, a backslash, a control
     character or a dot segment, so the result always stays under `upstream_base`.
+    The checks run on the decoded `path`; `wire_path` (see upstream_wire_path), when
+    given, is what goes on the wire.
     """
     _check_client_path(path)
     base = upstream_base.rstrip("/")
-    p = path.lstrip("/")
+    p = (wire_path or path).lstrip("/")
     if p.startswith("v1/"):
         if base.endswith("/v1"):
             p = p[3:]
@@ -1220,6 +1280,18 @@ def build_target_url(upstream_base: str, path: str) -> str:
             # An OpenAI SDK sends /v1/...; Google's OpenAI-compatible endpoint has no v1/.
             p = p[3:]
     return f"{base}/{p}"
+
+
+def _upstream_target(upstream_base: str, path: str, raw_path: Optional[bytes]) -> str:
+    """build_target_url for the path as it is now, with an encoded `/` kept encoded.
+
+    Worked out on every call from the current `path`: once the path scan has redacted
+    something, the raw path no longer decodes to `path`, so the redacted `path` is used.
+    """
+    wire_path = upstream_wire_path(raw_path, path)
+    if wire_path is None:
+        return build_target_url(upstream_base, path)
+    return build_target_url(upstream_base, path, wire_path)
 
 
 # Gemini API methods. google-genai calls them under /v1/ by default (its api_version).
@@ -1550,6 +1622,19 @@ async def enforce_key_policy(
     return resolved_role, None
 
 
+def _tool_conversion_refused_response(reason: str) -> JSONResponse:
+    """400 for a tool part of a chat/completions request that cannot be converted for Claude."""
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": "The request could not be converted into the Anthropic Messages format: " + reason + ".",
+                "type": "invalid_request_error",
+            }
+        },
+    )
+
+
 def _uninspectable_body_response() -> JSONResponse:
     return JSONResponse(
         status_code=400,
@@ -1668,6 +1753,9 @@ async def _proxy_catch_all_internal(
     background_tasks: Optional[BackgroundTasks] = None,
     policy_resolver: Optional[BasePolicyResolver] = None,
 ) -> Response:
+    # An encoded `/` in a model ID (a Bedrock ARN) stays encoded on the way out.
+    raw_path = request.scope.get("raw_path")
+
     # CORS Preflight
     if request.method == "OPTIONS":
         origin = request.headers.get("origin", "")
@@ -1747,7 +1835,7 @@ async def _proxy_catch_all_internal(
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
 
     try:
-        target_url = build_target_url(upstream_base, path)
+        target_url = _upstream_target(upstream_base, path, raw_path)
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -1854,8 +1942,16 @@ async def _proxy_catch_all_internal(
                 },
             )
 
+    # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
+    # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
+    # out (see bedrock_sigv4), so no provider key is added and the client's key is removed.
+    # A host the client picked is never signed for.
+    aws_sign = (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH) and bedrock_sigv4.enabled()
+    if aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
+        for credential_header in KEY_HEADERS:
+            headers.pop(credential_header, None)
     # Centralized Virtual Key Swapping
-    if is_virtual_key:
+    elif is_virtual_key:
         parsed_url = urlparse(upstream_base)
         hostname = parsed_url.hostname or ""
         if role_upstream_key:
@@ -2004,7 +2100,7 @@ async def _proxy_catch_all_internal(
     # From here on the path is the scanned one: forwarded, retried, logged and audited.
     path = scanned.path if scanned.path is not None else path
     setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
-    target_url = build_target_url(upstream_base, path)
+    target_url = _upstream_target(upstream_base, path, raw_path)
 
     # Handle POST Payload Redaction
     if request.method == "POST":
@@ -2157,6 +2253,12 @@ async def _proxy_catch_all_internal(
                         # credential and version headers are made right for Anthropic.
                         _prepare_native_anthropic_headers(headers, target_provider)
                         redacted_bytes = orjson.dumps(redacted_payload)
+            except ToolConversionError as e:
+                # A tool call or tool message the conversion cannot carry faithfully. The
+                # reason names the part, never a value from the request.
+                message = refusal_message(e)
+                logger.warning("Request tools could not be converted for Claude (%s)", message)
+                return _tool_conversion_refused_response(message)
             except ValueError:
                 raise
             except CLIENT_SHAPE_ERRORS as e:
@@ -2313,6 +2415,7 @@ async def _proxy_catch_all_internal(
                     # The start of an error reply's body, read within the attempt's time limit.
                     attempt_error_body: Optional[bytes] = None
                     try:
+                        await _sign_for_bedrock(req, aws_sign)
                         upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
                             http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
                         )
@@ -2356,7 +2459,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2497,15 +2600,17 @@ async def _proxy_catch_all_internal(
 
                 while True:
                     try:
+                        req = http_client.build_request(
+                            method=request.method,
+                            url=_with_query(current_target_url, scanned.query),
+                            headers=current_headers,
+                            content=redacted_bytes,
+                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                        )
+                        await _sign_for_bedrock(req, aws_sign)
                         upstream_res, upstream_body = await upstream_io.send_bounded(
                             http_client,
-                            http_client.build_request(
-                                method=request.method,
-                                url=_with_query(current_target_url, scanned.query),
-                                headers=current_headers,
-                                content=redacted_bytes,
-                                extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
-                            ),
+                            req,
                             _UPSTREAM_ERROR_MAX_BODY_BYTES,
                             client_receive=request.receive,
                         )
@@ -2548,7 +2653,7 @@ async def _proxy_catch_all_internal(
                             if fallback_url:
                                 is_fallback = True
                                 attempt = 0
-                                current_target_url = build_target_url(fallback_url, path)
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
                                 # A client-supplied fallback is IP-pinned and carries its original
                                 # hostname for TLS SNI; a configured fallback is a plain FQDN with
                                 # normal httpx hostname-based TLS.
@@ -2777,15 +2882,17 @@ async def _proxy_catch_all_internal(
             )
 
     try:
+        passthrough_req = http_client.build_request(
+            method=request.method,
+            url=_with_query(target_url, scanned.query),
+            headers=headers,
+            content=body_bytes,
+            extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
+        )
+        await _sign_for_bedrock(passthrough_req, aws_sign)
         upstream_res, content = await upstream_io.send_bounded(
             http_client,
-            http_client.build_request(
-                method=request.method,
-                url=_with_query(target_url, scanned.query),
-                headers=headers,
-                content=body_bytes,
-                extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
-            ),
+            passthrough_req,
             _UPSTREAM_ERROR_MAX_BODY_BYTES,
             client_receive=request.receive,
         )

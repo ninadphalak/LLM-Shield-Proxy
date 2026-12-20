@@ -10,7 +10,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   labeled, representative corpus and a pinned configuration.
 - The standard detector does not inspect pixels. Base64 inspection is bounded to documented
   text-sized candidates; large encoded bodies, arbitrary attachments, images, and unsupported
-  provider fields can remain uninspected. Of base64 that encodes binary, longer than
+  provider fields can remain uninspected. PDF and Word documents are read only with
+  `DOCUMENT_SCAN` on (off by default), and then text in their pictures is not read: a picture on
+  a page that also has text goes out unread when the text is clean. Of base64 that encodes binary, longer than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
   characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
@@ -51,11 +53,26 @@ reports may add narrower constraints; none should imply a broader assurance than
   address, as an address and a port, or as two addresses; that rule is what keeps fingerprints and
   hex dumps from being read as addresses.
 - A password a person chose is short and low in entropy, so the entropy check does not find it.
-  A password is found ONLY inside a URL with a user part (`scheme://user:PASSWORD@host`, type
-  `PASSWORD`, since 1.12.0). A password after a label is NOT found (`DB_PASS=Winter2025!`,
-  `password: hunter2`, `--password X`, a JSON field named `password`, `?password=` in a query
-  string), nor is one in prose or in Oracle's `user/password@host` form. A key or token after a
-  label is still replaced when the key or entropy rules find it, as before. In a URL a `/`, `?`,
+  A password is found inside a URL with a user part (`scheme://user:PASSWORD@host`, type
+  `PASSWORD`, since 1.12.0) and after a label (`DB_PASS=Winter2025!`, `password: hunter2`,
+  `--password X`, `?password=` in a query string, `Password=` in a connection string, a JSON
+  field named `password`); a key or token after a label (`API_KEY=`, `client_secret:`,
+  `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`) is found as `SECRET_KEY`. Only the value is
+  replaced. A password in prose ("my password is hunter2"), in Oracle's `user/password@host`
+  form, or after a label that is not a password or key word (`DB_CRED=`, `login:`) is NOT found.
+  After a label, a value is left alone when it is a variable or a call in code
+  (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
+  template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
+  `changeme`, `****`), a file path, a reference to a secret store (`arn:`, `vault:`, `op://`,
+  `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
+  more text follows on the line (`Password: see below`), or a value with no letters or digits
+  only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
+  cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
+  of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
+  replies, and not in JSON keys, headers, identifiers or decoded text. In a streamed reply the
+  label must be in the same scan window as the value. Labels in names such as `max_tokens`,
+  `page_token`, `next_token`, `eos_token`, `public_key` and `sort_key` are not secret labels. In a URL a `/`, `?`,
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
   `` ` ``, `\`, `{` or `]`, starts with `$` or `[`, holds a `%` not followed by two hex digits,
@@ -70,11 +87,29 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
+- A password, key, date of birth or address found after its label is also
+  replaced where the same value, 8 characters or longer, stands again without the label in
+  the same text (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). A repeat in another
+  field or message, a shorter value, or a repeat inside a longer word is NOT replaced.
+- A date of birth is found only right after a label that says what it is (`DOB:`, `date of
+  birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
+  (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
+  value of a JSON field named `dob` that is not itself inside text is NOT found, nor are other dates
+  about a person (admission, discharge, death). A labelled date that is not a date of birth
+  (`Born on: 2019-01-01` for a project) is replaced.
+- A postal address (type `POSTAL_ADDRESS`) is found in the US shape: house number, capitalised
+  street name, street type, then a unit and a US city, state and ZIP code when they follow, and a
+  PO box. Other countries' orders, a street with no house number, a misspelt street type, and a
+  city, state or ZIP code on its own are NOT found. A title-case phrase with an address's shape
+  (`Page 3 Section Lane`, `the 4 Main St matches`) is replaced.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read
   with the Tier 1 formats only, without the entropy tier: a key that text finds only by its
-  entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is forwarded there. There
+  entropy is forwarded there. Google API keys (`AIza`), Stripe secret, restricted and webhook keys
+  (`sk_live_`, `sk_test_`, `rk_`, `whsec_`), Hugging Face tokens (`hf_`, `api_org_`) and GitLab
+  tokens (`glpat-` and the other `gl..-` prefixes) are found by their prefix since this release, in
+  text values and replies only, like other formats added after 1.8.0. There
   a phone number, an IP address, a URL password or a digit run that is not a card number is not
   replaced (an id is not a phone number). A card number written as a bare digit run counts there only as the
   whole value, so `ref-4111111111111111` in an id is forwarded. A value glued to a word by
@@ -160,12 +195,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   streaming events, errors, retries, cancellation, and model semantics require pinned integration
   tests.
 - The OpenAI-to-Claude conversion (a `chat/completions` request converted into the Anthropic
-  Messages format) does not translate tools. `tools`, `tool_choice` and `functions` are dropped,
-  so the model cannot call a tool. The proxy logs one warning per process when a converted request
-  carries tools. To use tools with Claude, send native `/v1/messages` requests, or use an upstream
-  that serves Claude through an OpenAI-compatible API. A request is converted when it carries
-  `X-Shield-Provider: anthropic`, when it is bound for an Anthropic host with a Claude model name,
-  or when `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway keep that setting at `openai`.
+  Messages format) translates text, system messages and function tools (`tools`, `tool_choice`,
+  `parallel_tool_calls`, assistant `tool_calls`, `tool` messages, and the older `functions` and
+  `function_call`). It does not translate images, tools of another type (such as `custom` tools,
+  which are left out with one warning per process), or settings it does not list, such as `stop`,
+  `response_format` or `reasoning_effort`. A tool call whose `arguments` is not a JSON object is
+  refused with HTTP 400. A request is converted when it carries `X-Shield-Provider: anthropic`,
+  when it is bound for an Anthropic host with a Claude model name, or when
+  `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway that speaks the OpenAI format keep
+  that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
   client sees the stand-in, not the original.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
@@ -263,6 +301,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   blocklist, and egress policy before routing tool calls.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
+- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
+  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
 
 ## Audit and attestation evidence is bounded
 

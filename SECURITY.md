@@ -79,3 +79,7 @@ This file is the vulnerability *disclosure policy*. For the threat model, the OW
 mapping, and what each control does, see
 [`website/docs/security.md`](website/docs/security.md), which is a different document with
 a different purpose.
+
+To plan a penetration test of a deployment (what is in scope, how to set up a test
+deployment, how to run the fuzz suite, and the known limits), see
+[`website/docs/pentest-scope.md`](website/docs/pentest-scope.md).

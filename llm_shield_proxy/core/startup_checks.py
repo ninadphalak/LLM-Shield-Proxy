@@ -92,6 +92,35 @@ def url_setting_problems(settings: Any) -> List[str]:
     return [problem for problem in problems if problem]
 
 
+# Ends a refusal for processes without a shared store: the setting that starts anyway.
+SHARED_STATE_WARN_HINT = "Or set SHARED_STATE_CHECK=warn to start anyway."
+
+
+def shared_state_problem(settings: Any, workers: int = 1) -> str:
+    """The line for several processes that would each keep their own state, or "".
+
+    Without REDIS_URL every process keeps its own session vaults, rate-limit buckets and
+    agent-loop counts. The proxy cannot count its replicas, so EXPECTED_REPLICAS says how
+    many there are; ``workers`` is the number of worker processes of this one.
+    """
+    if settings.REDIS_URL:
+        return ""
+    replicas = int(settings.EXPECTED_REPLICAS or 1)
+    found = []
+    if replicas > 1:
+        found.append(f"EXPECTED_REPLICAS is {replicas}")
+    if workers > 1:
+        found.append(f"{workers} worker processes run")
+    if not found:
+        return ""
+    return (
+        f"{' and '.join(found)}, and REDIS_URL is not set, so each process keeps its own session "
+        "vaults, rate limits and agent-loop counts. A restore that reaches another process than "
+        "the redaction leaves the stand-ins in the text, and each process applies the rate "
+        "limits on its own. Set REDIS_URL so all of them share one store."
+    )
+
+
 # --- Refusals raised while the app starts (its lifespan) ---------------------------------
 
 SETTINGS_FILE_WARN_HINT = "Or set STARTUP_SETTINGS_FILE_CHECK=warn to start without that file."
@@ -145,6 +174,16 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    from llm_shield_proxy.engines.document_scan import reader_problem
+
+    problem = reader_problem()
+    if problem:
+        raise StartupRefusal(problem)
+    ner_plugin_refusal, ner_plugin_warning = ner_plugin_check(settings, pii_engine)
+    if ner_plugin_refusal:
+        raise StartupRefusal(ner_plugin_refusal)
+    if ner_plugin_warning:
+        server_log.warning("%s", ner_plugin_warning)
     # A credential never travels in a forwarded query (a per-key value ignores such a name).
     from llm_shield_proxy.core.config import credential_query_names
 
@@ -157,14 +196,67 @@ def check_before_serving(settings: Any) -> None:
     refusal, warning = redaction_choices_check(settings, pii_engine)
     if refusal:
         raise StartupRefusal(refusal)
+    refusal, warning_sigv4 = bedrock_sigv4_check(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if warning_sigv4:
+        server_log.warning("%s", warning_sigv4)
     if warning:
         server_log.warning("%s", warning)
     if settings.CUSTOM_REGEX_PATH:
         # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
         names = pii_engine.custom_pattern_names
         server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    problem = shared_state_problem(settings)
+    if problem and settings.SHARED_STATE_CHECK == "refuse":
+        raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
+    if problem:
+        server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def bedrock_sigv4_check(settings: Any) -> Tuple[str, str]:
+    """(refusal, warning) for BEDROCK_AUTH=sigv4. Either may be "". No value is shown.
+
+    Refused without botocore: every Bedrock request would fail. A warning when neither
+    UPSTREAM_BASE_URL nor FALLBACK_BASE_URL is an https Bedrock runtime host, since then
+    nothing is signed.
+    """
+    if getattr(settings, "BEDROCK_AUTH", "api_key") != "sigv4":
+        return "", ""
+    from llm_shield_proxy.api import bedrock_sigv4
+
+    try:
+        import botocore.auth  # noqa: F401
+    except ImportError:
+        return bedrock_sigv4.MISSING_BOTOCORE, ""
+    for url in (settings.UPSTREAM_BASE_URL, settings.FALLBACK_BASE_URL):
+        parsed = urlparse(url or "")
+        if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
+            return "", ""
+    return "", (
+        "BEDROCK_AUTH=sigv4 is set, but neither UPSTREAM_BASE_URL nor FALLBACK_BASE_URL is an https "
+        "Bedrock runtime host (bedrock-runtime.<region>.amazonaws.com), so no request is signed."
+    )
+
+
+def ner_plugin_check(settings: Any, engine: Any) -> Tuple[str, str]:
+    """(refusal, warning) for NER_PLUGIN_URL: unusable as written, or outside your network.
+
+    The service receives request text before redaction, so a URL that points outside the
+    operator's network is refused here, before any text is sent (the client checks again
+    before its first call, for the commands that serve no traffic).
+    """
+    if not (settings.NER_PLUGIN_URL or "").strip():
+        return "", ""
+    if engine.ner_plugin_problem:
+        return engine.ner_plugin_problem, ""
+    if not engine.enable_tier3:
+        return "", ""
+    from llm_shield_proxy.engines.ner_plugin import public_host_problem
+
+    return public_host_problem(settings.NER_PLUGIN_URL.strip(), bool(settings.NER_PLUGIN_ALLOW_PUBLIC_HOST))
 
 
 # Most names listed in the one INFO line for a file.
@@ -290,6 +382,12 @@ def url_for_log(url: str) -> str:
 
 
 def _provider_key_state(settings: Any) -> str:
+    if getattr(settings, "BEDROCK_AUTH", "api_key") == "sigv4":
+        from llm_shield_proxy.api import bedrock_sigv4
+
+        parsed = urlparse(settings.UPSTREAM_BASE_URL or "")
+        if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
+            return "not needed (Bedrock requests are signed with the proxy's AWS credentials, BEDROCK_AUTH=sigv4)"
     if settings.ENABLE_VAULT_SECRETS:
         return "from Vault (loaded after this summary)"
     from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
@@ -314,14 +412,38 @@ def _open_admission(settings: Any) -> str:
     return ""
 
 
+def _session_store_state(settings: Any) -> str:
+    """Where session vaults and rate limits live. Never the Redis URL: it can hold a password.
+
+    The line does not name REDIS_URL: the warning above it does, and a URL problem is named
+    on one line only.
+    """
+    if settings.REDIS_URL:
+        return "Redis, shared by the processes that use it"
+    replicas = int(settings.EXPECTED_REPLICAS or 1)
+    if replicas > 1:
+        return f"this process only, though EXPECTED_REPLICAS is {replicas}"
+    return "this process only"
+
+
+def _document_scan_state(settings: Any) -> str:
+    mode = settings.DOCUMENT_SCAN
+    if mode == "off":
+        return "sent as they are (DOCUMENT_SCAN=off)"
+    found = "replaced by their redacted text" if mode == "redact" else "refused"
+    unreadable = "sent unread" if settings.DOCUMENT_SCAN_UNREADABLE == "forward" else "refused"
+    return f"read; with personal data {found}; unreadable ones {unreadable}"
+
+
 def startup_summary(settings: Any, engine: Any) -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value."""
     names_on = bool(engine.name_redaction_active)
     tiers = ["1 (patterns)"]
     if engine.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
         tiers.append("2 (entropy)")
+    plugin = getattr(engine, "_ner_plugin", None) if engine.enable_tier3 else None
     if names_on:
-        tiers.append("3 (name model)")
+        tiers.append("3 (name model)" if getattr(engine, "_onnx_session", None) else "3 (name service)")
     files = settings.settings_files_read
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
@@ -334,6 +456,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
         f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
+        *([f"  Name service: {url_for_log(plugin.url)}"] if plugin is not None else []),
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
     ]
     from llm_shield_proxy.engines.redaction_choices import setting_items
@@ -341,6 +464,8 @@ def startup_summary(settings: Any, engine: Any) -> str:
     types_off = setting_items(settings.REDACTION_DISABLED_TYPES)
     if types_off:
         lines.append(f"  Types off: {', '.join(types_off)}")
+    lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
+    lines.append(f"  Session store: {_session_store_state(settings)}")
     lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
     return "\n".join(lines)
 

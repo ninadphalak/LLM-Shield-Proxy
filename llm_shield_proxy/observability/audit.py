@@ -484,6 +484,40 @@ class AuditLogger:
         AuditLogger._enqueue_log("INFO", log_entry)
 
     @staticmethod
+    def log_document_refused(
+        json_path: str,
+        kind: str,
+        outcome: str,
+        entity_types: List[str],
+        reason: str = "",
+        virtual_key_id: str = "BYOK",
+        request_id: Optional[str] = None,
+    ) -> None:
+        """Records a request refused for a PDF or Word document it carried (DOCUMENT_SCAN).
+
+        `outcome` is `pii` (personal data found under DOCUMENT_SCAN=block; `entity_types`
+        names the types, never a value) or `unreadable` (`reason` says why its text could
+        not be read). No document text is written.
+        """
+        log_entry: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "DOCUMENT_REFUSED",
+            "service": "LLM-Shield",
+            "instance_id": AuditLogger._instance_id,
+            "process_id": os.getpid(),
+            "request_id": request_id or "n/a",
+            "virtual_key_id": virtual_key_id,
+            "json_path": json_path,
+            "document_kind": kind,
+            "outcome": outcome,
+            "entity_types": sorted(set(entity_types)),
+            "reason": reason or None,
+            "severity": "WARNING",
+            "action": "REQUEST_REFUSED",
+        }
+        AuditLogger._enqueue_log("WARNING", log_entry)
+
+    @staticmethod
     def log_unmapped_blob(
         json_path: str,
         size_bytes: int,

@@ -125,7 +125,7 @@ Not exercised end-to-end against the infrastructure it targets, or a deliberate 
 | Feature | Why it is Experimental |
 |---|---|
 | Multi-provider request/event translators | Provider selection and the Anthropic transformer are unit-tested, but the implementation is a documented subset and is not exercised against provider protocols. |
-| Anthropic adapter | The adapter deliberately handles a text-focused subset, coerces unsupported roles, and is not validated against the Anthropic API. |
+| Anthropic adapter | The adapter deliberately handles a subset (text, system messages and function tools), coerces unsupported roles, and is not validated against the Anthropic API. |
 | Envoy `ext_proc` integration | Not validated against a pinned real Envoy container. Buffer modes, timeout policy, and long-TTFT behavior are unverified. |
 | UDS socket TOCTOU hardening | Linux-only and coupled to the `ext_proc` path above. |
 | Kubernetes mutating webhook | `helm template --set webhook.enabled=true` now renders in CI, and the render is checked for one shared CA across the serving certificate and the admission `caBundle` and for the `/v1/k8s/mutate` path matching the app route. No cluster admission install has been performed. |
@@ -134,7 +134,7 @@ Not exercised end-to-end against the infrastructure it targets, or a deliberate 
 | Decision trace exporter | A library primitive. Runtime proxy routes do not invoke it. |
 | GRC webhook and file transport | Caller-wired primitives with no environment-based wiring or vendor connector. |
 | Multi-provider upstream key registry | Matches four exact hostnames. Azure hostname/header handling is not implemented. |
-| Reproducible benchmarks and signed supply chain | The local benchmark is covered separately by the supported conformance harness. Cosign/OIDC signing and SBOM attestation live in CI workflows and have no implementing package module or covering test under `tests/`. |
+| Reproducible benchmarks and signed supply chain | The local benchmark is covered separately by the supported conformance harness. Keyless cosign signing, SBOM attestation and the Helm chart on GHCR run only on a published release. `tests/test_supply_chain_publish.py` checks the workflow and runs the same tools and chart script against a local registry with a test key, so the keyless signing step itself is first exercised by a real release. |
 
 ## Research
 

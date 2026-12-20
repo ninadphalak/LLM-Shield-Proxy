@@ -144,13 +144,18 @@ def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
     [
         (f"call 415-555-2671 about {UUID}", "415-555-2671"),
         ("4155552671-4155552672-4155552673-4155552674", "4155552671"),
-        (f"X-Api-Key: {UUID}", "426614174000"),
+        (f"Api key {UUID}", "426614174000"),
     ],
     ids=["phone next to a uuid", "phones joined by dashes, no letter", "uuid next to a key word, as in 1.8.0"],
 )
 def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock):
     sent = _forwarded(text, httpx_mock)
     assert phone not in sent and "[PHONE_" in sent, sent
+
+
+def test_a_uuid_after_a_key_label_is_replaced_whole_as_a_key(httpx_mock):
+    # Read as the value of the label since labeled secrets (tests/test_labeled_secrets.py).
+    assert _forwarded(f"X-Api-Key: {UUID}", httpx_mock) == "X-Api-Key: [SECRET_KEY_1]"
 
 
 # A number joined to a UUID by a dash is not part of it, and a run of hex groups that is not

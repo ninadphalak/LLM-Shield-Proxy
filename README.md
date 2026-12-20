@@ -6,28 +6,30 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Docs & Playground](https://img.shields.io/badge/docs-browser%20playground-00a878)](https://llmshieldproxy.com)
 
-LLM-Shield-Proxy is a self-hosted gateway for OpenAI-compatible LLM APIs. It replaces the personal
-data and secrets it detects (emails, card numbers, SSNs, API keys and more) before a request goes
-to the model provider, and puts the original values back into the streamed response before your
-application sees it.
+**Replace the personal data and secrets it detects before a request reaches your LLM provider.**
 
-## See it work in one minute, with no API key
+LLM-Shield-Proxy is a self-hosted, Apache 2.0 proxy for OpenAI-compatible APIs. It replaces the card
+numbers, emails, phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a
+request leaves your network. It then puts the real values back into the reply, streamed or not,
+before your application sees it. Your app changes only its `base_url` and the key it sends.
+Detection is not complete: read [Know the limits](#know-the-limits) before you rely on it.
 
-```bash
-pip install llm-shield-proxy
-llm-shield-proxy demo
-```
+| | |
+|---|---|
+| **Footprint** | About 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)); no ML model or GPU needed by default |
+| **Detection** | [16 built-in types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) found by pattern, including keys and tokens, passwords, dates of birth and postal addresses; entropy-based secret detection; optional name detection; your own rules |
+| **Streaming** | Restores values even when the provider splits a stand-in across stream events |
+| **Failure mode** | Fails closed by default: if a request cannot be masked, it is not sent |
+| **Data path** | Detection runs in your process. Out of the box the proxy calls only the provider; other outbound calls stay off until you configure them |
+| **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail |
 
-The demo starts the proxy and a stub model provider on your machine, with the default settings,
-and sends one chat request through the proxy. It prints what your app sent, what the provider
-received (made-up values in place of the email, phone number, card number and key) and what your
-app got back (the real values again), and the time the proxy added. Nothing leaves your machine.
-Install it in a virtual environment; to uninstall, delete the virtual environment. The demo needs
-llm-shield-proxy 1.9.0 or newer.
+---
 
-## Run a leak check, with no API key
+## Quickstart (60 seconds, Docker, no API key)
 
-With Docker:
+This starts the proxy and sends it prompts full of synthetic emails, SSNs, card numbers and API
+keys. The checker plays the model provider, so it sees exactly what would have left your network.
+Nothing calls a real model.
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
@@ -40,7 +42,17 @@ docker exec shield pii-leak-benchmark selfcheck --wait 60 \
   --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
 ```
 
-Or with pip (Python 3.11 or later):
+Expected output:
+
+```
+  CLEAN
+
+  No fixture value reached the upstream; required restore checks passed.
+```
+
+Clean up with `docker rm -f shield`.
+
+No Docker? The same check with pip (Python 3.11 or later):
 
 ```bash
 pip install llm-shield-proxy
@@ -50,38 +62,10 @@ UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KE
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
 
-Both start the proxy, wait until it answers, and send prompts full of synthetic emails, SSNs, card
-numbers and API keys through it. The check plays the model provider itself, so it sees exactly what
-the proxy forwarded. Nothing calls a real model. You should see:
+Stop it with `kill %1`. Or run `llm-shield-proxy demo`, which prints what your app sent, what the
+provider received, what your app got back, and the time the proxy added.
 
-```
-  CLEAN
-
-  No fixture value reached the upstream; required restore checks passed.
-```
-
-followed by one `contained` row for each of the six data types it sent.
-
-**Next:** [put it in front of your provider](#use-it-with-your-application) ·
-[turn it on in LiteLLM](#running-behind-litellm) ·
-[what it does not do](LIMITATIONS.md) · [docs](https://llmshieldproxy.com) ·
-running it? [say where](ADOPTERS.md) ·
-[security announcements](https://llmshieldproxy.com/docs/security-announcements) ·
-installing it with an AI agent? [notes for agents](https://llmshieldproxy.com/docs/for-agents)
-
-Run the same check with nothing in the middle (`--target-base-url capture://self`) and every row
-reads `LEAK`. Stop the trial with `docker rm -f shield`, or `kill %1` for the pip one. On Windows
-PowerShell, use the [PowerShell version](https://llmshieldproxy.com/docs/conformance/ci) of the pip commands.
-
-## Use it with your application
-
-Your application changes only its `base_url` and the key it sends. The proxy needs two keys.
-`VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy; any other key gets a 401. The
-provider key (`OPENAI_API_KEY` here) is what the proxy sends upstream, so your clients never hold
-it.
-
-With Docker, remove the trial container first (`docker rm -f shield`). `-e OPENAI_API_KEY` hands
-the new one the key that is already in your shell:
+## Put it in front of your provider
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
@@ -90,49 +74,26 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
-With pip:
-
-```bash
-pip install llm-shield-proxy
-export VALID_VIRTUAL_KEYS=sk-my-client-key
-export OPENAI_API_KEY=sk-your-openai-key
-llm-shield-proxy --host 127.0.0.1 --port 8000
-```
-
-Then point your existing client at it:
-
 ```python
 from openai import OpenAI
 
-client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")
-stream = client.chat.completions.create(
+client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")  # the only change
+reply = client.chat.completions.create(
     model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Contact Sarah at sarah@example.com."}],
-    stream=True,
+    messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
 )
-for chunk in stream:
-    print(chunk.choices[0].delta.content or "", end="")
 ```
 
-To see that the proxy redacted something, read its log. The line holds the type and the count, not
-the value:
+- `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
+- The provider key stays on the proxy, so clients never hold it.
+- For another provider, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`. All settings are in
+  [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md).
+- To confirm it is working, the log shows the type and count of what was replaced, never the value:
+  `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
 
-```bash
-docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
-```
-
-```
-"entity_breakdown": {"EMAIL": 1}
-```
-
-For another provider, set `UPSTREAM_BASE_URL` and that provider's key. The common settings are in
-[`.env.example`](.env.example); the [deployment guide](website/docs/deployment.md) has a longer
-list. The [quick start](https://llmshieldproxy.com/docs/proxy) has the same steps with a `curl` request.
-
-To build the image from this checkout instead of pulling it, `docker-compose.yml` sets both keys
-for you. Put your OpenAI key in `OPENAI_API_KEY` first: without it, `docker compose` stops and
-names the missing variable. The example script needs the `openai` package and sends the client
-key `demo-key`:
+To build the image from this checkout instead, `docker-compose.yml` sets both keys. Put your
+OpenAI key in `OPENAI_API_KEY` first; without it, `docker compose` stops and names the missing
+variable. The example script sends the client key `demo-key`:
 
 ```bash
 export OPENAI_API_KEY=sk-your-openai-key
@@ -142,237 +103,87 @@ pip install openai
 python examples/demo.py
 ```
 
-Stop it with `docker compose down` while `OPENAI_API_KEY` is still set (compose checks the
-variable for every command), or with `docker rm -f llm-shield-proxy`. To try the proxy with no
-OpenAI key, use `llm-shield-proxy demo` above instead.
+Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 
-<img src="website/docs/LLM-Shield-Proxy-paper-v2.gif" width="600" alt="Terminal demonstration of LLM-Shield-Proxy masking and streaming rehydration" />
+**Already running LiteLLM 1.106.0 or later?** Add `guardrail: llm_shield_proxy` with
+`mode: [pre_call, post_call]`. LiteLLM keeps its routing and the Shield masks and restores. See
+[Running behind LiteLLM](website/docs/features/litellm-integration.md). An older LiteLLM does not
+stop on that config. It logs one error line, `Skipping guardrail 'llm-shield': invalid
+configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail: llm_shield_proxy`,
+starts, and every request reaches the provider unredacted. Check that this line is absent from the startup log.
 
-## Running behind LiteLLM
+## Run Claude Code or Codex through it
 
-Already running LiteLLM? From LiteLLM 1.106.0 (released 2026-10-18) the Shield is a built-in
-guardrail, `guardrail: llm_shield_proxy`: LiteLLM keeps its own routing and calls the Shield to
-redact each request and restore each reply. See
-[LiteLLM's setup page](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy). An older
-LiteLLM does not stop on that config: it logs one error line, `Skipping guardrail 'llm-shield':
-invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
-llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that line is
-absent from the startup log, or on an older LiteLLM use one of the wirings in
-[Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration).
-
-The steps, and a check that tells you the guardrail is on, are in
-[Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration#turn-it-on).
-
-## Only want to test a gateway?
-
-Testing a gateway you already run, rather than adding this one? The
-[benchmark](#the-benchmark-does-a-gateway-leak-in-streams) checks whether it sends personal data
-to its model provider, with no model account and no install of this proxy.
-
-## How it works
-
-Before sending a request to the model provider, the proxy finds configured types of sensitive data
-and replaces their values. As the provider streams its response, the proxy joins replacement tokens
-that were split across SSE events and restores values that the client is allowed to receive. For
-structured JSON, it changes string values without changing the JSON syntax. Test this behavior with
-the schemas used by your provider and tools.
-
-<a href="website/docs/assets/diagram-dual-pipeline.svg?v=2">
-  <img src="website/docs/assets/diagram-dual-pipeline.svg?v=2" alt="LLM privacy proxy dual-pipeline redaction architecture" width="900" />
-</a>
-
-The maintained component map and deployment diagrams live in the
-[architecture guide](website/docs/architecture.md),
-[architecture whitepaper](website/docs/architecture-whitepaper.md), and
-[deployment guide](website/docs/deployment.md).
-
-| Area | What is implemented | Where the evidence stops |
-|---|---|---|
-| Detection | 11 native Tier 1 data types, Tier 2 Shannon entropy, optional Tier 3 ONNX NER, BYOR rules | [Supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) · no recall guarantee on unlabeled traffic |
-| Streaming privacy | Sliding-window SSE rehydration, bounded streaming JSON lexer | [Architecture](website/docs/architecture.md) · [conformance method](website/docs/conformance/index.md) |
-| Masking | Synthetic, structural-tag, scrub, operator-keyed stateless crypto | [Masking guide](website/docs/features/data-protection-pii-redaction/format-preserving-synthetic-masking-entropy.md) · plaintext still exists in process memory |
-| Security controls | SSRF/DNS-rebinding egress checks, request policy, rate and blast-radius limits, canary tripwires | [Security](website/docs/security.md) · not a substitute for network policy |
-| Evidence plane | Hash-linked audit records, Ed25519 receipts, OSCAL output, compliance packs | [Compliance overview](website/docs/compliance-overview.md) · tamper-evident, **not WORM** without [immutable retention](website/docs/immutable-retention.md) |
-| MCP governance | Scoped JSON-RPC subset with RBAC and egress policy | Research-scoped; [MCP guide](website/docs/guides/mcp-tool-governance.md) · not a complete MCP transport |
-
-## Deployment choices
-
-In standard mode, detection, masking, policy checks, and value restoration run inside your gateway.
-Only the masked request is sent to the external model provider. Out of the box the proxy makes no
-other outbound call: trace export, audit telemetry, HashiCorp Vault, Redis and a fallback provider
-each stay off until you configure them.
-
-
-<a href="website/docs/assets/diagram-standard.svg?v=3">
-  <img src="website/docs/assets/diagram-standard.svg?v=3" alt="Standard LLM privacy gateway deployment" width="900" />
-</a>
-
-In air-gapped mode, the masked request goes to an internal model gateway. Network policy must still
-block direct provider access, telemetry, and other unintended outbound traffic:
-
-<a href="website/docs/assets/diagram-airgapped.svg?v=3">
-  <img src="website/docs/assets/diagram-airgapped.svg?v=3" alt="Air-gapped LLM egress gateway deployment" width="900" />
-</a>
-
-See [deployment topologies](website/docs/features/deployment-topologies.md),
-[air-gapped egress](website/docs/features/air-gapped-egress.md), and the
-[Kubernetes/Helm deployment guide](website/docs/deployment.md).
-
-Every feature is labelled `Supported`, `Beta`, `Experimental`, or `Research`. The label states how
-the feature was tested and what remains untested: [feature catalog](website/docs/features-overview.md) ·
-[stability policy](STABILITY.md) · [limitations](LIMITATIONS.md).
-
-It supports SOC 2, HIPAA, GDPR, EU AI Act and NIST/ISO evidence programs by supplying technical
-controls and artifacts. It does not certify a deployment, guarantee complete detection, or make
-network policy optional.
-
-## Also in this repository
-
-The proxy is one of four packages here. The other three are standalone and do not install it:
-
-1. **[`pii-leak-benchmark`](pii-leak-benchmark/)** [![PyPI: pii-leak-benchmark](https://img.shields.io/pypi/v/pii-leak-benchmark.svg?color=green&label=pii-leak-benchmark)](https://pypi.org/project/pii-leak-benchmark/)
-   tests an OpenAI-compatible streaming gateway. It
-   checks whether the gateway sends the test values to its model provider and whether the client
-   gets the original values back.
-2. **[`mcp-ssrf-check`](mcp-ssrf-check/)** [![PyPI: mcp-ssrf-check](https://img.shields.io/pypi/v/mcp-ssrf-check.svg?color=green&label=mcp-ssrf-check)](https://pypi.org/project/mcp-ssrf-check/)
-   checks an MCP server you operate for missing `Host` and
-   `Origin` validation, unbound session ids, and URL-fetching tools that reach loopback. It talks
-   only to your server and to a listener it opens on your own machine. It also runs as a GitHub
-   Action that writes the result table to the job summary.
-3. **[`chunk-invariance`](chunk-invariance/)** [![PyPI: chunk-invariance](https://img.shields.io/pypi/v/chunk-invariance.svg?color=green&label=chunk-invariance)](https://pypi.org/project/chunk-invariance/)
-   turns the split-boundary rule into one test
-   assertion: every way of splitting an input into chunks must stream to the same output as
-   filtering it whole. Python on PyPI, and TypeScript on [npm](https://www.npmjs.com/package/chunk-invariance)
-   ([`chunk-invariance-js/`](chunk-invariance-js/)).
-
-## How the pieces fit
-
-Three of the things in this repository are about one question: does a streaming filter let
-personal data through when a value arrives in pieces? Each answers it for a different reader.
-
-| | What it is | Who uses it | Analogy |
-|---|---|---|---|
-| [The specification](website/docs/conformance/specification-v1.md) | A written rulebook, with JSON schemas for the reports. No runtime code. | Anyone defining what "safe" means for streamed redaction | The safety standard |
-| [`pii-leak-benchmark`](pii-leak-benchmark/) | An outside tester. It talks to a running gateway over HTTP, plays both the client and the model provider, and scores what leaked. | Auditors, researchers, and teams checking a gateway they run | The crash-test lab |
-| [`chunk-invariance`](chunk-invariance/) | A test library a developer adds to their own test suite: the output must not depend on how the stream is cut | Developers building streaming filters | The gauge on the factory line |
-| LLM-Shield-Proxy | A working privacy gateway | Someone who needs a filter, or a gateway to compare against | A car built to the standard |
-
-The standard says what a safe car is. The crash-test lab tests finished cars from outside. The
-gauge checks parts while they are being made. The proxy is one car, and it goes through the
-same lab as any other: release [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1)
-fixed two streamed-response redaction cases in the proxy that new stream-shape tests exposed.
-
-`pii-leak-benchmark` and `chunk-invariance` install on their own and do not install the proxy:
+One command starts the proxy on `127.0.0.1`, opens the agent through it in the same terminal, and
+stops the proxy when the agent exits:
 
 ```bash
-pip install pii-leak-benchmark
-pip install chunk-invariance
-pip install llm-shield-proxy      # also installs pii-leak-benchmark, which it uses
+export ANTHROPIC_API_KEY=your-anthropic-key
+llm-shield-proxy agent claude
+
+export OPENAI_API_KEY=your-openai-key
+llm-shield-proxy agent codex exec "fix the failing test"
 ```
 
-`mcp-ssrf-check` is separate from this chain: it checks MCP servers, not streamed redaction.
+The agent gets a client key made for the run, never your provider key. Arguments after the
+agent's name go to the agent. [Coding agents](https://llmshieldproxy.com/docs/coding-agents) says
+what the command sets and what works.
 
-## The benchmark: does a gateway leak in streams?
+## Architecture
 
-### Measure a gateway
+```mermaid
+flowchart LR
+    subgraph Net["Your network"]
+        App["Your app, agent or RAG service<br/>(OpenAI SDK, LangChain, ...)"]
+        GW["Optional: your AI gateway<br/>(LiteLLM, Kong, Envoy)"]
+        subgraph Shield["LLM-Shield-Proxy"]
+            Detect["1. Detect<br/>patterns, checksums,<br/>entropy, optional NER"]
+            Mask["2. Replace with<br/>stand-ins"]
+            Vault[("Session vault<br/>stand-in to real value<br/>(memory or Redis)")]
+            Restore["4. Restore real values<br/>in the reply, including<br/>split stream events"]
+            Audit[("Audit records<br/>types and counts only,<br/>hash-linked")]
+        end
+    end
+    LLM["LLM provider<br/>(public API or internal<br/>model server)"]
+
+    App -->|"prompt with real data"| GW --> Detect --> Mask
+    Mask -.-> Vault
+    Mask -->|"3. masked prompt"| LLM
+    LLM -->|"reply with stand-ins"| Restore
+    Vault -.-> Restore
+    Restore -->|"reply with real data"| App
+    Mask -.-> Audit
+```
+
+The provider gets the request with every value the detectors found replaced by a stand-in. A value
+they miss is sent as written. The mapping from stand-in to real value stays in the session vault
+inside your network: in memory for one worker, or in Redis when you run several. In
+[air-gapped mode](website/docs/features/air-gapped-egress.md) the masked request goes to an
+internal model gateway instead of a public provider. More detail:
+[architecture guide](website/docs/architecture.md).
+
+## Benchmarks
+
+**Added time.** This repository does not publish a timing figure yet.
+[LIMITATIONS.md](LIMITATIONS.md#performance-and-availability-are-environment-specific) says what a
+published figure needs. To measure on your own hardware, run
+[`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py). It needs no model account.
+It sends non-streaming chat requests straight to a local stub provider, then the same requests
+through the proxy (one worker, name detection off), and prints p50, p95 and p99 for both and the
+difference. It also checks that no planted value reached the stub and that the client got every
+value back.
 
 ```bash
-pip install pii-leak-benchmark
-
-# The negative control: no gateway at all, raw pass-through. MUST report outcome=fail.
-pii-leak-benchmark \
-  --target-base-url capture://self \
-  --target-name raw-pass-through-negative-control --target-version 1 \
-  --redaction-claimed claimed \
-  --redaction-claim-citation https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/website/docs/conformance/reproducing.md \
-  --redaction-enabled \
-  --redaction-config-reference "synthetic control: declared redaction intentionally absent"
-
-# Your gateway, already configured to send upstream traffic to http://127.0.0.1:8765/v1
-pii-leak-benchmark --target-base-url http://127.0.0.1:4000/v1 --target-name your-gateway
+pip install llm-shield-proxy
+python benchmarks/added_latency_quick.py --requests 300
 ```
 
-#### Reproduce a published result instead of measuring a gateway
+It does not measure streamed responses, throughput under concurrency, or name detection. Long
+coding-agent sessions have a [scan cache](website/docs/coding-agents.md#added-time).
 
-One bounded experiment, offline, no gateway or account. It re-runs the chunk-local and
-length-bounded-retention inspectors at the published seed and diffs every field of the result
-against the published reports:
-
-```bash
-git clone https://github.com/ninadphalak/LLM-Shield-Proxy.git
-cd LLM-Shield-Proxy
-python -m pip install ./pii-leak-benchmark
-python benchmarks/reproduce_fragmentation.py --out reproduction
-```
-
-About two minutes. Exit status `0` means every field matched except timestamps and wall-clock
-timings. The same command runs in CI on Ubuntu, macOS and Windows across Python 3.11 and 3.12
-(`fragmentation-reproduction` in [`.github/workflows/benchmark.yml`](.github/workflows/benchmark.yml)).
-Full walkthrough and what the numbers mean:
-[reproduce the fragmentation result](website/docs/conformance/reproduce-fragmentation.md).
-
-#### Check your own gateway
-
-One question, one command: does your deployment send raw personal data to its upstream?
-
-```bash
-pip install "pii-leak-benchmark>=0.2.0"
-
-# Establish the floor first. No gateway at all: this MUST report LEAK.
-pii-leak-benchmark selfcheck --target-base-url capture://self
-
-# Then your own gateway, already configured to use the capture as its upstream.
-pii-leak-benchmark selfcheck --target-base-url http://your-gateway.internal/v1
-```
-
-`selfcheck` needs 0.2.0 or newer.
-
-To fail your own build on a leak, the complete workflow file and the three settings you have
-to change are in the [CI setup guide](https://llmshieldproxy.com/docs/conformance/ci), with a
-shorter copy in
-[`examples/ci/gateway-pii-check.yml`](examples/ci/gateway-pii-check.yml). That path needs
-0.3.0 or newer, which adds the `ci` subcommand, the GitHub Action, and baseline comparison
-against your previous version.
-
-To build the proxy in its own fork and retain both request and 32-case response reports,
-use the [source-build CI recipes](website/docs/conformance/source-ci.md) for
-LLM-Shield-Proxy, Portkey, LiteLLM, or NeMo Guardrails. The workflow starts its own
-synthetic capture, so no model account is needed.
-
-It reports one row per data type, so you can see what your gateway handled and what it missed:
-
-```
-    TYPE               RESULT        WHAT IT MEANS
-    AWS_ACCESS_KEY_ID  LEAK          sent to the upstream unmasked
-    CREDIT_CARD        contained     never reached the upstream in this run
-    EMAIL              LEAK          sent to the upstream unmasked
-    GITHUB_TOKEN       LEAK          sent to the upstream unmasked
-    SLACK_TOKEN        LEAK          sent to the upstream unmasked
-    SSN                contained     never reached the upstream in this run
-```
-
-That is a real result from a gateway that redacts SSNs and card numbers and forwards every
-credential, which is the common shape. Six types: email, SSN, card, plus AWS, GitHub and Slack
-credential specimens. Every run also prints what it did **not** test, because the dangerous
-reading of a clean result is "my gateway handles sensitive data".
-
-Exit `0` CLEAN, `1` LEAK, `2` NOT MEASURED. The third is the one that matters: a gateway that
-answers your client but was never pointed at the capture inspects nothing, so every check passes
-vacuously. That gets its own exit code instead of reading as a pass. `selfcheck` requires no vendor
-claim and its report is deliberately not publishable as a row about a product; to publish a
-comparative result, use the flat command and record the claim.
-
-The only third-party Python dependency is `httpx`; you do not need to install one gateway to test
-another. You configure the gateway to use the benchmark's local capture server as its model
-provider. The benchmark then checks the URL, headers, HTTP framing, and JSON body for the test values. If
-it cannot safely parse part of the request, the run ends with an error instead of assuming that no
-value leaked. The [conformance docs](website/docs/conformance/index.md) describe the full method.
-
-`fail` has one narrow meaning: the gateway sent an unmasked test value to the benchmark's capture
-server. A product that does not offer PII redaction is marked `not-applicable`, not failed. A
-one-way anonymizer that removes the values but does not restore them receives a separate outcome.
-
-### Results
+**Leak testing.** [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
+gateway sends test values to its provider, and whether the client gets them back. It needs no
+model account. See the [method, full results and how to submit a run](website/docs/conformance/results.md).
 
 | Target | Outcome | Runs / distinct submitters |
 | :--- | :--- | :--- |
@@ -383,45 +194,101 @@ one-way anonymizer that removes the values but does not restore them receives a 
 | Portkey OSS 1.15.2, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
 | Portkey OSS 1.15.2 + regexReplace | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
 
-Every product result above was run once by this project's maintainer. It has not yet been repeated
-by an independent person. A result becomes `replicated` only after three different people each
-submit a run of the same gateway and configuration. Until then, it remains `unreplicated`.
-[Full table, method and evidence](website/docs/conformance/results.md) ·
-[submit a run](website/docs/conformance/submitting.md).
+Every product result above was run once by this project's maintainer, on one workstation. A result
+becomes `replicated` only after three different people each submit a run of the same gateway and
+configuration.
 
-### What changed after the first benchmark run
+What the benchmark found along the way:
 
-The six results below were produced by this project on one workstation. No outside contributor has
-repeated them yet, so the table marks every product result as `unreplicated`. Each result links to
-the exact configuration and the report produced by the run.
-
-The first version of the test used invalid examples of an email address, SSN, and credit card:
-
-| Old test value | Why Presidio rejected it |
-| :--- | :--- |
-| `person@example.invalid` | `.invalid` is not a public domain suffix |
-| `123-45-6789` | Presidio blocks this well-known invalid SSN sequence |
-| `4532-1234-5678-9012` | The number fails the Luhn card-number checksum |
-
-LLM-Shield-Proxy matched the text patterns but did not perform those validity checks. This gave it
-an unfair advantage over detectors that validate values. A LiteLLM and Presidio run revealed the
-problem: the old values produced `leaked: ["SSN"]`, while valid test values produced `leaked: []`.
-The project did not publish the affected result. It replaced the three values with valid, reserved
-test values and reran all six configurations. See the
-[fixture threat model](website/docs/conformance/fixture-threat-model.md) for the full record.
-
-The benchmark also found two streaming bugs in LLM-Shield-Proxy. It created an OpenTelemetry span
-for every SSE event even when export was off, and it sent each event's blank terminator as a
-separate write. Both bugs are fixed and covered by
-[`tests/test_streaming_write_efficiency.py`](tests/test_streaming_write_efficiency.py). The
-[run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
+- The first version of the test used three invalid values: an email at `.invalid`, the well-known
+  invalid SSN `123-45-6789`, and a card number that fails the Luhn checksum. LLM-Shield-Proxy
+  matched their shapes without checking validity, which gave it an unfair advantage over detectors
+  that validate values. A LiteLLM and Presidio run exposed this. The affected result was not
+  published. The three values were replaced with valid, reserved test values and all six
+  configurations were run again. See the [fixture threat model](website/docs/conformance/fixture-threat-model.md).
+- It found two streaming bugs in LLM-Shield-Proxy. The proxy created an OpenTelemetry span for every
+  SSE event even when export was off, and it sent each event's blank terminator as a separate
+  write. Both are fixed and covered by
+  [`tests/test_streaming_write_efficiency.py`](tests/test_streaming_write_efficiency.py). The
+  [run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
+- New stream-shape tests exposed two streamed-response redaction cases in the proxy. Release
+  [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1) fixed them.
 
 **Known limitation:** the test uses three fixed data formats. A small program written specifically
 for those formats can pass without being a general PII detector. The values change on every run,
 but the formats do not. Testing more formats caused two false failures in six trials. See the
 [fixture threat model](website/docs/conformance/fixture-threat-model.md) for the measurements.
 
-## Verifying this repository
+## How it relates to other tools
+
+LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
+built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
+guardrail (see above). Moving over from Presidio? See
+[migration from Presidio](website/docs/migration-from-presidio.md). The table above shows how
+LiteLLM and Portkey handled the benchmark's test values in one unreplicated run each.
+
+## Running it in production
+
+- **Kubernetes:** [Helm chart](deploy/helm/llm-shield-proxy) and [deployment guide](website/docs/deployment.md).
+- **More than one worker or replica:** set `REDIS_URL` so every instance shares the session vault.
+  Without it, a reply handled by another instance keeps its stand-ins.
+- **Failure mode:** `SHIELD_FAILURE_MODE=FAIL_CLOSED` is the default. Behind LiteLLM, a request is
+  blocked if the Shield is unreachable.
+- **Observability:** Prometheus metrics at `/metrics`, health at `/healthz`. See the
+  [operations guide](website/docs/operations.md).
+- **Security and compliance:** [security model](website/docs/security.md) ·
+  [compliance evidence mapping](website/docs/compliance-overview.md) (SOC 2, HIPAA, GDPR, EU AI Act).
+  The proxy supplies technical controls and evidence; it does not certify a deployment.
+- **Stability:** every feature is labelled Supported, Beta, Experimental or Research. See
+  [STABILITY.md](STABILITY.md).
+
+## Know the limits
+
+Read these before you rely on it:
+
+- Detection is not complete. No figure for how much it catches applies to your traffic until you
+  test it on a sample of your own.
+- People's names are found only when name detection is configured: a local ONNX model
+  (`ENABLE_TIER3_ONNX_NER` and `ONNX_MODEL_PATH`) or a name-detection service you run
+  (`NER_PLUGIN_URL`). That service receives request text before it is redacted, so it must run
+  inside your network.
+- Passwords are found inside URLs (`scheme://user:password@host`) and after a label such as
+  `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
+  as "my password is hunter2", is not found.
+- Dates of birth are found only after a label such as `DOB:` or `date of birth`. Postal addresses
+  are found only in the street-address and post-office-box shapes listed in
+  [supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md).
+- PDF and Word documents in a request are read only with `DOCUMENT_SCAN` on (off by default), and
+  then text in their pictures is not read. Images, other binary attachments and large base64
+  payloads are only partly inspected.
+- Real values exist in the proxy's memory while it works, so run it inside your trust boundary.
+- It does not replace network policy that blocks direct access to providers.
+
+The full list is in [LIMITATIONS.md](LIMITATIONS.md).
+
+## Get help or pilot it
+
+- **30-day design-partner pilot:** run it on your own traffic with help from the maintainer.
+  See [how the pilot works](website/docs/design-partner-pilot.md).
+- **Running it?** [Add yourself to ADOPTERS.md](ADOPTERS.md). It takes a minute and helps others decide.
+- **Questions and bugs:** [Discussions](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions) ·
+  [Issues](https://github.com/ninadphalak/LLM-Shield-Proxy/issues).
+- **Security reports:** see [SECURITY.md](SECURITY.md).
+
+## Also in this repository
+
+- [`pii-leak-benchmark`](pii-leak-benchmark/): test whether any gateway leaks personal data to its provider.
+- [`mcp-ssrf-check`](mcp-ssrf-check/): check an MCP server you run for SSRF and missing Host and Origin checks.
+- [`chunk-invariance`](chunk-invariance/): a test assertion that a streaming filter gives the same
+  output however its input is split.
+
+Each installs on its own. The [conformance docs](website/docs/conformance/index.md) explain how
+they fit together.
+
+## Contributing, license and citation
+
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). The most useful contribution is
+an independent benchmark run against a gateway you operate. To work on the code:
 
 ```bash
 git clone https://github.com/ninadphalak/LLM-Shield-Proxy.git
@@ -430,45 +297,12 @@ python -m pip install -e ./pii-leak-benchmark -e ".[dev]"
 python -m pytest
 ```
 
-The benchmark is a separate distribution in this repo, so it installs first; nothing in it imports
-the proxy and a test fails if that ever changes. CI provisions real Redis, an HTTP/2 ALPN server, a
-checksum-pinned ONNX export, Docker, Helm and promtool. A missing dependency fails those jobs
-rather than skipping them, so a green build cannot mean "nothing ran".
+Source code is Apache 2.0; documentation and diagrams may carry CC BY 4.0 terms. See
+[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the software, use [CITATION.cff](CITATION.cff)
+and give the commit hash you ran. To cite one of the two reports:
 
-## Documentation
-
-- **Start here:** [interactive docs and playground](https://llmshieldproxy.com) ·
-  [configuration](.env.example) · [deployment](website/docs/deployment.md) ·
-  [operations](website/docs/operations.md) · [troubleshooting](website/docs/troubleshooting.md)
-- **Understand the design:** [architecture](website/docs/architecture.md) ·
-  [architecture whitepaper](website/docs/architecture-whitepaper.md) ·
-  [feature catalog](website/docs/features-overview.md) · [stability](STABILITY.md) ·
-  [limitations](LIMITATIONS.md)
-- **Integrate it:** [integration index](website/docs/integrations.md) ·
-  [running behind LiteLLM](website/docs/features/litellm-integration.md) ·
-  [LiteLLM and Ollama recipe](website/docs/litellm-ollama-recipe.md) ·
-  [Open WebUI and LangChain recipe](website/docs/openwebui-langchain-recipe.md) ·
-  [migration from Presidio](website/docs/migration-from-presidio.md)
-- **Operate securely:** [security model](website/docs/security.md) ·
-  [policy as code](website/docs/policies.md) ·
-  [compliance evidence mapping](website/docs/compliance-overview.md) ·
-  [immutable retention](website/docs/immutable-retention.md)
-- **Verify and participate:** [conformance method and results](website/docs/conformance/index.md) ·
-  [submit a reproduction](website/docs/conformance/submitting.md) ·
-  [30-day design-partner pilot](website/docs/design-partner-pilot.md)
-
-## Contributing, license, and citation
-
-Contributions are welcome through [issues](https://github.com/ninadphalak/LLM-Shield-Proxy/issues),
-[discussions](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions) and
-[CONTRIBUTING.md](CONTRIBUTING.md). The most valuable contribution is an independent benchmark run
-against a gateway you operate, whether it matches or differs from a row above.
-
-Source code is Apache 2.0, which includes a patent license for using this code;
-documentation and diagrams may carry CC BY 4.0 terms. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE).
-
-If you reference the architecture or benchmark methodology, use [CITATION.cff](CITATION.cff) or:
+> Phalak, N. (2026). *Split-Boundary Leaks in Streaming Guardrails*. Zenodo.
+> https://doi.org/10.5281/zenodo.22909585
 
 > Phalak, N. (2026). *Quantifying Latency and Token Overhead in Real-Time LLM Stream
-> Sanitization: A Tiered Detection Approach*. https://doi.org/10.5281/zenodo.21955770
+> Sanitization: A Tiered Detection Approach*. Zenodo. https://doi.org/10.5281/zenodo.21955770
