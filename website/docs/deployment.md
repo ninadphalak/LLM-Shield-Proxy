@@ -100,7 +100,7 @@ environment (for example `ENABLE_EXT_PROC=true`, below).
 
 The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
 refuse. They log a settings file or a custom patterns file they could not use as one warning
-line, and carry on without it. `assess` does refuse an audit signing
+line, and carry on without it. `assess` and `benchmark` do refuse an audit signing
 key that cannot be used, with the same line as at start-up and exit status 2.
 
 While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
