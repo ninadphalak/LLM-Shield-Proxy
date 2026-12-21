@@ -173,3 +173,36 @@ def test_the_policy_of_the_key_is_used(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "_policies_loaded", True, raising=False)
     assert _send(OVERRIDE, f"{HOST}/accounts/{PERSON}/v1").status_code == 400
     assert httpx_mock.get_requests() == []
+
+
+# The host part of the base URL.
+
+
+@pytest.fixture
+def lookups(monkeypatch):
+    """Every name looked up for a client's base URL."""
+    seen: list = []
+
+    async def resolve(hostname):
+        seen.append(hostname)
+        return True, "93.184.216.34"
+
+    monkeypatch.setattr(main, "_resolve_and_validate_hostname", resolve)
+    return seen
+
+
+@each_header
+@each_reply
+@pytest.mark.parametrize("user", ["jane:pw@", "jane@", "jane.doe%40example.com:pw@", "@"])
+def test_a_base_url_with_a_user_is_refused(httpx_mock, caplog, lookups, header, stream, user):
+    with caplog.at_level(logging.INFO):
+        response = _send(header, f"https://{user}provider.example/v1", stream)
+
+    assert response.status_code == 400
+    assert response.json()["error"] == {
+        "message": f"{header} may not contain a user name or password (user:password@host).",
+        "type": "invalid_request_error",
+    }
+    assert "jane" not in _logged(caplog)
+    assert lookups == []
+    assert httpx_mock.get_requests() == []

@@ -231,6 +231,19 @@ def _client_destination_refused_response(header: str) -> JSONResponse:
     )
 
 
+def _user_in_base_url_response(header: str) -> JSONResponse:
+    """400 for a client's base URL that names a user. Never repeats the value."""
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": f"{header} may not contain a user name or password (user:password@host).",
+                "type": "invalid_request_error",
+            }
+        },
+    )
+
+
 class ConfigHandler(FileSystemEventHandler):
     """File watcher triggering dynamic config reloads."""
 
@@ -1842,6 +1855,8 @@ async def _proxy_catch_all_internal(
             if egress_gateway_url:
                 return _client_destination_refused_response("X-Upstream-Base-Url")
             parsed = urlparse(x_upstream_base_url)
+            if "@" in parsed.netloc:
+                return _user_in_base_url_response("X-Upstream-Base-Url")
             hostname = parsed.hostname or ""
             target_host = parsed.netloc
             try:
@@ -2347,6 +2362,8 @@ async def _proxy_catch_all_internal(
                 if egress_gateway_url:
                     return _client_destination_refused_response("X-Shield-Fallback-Url")
                 parsed_fallback = urlparse(x_shield_fallback_url)
+                if "@" in parsed_fallback.netloc:
+                    return _user_in_base_url_response("X-Shield-Fallback-Url")
                 hostname = parsed_fallback.hostname or ""
                 # `.port` PARSES, and raises ValueError on a non-numeric or out-of-range
                 # port ("https://h:abc", "https://h:99999"). Reading it lazily further
