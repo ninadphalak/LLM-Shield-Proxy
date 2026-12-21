@@ -65,8 +65,7 @@ Every provider call on the proxy routes, retries included, goes to the egress ga
 | `X-Upstream-Base-Url` or `X-Shield-Fallback-Url`, where the client may use it (`ALLOW_CLIENT_UPSTREAM_OVERRIDE`) | Refused with `HTTP 403` before any call. |
 
 To fail over to a second provider, let the gateway do it, or point `FALLBACK_BASE_URL` at a path
-on the gateway. The MCP gateway route (`/v1/mcp`) does not use `EGRESS_GATEWAY_URL`: it calls its
-own upstream under the MCP egress policy.
+on the gateway.
 
 ### 4. Streaming behavior
 
