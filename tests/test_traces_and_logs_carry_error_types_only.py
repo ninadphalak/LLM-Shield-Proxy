@@ -27,7 +27,7 @@ from opentelemetry.trace import StatusCode
 
 from llm_shield_proxy.api import main
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.observability import tracing
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -175,13 +175,14 @@ def test_the_server_log_of_an_unhandled_error_holds_no_error_text(monkeypatch, s
     _absent(text, "the server log")
 
 
-def test_a_failed_background_task_is_logged_by_type(caplog):
+@pytest.mark.parametrize("extra", ["", " lifespan secret", " Exception in 'lifespan' protocol"])
+def test_a_failed_background_task_is_logged_by_type(caplog, extra):
     async def _run() -> None:
         task = asyncio.get_running_loop().create_task(_fails())
         await asyncio.wait([task])
 
     async def _fails() -> None:
-        _quoting_error()
+        raise _QuotingError(f"bad {PLANTED}{extra}")
 
     caplog.set_level(logging.DEBUG)
     asyncio.run(_run())
@@ -225,6 +226,57 @@ async def test_transport_and_telemetry_errors_are_logged_by_type(monkeypatch, ca
     for line in ("Failed to write OSCAL payload", "Unexpected GRC webhook transport error", "telemetry dispatch failed"):
         assert any(line in r.getMessage() and "_QuotingError" in r.getMessage() for r in caplog.records), line
     _absent(text, "a log record")
+
+
+def test_a_failed_policy_reload_is_logged_by_type(monkeypatch, caplog):
+    """The background task that watches the policies file, in the running app."""
+    monkeypatch.setattr(Settings, "reload_policies", _quoting_error)
+    monkeypatch.setattr(settings, "ENABLE_EXT_PROC", False)
+    caplog.set_level(logging.DEBUG)
+    with TestClient(app):
+        deadline = time.monotonic() + 10
+        while "Policy reload task error" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert "Policy reload task error: _QuotingError" in caplog.text
+    _absent(_log_text(caplog.records), "a log record")
+
+
+@pytest.mark.asyncio
+async def test_discovery_middleware_errors_are_audited_by_type(monkeypatch):
+    from llm_shield_proxy.middleware import mcp_pruner
+
+    records: List[Dict[str, Any]] = []
+    monkeypatch.setattr(mcp_pruner.AuditLogger, "log_security_event", lambda **event: records.append(event))
+
+    class _Redis:
+        async def incr(self, *_args: Any) -> None:
+            _quoting_error()
+
+        async def get(self, *_args: Any) -> None:
+            _quoting_error()
+
+    class _Policies:
+        async def resolve_policy(self, _key: str) -> Dict[str, Any]:
+            return {"allowed_tools": ["a"], "blocked_tools": []}
+
+    async def _receive() -> Dict[str, Any]:
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    sent: List[Dict[str, Any]] = []
+
+    async def _send(message: Dict[str, Any]) -> None:
+        sent.append(message)
+
+    middleware = mcp_pruner.MCPDiscoveryPrunerMiddleware(app, _Redis(), _Policies())  # type: ignore[arg-type]
+    await middleware._invalidate_cache("tenant")
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": [
+        (b"x-virtual-key", b"vk"), (b"x-upstream-url", b"http://93.184.216.34/mcp")]}
+    await middleware(scope, _receive, _send)
+
+    assert [r["event_type"] for r in records] == ["cache_invalidation_failure", "mcp_upstream_failure"], records
+    assert {r["details"]["error"] for r in records} == {"_QuotingError"}
+    _absent(json.dumps(records, default=str) + repr(sent), "an audit record or the answer")
 
 
 def test_a_decision_span_records_the_error_type(monkeypatch, spans):

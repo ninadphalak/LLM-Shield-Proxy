@@ -51,7 +51,12 @@ What it does on each run:
   addresses, and the paths of key, certificate and policy files. `HOST`, `PORT`, `WORKERS`,
   `LOG_LEVEL` and `AWS_REGION` stay, because other programs use those names. With
   `BEDROCK_AUTH=sigv4` the AWS keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-  `AWS_SESSION_TOKEN`) are left out too. `--dry-run` prints the names left out. The agent still
+  `AWS_SESSION_TOKEN`) are left out too. The standard OpenTelemetry variables (`OTEL_*`) stay,
+  because an agent can send its own telemetry with them, and `OTEL_EXPORTER_OTLP_HEADERS` can hold
+  a collector key. To keep that key from the agent, unset the variable in the shell that runs the
+  command and give the proxy its collector with `TELEMETRY_ENABLED=true`, `TELEMETRY_ENDPOINT_URL`
+  and `TELEMETRY_API_KEY` (sent as the `Authorization` header),
+  which the agent does not get. `--dry-run` prints the names left out. The agent still
   runs as your user, so it can read the files you can read. If the project the agent works on
   needs one of these names, such as a `REDIS_URL` for its tests, put that project's own value in
   the project's `.env` file, or start the agent with `--agent-command` and a script that sets it.

@@ -223,8 +223,8 @@ _CREDENTIALS_AND_THEIR_PATHS = {
     "UPSTREAM_API_KEY": PROVIDER_KEY,
     "FALLBACK_API_KEY": "f",
     "AUDIT_SIGNING_PRIVATE_KEY": "a",
-    "AUDIT_SIGNING_KEY_FILE": "/keys/audit.pem",
-    "AUDIT_DURABLE_PATH": "/audit/log.jsonl",
+    "AUDIT_SIGNING_KEY_FILE": os.path.abspath("/keys/audit.pem"),
+    "AUDIT_DURABLE_PATH": os.path.abspath("/audit/log.jsonl"),
     "VAULT_ADDR": "https://vault.example",
     "VAULT_TOKEN": "v",
     "VAULT_ROLE_ID": "r",
@@ -236,10 +236,10 @@ _CREDENTIALS_AND_THEIR_PATHS = {
     "NER_PLUGIN_URL": "http://user:pw@127.0.0.1:9",
     "TELEMETRY_ENDPOINT_URL": "https://user:pw@otel.example",
     "UPSTREAM_MCP_BASE_URL": "https://user:pw@mcp.example",
-    "TLS_KEY_FILE": "/keys/tls.pem",
-    "SSL_CLIENT_KEY_PATH": "/keys/client.pem",
-    "OUTBOUND_CLIENT_KEY": "/keys/out.pem",
-    "POLICIES_FILE_PATH": "/etc/policies.yaml",
+    "TLS_KEY_FILE": os.path.abspath("/keys/tls.pem"),
+    "SSL_CLIENT_KEY_PATH": os.path.abspath("/keys/client.pem"),
+    "OUTBOUND_CLIENT_KEY": os.path.abspath("/keys/out.pem"),
+    "POLICIES_FILE_PATH": os.path.abspath("/etc/policies.yaml"),
 }
 
 

@@ -76,6 +76,10 @@ def error_frames(exc: BaseException) -> str:
     return "\n".join(f"  {frame.filename}:{frame.lineno} in {frame.name}" for frame in summary)
 
 
+# How uvicorn begins its record of an app that failed in start-up or shutdown.
+_START_UP_FAILURE = "Exception in 'lifespan' protocol"
+
+
 class _ErrorTypeFilter(logging.Filter):
     """Replaces a record's traceback with the error's type name and frames.
 
@@ -86,7 +90,9 @@ class _ErrorTypeFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         error = record.exc_info[1] if isinstance(record.exc_info, tuple) else None
-        if error is None or "lifespan" in str(record.msg):
+        if error is None:
+            return True
+        if record.name == "uvicorn.error" and str(record.msg).startswith(_START_UP_FAILURE):
             return True
         # asyncio puts the task (its repr quotes the error) on the lines after the first,
         # and a callback's arguments in parentheses on the first.
