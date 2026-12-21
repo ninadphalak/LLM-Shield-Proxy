@@ -31,7 +31,7 @@ flowchart LR
 | `POLICIES_RELOAD_INTERVAL_SECONDS` | The polling interval to check for file changes (default 5s). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Validation Safety:** If a malformed YAML file is pushed (e.g., invalid syntax or missing required fields), the proxy rejects it, logs a critical error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS).
+* **Validation Safety:** If a malformed YAML file is pushed (e.g., invalid syntax or missing required fields), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
 * **Propagation Delay:** Reload time includes the polling interval plus the time it takes Kubernetes to propagate ConfigMap updates to the mounted pod volume (which can take up to a minute).
 
 ## FAQ
@@ -43,4 +43,4 @@ A: No. TLS certificates and core `google-re2` C++ compilations currently require
 This feature allows rapid iteration and incident response for RBAC and tool governance policies without dropping active proxy connections or requiring full deployment rollouts.
 
 ## Related Tests
-Tests: [`tests/test_policy_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_policy_engine.py).
+Tests: [`tests/test_policy_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_policy_engine.py) and `tests/test_policy_file_at_start_up.py`.

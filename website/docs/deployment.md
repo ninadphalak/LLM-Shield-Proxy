@@ -68,13 +68,17 @@ in `VALID_VIRTUAL_KEYS` are then still accepted; 1.8.0 answered every request wi
 
 The other start-up refusals also print one line that says what is wrong and what to change:
 a weak `SHIELD_ENCRYPTION_KEY`, an ext_proc listener that a setting asks for but that cannot
-run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, an
-`AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, and audit-log settings that cannot
+run, a failed FIPS self-test with `FIPS_STRICT_MODE`, Vault secrets that cannot be loaded, a
+[policy file](policies.md#start-up-checks) that cannot be used, an
+`AUDIT_SIGNING_KEY_FILE` that cannot be read or holds no key, an `AUDIT_SIGNING_PRIVATE_KEY` that
+is not a key, and audit-log settings that cannot
 be used, a credential name such as `key` in `QUERY_FORWARD_ALLOW`, and a `REDACTION_ALLOW_VALUES` or `REDACTION_DISABLED_TYPES` value that is over its bounds, shaped like a key, or names an unknown type. The `llm-shield-proxy` command then exits with status 2; up to 1.8.0 these printed a
 traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
-Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the two
-`AUDIT_SIGNING_KEY_FILE` refusals and the audit-log one still print a traceback, because they
-happen while the app is loaded.
+Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
+audit signing key refusals and the audit-log one still print a traceback, because they
+happen while the app is loaded. With more than one worker (`--workers` or `WORKERS`), the command
+checks the audit signing key and the policy file before it starts the workers. The other checks in
+this paragraph run inside each worker, and the command may then not exit with status 2.
 
 ## Settings files
 
@@ -98,7 +102,9 @@ environment (for example `ENABLE_EXT_PROC=true`, below).
 
 The subcommands that serve no traffic (`assess`, `benchmark`, `compliance-report`) do not
 refuse. They log a settings file or a custom patterns file they could not use as one warning
-line, and carry on without it.
+line, and carry on without it. `assess`, `benchmark` and `redact` do refuse an audit signing key
+that cannot be used, with the same line as at start-up and exit status 2. `compliance-report` logs
+that line as a warning and reports name redaction as unknown.
 
 While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
 the settings again. A new set with a value it rejects is logged as a warning and not applied.
@@ -218,7 +224,8 @@ settings against each other rather than as an end-to-end latency figure.
 | `SHIELD_ENCRYPTION_KEY` | `None` | 256-bit AES-GCM key used for `STATELESS_CRYPTO` masking and stream digest receipts. Without it no stream digest receipt is written (one warning at the first stream). Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. The proxy does not start on a key that is one byte repeated or an example published in this repository. A key shorter than 32 bytes starts with one error line at every start, and `STATELESS_CRYPTO` refuses it. |
 | `AUDIT_DURABILITY` | `best_effort` | Durability mode (`best_effort`, `durable`, `required`). |
 | `AUDIT_DURABLE_PATH` | `None` | File path for append-only JSONL logs (required for durable modes). |
-| `AUDIT_SIGNING_KEY_FILE` | `None` | Path to Ed25519 private key for signing audit logs. |
+| `AUDIT_SIGNING_KEY_FILE` | `None` | Path to Ed25519 private key for signing audit logs. A file that cannot be read or holds no such key stops the start. |
+| `AUDIT_SIGNING_PRIVATE_KEY` | `None` | The same key as a value: a PEM with its line breaks, or a 32-byte seed in base64 or hex. `AUDIT_SIGNING_KEY_FILE` wins when both are set. A value that is not such a key stops the start. With both unset (or empty), the proxy signs with a key it makes at each start, and logs one warning. |
 | `AUDIT_SESSION_ID` | `auto` | How audit records name the client's `X-Session-ID`. `auto` writes an id made only of letters, digits and `._:-` (at most 128 characters) with no finding under the header rules as sent, which includes bare digit runs, IP addresses and dotted names such as `john.smith`, and any other id (a formatted phone number on its own or joined to other text, as in `cust-415-555-0100`) as `sid-` plus 16 hex characters of an HMAC-SHA256 under a key derived from the audit signing key. `digest` hides every id. `raw` writes the id as sent, as 1.8.0 did. Applies to the stream digest receipt too. Without a configured signing key the digest of one id differs between processes, workers, replicas and restarts. Overridable per virtual key. See [session ids in audit records](features/data-protection-pii-redaction/request-field-coverage.md#session-ids-in-audit-records). |
 | `AUDIT_ENQUEUE_TIMEOUT_SECONDS` | `5.0` | With `AUDIT_DURABILITY` set to `durable` or `required`, the longest the proxy waits to put an audit record in the queue and to get the acknowledgement that it was saved. Past it an error is raised. |
 
@@ -265,7 +272,7 @@ after the error event.
 ### Advanced Integrations
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. |
+| `POLICIES_FILE_PATH` | `policies.yaml` | Path to the YAML file containing RBAC roles and tool policies. A file that cannot be used stops the start. So does a path other than the default with no file there, or an empty one. With no file at the default path, per-key policy is off. See [start-up checks](policies.md#start-up-checks). |
 | `ENABLE_EXT_PROC` | `True` | Enable the Envoy gRPC External Processing listener. Set it to `true` explicitly when Envoy uses the listener (in the environment, a `.env` file or `config.yaml`): then a listener that cannot start, or missing gRPC libraries, is a startup error. Left at the default, the proxy serves HTTP without the listener, logs one line, and reports `ext_proc` as `not_installed` or `not_started` on `/healthz`, `/readyz` and the `llm_shield_ext_proc_listener` metric. Missing libraries are also a startup error when `EXT_PROC_SOCK_PATH` is set. That line is INFO when the gRPC libraries are missing (since 1.11.0; a LiteLLM guardrail install has no Envoy) and a warning otherwise. When the default socket directory `/var/run/llm-shield` already exists and neither setting is set, the line is a warning that names the directory and the proxy starts; up to 1.8.0 that directory alone stopped the start. The container image includes the libraries; from PyPI install `llm-shield-proxy[ext-proc]`. Keep Envoy's `failure_mode_allow: false`. |
 | `EXT_PROC_SOCK_PATH` | `/var/run/llm-shield/ext_proc.sock`| Unix Domain Socket path for Envoy `ext_proc`. |
 | `TELEMETRY_ENABLED` | `False` | The one switch for everything the proxy sends to `TELEMETRY_ENDPOINT_URL`. Off by default: nothing is sent, even when the URL is set (the proxy logs one INFO line at start in that case). When `true` and the URL is set, the proxy exports OpenTelemetry (OTLP) trace spans there, and after each successful non-streamed JSON reply it POSTs a usage count (see `ANONYMOUS_USAGE_TRACKING`). The trace export is set up at start, so a reload of this setting changes the usage counts but not the traces. Since 1.12.0. Before, the usage count was sent whenever the URL was set and `ANONYMOUS_USAGE_TRACKING` was at its default, even with this setting `false`. |

@@ -115,6 +115,7 @@ def main() -> None:
         SHARED_STATE_WARN_HINT,
         URL_CHECK_WARN_HINT,
         StartupRefusal,
+        refusal_before_workers,
         refused_at_startup,
         settings_file_refusal,
         shared_state_problem,
@@ -159,6 +160,12 @@ def main() -> None:
             "so all workers share one store.",
             file=sys.stderr,
         )
+
+    if args.workers > 1 or args.reload:
+        refusal = refusal_before_workers(settings)
+        if refusal:
+            print(refusal, file=sys.stderr)
+            sys.exit(EXIT_BAD_SETTING)
 
     # SIGTERM drain: uvicorn waits this long for open requests and streams, then cancels
     # them, so a stream that never ends cannot hold the process. The app ends its streams

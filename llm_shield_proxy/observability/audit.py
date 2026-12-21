@@ -22,16 +22,14 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import APIRouter
 
-from llm_shield_proxy.compliance.evidence import load_ed25519_private_key_material
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.core.startup_checks import StartupRefusal
+from llm_shield_proxy.core.startup_checks import StartupRefusal, configured_audit_key
 from llm_shield_proxy.observability.audit_sink import AuditPersistenceError, JSONLFileAuditSink
 from llm_shield_proxy.observability.log_safety import url_origin
 
@@ -92,30 +90,11 @@ if not audit_logger.handlers:
 
 
 def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
-    """Loads the Ed25519 audit-signing key from AUDIT_SIGNING_PRIVATE_KEY (PEM or raw 32-byte
-    seed, base64/hex), falling back to a freshly generated ephemeral key."""
-    raw = settings.AUDIT_SIGNING_PRIVATE_KEY
-    key_file = settings.AUDIT_SIGNING_KEY_FILE
-    if key_file:
-        try:
-            raw = Path(key_file).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise StartupRefusal(
-                f"Could not read AUDIT_SIGNING_KEY_FILE {key_file} ({type(exc).__name__}). "
-                "Fix the path or the file's permissions."
-            ) from exc
-    if raw:
-        try:
-            return load_ed25519_private_key_material(raw)
-        except Exception as exc:
-            if key_file:
-                raise StartupRefusal(
-                    f"AUDIT_SIGNING_KEY_FILE {key_file} does not hold an Ed25519 private key (PEM, or a "
-                    "32-byte seed in base64 or hex). Put the audit signing key in that file."
-                ) from exc
-            logger.warning(
-                "Failed to parse AUDIT_SIGNING_PRIVATE_KEY (%s); falling back to an ephemeral Ed25519 key.", exc
-            )
+    """The configured audit signing key (see startup_checks.configured_audit_key), or with none
+    set a fresh ephemeral key."""
+    key = configured_audit_key(settings)
+    if key is not None:
+        return key
 
     logger.warning(
         "AUDIT_SIGNING_PRIVATE_KEY is unset; generated an ephemeral Ed25519 audit-signing key. "

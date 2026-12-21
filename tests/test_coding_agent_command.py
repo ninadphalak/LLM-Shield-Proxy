@@ -8,7 +8,9 @@ program in the agent's place, which sends one request the way the agent would.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import secrets
 import signal
 import socket
 import stat
@@ -93,6 +95,24 @@ def test_the_proxy_gets_the_keys_and_the_agent_defaults():
                       port=1, encryption_key=KEY)
     assert mine.proxy_env["SYNTAX_HASHES"] == "redact"
     assert mine.proxy_env["SCAN_CACHE_ENABLED"] == "false"
+
+
+def test_relative_file_settings_mean_the_folder_the_command_runs_in(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    elsewhere = str(tmp_path / "other" / "ca.pem")
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY, POLICIES_FILE_PATH="conf/policies.yaml",
+                       AUDIT_SIGNING_KEY_FILE="audit.pem", CA_BUNDLE_FILE=elsewhere, CUSTOM_REGEX_PATH="")
+    env = build_plan("claude", [], environ, port=1, encryption_key=KEY).proxy_env
+    assert env["POLICIES_FILE_PATH"] == str(tmp_path / "conf" / "policies.yaml")
+    assert env["AUDIT_SIGNING_KEY_FILE"] == str(tmp_path / "audit.pem")
+    assert env["CA_BUNDLE_FILE"] == elsewhere and env["CUSTOM_REGEX_PATH"] == ""
+
+    # The default name with no such file still means no per-key policy.
+    environ["POLICIES_FILE_PATH"] = "policies.yaml"
+    assert build_plan("claude", [], environ, port=1, encryption_key=KEY).proxy_env["POLICIES_FILE_PATH"] == "policies.yaml"
+    (tmp_path / "policies.yaml").write_text("roles: {}\n", encoding="utf-8")
+    assert build_plan("claude", [], environ, port=1, encryption_key=KEY).proxy_env["POLICIES_FILE_PATH"] == str(
+        tmp_path / "policies.yaml")
 
 
 def test_a_cloud_provider_switch_is_cleared_and_named():
@@ -269,6 +289,8 @@ class _Provider:
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
+        # uvicorn sets its loggers' levels for the whole process; later tests read their warnings.
+        self.levels = {n: logging.getLogger(n).level for n in ("uvicorn", "uvicorn.error", "uvicorn.access")}
         self.server = uvicorn.Server(uvicorn.Config(self.app(), log_level="error", lifespan="off"))
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, daemon=True)
         self.thread.start()
@@ -280,6 +302,8 @@ class _Provider:
     def __exit__(self, *_exc: Any) -> None:
         self.server.should_exit = True
         self.thread.join(timeout=10)
+        for name, level in self.levels.items():
+            logging.getLogger(name).setLevel(level)
 
 
 # The stand-in agent: finds the proxy and key the way the real agent would, sends one
@@ -377,6 +401,34 @@ def test_the_agent_runs_through_the_proxy_and_the_proxy_stops_after(agent, tmp_p
         assert "ok" in json.dumps(report["reply"])
         assert _port_is_closed(port)
         assert (tmp_path / "config" / "llm-shield-proxy" / "agent-encryption-key").exists()
+
+
+def test_a_relative_policies_path_is_in_force_for_the_agents_proxy(tmp_path, monkeypatch):
+    """The agent's request is over its role's size limit: 413 from the proxy, nothing upstream."""
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "policies.yaml").write_text(
+        "roles:\n  small:\n    MAX_PAYLOAD_SIZE_BYTES: 20\ndefault_role: small\n", encoding="utf-8")
+    script = (
+        "import json, os, sys, urllib.error, urllib.request as u\n"
+        "body = json.dumps({'model': 'm', 'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]})\n"
+        "r = u.Request(os.environ['ANTHROPIC_BASE_URL'] + '/v1/messages', data=body.encode(), headers={\n"
+        "    'Authorization': 'Bearer ' + os.environ['ANTHROPIC_AUTH_TOKEN'], 'Content-Type': 'application/json'})\n"
+        "try:\n    u.build_opener(u.ProxyHandler({})).open(r, timeout=30)\n"
+        "except urllib.error.HTTPError as e:\n    sys.exit(41 if e.code == 413 else 1)\n"
+        "sys.exit(0)\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    with _Provider() as provider:
+        _prepare(monkeypatch, tmp_path, provider)
+        monkeypatch.setenv("POLICIES_FILE_PATH", "conf/policies.yaml")
+        # --settings is given, so the command adds none and Python gets its own options only.
+        plan = build_plan("claude", ["-c", script, "--settings"], dict(os.environ), port=coding_agent.free_port(),
+                          encryption_key=secrets.token_hex(32), upstream=f"http://127.0.0.1:{provider.port}", agent_command=sys.executable)
+        log = tmp_path / "proxy.log"
+        code = coding_agent.run(plan, proxy_log=str(log), quiet=True)
+        assert code == 41, log.read_text(encoding="utf-8", errors="replace")[-3000:]
+        assert provider.bodies == []
 
 
 @posix_only

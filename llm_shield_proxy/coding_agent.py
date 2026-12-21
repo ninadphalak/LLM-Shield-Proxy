@@ -208,6 +208,15 @@ def _toml_string(value: str) -> str:
     return json.dumps(value)  # a JSON string is a valid TOML basic string
 
 
+# File settings the proxy reads. A relative one means the folder the command is run in, and the
+# proxy runs in another. `policies.yaml` with no such file stays: it means no per-key policy.
+_PROXY_FILE_SETTINGS = (
+    "POLICIES_FILE_PATH", "AUDIT_SIGNING_KEY_FILE", "AUDIT_DURABLE_PATH", "CUSTOM_REGEX_PATH", "ONNX_MODEL_PATH",
+    "CA_BUNDLE_FILE", "SSL_CA_BUNDLE_PATH", "SSL_CLIENT_CERT_PATH", "SSL_CLIENT_KEY_PATH",
+    "OUTBOUND_CLIENT_CERT", "OUTBOUND_CLIENT_KEY",
+)
+
+
 def build_plan(
     agent: str,
     agent_args: Sequence[str],
@@ -241,6 +250,15 @@ def build_plan(
             "VALID_VIRTUAL_KEYS": client_key,
             "UPSTREAM_BASE_URL": upstream_url,
             "SHIELD_ENCRYPTION_KEY": encryption_key,
+        }
+    )
+    proxy_env.update(
+        {
+            name: os.path.abspath(value)
+            for name, value in proxy_env.items()
+            if name.upper() in _PROXY_FILE_SETTINGS
+            and value
+            and (value != "policies.yaml" or os.path.lexists(value))
         }
     )
     # Defaults for an agent's traffic. A value the person set in the environment wins.
