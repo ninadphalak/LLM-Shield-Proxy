@@ -14,6 +14,7 @@ import json
 import logging
 import random
 import re
+import sys
 import types
 
 import pytest
@@ -21,9 +22,10 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.engines import onnx_names
 from llm_shield_proxy.engines.onnx_names import names_in
-from llm_shield_proxy.engines.pii_engine import NameScanLimitExceeded, pii_engine
+from llm_shield_proxy.engines.pii_engine import NameScanLimitExceeded, PIIEngine, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
 client = TestClient(app)
@@ -414,3 +416,57 @@ def test_a_reply_is_read_on_when_the_model_fails(broken, caplog):
     """Reply text is never refused, on the event loop or off it."""
     assert pii_engine.detect_spans("please ask Ravi Kumar", metered=False) == []
     assert "NO name (PERSON) spans" in caplog.text
+
+
+# A model that cannot be used at all.
+
+
+def _engine_at(monkeypatch, path) -> PIIEngine:
+    monkeypatch.setattr(settings, "ENABLE_TIER3_ONNX_NER", True)
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", str(path))
+    return PIIEngine()
+
+
+def test_start_up_refuses_a_model_that_cannot_be_used(monkeypatch, tmp_path):
+    """The file is missing here, or the `ner` extra is: either way names could not be replaced."""
+    engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
+    assert not engine.name_redaction_active
+    monkeypatch.setattr("llm_shield_proxy.engines.pii_engine.pii_engine", engine)
+    with pytest.raises(StartupRefusal) as refused:
+        check_before_serving(settings)
+    line = str(refused.value)
+    assert "ONNX_MODEL_PATH" in line and "ENABLE_TIER3_ONNX_NER=false" in line and "\n" not in line
+
+
+def test_start_up_goes_on_with_the_model_turned_off(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", str(tmp_path / "model.onnx"))
+    assert PIIEngine().name_model_problem == ""  # ENABLE_TIER3_ONNX_NER is off
+    monkeypatch.setattr(settings, "ENABLE_TIER3_ONNX_NER", True)
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", None)
+    assert PIIEngine().name_model_problem == ""  # no model was named: the names-off warning says so
+
+
+@pytest.mark.parametrize("fault", ["", "no tokenizer.json", "a third input"])
+def test_a_model_is_tried_once_when_it_is_loaded(monkeypatch, tmp_path, fault):
+    pytest.importorskip("numpy")
+    model = NameModel()
+    model.truncation = None
+    model.get_inputs = lambda: [types.SimpleNamespace(name=name, shape=["b", "s"]) for name in ("input_ids", "attention_mask")]
+
+    def tokenizer(_path):
+        if fault == "no tokenizer.json":
+            raise OSError("no such file")
+        return model
+
+    def run(_outputs, _inputs):
+        raise ValueError("Required inputs (['token_type_ids']) are missing")
+
+    if fault == "a third input":
+        model.run = run
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=lambda *_a, **_k: model))
+    monkeypatch.setitem(
+        sys.modules, "tokenizers", types.SimpleNamespace(Tokenizer=types.SimpleNamespace(from_file=tokenizer))
+    )
+    engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
+    assert engine.name_redaction_active is (fault == "")
+    assert bool(engine.name_model_problem) is (fault != "")

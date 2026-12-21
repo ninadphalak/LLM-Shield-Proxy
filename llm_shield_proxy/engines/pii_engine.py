@@ -2880,6 +2880,8 @@ class PIIEngine:
         self._onnx_session: Optional[Any] = None
         self._tokenizer: Optional[Any] = None
         self._name_window: int = onnx_names.MODEL_TOKENS
+        # Why the model at ONNX_MODEL_PATH could not be used, for the start-up check; "" when it could.
+        self.name_model_problem = ""
         self._compiled_profiles: Dict[str, CompiledProfile] = {}
         self._tenant_mappings: Dict[str, str] = {}
         self._global_strict_profile: CompiledProfile = CompiledProfile(name="global_strict")
@@ -2897,29 +2899,29 @@ class PIIEngine:
         if not (self.enable_tier3 and settings.ENABLE_TIER3_ONNX_NER and settings.ONNX_MODEL_PATH):
             return
 
+        path = settings.ONNX_MODEL_PATH
         try:
-            import os
-
             import onnxruntime as ort  # type: ignore
             from tokenizers import Tokenizer  # type: ignore
 
-            self._onnx_session = ort.InferenceSession(
-                settings.ONNX_MODEL_PATH,
-                providers=["CPUExecutionProvider"],
-            )
-
-            model_dir = os.path.dirname(settings.ONNX_MODEL_PATH)
-            tokenizer_path = os.path.join(model_dir, "tokenizer.json")
-            if os.path.exists(tokenizer_path):
-                self._tokenizer = Tokenizer.from_file(tokenizer_path)
-                self._name_window = onnx_names.window_size(self._onnx_session, self._tokenizer)
-            else:
-                logger.warning("ONNX tokenizer.json not found in model directory. Tier 3 will fallback to regex.")
-                self._tokenizer = None
+            session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            tokenizer = Tokenizer.from_file(os.path.join(os.path.dirname(path), "tokenizer.json"))
+            self._name_window = onnx_names.window_size(session, tokenizer)
+            # One run on a fixed word, so a model that does not take what the proxy gives it
+            # (input_ids and attention_mask), or a missing numpy, shows here.
+            onnx_names.find_names(session, tokenizer, "test", 1, self._name_window)
+            self._onnx_session, self._tokenizer = session, tokenizer
         except Exception as exc:
-            logger.error("Failed to initialize ONNX NER pipeline: %s", exc)
-            self._onnx_session = None
-            self._tokenizer = None
+            why = "the `ner` extra is not installed" if isinstance(exc, ImportError) else type(exc).__name__
+            self.name_model_problem = (
+                f"The local name model at {path} (ONNX_MODEL_PATH) cannot be used ({why}), so names would not "
+                "be replaced. Fix: check that the model file is there with its tokenizer.json beside it and takes "
+                'input_ids and attention_mask, and that llm-shield-proxy is installed as "llm-shield-proxy[ner]". '
+                "Or set ENABLE_TIER3_ONNX_NER=false to start without name detection by this model."
+            )
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
+            load_problem_found(self.name_model_problem)  # logged only by commands that serve no traffic
 
     def _init_ner_plugin(self) -> None:
         """The name-detection service NER_PLUGIN_URL names, when Tier 3 is on. No call is made here."""
