@@ -682,7 +682,9 @@ detection in it is written as `[key]`.
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
   lets unrecognised fields reach the provider unredacted. Message text of every shape
-  listed above, tool definitions and `user` are still redacted.
+  listed above, tool definitions and `user` are still redacted. Since 1.13.0 an object inside
+  an unrecognised field that holds `messages`, `contents` or `chat_history` is walked as a
+  request of its own, at any depth, and one below the nesting limit is refused.
 - A protected or skipped key is not inspected at all. Declaring a field that does
   carry personal data will send that data to the provider.
 

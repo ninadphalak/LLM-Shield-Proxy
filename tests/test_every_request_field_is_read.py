@@ -3,6 +3,7 @@
 `logit_bias` is a flat map of token ids to weights and a numeric setting is a number. Text under
 such a key, at any depth, is scanned like text in any other field. The same holds for the fields
 of a prompt object, an `extra_body` that is not an object, and a document source's `media_type`.
+With ENABLE_DEEP_PAYLOAD_REDACTION=false a conversation is scanned wherever it is in the body.
 """
 
 from __future__ import annotations
@@ -174,3 +175,64 @@ def test_an_ordinary_request_is_forwarded_as_sent(httpx_mock, vk, monkeypatch, p
 
     # Key order and number spelling included.
     assert json.dumps(json.loads(sent)) == json.dumps(body)
+
+
+# With the deep walk off, a conversation is scanned wherever it is.
+
+CONVERSATION = {"messages": [{"role": "user", "content": f"Mail {EMAIL}"}]}
+NESTED = {
+    "in a field": _chat(vendor=CONVERSATION),
+    "in a list": _chat(batch=[CONVERSATION, CONVERSATION]),
+    "three levels down": _chat(vendor=_levels(CONVERSATION, 3)),
+    "in a list of lists": _chat(vendor=[[{"items": [CONVERSATION]}]]),
+    "with no top-level messages": {"instances": [CONVERSATION]},
+    "in a field of extra_body": _chat(extra_body={"vendor": CONVERSATION}),
+    "in a field of a prompt object": {"prompt": {"id": "p", **CONVERSATION}},
+    "as text": _chat(vendor={"messages": EMAIL}),
+    "content parts": _chat(vendor={"messages": [{"role": "user", "content": [{"type": "text", "text": EMAIL}]}]}),
+    "gemini": _chat(vendor={"contents": [{"parts": [{"text": EMAIL}]}]}),
+    "cohere": _chat(vendor={"chat_history": [{"role": "USER", "message": EMAIL}]}),
+    "system text beside it": _chat(vendor={"system": EMAIL, "messages": []}),
+    "a message's name": {"messages": [{"role": "user", "name": EMAIL, "messages": []}]},
+    "a message's reasoning": {"messages": [{"role": "assistant", "reasoning_content": EMAIL, "messages": []}]},
+    "a message's tool calls": {
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": EMAIL}}],
+                "messages": [],
+            }
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("deep", [True, False])
+@pytest.mark.parametrize("body", NESTED.values(), ids=NESTED.keys())
+def test_a_nested_conversation_is_scanned(httpx_mock, vk, monkeypatch, body, deep):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
+    assert EMAIL not in _sent(httpx_mock, vk, body)
+
+
+def test_with_the_deep_walk_off_the_rest_of_an_unrecognised_field_goes_out_as_sent(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
+    vendor = {"note": EMAIL, "runs": [{"owner": EMAIL, "messages": [{"role": "user", "content": "hi"}]}]}
+    body = _chat(vendor=vendor, metadata=_levels({"note": EMAIL}, 40))
+
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+def test_with_the_deep_walk_off_a_conversation_below_the_nesting_limit_is_refused(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
+    response = client.post(CHAT, headers=vk, json=_chat(vendor=_levels(CONVERSATION, 40)))
+
+    assert response.status_code >= 400
+    assert httpx_mock.get_requests() == []
+
+
+def test_with_the_deep_walk_off_a_protected_field_is_left_alone(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
+    monkeypatch.setattr(settings, "PAYLOAD_PROTECTED_KEYS", "archive")
+    body = _chat(vendor={"archive": CONVERSATION}, archive=CONVERSATION)
+
+    assert json.loads(_sent(httpx_mock, vk, body)) == body

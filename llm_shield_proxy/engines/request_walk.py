@@ -92,6 +92,10 @@ PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# The fields that hold a conversation, in every shape the proxy routes. With the deep walk off,
+# an object that holds one of them inside an unrecognised field is walked as a request.
+CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
+
 # The application's own instructions in those shapes, one-way like `system` and
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
 ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
@@ -232,9 +236,11 @@ class Enter(Step):
 
 @dataclass(frozen=True)
 class Request(Step):
-    """Walk the object as a request of its own (the REQUEST shape), `deeper` levels below."""
+    """Walk the object as a request of its own (the REQUEST shape), `deeper` levels below.
+    `every_field`: its unrecognised fields are walked with the deep walk off too."""
 
     deeper: int = 1
+    every_field: bool = False
 
 
 @dataclass(frozen=True)
@@ -571,10 +577,11 @@ TOOL_CALL = Shape(
 )
 
 # One chat message. One-way when the role is system or developer. An object holding its own
-# `messages` is a request of its own. Its other fields (`reasoning_content`, `refusal`,
-# `audio.transcript` and whatever a provider adds next) get the other-fields rule one level
-# below it. `role` gets the reference scan there through the built-in structural-key rule;
-# `name` has its own rule.
+# `messages` is a request of its own, and its other fields are still a message's: all are walked
+# whatever ENABLE_DEEP_PAYLOAD_REDACTION says. The other fields of a message
+# (`reasoning_content`, `refusal`, `audio.transcript` and whatever a provider adds next) get the
+# other-fields rule one level below it. `role` gets the reference scan there through the
+# built-in structural-key rule; `name` has its own rule.
 MESSAGE = Shape(
     "message",
     fields=(
@@ -587,7 +594,7 @@ MESSAGE = Shape(
     rest=Others(also_handled=("role", "messages"), deeper=1),
     restorable="role",
     not_object=Value(deeper=1),
-    variant=Holding("messages", Request(deeper=1)),
+    variant=Holding("messages", Request(deeper=1, every_field=True)),
 )
 
 # A Responses API prompt object: its `variables` are the caller's values. Its `id` gets the
@@ -766,6 +773,7 @@ class RequestWalk:
         active_profile: Optional[CompiledProfile] = None,
         depth: int = 0,
         max_depth: int = 20,
+        every_field: bool = False,
     ) -> Dict[str, Any]:
         """A redacted copy of a request object; see PIIEngine.redact_payload."""
         with request_scan_budget():
@@ -777,7 +785,7 @@ class RequestWalk:
                     # PDF and Word documents: replaced by their text when it holds personal
                     # data, so the walk below redacts it (engines/document_scan.py).
                     payload = document_scan.prepare(payload, self.engine, active_profile)
-                return self._request(payload, vault, active_profile, depth, max_depth)
+                return self._request(payload, vault, active_profile, depth, max_depth, every_field)
             finally:
                 if explicit is not None:
                     _request_explicit_keys.reset(explicit)
@@ -801,7 +809,13 @@ class RequestWalk:
     # -- the request ------------------------------------------------------------------------
 
     def _request(
-        self, payload: Any, vault: Vault, profile: Optional[CompiledProfile], depth: int, max_depth: int
+        self,
+        payload: Any,
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+        every_field: bool = False,
     ) -> Any:
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -810,7 +824,33 @@ class RequestWalk:
         node = payload.copy()
         read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "")
         assert read is not None  # REQUEST has a READ_SETTINGS row
-        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth)
+        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth, every_field)
+
+    def _conversations(
+        self,
+        value: Any,
+        protected: frozenset[str],
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+    ) -> Any:
+        """An unrecognised field with the deep walk off: every object in it that holds a
+        conversation (CONVERSATION_KEYS) is walked as a request, the rest goes out as sent.
+
+        A conversation below the nesting limit is refused there; nesting with none is not.
+        """
+        if isinstance(value, dict):
+            if any(key in value for key in CONVERSATION_KEYS):
+                return self._request(value, vault, profile, depth, max_depth)
+            return {
+                key: item if not isinstance(item, (dict, list)) or _skips_whole_value(key, item, protected)
+                else self._conversations(item, protected, vault, profile, depth + 1, max_depth)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [self._conversations(item, protected, vault, profile, depth + 1, max_depth) for item in value]
+        return value
 
     def _request_rest(
         self,
@@ -821,15 +861,17 @@ class RequestWalk:
         profile: Optional[CompiledProfile],
         depth: int,
         max_depth: int,
+        every_field: bool = False,
     ) -> Dict[str, Any]:
         """Every top-level field no REQUEST row walked, in payload order, then the keys.
 
         The other providers' message text (PROVIDER_TEXT_KEYS) always, everything else unless
-        ENABLE_DEEP_PAYLOAD_REDACTION is off. A string under a built-in structural key gets the
+        ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then too). With it off, a
+        conversation nested in one of the others is still walked (_conversations). A string under a built-in structural key gets the
         reference scan (deep walk on); end-user keys and numeric settings are left alone.
         """
         engine = self.engine
-        deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
         for key in list(node):
             if key in REQUEST_SHAPE_KEYS or key == "extra_body":
                 continue
@@ -841,6 +883,7 @@ class RequestWalk:
             if key in END_USER_ID_KEYS:
                 continue
             if not deep and key not in PROVIDER_TEXT_KEYS:
+                node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
                 continue
             if _is_numeric_setting(key, value):
                 continue
@@ -996,7 +1039,9 @@ class RequestWalk:
         if isinstance(step, Tree):
             return self._tree_step(step, value, vault, profile, depth, max_depth, path, read)
         if isinstance(step, Request):
-            return self.redact_payload(value, vault, profile, depth=depth + step.deeper, max_depth=max_depth)
+            return self.redact_payload(
+                value, vault, profile, depth=depth + step.deeper, max_depth=max_depth, every_field=step.every_field
+            )
         if isinstance(step, EachValue):
             item = step.item
             return {
