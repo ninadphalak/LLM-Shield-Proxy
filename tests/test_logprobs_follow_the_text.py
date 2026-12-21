@@ -239,3 +239,84 @@ def test_a_stream_of_tokens_with_no_text_is_scanned_too(httpx_mock, monkeypatch)
     httpx_mock.add_response(method="POST", headers={"content-type": "text/event-stream"}, stream=IteratorStream(parts))
     response = client.post("/v1/chat/completions", headers=KEY, json={"model": "m", "stream": True, **BODIES["/v1/chat/completions"]})
     assert len(events(response)) == len(parts) and spelled(events(response)) == ""
+
+
+def everything(node: Any) -> str:
+    """All tokens, bytes and alternatives of a reply's log probabilities, whatever the member is called."""
+    if isinstance(node, list):
+        return "".join(everything(item) for item in node)
+    if not isinstance(node, dict):
+        return ""
+    out = ""
+    for key, value in node.items():
+        if key == "logprobs" and value:
+            lists = [member for member in value.values() if isinstance(member, list)]
+            for read in (lambda t: t["token"], lambda t: bytes(t["bytes"]).decode(), lambda t: t["top_logprobs"][0]["token"]):
+                out += "".join(read(token) for member in lists for token in member) + "|"
+        else:
+            out += everything(value)
+    return out
+
+
+@pytest.mark.parametrize("member", ["reasoning_content", "future_field"])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("redact", [False, True])
+@pytest.mark.parametrize("beside", [False, True])
+def test_every_member_of_logprobs_is_read_as_tokens(httpx_mock, monkeypatch, member, streamed, redact, beside):
+    """`beside`: the text the tokens repeat is in the same event, else the tokens are all there is."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def choice(text: str) -> Dict[str, Any]:
+        said = {"reasoning_content": text if beside else "", "content": ""}
+        # Whole replies: the tokens of the answer are an ordinary list beside the other member.
+        spelled_out = {"content": tokens("fine"), member: tokens(text), "count": 3, "partial": False}
+        return {"index": 0, "delta" if streamed else "message": said, "logprobs": spelled_out, "finish_reason": None}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        stand_in = STAND_IN.search(request.content.decode()).group(0)  # type: ignore[union-attr]
+        text = f"write to {stand_in} or {INVENTED} then"
+        if not streamed:
+            return httpx.Response(200, json={"id": "c", "choices": [choice(text)]})
+        parts = [f"data: {json.dumps({'id': 'c', 'choices': [choice(piece)]})}\n\n".encode() for piece in pieces(text)]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(parts))
+
+    httpx_mock.add_callback(answer, method="POST")
+    path = "/v1/chat/completions"
+    response = client.post(path, headers=KEY, json={"model": "m", "stream": streamed, **BODIES[path]})
+    found = everything(events(response))
+
+    if redact or (beside and not streamed):
+        assert found == ""
+    elif beside:
+        # Restore only, event by event: the tokens of the stand-in go, the others stay.
+        assert "EMAI" not in found and "L_1" not in found and "writ" in found
+
+
+@pytest.mark.parametrize("member", ["reasoning_content", "future_field"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_member_beside_an_unchanged_text_is_kept(httpx_mock, member, streamed):
+    said = {"content": "all fine"}
+    choice = {"index": 0, "delta" if streamed else "message": said, "logprobs": {"content": None, member: tokens("all fine")}, "finish_reason": None}
+    body = json.dumps({"id": "c", "choices": [choice]})
+    if streamed:
+        httpx_mock.add_response(method="POST", headers={"content-type": "text/event-stream"}, stream=IteratorStream([f"data: {body}\n\n".encode()]))
+    else:
+        httpx_mock.add_response(method="POST", json=json.loads(body))
+    path = "/v1/chat/completions"
+    response = client.post(path, headers=KEY, json={"model": "m", "stream": streamed, **BODIES[path]})
+    assert events(response) == [json.loads(body)]
+
+
+@pytest.mark.parametrize("name", ["input", "args"])
+def test_an_argument_named_logprobs_is_kept_when_another_is_redacted(httpx_mock, monkeypatch, name):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    arguments = {"to": INVENTED, "logprobs": {"wanted": ["a", "b"]}}
+    if name == "input":
+        path, reply_body = "/v1/messages", {"type": "message", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": arguments}]}
+        body: Dict[str, Any] = {"model": "c", "max_tokens": 9, "messages": [{"role": "user", "content": "go"}]}
+    else:
+        path, body = GEMINI + "generateContent", {"contents": [{"role": "user", "parts": [{"text": "go"}]}]}
+        reply_body = {"candidates": [{"index": 0, "content": {"parts": [{"functionCall": {"name": "f", "args": arguments}}]}}]}
+    httpx_mock.add_response(method="POST", json=reply_body)
+    text = client.post(path, headers=KEY, json=body).text
+    assert INVENTED not in text and '"logprobs":{"wanted":["a","b"]}' in text

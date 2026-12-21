@@ -3215,8 +3215,8 @@ def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, ciph
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
-            elif key in LOGPROB_KEYS and token_text(value) is not None:
-                out[key] = None  # the reply's text again, cut into tokens no scan can match
+            elif key in LOGPROB_KEYS and (spelled := token_text(value)) and redact_model_originated_text(spelled, vault) != spelled:
+                out[key] = None  # tokens that spell a value no scan can match one by one
             elif key in sealed and isinstance(value, str):
                 out[key] = value  # a signature or encrypted reasoning the provider verifies
             elif key == "_shield_val" and authentic_pair:

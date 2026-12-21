@@ -257,8 +257,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the
   replacement or a `[..._REDACTED]` marker. A reply that is not streamed restores them.
 - Log probabilities repeat the reply's text token by token, so where the proxy restores or
-  redacts a text it removes the `logprobs` beside it (`logprobsResult` on Gemini): `null`, or an
-  empty list on the Responses and Ollama APIs. In a stream this is decided event by event: an event
+  redacts a text it removes the `logprobs` beside it (`logprobsResult` on Gemini), with every list in
+  it: `null`, or an empty list on the Responses and Ollama APIs. In a stream this is decided event by event: an event
   whose text is changed, or partly held back, loses its token list and the others keep theirs. With
   `ENABLE_RESPONSE_PII_REDACTION` on, a stream carries no token list at all, because its text is
   always held back, and neither does a Gemini or Ollama reply. A reply on the other routes that is

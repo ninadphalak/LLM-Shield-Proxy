@@ -3,7 +3,8 @@
 Once the proxy changes a text, the tokens beside it are not the tokens of that text any more, and a
 value cut across tokens matches no detector and no stand-in one token at a time. So the token list
 is removed with the text it repeats: the `logprobs` of an OpenAI chat or completions choice, of a
-Responses text part and of an Ollama reply, and the `logprobsResult` of a Gemini candidate.
+Responses text part and of an Ollama reply, and the `logprobsResult` of a Gemini candidate. Every
+member of such an object is read as tokens, whatever its name.
 """
 
 from __future__ import annotations
@@ -11,39 +12,48 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 
 LOGPROB_KEYS = ("logprobs", "logprobsResult")
-# Lists of tokens inside the object: OpenAI chat, OpenAI completions, Gemini.
-_TOKEN_LISTS = ("content", "refusal", "tokens", "chosenCandidates")
+# Keys that hold a tool call's decoded arguments: a `logprobs` in there is the caller's own name.
+_ARGUMENT_PATHS = (".input", ".args", ".arguments")
 
 
-def _tokens(items: Any) -> Optional[List[str]]:
-    if not isinstance(items, list) or not items:
-        return None
-    # Cohere names a token's text `text`.
-    texts = [item if isinstance(item, str) else (item.get("token") or item.get("text") or "") if isinstance(item, dict) else ""
-             for item in items]
-    return [text for text in texts if isinstance(text, str)]
+def _spell(node: Any, apart: List[str]) -> str:
+    """The text the tokens of `node` spell in a row. What is not in that row goes to `apart`."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return "".join(_spell(item, apart) for item in node)
+    if not isinstance(node, dict):
+        return ""
+    token = node.get("token", node.get("text"))  # Cohere names a token's text `text`
+    if isinstance(token, str):
+        return token
+    for key, value in node.items():
+        # A number under a key: the legacy completions format has the tokens as keys, which no walk reads.
+        apart.append(_spell(value, apart) if isinstance(value, (str, list, dict)) else str(key))
+    return ""
 
 
 def token_text(value: Any) -> Optional[str]:
-    """The text a `logprobs` value spells, or None when it holds no list of tokens.
+    """The text a `logprobs` value spells, or None when it holds nothing but numbers, booleans
+    and null.
 
-    The alternatives of the legacy completions format are object keys, which no walk reads: they
-    follow the text, each on its own.
+    Every member counts, whatever its name: a provider adds lists (DeepSeek's
+    `reasoning_content`), and a new one must not leave the proxy unread. Each member's text
+    stands on its own, and so does each alternative of the legacy completions format.
     """
-    if isinstance(value, list):
-        tokens = _tokens(value)
-        return None if tokens is None else "".join(tokens)
-    if not isinstance(value, dict):
+    members = list(value.values()) if isinstance(value, dict) else [value]
+    if not isinstance(value, (dict, list)) or not any(isinstance(m, (str, list, dict)) and m for m in members):
         return None
-    found = [tokens for tokens in (_tokens(value.get(key)) for key in _TOKEN_LISTS) if tokens is not None]
-    if not found:
-        return None
-    text = "".join("".join(tokens) for tokens in found)
-    alternatives = value.get("top_logprobs")
-    for entry in alternatives if isinstance(alternatives, list) else ():
-        if isinstance(entry, dict):
-            text += "".join(f"\n~\n{key}" for key in entry)
-    return text
+    texts: List[str] = []
+    for member in members:
+        texts.append(_spell(member, texts))
+    return "\n~\n".join(text for text in texts if text)
+
+
+def in_arguments(path: str) -> bool:
+    """True when a stream scan's `path` (`.message.tool_calls[p0].function.arguments`) is inside
+    a tool call's decoded arguments."""
+    return any(f"{name}." in path or f"{name}[" in path or path.endswith(name) for name in _ARGUMENT_PATHS)
 
 
 def drop_logprobs(node: Dict[str, Any]) -> bool:
@@ -65,6 +75,6 @@ def without_logprobs(node: Dict[str, Any]) -> Dict[str, Any]:
 def match_text(node: Dict[str, Any], changed: bool, change: Callable[[str], str]) -> None:
     """Drops the token lists of `node` when its text was `changed`, or when `change` (the scan,
     or the restore) changes the text the tokens spell together."""
-    texts = [text for text in (token_text(node.get(key)) for key in LOGPROB_KEYS) if text]
-    if texts and (changed or any(change(text) != text for text in texts)):
+    texts = [text for text in (token_text(node.get(key)) for key in LOGPROB_KEYS) if text is not None]
+    if texts and (changed or any(text and change(text) != text for text in texts)):
         drop_logprobs(node)

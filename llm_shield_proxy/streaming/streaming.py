@@ -31,7 +31,7 @@ from llm_shield_proxy.security.canary import (
 )
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
-from llm_shield_proxy.streaming.logprobs import match_text, without_logprobs
+from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -344,7 +344,9 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     return redacted
 
 
-def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset = frozenset()) -> Any:
+def redact_model_originated_tree(
+    node: Any, vault: "Vault", skip_keys: frozenset = frozenset(), arguments: bool = False
+) -> Any:
     """Recursively redact model-originated PII in EVERY string a response carries.
 
     Shape-following walkers are how response redaction gets quietly bypassed. A walker
@@ -362,7 +364,8 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
 
     `skip_keys` exists for the streaming caller, whose ordered content channel is already
     handled by the retention buffer. The non-streaming caller passes nothing: there is no
-    buffer, so content must be scanned here or not at all.
+    buffer, so content must be scanned here or not at all. `arguments` is True inside a tool
+    call's decoded arguments, where a key named `logprobs` is the caller's own.
     """
     if isinstance(node, dict):
         sealed = sealed_keys(node)
@@ -370,15 +373,17 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
-                else redact_model_originated_tree(value, vault, skip_keys)
+                else redact_model_originated_tree(
+                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments")
+                )
             )
             for key, value in node.items()
         }
-        if node.get("logprobs") or node.get("logprobsResult"):
+        if not arguments and (node.get("logprobs") or node.get("logprobsResult")):
             match_text(out, out != node, lambda text: redact_model_originated_text(text, vault))
         return out
     if isinstance(node, list):
-        return [redact_model_originated_tree(item, vault, skip_keys) for item in node]
+        return [redact_model_originated_tree(item, vault, skip_keys, arguments) for item in node]
     if isinstance(node, str):
         return redact_model_originated_text(node, vault)
     return node
@@ -551,7 +556,7 @@ def _redact_sibling_strings(
     leaves in other events.
     """
     if isinstance(node, dict):
-        if node.get("logprobs") or node.get("logprobsResult"):
+        if (node.get("logprobs") or node.get("logprobsResult")) and not in_arguments(path):
             node = without_logprobs(node)
         sealed = sealed_keys(node)
         return {
