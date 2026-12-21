@@ -753,6 +753,7 @@ def test_a_converse_document_is_replaced_by_its_redacted_text(bedrock):
     question, block = sent["messages"][0]["content"]
     assert question == body["messages"][0]["content"][0]
     assert set(block) == {"text"}
+    assert block["text"].startswith("Sent by ")  # the document's context
     assert "File: Report.pdf" in block["text"] and "Invoice 2026-114" in block["text"]
     assert EMAIL not in block["text"] and SSN not in block["text"]
     assert EMAIL in response.json()["output"]["message"]["content"][0]["text"]

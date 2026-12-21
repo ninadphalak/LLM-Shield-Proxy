@@ -124,6 +124,21 @@ def test_text_under_every_key_the_walk_names_is_replaced(place):
 
 
 @pytest.mark.parametrize("value", VALUES.values(), ids=VALUES.keys())
+def test_text_under_a_document_source_media_type_is_replaced(httpx_mock, vk, value):
+    source = {"type": "text", "data": "hi", "media_type": value}
+    body = {"messages": [{"role": "user", "content": [{"type": "document", "source": source}]}]}
+    assert EMAIL not in _sent(httpx_mock, vk, body)
+
+
+CARD = "4111" + "1111" + "1111" + "1111"
+
+
+@pytest.mark.parametrize("bias", [{"50256": int(CARD)}, {CARD: 1}], ids=["weight out of range", "token id too long"])
+def test_a_card_number_in_logit_bias_is_replaced(httpx_mock, vk, bias):
+    assert CARD not in _sent(httpx_mock, vk, _chat(metadata={"logit_bias": bias}))
+
+
+@pytest.mark.parametrize("value", VALUES.values(), ids=VALUES.keys())
 def test_an_extra_body_that_is_not_an_object_is_scanned(httpx_mock, vk, value):
     assert EMAIL not in _sent(httpx_mock, vk, _chat(extra_body=value))
 
@@ -188,11 +203,12 @@ NESTED = {
     "with no top-level messages": {"instances": [CONVERSATION]},
     "in a field of extra_body": _chat(extra_body={"vendor": CONVERSATION}),
     "in a field of a prompt object": {"prompt": {"id": "p", **CONVERSATION}},
-    "as text": _chat(vendor={"messages": EMAIL}),
     "content parts": _chat(vendor={"messages": [{"role": "user", "content": [{"type": "text", "text": EMAIL}]}]}),
     "gemini": _chat(vendor={"contents": [{"parts": [{"text": EMAIL}]}]}),
     "cohere": _chat(vendor={"chat_history": [{"role": "USER", "message": EMAIL}]}),
-    "system text beside it": _chat(vendor={"system": EMAIL, "messages": []}),
+    "system text beside it": _chat(vendor={"system": EMAIL, "messages": [{"role": "user", "content": "hi"}]}),
+    "beside other items": _chat(vendor={"messages": ["note", {"role": "user", "content": EMAIL}]}),
+    "in a field named like a schema container": _chat(vendor={"parameters": CONVERSATION}),
     "a message's name": {"messages": [{"role": "user", "name": EMAIL, "messages": []}]},
     "a message's reasoning": {"messages": [{"role": "assistant", "reasoning_content": EMAIL, "messages": []}]},
     "a message's tool calls": {
@@ -218,6 +234,37 @@ def test_with_the_deep_walk_off_the_rest_of_an_unrecognised_field_goes_out_as_se
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
     vendor = {"note": EMAIL, "runs": [{"owner": EMAIL, "messages": [{"role": "user", "content": "hi"}]}]}
     body = _chat(vendor=vendor, metadata=_levels({"note": EMAIL}, 40))
+
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "messages": {
+            "type": "array",
+            "items": {"type": "string", "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+            "examples": [{"messages": [{"role": "user", "content": EMAIL}]}],
+        },
+        "contents": {"type": "string", "example": EMAIL},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"response_format": {"type": "json_schema", "json_schema": {"name": "a", "strict": True, "schema": SCHEMA}}},
+        {"vendor": {"response_format": {"type": "json_schema", "json_schema": {"name": "a", "schema": SCHEMA}}}},
+        {"vendor": {"tools": [{"name": "f", "input_schema": SCHEMA}, {"name": "g", "parameters": SCHEMA}]}},
+        {"vendor": {"properties": {"messages": {"type": "array", "example": EMAIL}}}},
+        {"vendor": {"messages": EMAIL, "contents": {"note": EMAIL}, "chat_history": [EMAIL, {"id": EMAIL}]}},
+    ],
+    ids=["response_format", "nested response_format", "tool schemas", "a schema fragment", "no message in the list"],
+)
+def test_with_the_deep_walk_off_a_field_named_messages_is_not_always_a_conversation(httpx_mock, vk, monkeypatch, fields):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
+    body = _chat(**fields)
 
     assert json.loads(_sent(httpx_mock, vk, body)) == body
 

@@ -41,6 +41,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
     NO_NUMBER_SCAN_KEYS,
+    SCHEMA_CONTAINER_KEYS,
     CompiledProfile,
     _is_base64_data_uri,
     _is_blob,
@@ -49,6 +50,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _token_minter,
     field_label,
     is_binary,
+    is_text_format,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -93,9 +95,12 @@ PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# The fields that hold a conversation, in every shape the proxy routes. With the deep walk off,
-# an object that holds one of them inside an unrecognised field is walked as a request.
+# The fields that hold a conversation, in every shape the proxy routes, and the fields that tell
+# a message. With the deep walk off, an object inside an unrecognised field is walked as a
+# request when one of the first holds a list with a message in it (_holds_conversation).
 CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
+MESSAGE_KEYS: frozenset[str] = frozenset({"role", "content", "parts", "message", "text", "tool_calls", "function_call"})
+_SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
 
 # The application's own instructions in those shapes, one-way like `system` and
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
@@ -698,6 +703,25 @@ def _is_token_weights(value: Any) -> bool:
     )
 
 
+def _holds_conversation(value: Dict[str, Any]) -> bool:
+    return any(
+        isinstance(value.get(key), list)
+        and any(isinstance(item, dict) and not MESSAGE_KEYS.isdisjoint(item) for item in value[key])
+        for key in CONVERSATION_KEYS
+    )
+
+
+def _is_schema_container(key: Any, value: Any) -> bool:
+    """True for a field that holds a JSON schema: `response_format`, or a schema container such
+    as a tool's `parameters` whose value is a schema and not other data."""
+    if key == "response_format":
+        return True
+    if key not in SCHEMA_CONTAINER_KEYS or not isinstance(value, dict):
+        return False
+    kind = value.get("type")
+    return isinstance(value.get("properties"), dict) or (isinstance(kind, str) and kind.lower() in _SCHEMA_TYPES)
+
+
 def _is_privileged_role(role: Any) -> bool:
     """Type-safe membership: a client can send `role` as a list, which is unhashable."""
     return isinstance(role, str) and role in PRIVILEGED_ROLES
@@ -842,15 +866,18 @@ class RequestWalk:
         max_depth: int,
     ) -> Any:
         """An unrecognised field with the deep walk off: every object in it that holds a
-        conversation (CONVERSATION_KEYS) is walked as a request, the rest goes out as sent.
+        conversation (_holds_conversation) is walked as a request, the rest goes out as sent. A
+        JSON schema holds no conversation: a property named `messages` is not one.
 
         A conversation below the nesting limit is refused there; nesting with none is not.
         """
         if isinstance(value, dict):
-            if any(key in value for key in CONVERSATION_KEYS):
+            if _holds_conversation(value):
                 return self._request(value, vault, profile, depth, max_depth)
             return {
-                key: item if not isinstance(item, (dict, list)) or _skips_whole_value(key, item, protected)
+                key: item if not isinstance(item, (dict, list))
+                or _skips_whole_value(key, item, protected)
+                or _is_schema_container(key, item)
                 else self._conversations(item, protected, vault, profile, depth + 1, max_depth)
                 for key, item in value.items()
             }
@@ -889,7 +916,8 @@ class RequestWalk:
             if key in END_USER_ID_KEYS:
                 continue
             if not deep and key not in PROVIDER_TEXT_KEYS:
-                node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
+                if not _is_schema_container(key, value):
+                    node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
                 continue
             if _is_numeric_setting(key, value):
                 continue
@@ -1366,7 +1394,7 @@ class RequestWalk:
                     new_value = {
                         CONVERSE_BYTES_KEY: self._converse_bytes(
                             value[CONVERSE_BYTES_KEY], vault, profile, max_string_length,
-                            f"{json_path}.{key}.{CONVERSE_BYTES_KEY}", restorable,
+                            f"{json_path}.{key}.{CONVERSE_BYTES_KEY}", restorable, is_text_format(node.get("format")),
                         )
                     }
                 else:
@@ -1421,17 +1449,15 @@ class RequestWalk:
         ceiling: int,
         json_path: str,
         restorable: bool,
+        declared_text: bool,
     ) -> str:
         """The bytes of a Converse media block: a file goes out as sent, encoded text is scanned
-        as text. UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
+        as text (`declared_text`: the document's `format` is a text format).
+        UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
         engine = self.engine
-        if is_binary(encoded):
-            if settings.UNMAPPED_BLOB_POLICY == "block" and _is_blob(encoded, ceiling):
-                return engine._handle_unmapped_blob(encoded, json_path, profile)
-            return encoded
-        if _is_base64_data_uri(encoded):
-            return engine._redact_data_uri(encoded, vault, profile, restorable, json_path, unclaimed=False)
-        return engine._redact_bytes_text(encoded, vault, profile, restorable)
+        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded) and _is_blob(encoded, ceiling):
+            return engine._handle_unmapped_blob(encoded, json_path, profile)
+        return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
 
     def _rename_keys(
         self,
