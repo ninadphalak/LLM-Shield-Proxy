@@ -54,7 +54,15 @@ def build_compliance_report_parser() -> argparse.ArgumentParser:
         "--pubkey-file",
         default=None,
         help="PEM file with the proxy's published Ed25519 audit public key (GET /api/v1/audit/pubkey), "
-        "used to verify audit receipt signatures.",
+        "used to verify audit receipt signatures. Without it the audit log is not verified and the exit code is 1.",
+    )
+    parser.add_argument(
+        "--allow-unsigned",
+        action="store_true",
+        help=(
+            "Exit 0 when the audit log's hash chain is continuous but no --pubkey-file is given to check "
+            "its signatures. The pack still says the log is not verified."
+        ),
     )
     return parser
 
@@ -63,7 +71,13 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_compliance_report_parser()
     args = parser.parse_args(argv)
 
-    from llm_shield_proxy.compliance.report import generate_compliance_pack
+    from llm_shield_proxy.compliance.report import (
+        CHAIN_CONTINUITY_ONLY,
+        CHAIN_NOT_CHECKED,
+        CHAIN_VERIFIED,
+        describe_audit_chain,
+        generate_compliance_pack,
+    )
 
     result = generate_compliance_pack(
         framework=args.framework,
@@ -79,7 +93,7 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Compliance pack written to {result['out_path']}")
     print(f"  Framework:        {args.framework.upper()}")
     print(f"  Audit events:     {audit_summary['total_events']}")
-    print(f"  Chain valid:      {audit_summary['chain_valid']}")
+    print(f"  Audit chain:      {describe_audit_chain(audit_summary)}")
     print(f"  OSCAL results:    {oscal_summary['result_count']}")
     print(f"  Integrity files:  {len(result['checksums'])}")
 
@@ -94,7 +108,18 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
         for error in missing:
             print(f"  Error:            {error}", file=sys.stderr)
         return 1
-    return 1 if audit_summary["chain_valid"] is False else 0
+    status = audit_summary["chain_status"]
+    if status in (CHAIN_VERIFIED, CHAIN_NOT_CHECKED):
+        return 0
+    if status == CHAIN_CONTINUITY_ONLY and not audit_summary["signature_checked"]:
+        if args.allow_unsigned:
+            return 0
+        print(
+            "FAILED: the audit log's hash chain is continuous, but its signatures were not verified. "
+            "Supply --pubkey-file, or --allow-unsigned to accept continuity only.",
+            file=sys.stderr,
+        )
+    return 1
 
 
 def build_assess_parser() -> argparse.ArgumentParser:

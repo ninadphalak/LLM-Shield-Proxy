@@ -266,6 +266,92 @@ def test_compliance_report_cli_nonzero_exit_when_audit_log_is_missing(tmp_path, 
     assert "no audit log provided" not in summary_md
 
 
+def _unsign(log_path) -> None:
+    """The same records with no signature: the hash chain does not cover those two fields."""
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        del record["signature"], record["public_key_fingerprint"]
+    log_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+
+def _run_pack(tmp_path, capsys, *args):
+    """(exit code, stdout, stderr, SUMMARY.md, audit_summary.json) of one run."""
+    out_path = tmp_path / "status.zip"
+    code = compliance_report_main(["--framework", "soc2", "--out", str(out_path), *map(str, args)])
+    captured = capsys.readouterr()
+    with zipfile.ZipFile(out_path) as zf:
+        return (code, captured.out, captured.err, zf.read("SUMMARY.md").decode("utf-8"),
+                json.loads(zf.read("audit_summary.json")))
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_chain_checked_without_a_key_is_never_called_valid(tmp_path, capsys, signed):
+    log_path, _ = _write_signed_worm_log(tmp_path)
+    if not signed:
+        _unsign(log_path)
+
+    code, out, err, summary_md, summary = _run_pack(tmp_path, capsys, "--audit-log", log_path)
+
+    assert code == 1
+    assert "--pubkey-file" in err and "--allow-unsigned" in err
+    why = "no public key was supplied" if signed else "the records are not signed"
+    for text in (out, summary_md):
+        assert "VALID" not in text and "Chain valid" not in text
+        assert "NOT VERIFIED: continuity only" in text and why in text
+    assert "were not verified" in summary_md
+    assert summary["chain_status"] == "continuity_only"
+    assert summary["chain_valid"] is None
+    assert summary["authenticity_verified"] is False
+
+    accepted = _run_pack(tmp_path, capsys, "--audit-log", log_path, "--allow-unsigned")
+    assert accepted[0] == 0
+    assert "NOT VERIFIED: continuity only" in accepted[1] and "NOT VERIFIED: continuity only" in accepted[3]
+
+
+def test_an_unsigned_chain_with_a_key_is_not_verified_and_cannot_be_allowed(tmp_path, capsys):
+    log_path, pubkey_path = _write_signed_worm_log(tmp_path)
+    _unsign(log_path)
+    code, out, _err, summary_md, summary = _run_pack(
+        tmp_path, capsys, "--audit-log", log_path, "--pubkey-file", pubkey_path, "--allow-unsigned"
+    )
+    assert code == 1
+    assert "the records are not signed" in out and "the records are not signed" in summary_md
+    assert summary["chain_status"] == "continuity_only" and summary["chain_valid"] is False
+
+
+def test_a_verified_chain_is_valid(tmp_path, capsys):
+    log_path, pubkey_path = _write_signed_worm_log(tmp_path)
+    code, out, _err, summary_md, summary = _run_pack(
+        tmp_path, capsys, "--audit-log", log_path, "--pubkey-file", pubkey_path
+    )
+    assert code == 0
+    assert "VALID (hash chain and Ed25519 signatures verified" in out
+    assert "**VALID (hash chain and Ed25519 signatures verified" in summary_md
+    assert "were not verified" not in summary_md
+    assert summary["chain_status"] == "verified" and summary["chain_valid"] is True
+
+
+@pytest.mark.parametrize("with_key", [True, False])
+def test_a_broken_chain_is_broken_with_or_without_a_key(tmp_path, capsys, with_key):
+    log_path, pubkey_path = _write_signed_worm_log(tmp_path, tamper=True)
+    key = ["--pubkey-file", pubkey_path] if with_key else []
+    code, out, _err, summary_md, summary = _run_pack(
+        tmp_path, capsys, "--audit-log", log_path, "--allow-unsigned", *key
+    )
+    assert code == 1
+    assert "TAMPER / DISCONTINUITY DETECTED" in out and "TAMPER / DISCONTINUITY DETECTED" in summary_md
+    assert summary["chain_status"] == "broken" and summary["chain_valid"] is False
+
+
+def test_one_unsigned_record_in_a_signed_log_breaks_it(tmp_path, capsys):
+    log_path, pubkey_path = _write_signed_worm_log(tmp_path)
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    del lines[1]["signature"], lines[1]["public_key_fingerprint"]
+    log_path.write_text("\n".join(map(json.dumps, lines)) + "\n", encoding="utf-8")
+    result = _run_pack(tmp_path, capsys, "--audit-log", log_path, "--pubkey-file", pubkey_path)
+    assert result[0] == 1 and result[4]["chain_status"] == "broken"
+
+
 def test_compliance_report_cli_without_audit_log_still_exits_zero(tmp_path):
     out_path = tmp_path / "cli_pack_no_log.zip"
 
