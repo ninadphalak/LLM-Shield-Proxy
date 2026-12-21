@@ -16,6 +16,7 @@ if sys.platform == "win32":
 
 import datetime
 import email.utils
+import ipaddress
 import json
 import logging
 import math
@@ -29,8 +30,8 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple
-from urllib.parse import urlparse
+from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple, Union
+from urllib.parse import ParseResult, urlparse
 
 import httpx
 import orjson
@@ -161,7 +162,7 @@ async def _resolve_and_validate_hostname(hostname: str) -> tuple[bool, Optional[
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.run_in_executor(None, socket.getaddrinfo, hostname, None)
-    except OSError:
+    except (OSError, UnicodeError):  # UnicodeError: an empty or too long label
         return False, None
 
     if not infos:
@@ -215,33 +216,50 @@ async def _egress_gateway_base(url: str) -> tuple[str, Optional[str], Optional[s
     return f"{parsed.scheme}://{ip_str}{port_str}{parsed.path}", parsed.netloc, parsed.hostname
 
 
-def _client_destination_refused_response(header: str) -> JSONResponse:
-    """403 for a destination header in air-gapped mode: only the egress gateway is called."""
-    return JSONResponse(
-        status_code=403,
-        content={
-            "error": {
-                "message": (
-                    f"{header} is not available: with AIR_GAPPED_MODE on, every request goes "
-                    "through the egress gateway. Remove the header."
-                ),
-                "type": "security_error",
-            }
-        },
-    )
+def _parse_client_base_url(value: str) -> Optional[ParseResult]:
+    """A client's base URL, parsed, or None when its host or port is malformed."""
+    try:
+        parsed = urlparse(value)
+        parsed.port  # parses the port; a malformed one raises here, not later
+        if "[" in parsed.netloc:
+            # Only an IPv6 address belongs in brackets; urlparse checks it since Python 3.11.4.
+            ipaddress.IPv6Address(parsed.hostname or "")
+    except ValueError:
+        return None
+    return parsed
 
 
-def _user_in_base_url_response(header: str) -> JSONResponse:
-    """400 for a client's base URL that names a user. Never repeats the value."""
-    return JSONResponse(
-        status_code=400,
-        content={
-            "error": {
-                "message": f"{header} may not contain a user name or password (user:password@host).",
-                "type": "invalid_request_error",
-            }
-        },
-    )
+def _refused_destination(status_code: int, message: str, error_type: str = "security_error") -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"error": {"message": message, "type": error_type}})
+
+
+async def _client_destination(
+    header: str, value: str, kind: str, egress_gateway_url: Optional[str]
+) -> Union[Tuple[ParseResult, str], JSONResponse]:
+    """A base URL the client sent in `header`: (the parsed URL, its origin on the checked address).
+
+    Or the refusal, which never repeats the value. The origin names the resolved IP, so nothing
+    resolves the name again. `kind` ("upstream", "fallback") is the word the 403 uses.
+    """
+    if egress_gateway_url:
+        return _refused_destination(
+            403,
+            f"{header} is not available: with AIR_GAPPED_MODE on, every request goes "
+            "through the egress gateway. Remove the header.",
+        )
+    parsed = _parse_client_base_url(value)
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return _refused_destination(403, f"Forbidden {kind} hostname")
+    if "@" in parsed.netloc:
+        return _refused_destination(
+            400, f"{header} may not contain a user name or password (user:password@host).", "invalid_request_error"
+        )
+    is_safe, resolved_ip = await _resolve_and_validate_hostname(parsed.hostname)
+    if not is_safe or not resolved_ip:
+        return _refused_destination(403, f"Forbidden {kind} hostname")
+    ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
+    port_str = f":{parsed.port}" if parsed.port else ""
+    return parsed, f"{parsed.scheme}://{ip_str}{port_str}"
 
 
 class ConfigHandler(FileSystemEventHandler):
@@ -1852,34 +1870,16 @@ async def _proxy_catch_all_internal(
     # SSRF Protection on Dynamic Client Upstream Override
     if x_upstream_base_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE:
         if x_upstream_base_url.startswith(("http://", "https://")):
-            if egress_gateway_url:
-                return _client_destination_refused_response("X-Upstream-Base-Url")
-            parsed = urlparse(x_upstream_base_url)
-            if "@" in parsed.netloc:
-                return _user_in_base_url_response("X-Upstream-Base-Url")
-            hostname = parsed.hostname or ""
+            chosen = await _client_destination(
+                "X-Upstream-Base-Url", x_upstream_base_url, "upstream", egress_gateway_url
+            )
+            if isinstance(chosen, JSONResponse):
+                return chosen
+            parsed, client_base_origin = chosen
             target_host = parsed.netloc
-            try:
-                parsed.port  # parses the port; a malformed one raises here, not later
-            except ValueError:
-                return JSONResponse(
-                    status_code=403,
-                    content={"error": {"message": "Forbidden upstream hostname", "type": "security_error"}},
-                )
-            client_chosen_host = hostname
+            sni_hostname = client_chosen_host = parsed.hostname
             client_chosen_scheme = parsed.scheme
             client_chosen_port = parsed.port
-            is_safe, resolved_ip = await _resolve_and_validate_hostname(hostname)
-            if not is_safe or not resolved_ip:
-                return JSONResponse(
-                    status_code=403,
-                    content={"error": {"message": "Forbidden upstream hostname", "type": "security_error"}},
-                )
-            # Overwrite upstream base with the resolved IP to prevent DNS rebinding SSRF
-            sni_hostname = hostname
-            ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
-            port_str = f":{parsed.port}" if parsed.port else ""
-            client_base_origin = f"{parsed.scheme}://{ip_str}{port_str}"
             client_base_path, client_base_query = parsed.path, parsed.query
             upstream_base = client_base_origin + client_base_path
 
@@ -2359,38 +2359,15 @@ async def _proxy_catch_all_internal(
             # With failover off the header can never be acted on, so it is not inspected
             # either: an inert header must not refuse an otherwise valid request.
             if x_shield_fallback_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and settings.ENABLE_RETRY_FAILOVER:
-                if egress_gateway_url:
-                    return _client_destination_refused_response("X-Shield-Fallback-Url")
-                parsed_fallback = urlparse(x_shield_fallback_url)
-                if "@" in parsed_fallback.netloc:
-                    return _user_in_base_url_response("X-Shield-Fallback-Url")
-                hostname = parsed_fallback.hostname or ""
-                # `.port` PARSES, and raises ValueError on a non-numeric or out-of-range
-                # port ("https://h:abc", "https://h:99999"). Reading it lazily further
-                # down turned a malformed routing header into an unhandled 500. Force the
-                # parse here, inside the validation that already fails closed.
-                try:
-                    fallback_port = parsed_fallback.port
-                except ValueError:
-                    return JSONResponse(
-                        status_code=403,
-                        content={"error": {"message": "Forbidden fallback hostname", "type": "security_error"}},
-                    )
-                if parsed_fallback.scheme not in ("http", "https") or not hostname:
-                    return JSONResponse(
-                        status_code=403,
-                        content={"error": {"message": "Forbidden fallback hostname", "type": "security_error"}},
-                    )
-                is_safe, resolved_ip = await _resolve_and_validate_hostname(hostname)
-                if not is_safe or not resolved_ip:
-                    return JSONResponse(
-                        status_code=403,
-                        content={"error": {"message": "Forbidden fallback hostname", "type": "security_error"}},
-                    )
-                fallback_sni_hostname = hostname
-                ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
-                port_str = f":{fallback_port}" if fallback_port else ""
-                fallback_scheme = parsed_fallback.scheme.lower()
+                chosen = await _client_destination(
+                    "X-Shield-Fallback-Url", x_shield_fallback_url, "fallback", egress_gateway_url
+                )
+                if isinstance(chosen, JSONResponse):
+                    return chosen
+                parsed_fallback, fallback_origin = chosen
+                fallback_sni_hostname = parsed_fallback.hostname
+                fallback_scheme = parsed_fallback.scheme
+                fallback_port = parsed_fallback.port
                 try:
                     fallback_path = await request_scan.scan_client_base_url(
                         "X-Shield-Fallback-Url",
@@ -2402,7 +2379,7 @@ async def _proxy_catch_all_internal(
                     )
                 except request_scan.RequestRefused as refusal:
                     return _refusal_response(refusal)
-                fallback_url_override = f"{parsed_fallback.scheme}://{ip_str}{port_str}{fallback_path}"
+                fallback_url_override = fallback_origin + fallback_path
 
             # The credential a failover attempt carries. A client-picked fallback follows the
             # same rule as X-Upstream-Base-Url: it never receives a proxy-held key it may not

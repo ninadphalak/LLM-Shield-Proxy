@@ -21,7 +21,8 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import url_scan
 from llm_shield_proxy.observability.audit import AuditLogger
 
-client = TestClient(app)
+client = TestClient(app, raise_server_exceptions=False)
+RESOLVE = main._resolve_and_validate_hostname
 
 PERSON = "jane.doe@example.com"
 HOST = "https://provider.example"
@@ -206,3 +207,34 @@ def test_a_base_url_with_a_user_is_refused(httpx_mock, caplog, lookups, header, 
     assert "jane" not in _logged(caplog)
     assert lookups == []
     assert httpx_mock.get_requests() == []
+
+
+MALFORMED = ["https://[jane]/v1", "https://[::1/v1", "https://provider.example:jane/v1", "https://[v1.jane]/v1"]
+
+
+@each_header
+@each_reply
+@pytest.mark.parametrize("base", MALFORMED)
+def test_a_malformed_host_is_refused(httpx_mock, caplog, lookups, header, stream, base):
+    with caplog.at_level(logging.INFO):
+        response = _send(header, base, stream)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["type"] == "security_error"
+    assert "jane" not in response.text and "jane" not in _logged(caplog)
+    assert lookups == []
+    assert httpx_mock.get_requests() == []
+
+
+@each_header
+@pytest.mark.parametrize("host", ["provider..example", "a" * 64 + ".example"])
+def test_a_host_name_that_cannot_be_looked_up_is_refused(httpx_mock, monkeypatch, header, host):
+    monkeypatch.setattr(main, "_resolve_and_validate_hostname", RESOLVE)
+    assert _send(header, f"https://{host}/v1").status_code == 403
+    assert httpx_mock.get_requests() == []
+
+
+def test_an_ipv6_address_is_still_accepted(httpx_mock):
+    _provider(httpx_mock, OVERRIDE, f"{PINNED}/v1/chat/completions")
+    assert _send(OVERRIDE, "https://[2606:4700::1111]:443/v1").status_code == 200
+    assert httpx_mock.get_requests()[0].headers["host"] == "[2606:4700::1111]:443"
