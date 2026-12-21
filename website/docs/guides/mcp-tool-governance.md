@@ -94,7 +94,7 @@ MCP tool governance utilizes the `BasePolicyResolver` contract. A resolver (e.g.
 > [!WARNING]  
 > **Empty Allowlist Semantics:** The default `InMemoryPolicyResolver` returns empty lists. When `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL` is set, an empty allowlist denies all tools. You can set `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY` to allow all tools except those explicitly blocked. Because this permissive mode carries risk, it emits a critical startup warning. Always configure a formal allowlist for production environments.
 
-The following is an example `policies.yaml` defining three distinct roles:
+The following is an example `policies.yaml` defining three distinct roles. `SHIELD_DEFAULT_MASKING_MODE` in a role applies to the key's chat requests, not to `/v1/mcp`, which always uses synthetic stand-ins for arguments:
 
 ```yaml
 roles:
@@ -183,7 +183,7 @@ After the key check, and still before the body is read, `/v1/mcp` runs the same 
 | The role or `AGENT_IDENTITY_ENFORCER` asks for an agent identity | HTTP 401, `-32001`. Send the proxy key in `X-Shield-Virtual-Key`, the agent's token in `Authorization: Bearer` and the proof in `DPoP`. |
 | `ENABLE_RATE_LIMITING=true` and the key is over `RATE_LIMIT_RPM` / `RATE_LIMIT_BURST` | HTTP 429, `-32000`, with `Retry-After`. A key has one request bucket for chat, guard and MCP requests. A JSON-RPC batch counts as one request. |
 
-The role's settings from `policies.yaml` (for example `MAX_PAYLOAD_SIZE_BYTES`, `REDACTION_DISABLED_TYPES`, `MCP_EMPTY_ALLOWLIST_MODE`) apply to the MCP request as they do to a chat request. With `ENABLE_BLAST_RADIUS_LIMITS` on, the values replaced in each call are charged to the key's entity budget. A call over the budget gets a JSON-RPC error `-32000` for that call, is not forwarded, and writes a `BLAST_RADIUS_EXCEEDED` audit record. Without a policies file and with these limits off, which is the default, none of these checks refuses a configured key.
+The role's settings from `policies.yaml` (for example `MAX_PAYLOAD_SIZE_BYTES`, `REDACTION_DISABLED_TYPES`, `MCP_EMPTY_ALLOWLIST_MODE`) apply to the MCP request. The masking mode and `payload_skip_keys` do not: MCP arguments always get synthetic stand-ins, MCP results always get `[REDACTED]`, and no argument is skipped. With `ENABLE_BLAST_RADIUS_LIMITS` on, the values replaced in each call are charged to the key's entity budget. A call over the budget gets a JSON-RPC error `-32000` for that call, is not forwarded, and writes a `BLAST_RADIUS_EXCEEDED` audit record. Without a policies file and with these limits off, which is the default, none of these checks refuses a configured key.
 
 `resources/read` is default-deny. Grant it per role with `allowed_resources`, a list of case-sensitive `fnmatch` patterns matched against the requested `uri` (`*` also matches `/`):
 
