@@ -272,7 +272,17 @@ order mark, and hold no control characters other than tab and line breaks, in an
 file that says it is text (a text, JSON, CSV or XML media type, a Converse `format` such as `txt`,
 or a file name such as `notes.txt`) is read as Latin-1 when it is neither, and is taken as binary
 only when it starts like a known file format. UTF-16 without a byte order mark is not
-recognised. Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
+recognised.
+
+For a file that does not say it is text, the check above reads the whole value only up to
+`PAYLOAD_MAX_REDACT_STRING_LENGTH` base64 characters (8192 by default). A longer one is judged by
+samples: up to 4096 characters each from its start, middle and end. If all three samples are
+text, the file is decoded and scanned in full, whatever its length, and read as Latin-1 when it
+turns out not to be valid UTF-8 or UTF-16 elsewhere. If a sample is not valid text and more than
+a quarter of the sampled bytes are not printable ASCII, it is binary and goes out as sent.
+Samples that are mostly printable ASCII make it text, as before.
+
+Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
 Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
 
 In a Converse block, `UNMAPPED_BLOB_POLICY=block` still refuses a binary file longer than the

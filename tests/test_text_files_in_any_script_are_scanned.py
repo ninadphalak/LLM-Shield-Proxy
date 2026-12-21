@@ -203,3 +203,74 @@ def test_a_data_uri_in_a_converse_source_is_read_by_its_own_type():
 
     picture = build("data:image/png;base64," + _b64(FILES["png"]), False)
     assert pii_engine.redact_payload(copy.deepcopy(picture), Vault(synthetic=False)) == picture
+
+
+# The cost of telling text from binary does not grow with the value.
+
+TEN_MIB = 10 * 1024 * 1024 // 4 * 4
+
+
+def _cyrillic(length: int) -> bytes:
+    return (SENTENCES["russian"].encode("utf-8") * (length // 50))[:length]
+
+
+def _large(start: bytes, end: bytes = b"") -> str:
+    """10 MiB of base64: a binary body between the given first and last bytes."""
+    body = random.Random(5).randbytes(TEN_MIB // 4 * 3 - len(start) - len(end))
+    return _b64(start + body + end)
+
+
+LARGE = {
+    "ASCII head": lambda: _large(b"plain ASCII header line\n" * 40),
+    "Cyrillic head": lambda: _large(_cyrillic(1_000)),
+    "Cyrillic head and tail": lambda: _large(_cyrillic(4_000), _cyrillic(4_000)),
+    "UTF-16 head": lambda: _large(b"\xff\xfe" + (SENTENCES["russian"] * 20).encode("utf-16-le")),
+}
+
+
+@pytest.fixture
+def decoded_characters(monkeypatch):
+    """The characters handed to the base64 decoder."""
+    original, sizes = base64.b64decode, []
+
+    def counting(value, *args, **kwargs):
+        sizes.append(len(value))
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(base64, "b64decode", counting)
+    return sizes
+
+
+@pytest.mark.parametrize("name", LARGE)
+def test_a_large_binary_file_is_told_apart_from_a_few_samples(decoded_characters, name):
+    value = LARGE[name]()
+    assert len(value) == TEN_MIB
+    for candidate in (value, "data:application/octet-stream;base64," + value):
+        decoded_characters.clear()
+        assert is_binary(candidate)
+        assert 0 < sum(decoded_characters) <= 32_768
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_large_binary_file_goes_through_the_request_walk_on_samples(decoded_characters, shape):
+    build, read = SHAPES[shape]
+    value = LARGE["ASCII head"]()
+    sent = pii_engine.redact_payload(build(value, False), Vault(synthetic=False))
+    assert read(sent) == value
+    assert sum(decoded_characters) <= 65_536
+
+
+@pytest.mark.parametrize("codec", CODECS)
+@pytest.mark.parametrize("script", SENTENCES)
+def test_a_sample_may_cut_a_character_in_two(script, codec):
+    """Files a little longer than one another, so that the samples start at every offset."""
+    for extra in range(8):
+        text = "x" * extra + SENTENCES[script] * 300 + "\U0001f600" * 4_000
+        assert not is_binary(_b64(CODECS[codec](text))), extra
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_long_text_file_with_one_bad_byte_is_still_scanned(shape):
+    text = (SENTENCES["russian"] * 100).encode("utf-8")
+    data = text + b"\xff " + EMAIL.encode() + b" " + text * 3
+    assert EMAIL.encode() not in _through(shape, data, False)

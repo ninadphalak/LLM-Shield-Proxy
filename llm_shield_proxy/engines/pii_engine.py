@@ -2525,17 +2525,43 @@ def _is_encoded_text(compact: str, urlsafe: bool) -> bool:
     """True for base64 of text in any script: strict UTF-8, or UTF-16 with its byte order mark,
     with none of the control characters text does not hold.
 
-    The share of ASCII says nothing here: Russian or Japanese text has almost none. The first
-    bytes are tried first, so an image is told apart without decoding all of it.
+    The share of ASCII says nothing here: Russian or Japanese text has almost none. A value up to
+    PAYLOAD_MAX_REDACT_STRING_LENGTH, the length up to which every string is scanned in full, is
+    decoded whole. A longer one is judged by its first bytes and the windows of _sample_windows
+    alone, at most _FILE_HEAD_CHARS + 3 * _BLOB_SAMPLE_CHARS characters however long it is, and
+    is text only if each of them is.
     """
     head = _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
     if head is None:
         return False
-    codec = "utf-16" if head[:2] in _UTF16_MARKS else "utf-8"
+    codec = "utf-8"
+    if head[:2] in _UTF16_MARKS:
+        codec = "utf-16-le" if head[:2] == _UTF16_MARKS[0] else "utf-16-be"
+    if not _is_text_window(head, 0, codec):
+        return False
+    if len(compact) > settings.PAYLOAD_MAX_REDACT_STRING_LENGTH:
+        windows = _sample_windows(compact, urlsafe)
+        return windows is not None and all(_is_text_window(window, offset, codec) for offset, window in windows)
     try:
-        # Not final: the head may end in the middle of a character.
-        codecs.getincrementaldecoder(codec)().decode(head)
         text = (_decode_base64(compact, urlsafe) or b"\xff").decode(codec)
+    except UnicodeDecodeError:
+        return False
+    return _NOT_IN_TEXT.search(text) is None
+
+
+def _is_text_window(window: bytes, offset: int, codec: str) -> bool:
+    """True when `window`, cut from byte `offset` of a file, is text in `codec`. A character cut
+    in two at either end of the window does not count against it."""
+    if offset and codec == "utf-8":
+        start = next((index for index in range(min(3, len(window))) if window[index] & 0xC0 != 0x80), 3)
+        window = window[start:]
+    elif offset:
+        window = window[offset % 2 :]
+        high = window[1:2] if codec == "utf-16-le" else window[:1]
+        if high and 0xDC <= high[0] <= 0xDF:  # the second half of a surrogate pair
+            window = window[2:]
+    try:
+        text = codecs.getincrementaldecoder(codec)().decode(window)
     except UnicodeDecodeError:
         return False
     return _NOT_IN_TEXT.search(text) is None
@@ -2582,9 +2608,11 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
     head = _decode_base64(payload[:_FILE_HEAD_CHARS], urlsafe)
     if head is not None and _starts_with_file_signature(head):
         return "file", None, ""
-    is_text = _declares_text(prefix) or _is_encoded_text(payload, urlsafe)
+    is_text = _declares_text(prefix)
     if not is_text and _encodes_binary(payload, urlsafe):
-        return "binary", None, ""
+        if not _is_encoded_text(payload, urlsafe):
+            return "binary", None, ""
+        is_text = True
     raw = _decode_base64(payload, urlsafe)
     if raw is None:
         return "plain", None, ""
@@ -2592,13 +2620,15 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
         return "text", raw.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
         pass
-    if not is_text:
-        return "binary", None, ""
     if raw[:2] in _UTF16_MARKS:
         try:
-            return "text", raw.decode("utf-16"), "utf-16"
+            decoded = raw.decode("utf-16")
         except UnicodeDecodeError:
-            pass
+            decoded = None
+        if decoded is not None and (is_text or _NOT_IN_TEXT.search(decoded) is None):
+            return "text", decoded, "utf-16"
+    if not is_text:
+        return "binary", None, ""
     return "text", raw.decode("latin-1"), "latin-1"
 
 
@@ -2615,25 +2645,33 @@ def _uniform_lines(value: str) -> bool:
     return all(len(line) == width for line in lines[:-1]) and 0 < len(lines[-1]) <= width
 
 
-def _encodes_binary(compact: str, urlsafe: bool) -> bool:
-    """Sample windows decode, and the bytes are not mostly printable text."""
-    padded = len(compact) % 4
-    if padded == 1:
-        return False  # no base64 string has this length
+def _sample_windows(compact: str, urlsafe: bool) -> Optional[List[Tuple[int, bytes]]]:
+    """(byte offset, bytes) of up to _BLOB_SAMPLE_CHARS characters at the start, the middle and
+    the end of a base64 string; None when one does not decode."""
     body = compact.rstrip("=")
     starts = {0, (len(body) // 2) // 4 * 4, max(0, (len(body) - _BLOB_SAMPLE_CHARS) // 4 * 4)}
-    decoded = bytearray()
+    windows: List[Tuple[int, bytes]] = []
     for start in sorted(starts):
         window = body[start : start + _BLOB_SAMPLE_CHARS]
         window = window[: len(window) // 4 * 4]
         if not window:
             continue
         try:
-            decoded += base64.b64decode(window, altchars=b"-_" if urlsafe else None, validate=True)
+            decoded = base64.b64decode(window, altchars=b"-_" if urlsafe else None, validate=True)
         except ValueError:
-            return False
-    if not decoded:
+            return None
+        windows.append((start // 4 * 3, decoded))
+    return windows
+
+
+def _encodes_binary(compact: str, urlsafe: bool) -> bool:
+    """Sample windows decode, and the bytes are not mostly printable text."""
+    if len(compact) % 4 == 1:
+        return False  # no base64 string has this length
+    windows = _sample_windows(compact, urlsafe)
+    if not windows:
         return False
+    decoded = b"".join(window for _offset, window in windows)
     printable = sum(1 for byte in decoded if byte in _PRINTABLE_BYTES)
     return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
 
@@ -3904,8 +3942,8 @@ class PIIEngine:
         Base64 of text (a text/plain inline file) is decoded and scanned in full; what is
         found is replaced and the text encoded again in the same alphabet and character set, so
         the field stays valid base64. With `declared_text` (the part says it is text) bytes in
-        no known character set are read as Latin-1, as in a text/* data: URI. A value written as it stands (a card number, a key) is found first by the
-        structured detectors. Anything else is scanned in full as it stands.
+        no known character set are read as Latin-1, as in a text/* data: URI. A value written as
+        it stands (a card number, a key) is found first by the structured detectors. Anything else is scanned in full as it stands.
         """
         compact = value.replace("\r", "").replace("\n", "")
         urlsafe = _base64_alphabet(compact)
