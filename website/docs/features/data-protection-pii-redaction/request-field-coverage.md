@@ -261,8 +261,14 @@ are scanned in full whatever their length. A `data:` string that is not base64
 (`data:,some text`) is text too.
 
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
-`source`, Gemini `inlineData`) is not a blob. Encoded binary there goes out unchanged; see
+`source`, Gemini `inlineData`, the `source` of a Bedrock Converse document, image, audio or video
+block) is not a blob. Encoded binary there goes out unchanged; see
 [Identifiers, type tags and media](#identifiers-type-tags-and-media) for the rest.
+
+A Converse block's `source.bytes` that is base64 of text (a `txt`, `csv` or `md` document) is
+decoded, scanned in full and encoded again. `UNMAPPED_BLOB_POLICY=block` still refuses a binary
+file longer than the ceiling there, as before. Before 1.13.0 a Converse file was not known as
+media: the proxy usually replaced its bytes, or part of them, and the file arrived broken.
 
 The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
 and their base64, percent and HTML-entity decoding. It does not run the entropy detector or

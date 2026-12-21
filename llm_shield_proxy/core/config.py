@@ -499,7 +499,7 @@ class Settings(BaseSettings):
         description=(
             "Read the text of PDF and Word (.docx) documents a request carries inline (an Anthropic "
             "document block with a base64 source, an OpenAI file part, a Responses input_file, a "
-            "Gemini inlineData part) and scan it like message text. 'off' sends them as they are, "
+            "Gemini inlineData part, a Bedrock Converse document block) and scan it like message text. 'off' sends them as they are, "
             "as before. 'redact' sends a document in which nothing is found as it is, and replaces "
             "one with personal data by its text with the values replaced (its layout and pictures "
             "are not sent). 'block' refuses a request whose document holds personal data (400, "

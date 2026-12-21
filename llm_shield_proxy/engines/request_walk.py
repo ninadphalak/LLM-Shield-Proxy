@@ -48,6 +48,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _reference_memo,
     _token_minter,
     field_label,
+    is_binary,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -155,6 +156,11 @@ NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
 # Gemini's inline media part. It sits inside `contents`, which is walked as a tree, so the
 # tree walk recognises it by shape too.
 INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
+
+# Bedrock Converse's inline media: the `source` of a document, image, audio or video block is
+# `{"bytes": <base64>}`. Recognised by shape in the tree walk (RequestWalk._converse_bytes).
+CONVERSE_SOURCE_KEY = "source"
+CONVERSE_BYTES_KEY = "bytes"
 
 # Replayed model and caller text found by the "other fields" rule. Scanned whole whatever its
 # length: past the blob ceiling only a string's edges are inspected, and a long reasoning
@@ -1350,6 +1356,19 @@ class RequestWalk:
                     and _is_media_field(key, value, lambda text: bool(engine.detect_spans(text, profile, formats_of_1_8=True)))
                 ):
                     new_value = engine._redact_media(key, value, vault, profile, restorable)
+                elif (
+                    max_string_length is not None
+                    and key == CONVERSE_SOURCE_KEY
+                    and isinstance(value, dict)
+                    and len(value) == 1
+                    and isinstance(value.get(CONVERSE_BYTES_KEY), str)
+                ):
+                    new_value = {
+                        CONVERSE_BYTES_KEY: self._converse_bytes(
+                            value[CONVERSE_BYTES_KEY], vault, profile, max_string_length,
+                            f"{json_path}.{key}.{CONVERSE_BYTES_KEY}", restorable,
+                        )
+                    }
                 else:
                     schema_data = not keys_are_names and key in SCHEMA_VALUE_KEYWORDS
                     new_value = self._tree(
@@ -1393,6 +1412,26 @@ class RequestWalk:
             return engine._redact_number(node, vault, profile, restorable)
 
         return node
+
+    def _converse_bytes(
+        self,
+        encoded: str,
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        ceiling: int,
+        json_path: str,
+        restorable: bool,
+    ) -> str:
+        """The bytes of a Converse media block: a file goes out as sent, encoded text is scanned
+        as text. UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
+        engine = self.engine
+        if is_binary(encoded):
+            if settings.UNMAPPED_BLOB_POLICY == "block" and _is_blob(encoded, ceiling):
+                return engine._handle_unmapped_blob(encoded, json_path, profile)
+            return encoded
+        if _is_base64_data_uri(encoded):
+            return engine._redact_data_uri(encoded, vault, profile, restorable, json_path, unclaimed=False)
+        return engine._redact_bytes_text(encoded, vault, profile, restorable)
 
     def _rename_keys(
         self,
