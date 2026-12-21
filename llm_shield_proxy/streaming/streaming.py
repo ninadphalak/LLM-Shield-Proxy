@@ -31,6 +31,7 @@ from llm_shield_proxy.security.canary import (
 )
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
+from llm_shield_proxy.streaming.logprobs import match_text, without_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -365,7 +366,7 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
     """
     if isinstance(node, dict):
         sealed = sealed_keys(node)
-        return {
+        out = {
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
@@ -373,6 +374,9 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
             )
             for key, value in node.items()
         }
+        if node.get("logprobs") or node.get("logprobsResult"):
+            match_text(out, out != node, lambda text: redact_model_originated_text(text, vault))
+        return out
     if isinstance(node, list):
         return [redact_model_originated_tree(item, vault, skip_keys) for item in node]
     if isinstance(node, str):
@@ -542,8 +546,13 @@ def _redact_sibling_strings(
     residue, and the fix is a reduction in disclosure rather than an elimination of it.
     Passing no `tails` keeps the older chunk-local behaviour, which is what the
     non-streaming callers want: they have no stream to join across.
+
+    The token lists of log probabilities are dropped: the text they repeat is held back and
+    leaves in other events.
     """
     if isinstance(node, dict):
+        if node.get("logprobs") or node.get("logprobsResult"):
+            node = without_logprobs(node)
         sealed = sealed_keys(node)
         return {
             key: (
@@ -1627,9 +1636,13 @@ async def rehydrate_sse_stream(
                                     # (choice position, path inside the delta, text). Set aside
                                     # from the sibling sweep below, as content is.
                                     windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
+                                    # Choices with log probabilities, and what they held as received.
+                                    with_logprobs: List[Tuple[Dict[str, Any], str]] = []
                                     for choice_position, choice in enumerate(choices):
                                         if not isinstance(choice, dict):
                                             continue
+                                        if choice.get("logprobs"):
+                                            with_logprobs.append((choice, event_json(without_logprobs(choice))))
                                         # Legacy /v1/completions: the text is the choice's own
                                         # channel, and a finished choice takes its tail with it.
                                         if "delta" not in choice and isinstance(choice.get("text"), str):
@@ -1711,6 +1724,12 @@ async def rehydrate_sse_stream(
                                             # Borrow the drained window rather than opening one.
                                             sibling_buffer = sibling_buffer or drained
                                         choice["delta"] = delta
+                                    for choice, as_received in with_logprobs:
+                                        # Tokens of a text that changed, or that is still held.
+                                        index = _entry_index(choice)
+                                        held = any(w.content_buffer for key, w in buffers.items() if key[0] == index)
+                                        changed = held or event_json(without_logprobs(choice)) != as_received
+                                        match_text(choice, changed, _restore_whole)
                                     if sibling_buffer is None:
                                         # An event can carry only sibling fields.
                                         sibling_buffer = next(iter(buffers.values()), None)

@@ -36,6 +36,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
+from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
@@ -361,6 +362,12 @@ class NativeRestorer:
                 holder[field] += tail
             elif tail:
                 frames.append(self._frame(key, tail))
+        for holder in (event, *_list(event.get("candidates"))):
+            if isinstance(holder, dict) and (holder.get("logprobs") or holder.get("logprobsResult")):
+                # Tokens of a text that changed, or that is still held.
+                before = dict(holder)
+                match_text(holder, self._changed or any(w.content_buffer for w in self._windows.values()), self._whole)
+                self._changed = self._changed or holder != before
         # The held text and the scan above are kept whatever happens below: a shape the walk
         # does not expect leaves the rest of the event unrestored, never unscanned.
         try:

@@ -20,6 +20,7 @@ import orjson as json
 
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.security.canary import text_holds_canary
+from llm_shield_proxy.streaming.logprobs import drop_logprobs, match_text
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
     CanaryTripped,
@@ -75,9 +76,12 @@ def _restore_part(part: Any, restore: Restore) -> None:
     """A content or summary part: its `text` or `refusal`, in place."""
     if not isinstance(part, dict):
         return
+    before = dict(part) if part.get("logprobs") else None
     for key in ("text", "refusal"):
         if isinstance(part.get(key), str):
             part[key] = restore(part[key])
+    if before is not None:
+        match_text(part, part != before, restore)
 
 
 def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> None:
@@ -229,7 +233,11 @@ class ResponsesStreamRestorer:
                 event = _redact_sibling_strings({**event, "delta": ""}, window, skip_content=False, tails=self._tails)
             restored = window.process_delta_text(delta)
             event["delta"] = restored
-            return frames, event if (redact or restored != delta) else None
+            changed = redact or restored != delta
+            if event.get("logprobs") and (changed or window.content_buffer):
+                # Their tokens repeat a text that changed or is still held.
+                changed = drop_logprobs(event) or changed
+            return frames, event if changed else None
 
         if redact:
             swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails)
@@ -256,7 +264,10 @@ class ResponsesStreamRestorer:
         # the walk does not expect leaves the rest of the event unrestored, never unscanned.
         try:
             if channel is not None and suffix == "done" and isinstance(event.get(channel[1]), str):
-                event[channel[1]] = (restore_json if channel[2] else restore)(event[channel[1]])
+                text = event[channel[1]]
+                event[channel[1]] = (restore_json if channel[2] else restore)(text)
+                if event.get("logprobs"):
+                    match_text(event, event[channel[1]] != text, restore)
             if isinstance(event.get("item"), dict):
                 restore_output_item(event["item"], restore, restore_json)
             if isinstance(event.get("part"), dict):

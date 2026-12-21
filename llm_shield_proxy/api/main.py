@@ -101,6 +101,7 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
+from llm_shield_proxy.streaming.logprobs import LOGPROB_KEYS, token_text
 from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
 from llm_shield_proxy.streaming.streaming import (
     CanaryTripped,
@@ -3163,6 +3164,8 @@ def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, ciph
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
+            elif key in LOGPROB_KEYS and token_text(value) is not None:
+                out[key] = None  # the reply's text again, cut into tokens no scan can match
             elif key in sealed and isinstance(value, str):
                 out[key] = value  # a signature or encrypted reasoning the provider verifies
             elif key == "_shield_val" and authentic_pair:

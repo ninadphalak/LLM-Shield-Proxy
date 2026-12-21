@@ -251,12 +251,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
+- Log probabilities repeat the reply's text token by token, so where the proxy restores or
+  redacts a text it removes the `logprobs` beside it (`logprobsResult` on Gemini): `null`, or an
+  empty list on the Responses and Ollama APIs. In a stream this is decided event by event: an event
+  whose text is changed, or partly held back, loses its token list and the others keep theirs. With
+  `ENABLE_RESPONSE_PII_REDACTION` on, a stream carries no token list at all, because its text is
+  always held back, and neither does a Gemini or Ollama reply. A reply on the other routes that is
+  not streamed keeps its token list when nothing in it was changed.
 - On the Gemini native routes (`:generateContent`, `:streamGenerateContent`) and the Ollama
   native routes (`/api/chat`, `/api/generate`), values are restored in Gemini candidate text and
   thought text, the strings in `functionCall.args` and `functionResponse.response`,
   `executableCode.code` and `codeExecutionResult.output`, and in Ollama `message.content`,
   `message.thinking`, `response`, `thinking` and the strings in `tool_calls[].function.arguments`.
-  In a stream, other fields, such as grounding data, citations and `logprobsResult`, are passed
+  In a stream, other fields, such as grounding data and citations, are passed
   on as the provider sent them, and so is a Gemini function call streamed in parts
   (`partialArgs`). In a reply that is not streamed, they are restored too. The format is chosen
   by the path the client called; a reply on such a path without that format's own fields is
