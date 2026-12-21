@@ -42,9 +42,17 @@ AGENT_IDENTITY_ENFORCER="off"
 * `"lenient"`: Verifies the base JWT/Identity and signature, but skips the strict DPoP URI (htu) and Method (htm) validations.
 * `"strict"`: Validates the configured JWT and DPoP checks, including `cnf.jkt`, method, URI, freshness, and replay state. It protects that authentication path only; issuer/audience policy, key discovery, cache behavior, proxies, and authorization remain separate boundaries.
 
-The three words are lower case. `true` means `"strict"` and `false` means `"off"`. Any other
-value of `AGENT_IDENTITY_ENFORCER` stops the start with a line that names the setting. Any other
-value in a role is treated as `"strict"` and logged once at `ERROR`.
+Write the three words in lower case. The setting also takes the usual boolean words, in any
+case: `true`, `on`, `yes`, `t`, `y` and `1` mean `"strict"`, and `false`, `off`, `no`, `f`, `n`
+and `0` mean `"off"`.
+A value that is none of these, such as `STRICT` or an empty environment variable, stops the start
+with an error that names the setting. In `config.yaml`, a key with no value counts as not set, and
+`STARTUP_SETTINGS_FILE_CHECK=warn` starts the proxy without a file that holds such a value.
+
+In a role, only the three lower-case words and YAML booleans count (`true`, `false`, and an
+unquoted `on`, `off`, `yes` or `no`). Any other value, `"OFF"` and `0` included, is treated as
+`"strict"`. Each process logs it at `ERROR` once for each key mapped to the role and once for all
+callers that get it as the `default_role`, up to 1,000 lines.
 
 When the Enforcer is on (`"lenient"` or `"strict"`), it also needs:
 
