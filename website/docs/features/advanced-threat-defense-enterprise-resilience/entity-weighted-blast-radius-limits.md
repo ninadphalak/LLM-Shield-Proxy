@@ -33,6 +33,7 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Request-Scoped Configuration:** Settings are resolved dynamically per role via `policies.yaml`. Verify the exact limits applied to specific roles rather than relying solely on global defaults.
+* **MCP calls:** On `/v1/mcp` each call is charged on its own, from the same per-key budget. A call over the budget gets a JSON-RPC error and is not forwarded; the HTTP status stays 200, because other calls of a batch may have been answered.
 * **Egress Blind Spot:** This limitation applies to *inbound* requests before they are forwarded upstream. It does not count or limit entities rehydrated on the outbound (response) path.
 
 ## FAQ

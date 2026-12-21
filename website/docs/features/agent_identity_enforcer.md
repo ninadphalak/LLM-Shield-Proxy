@@ -89,7 +89,8 @@ roles:
     allowed_audiences: ["https://shield.example.com"]
 ```
 
-The role's `agent_identity_enforcer` is applied on the proxy routes and on the `/v1/guard/*` API.
+The role's `agent_identity_enforcer` is applied on the proxy routes, on the `/v1/guard/*` API and on `/v1/mcp`. On `/v1/mcp`, send the proxy key in
+`X-Shield-Virtual-Key`, because `Authorization` carries the agent's token.
 
 ## DPoP Replay Protection (RFC 9449 §11.1)
 

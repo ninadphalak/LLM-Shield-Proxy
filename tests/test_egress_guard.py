@@ -1,5 +1,7 @@
 """Tests for the SSRF / DNS-rebinding egress firewall (llm_shield_proxy.security.egress_guard)."""
 
+import ipaddress
+
 import pytest
 
 from llm_shield_proxy.security.egress_guard import (
@@ -7,6 +9,7 @@ from llm_shield_proxy.security.egress_guard import (
     compile_policy,
     evaluate_url,
     find_urls,
+    is_public_ip,
     pin_url_to_ip,
     resolve_pinned_target,
     scan_arguments,
@@ -391,3 +394,80 @@ async def test_resolve_pinned_target_closes_the_rebinding_window_between_check_a
     assert target.url == "https://93.184.216.34/v1/mcp"
     # A second resolution of this hostname would have yielded the metadata address.
     assert await rebinding_resolver("rebind.example.com") == ["169.254.169.254"]
+
+
+# ---------------------------------------------------------------------------
+# IPv6 forms that carry an IPv4 address
+# ---------------------------------------------------------------------------
+
+
+def _embedding_forms(ipv4: str) -> dict:
+    """`ipv4` in each IPv6 form the guard reads an IPv4 address from."""
+    value = int(ipaddress.IPv4Address(ipv4))
+    local_nat64 = int(ipaddress.IPv6Address("64:ff9b:1::"))
+    forms = {
+        "mapped": (0xFFFF << 32) | value,
+        "compatible": value,
+        "translated": (0xFFFF << 48) | value,
+        "6to4": (0x2002 << 112) | (value << 80) | 1,
+        "teredo client": (0x20010000 << 96) | (0x08080808 << 64) | (value ^ 0xFFFFFFFF),
+        "teredo server": (0x20010000 << 96) | (value << 64) | (0x08080808 ^ 0xFFFFFFFF),
+        # RFC 6052 positions: octet 8 stays zero.
+        "nat64 local /96": local_nat64 | value,
+        "nat64 local /64": local_nat64 | (value << 24),
+        "nat64 local /56": local_nat64 | ((value >> 24) << 64) | ((value & 0xFFFFFF) << 32),
+        "nat64 local /48": local_nat64 | ((value >> 16) << 64) | ((value & 0xFFFF) << 40),
+    }
+    return {name: str(ipaddress.IPv6Address(number)) for name, number in forms.items()}
+
+
+_FORM_NAMES = list(_embedding_forms("8.8.8.8"))
+
+
+@pytest.mark.parametrize("ipv4", ["10.1.2.3", "127.0.0.1", "169.254.169.254", "192.168.1.1", "100.64.0.1"])
+@pytest.mark.parametrize("form", _FORM_NAMES)
+@pytest.mark.asyncio
+async def test_an_embedded_ipv4_address_is_judged_by_the_ipv4_rules(form, ipv4):
+    address = _embedding_forms(ipv4)[form]
+    assert not is_public_ip(address)
+    with pytest.raises(EgressPolicyViolationError) as literal:
+        await resolve_pinned_target(f"http://[{address}]/")
+    assert literal.value.reason == "ip_in_denied_cidr"
+    with pytest.raises(EgressPolicyViolationError):
+        await resolve_pinned_target("http://name.example/", resolver=_resolver({"name.example": ["8.8.8.8", address]}))
+
+
+@pytest.mark.parametrize("ipv4", ["8.8.8.8", "93.184.216.34", "1.0.0.1"])
+@pytest.mark.parametrize("form", _FORM_NAMES)
+@pytest.mark.asyncio
+async def test_an_embedded_public_ipv4_address_stays_reachable(form, ipv4):
+    address = _embedding_forms(ipv4)[form]
+    assert is_public_ip(address)
+    target = await resolve_pinned_target("http://name.example/", resolver=_resolver({"name.example": [address]}))
+    assert target.ip == str(ipaddress.ip_address(address))
+
+
+@pytest.mark.parametrize("form", _FORM_NAMES)
+@pytest.mark.asyncio
+async def test_a_policy_range_covers_the_embedded_address(form):
+    policy = {"additional_denied_cidrs": ["93.184.0.0/16"]}
+    with pytest.raises(EgressPolicyViolationError) as refused:
+        await evaluate_url(f"http://[{_embedding_forms('93.184.216.34')[form]}]/", policy)
+    assert refused.value.matched_rule == "93.184.0.0/16"
+
+
+def test_other_ipv6_addresses_are_judged_as_before():
+    for address in ("2607:f8b0:4005:805::200e", "2001:4860:4860::8888", "2a00:1450:4001:81b::200e", "2606:4700::1111"):
+        assert is_public_ip(address), address
+    # The well-known NAT64 prefix stays refused as a whole.
+    for address in ("::", "::1", "fe80::1", "fc00::1", "64:ff9b::808:808", "2001:db8::1"):
+        assert not is_public_ip(address), address
+    assert not is_public_ip("64:ff9b:1::")  # carries 0.0.0.0
+
+
+@pytest.mark.asyncio
+async def test_a_policy_range_can_still_name_a_whole_ipv6_prefix():
+    policy = {"additional_denied_cidrs": ["2002::/16", "64:ff9b:1::/48"]}
+    for form in ("6to4", "nat64 local /96"):
+        with pytest.raises(EgressPolicyViolationError):
+            await evaluate_url(f"http://[{_embedding_forms('8.8.8.8')[form]}]/", policy)

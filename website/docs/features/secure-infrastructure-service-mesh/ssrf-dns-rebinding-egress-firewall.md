@@ -8,7 +8,7 @@ The **SSRF & DNS-Rebinding Egress Firewall** scans `tools/call` arguments on the
 ## How It Works
 If a language model hallucinates or is prompted to use a "fetch" tool against an internal IP (like `169.254.169.254` or `10.0.0.1`), this constitutes Server-Side Request Forgery (SSRF). The egress firewall blocks this.
 
-1. **AST-Walk Discovery:** The proxy recursively scans the raw `tools/call` arguments for `http(s)://` strings *before* any other sanitization occurs.
+1. **AST-Walk Discovery:** The proxy recursively scans the raw `tools/call` arguments (string values and object keys, at every depth) for `http(s)://` strings *before* any other sanitization occurs.
 2. **Comprehensive DNS Resolution:** The proxy resolves the hostname to *all* associated A/AAAA records. If an attacker's DNS server returns one public IP and one private IP (a rebinding attack technique), the firewall evaluates all of them and blocks the request if *any* record is in a denied CIDR block.
 3. **Pinning the IP:** To prevent Time-To-Live (TTL) DNS rebinding attacks, the proxy connects directly to the validated IP address rather than re-resolving the hostname. The original hostname is passed in the `Host` header and TLS SNI extension to maintain virtual-host routing.
 4. **Baseline Denylist:** By default, RFC 1918 (10.x, 172.16.x, 192.168.x), loopback (127.x), and cloud metadata (169.254.x) ranges are unconditionally blocked.
@@ -45,6 +45,7 @@ roles:
 ## Implementation Details & Edge Cases
 * **Fail-Closed Semantics:** If DNS resolution times out, errors (NXDOMAIN), or returns zero records, the proxy blocks the request.
 * **IPv4-Mapped IPv6 Bypass:** The firewall automatically unwraps addresses like `::ffff:169.254.169.254` to their IPv4 equivalent before checking the CIDR ranges, closing a common bypass technique.
+* **Other IPv6 Forms That Carry an IPv4 Address:** For 6to4 (`2002::/16`), Teredo (`2001::/32`, server and client address), IPv4-compatible (`::/96`), IPv4-translated (`::ffff:0:0:0/96`) and local-use NAT64 (`64:ff9b:1::/48`) addresses, the firewall also reads the IPv4 address inside and checks it against the same ranges, `additional_denied_cidrs` included. An address that carries a public IPv4 address passes. A local-use NAT64 address does not state its prefix length, so the lengths 48, 56, 64 and 96 are all read, and one denied reading is enough to refuse it. The well-known NAT64 prefix `64:ff9b::/96` is refused as a whole. On the provider routes, `X-Upstream-Base-Url` is checked the same way against the baseline ranges only: `additional_denied_cidrs` applies on `/v1/mcp` only.
 
 ## Practical Effect
 This firewall ensures that tools executed via the proxy cannot be weaponized by the LLM to scan or exfiltrate data from your internal, private networks or cloud metadata endpoints.

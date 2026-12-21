@@ -815,8 +815,10 @@ def scan_request_sync(
                 redacted = _scan_texts(texts or [], vault, profile)
             return ScannedRequest(route=route, method=method, body=redacted, body_kind="texts", new_values=dict(new_values))
         if route == ROUTE_MCP:
+            before = _vault_count(vault)
             walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
-            return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc")
+            entities = _vault_count(vault) - before
+            return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc", entities=entities)
         if route == ROUTE_EXT_PROC and raw_body is not None:
             return _scan_ext_proc_body(raw_body, vault, virtual_key_id, request_id)
 
