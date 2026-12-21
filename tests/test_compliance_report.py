@@ -245,3 +245,42 @@ def test_compliance_report_cli_nonzero_exit_on_tamper(tmp_path):
     )
 
     assert exit_code == 1
+
+
+def test_compliance_report_cli_nonzero_exit_when_audit_log_is_missing(tmp_path, capsys):
+    """A mistyped --audit-log path is a failed run, not a pack without a log.
+
+    It used to exit 0, and SUMMARY.md said "N/A (no audit log provided)".
+    """
+    out_path = tmp_path / "cli_pack_missing.zip"
+
+    exit_code = compliance_report_main(
+        ["--framework", "soc2", "--out", str(out_path), "--audit-log", str(tmp_path / "no-such-audit.jsonl")]
+    )
+
+    assert exit_code == 1
+    assert "Audit log not found" in capsys.readouterr().err
+    with zipfile.ZipFile(out_path) as zf:
+        summary_md = zf.read("SUMMARY.md").decode("utf-8")
+    assert "NOT VERIFIED (audit log not found)" in summary_md
+    assert "no audit log provided" not in summary_md
+
+
+def test_compliance_report_cli_without_audit_log_still_exits_zero(tmp_path):
+    out_path = tmp_path / "cli_pack_no_log.zip"
+
+    assert compliance_report_main(["--framework", "soc2", "--out", str(out_path)]) == 0
+
+
+def test_compliance_report_cli_nonzero_exit_when_oscal_file_is_missing(tmp_path, capsys):
+    out_path = tmp_path / "cli_pack_missing_oscal.zip"
+
+    exit_code = compliance_report_main(
+        ["--framework", "soc2", "--out", str(out_path), "--oscal-file", str(tmp_path / "no-such-oscal.json")]
+    )
+
+    assert exit_code == 1
+    assert "OSCAL artifact not found" in capsys.readouterr().err
+    with zipfile.ZipFile(out_path) as zf:
+        summary_md = zf.read("SUMMARY.md").decode("utf-8")
+    assert "NOT FOUND: no results were read" in summary_md
