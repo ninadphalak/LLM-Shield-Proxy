@@ -9,6 +9,8 @@ description: How often LLM-Shield-Proxy, Presidio and LLM Guard catch each kind 
 
 This page shows how often LLM-Shield-Proxy finds each kind of personal data and secret, and how often what it finds is real. The same labeled test set was run through Microsoft Presidio and LLM Guard, so you can compare. Where another tool does better, the table says so.
 
+It measures the detector alone: what share of many differently written values it finds, and how often it flags harmless text. To see whether a whole gateway kept known test values away from its provider and gave them back to the client, see the [results wall](../conformance/who-has-run-it.mdx), which pii-leak-benchmark fills.
+
 The test set has 1,159 short texts written to look like prompts, logs and config files. They hold 1,145 labeled values across 16 kinds, and 129 texts hold none but contain lookalikes such as order numbers, hashes and version strings. Every value is synthetic: reserved example domains, fictional phone ranges, published test card numbers and random keys. The set is built from a fixed seed by [`benchmarks/scorecard/scorecard_corpus.py`](https://github.com/ninadphalak/llm-shield-proxy/blob/main/benchmarks/scorecard/scorecard_corpus.py), and its SHA-256 is `320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b`.
 
 ## How to read it
