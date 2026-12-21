@@ -40,12 +40,14 @@ from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
+    NOT_JSON,
     CanaryTripped,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
     _BoundedOutputCoalescer,
     _redact_sibling_strings,
     _SiblingPathTails,
+    parse_lenient,
     redact_model_originated_text,
 )
 
@@ -451,7 +453,11 @@ async def rehydrate_native_stream(
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
-            return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
+            # NaN and the like are read as on the chat stream.
+            large = len(payload) > RESPONSES_INLINE_EVENT_CHARS
+            event = await asyncio.to_thread(parse_lenient, payload) if large else parse_lenient(payload)
+            if event is NOT_JSON:
+                return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
         if canary and "\\" in payload and json_holds_canary(event, canary):
             raise CanaryTripped("Canary token found in a decoded stream event")
         if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
