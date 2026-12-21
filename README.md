@@ -142,7 +142,7 @@ No Docker? The same check with pip (Python 3.11 or later):
 ```bash
 pip install llm-shield-proxy
 
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
+UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
@@ -222,7 +222,6 @@ The full list is in [LIMITATIONS.md](LIMITATIONS.md).
 
 - **30-day design-partner pilot:** run it on your own traffic with help from the maintainer.
   See [how the pilot works](website/docs/design-partner-pilot.md).
-- **Running it?** [Add yourself to ADOPTERS.md](ADOPTERS.md). It takes a minute and helps others decide.
 - **Questions and bugs:** [Discussions](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions) ·
   [Issues](https://github.com/ninadphalak/LLM-Shield-Proxy/issues).
 - **Security reports:** see [SECURITY.md](SECURITY.md).
