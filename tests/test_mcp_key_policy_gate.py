@@ -252,3 +252,16 @@ def test_the_entity_weighted_limit_counts_values_in_tool_calls(upstream, monkeyp
     # A call without personal data passes, and a key whose role leaves the limit off too.
     assert "result" in _post().json()
     assert "result" in _post(values, key=OTHER_KEY).json()
+
+
+def test_an_override_caller_has_one_name_for_both_limits(upstream, monkeypatch):
+    """The id the provider and guard routes use for a caller without a key."""
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", True)
+    monkeypatch.setattr(settings, "ENABLE_BLAST_RADIUS_LIMITS", True)
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", UPSTREAM_URL)
+    call = _call({"to": "ann@corp-one.com"})
+    assert "result" in _post(call, key=None).json()
+    assert "result" in _post([call], key=None).json()[0]
+    assert list(rate_limiter._in_memory_buckets) == ["anonymous"]
+    assert list(blast_radius_limiter._in_memory_buckets) == ["anonymous"]

@@ -526,13 +526,15 @@ async def _process_single_call(
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
+    entity_budget_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
     Returns the JSON-RPC response object, or None if `item` is a notification
     (no `id` member) — per spec, notifications never receive a response. With
     `client_receive`, a client that disconnects while the MCP server is answering stops
-    the call with `upstream_io.ClientGone`.
+    the call with `upstream_io.ClientGone`. `entity_budget_id` names the caller's
+    entity-weighted budget, the id the other routes use.
     """
     has_id = isinstance(item, dict) and "id" in item
     req_id = item.get("id") if isinstance(item, dict) else None
@@ -733,7 +735,7 @@ async def _process_single_call(
             else None
         )
 
-    if not await _within_entity_limit(audit_id, scanned.entities, method):
+    if not await _within_entity_limit(entity_budget_id or audit_id, scanned.entities, method):
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
 
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
@@ -931,7 +933,7 @@ async def mcp_gateway(
             for item in req_data:
                 resp = await _process_single_call(
                     item, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive,
+                    client_receive=request.receive, entity_budget_id=request.state.virtual_key_id,
                 )
                 if resp is not None:
                     responses.append(resp)
@@ -950,7 +952,7 @@ async def mcp_gateway(
     try:
         resp = await _process_single_call(
             req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
-            client_receive=request.receive,
+            client_receive=request.receive, entity_budget_id=request.state.virtual_key_id,
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
