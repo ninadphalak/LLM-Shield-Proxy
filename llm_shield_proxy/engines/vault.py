@@ -786,8 +786,20 @@ class Vault:
         if self._is_word_char(token[0]) and before and self._is_word_char(before):
             return False
         if self._is_word_char(token[-1]) and after and self._is_word_char(after):
-            return False
+            return self._ends_before(token, after)
         return True
+
+    @staticmethod
+    def _ends_before(token: str, after: str) -> bool:
+        """Whether `token` is whole although the word character `after` follows it.
+
+        The detector finds an address or a number right before "_", and an address before a
+        digit ("alice@example.com_backup"), so its stand-in stands there too. A stand-in with
+        no digit and no "@" (a name) can start an ordinary word, so it does not.
+        """
+        if after == "_":
+            return "@" in token or any(character.isdigit() for character in token)
+        return "@" in token and after in "0123456789"
 
     def _is_boundary_safe(self, text: str, start: int, end: int, token: str) -> bool:
         """Ensures token match occurs at word boundaries to prevent sub-word collisions.
@@ -800,7 +812,7 @@ class Vault:
                 return False
         if self._is_word_char(token[-1]) and end < len(text):
             if self._is_word_char(text[end]):
-                return False
+                return self._ends_before(token, text[end])
         return True
 
     def rehydrate(

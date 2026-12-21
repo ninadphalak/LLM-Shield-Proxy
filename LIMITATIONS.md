@@ -36,9 +36,14 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
-  An underscore counts as a letter here, so a value joined to a word by an underscore
-  (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
-  SSN split by a line break.
+  Before a value an underscore counts as a letter, so `w2_219-09-1000.pdf` is not found
+  either, and neither is an SSN split by a line break. After a value an underscore ends it since
+  1.13.0 (`alice@example.com_backup`) for email addresses, IPv4 addresses, SSNs, UK National
+  Insurance numbers, IBANs that end in a digit, and AWS, OpenAI, GitHub and other prefixed keys.
+  It does not for phones, cards, long digit runs, medical record numbers and IPv6 addresses:
+  digits before an underscore are mostly timestamps and ids (`20240611093015_add_index`). An
+  email address right before a digit ends at `.com`, `.net`, `.org`, `.edu` or `.gov` only.
+  These forms are read in text values and replies, not in JSON keys, headers or decoded text.
   A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary. A value that could
   also start on the escape letter, such as an email, is replaced together with the escape.
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not

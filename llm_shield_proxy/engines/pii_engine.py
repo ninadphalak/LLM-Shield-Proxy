@@ -1604,6 +1604,50 @@ def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
     return forms
 
 
+# An underscore cannot be part of a domain name or of these values, so a value right before one
+# ends there: "alice@example.com_backup", "10.20.30.40_old". Type -> what a text must hold for
+# the form to be scanned (see _Checked). Phones, cards and long digit runs are not here: bare
+# digits before "_" are usually a timestamp or an id ("20240611093015_add_index"). An IBAN is
+# read only when it ends in a digit, as nearly all do: names in capitals ("MAX_SIZE") would
+# cost a full scan.
+_UNDERSCORE = re.compile("_")
+_UNDERSCORE_AFTER_DIGIT = re.compile(r"_(?<=[0-9]_)")
+_BEFORE_UNDERSCORE: Dict[str, Tuple[Tuple[str, ...], re.Pattern[str]]] = {
+    "EMAIL": (("@",), re.compile(r"\.[A-Za-z]{2,}[0-9_]")),
+    "SSN": (("_",), _UNDERSCORE_AFTER_DIGIT),
+    "IP_ADDRESS": (("_",), _UNDERSCORE_AFTER_DIGIT),
+    "IBAN": (("_",), _UNDERSCORE_AFTER_DIGIT),
+    "UK_NINO": (("_",), re.compile(r"_(?<=[0-9 -][A-D]_)")),
+    "AWS_API_KEY": (("AKIA", "ASIA", "sk-"), _UNDERSCORE),
+    "GITHUB_PAT": (("ghp_",), _UNDERSCORE),
+}
+_TOP_LEVEL_DOMAIN = r"\.[A-Za-z]{2,}"
+# A top-level domain holds no digit, but a host name in a private network may ("host.co2"), so
+# before a digit an address ends only at one of these.
+_DOMAIN_END = r"\.(?:[A-Za-z]{2,}(?=_)|(?i:com|net|org|edu|gov)(?=[0-9]))"
+
+
+def _before_underscore_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
+    """A form of each pattern of a _BEFORE_UNDERSCORE type that ends right before "_"."""
+    forms: List[Tuple[str, Any]] = []
+    for name, pattern in patterns:
+        regex = pattern.regex if isinstance(pattern, _Gated) else pattern
+        if name not in _BEFORE_UNDERSCORE or not isinstance(regex, re.Pattern):
+            continue
+        body = regex.pattern.removesuffix(_ASCII_RIGHT_BOUNDARY)
+        source = body.removesuffix(_TOP_LEVEL_DOMAIN) + _DOMAIN_END if name == "EMAIL" else body + "(?=_)"
+        if name == "IBAN":
+            source += r"(?<=\d)"
+        needs, gate = _BEFORE_UNDERSCORE[name]
+        if name in ("AWS_API_KEY", "GITHUB_PAT") and isinstance(pattern, _Gated):
+            needs = pattern.needs
+        forms.append((name, _Checked(re.compile(source, regex.flags), needs, lambda value: (0, len(value)), gate)))
+    return forms
+
+
+_BEFORE_UNDERSCORE_FORMS = _before_underscore_forms(_TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS)
+
+
 def tier1_patterns() -> List[Tuple[str, Any]]:
     """Every Tier 1 pattern, as (entity type, compiled pattern).
 
@@ -1612,7 +1656,7 @@ def tier1_patterns() -> List[Tuple[str, Any]]:
     matched. The 1.8.0 patterns come last, so `dict(...)[type]` is the 1.8.0 one.
     """
     defined = _TIER1_ADDED_FORMATS + _TIER1_BASE_PATTERNS
-    return _wide_dash_forms(defined) + defined
+    return _BEFORE_UNDERSCORE_FORMS + _wide_dash_forms(defined) + defined
 
 
 TIER1_PATTERNS: List[Tuple[str, Any]] = tier1_patterns()
