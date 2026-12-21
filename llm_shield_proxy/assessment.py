@@ -96,7 +96,10 @@ def run_assessment(
     # What actually ran, not what was asked for: --enable-tier3 with no model file loads
     # nothing, and a configured name service receives every record's text.
     onnx_model_loaded = bool(tier3 and engine._onnx_session is not None and engine._tokenizer is not None)
-    name_service_calls = 0
+    # Requests sent to the name service, and answers it gave. A refused or timed-out request
+    # is still a network call (the text may have left), but no names were checked by it.
+    name_service_requests = 0
+    name_service_answers = 0
     plugin = engine._ner_plugin if tier3 else None
     if plugin is not None:
         # Counted at the HTTP request, so text the plugin answers without asking (no letters,
@@ -105,9 +108,11 @@ def run_assessment(
         post = client.post
 
         def _counted_post(*args: Any, **kwargs: Any) -> Any:
-            nonlocal name_service_calls
-            name_service_calls += 1
-            return post(*args, **kwargs)
+            nonlocal name_service_requests, name_service_answers
+            name_service_requests += 1
+            response = post(*args, **kwargs)
+            name_service_answers += 1
+            return response
 
         client.post = _counted_post  # type: ignore[method-assign]
     records = load_assessment_records(source)
@@ -127,7 +132,7 @@ def run_assessment(
         vault.original_to_token.clear()
         vault.token_to_original.clear()
 
-    name_service_used = name_service_calls > 0
+    name_service_used = name_service_answers > 0
     generated = _generated_at()
     source_sha256 = _sha256_path(source)
     identity = ":".join(
@@ -165,7 +170,7 @@ def run_assessment(
         "privacy": {
             "raw_records_persisted": False,
             "redacted_records_persisted": False,
-            "network_calls_performed": name_service_used,
+            "network_calls_performed": name_service_requests > 0,
         },
     }
 
@@ -196,11 +201,12 @@ def run_assessment(
 def render_assessment_html(report: dict[str, Any]) -> str:
     """Render a dependency-free aggregate HTML report."""
     findings = report["findings"]
-    network_note = (
-        "the configured name-detection service received each record's text"
-        if report["privacy"]["network_calls_performed"]
-        else "assessment performs no network calls"
-    )
+    if report["configuration"].get("tier3_name_service"):
+        network_note = "the configured name-detection service received the records' text"
+    elif report["privacy"]["network_calls_performed"]:
+        network_note = "the assessment sent requests with the records' text to the configured name-detection service, which did not answer"
+    else:
+        network_note = "assessment performs no network calls"
     rows = "".join(
         f"<tr><td>{html.escape(entity)}</td><td>{count}</td></tr>"
         for entity, count in findings["entity_counts"].items()

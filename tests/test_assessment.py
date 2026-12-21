@@ -167,3 +167,27 @@ def test_assessment_with_a_name_service_and_no_letters_claims_no_call(tmp_path, 
 
     assert report["configuration"]["tier3_name_service"] is False
     assert report["privacy"]["network_calls_performed"] is False
+
+
+def test_assessment_with_an_unreachable_name_service_says_names_were_not_checked(tmp_path, monkeypatch):
+    """A refused connection is a network attempt, but the service checked no names.
+
+    Under the default NER_PLUGIN_ON_ERROR=refuse the assessment stops with an error; under
+    warn it finishes, and its report must not say that the service received the text.
+    """
+    from llm_shield_proxy.core.config import settings
+
+    monkeypatch.setattr(settings, "NER_PLUGIN_ON_ERROR", "warn")
+    monkeypatch.setattr(settings, "NER_PLUGIN_URL", "http://127.0.0.1:9/analyze")
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", "")
+    source = tmp_path / "traffic.json"
+    source.write_text(json.dumps({"input": "Patient Maria Lopez called about her results"}), encoding="utf-8")
+
+    report = run_assessment(str(source), enable_tier2=False, enable_tier3=True)
+    write_assessment_report(report, str(tmp_path / "report"))
+
+    assert report["configuration"]["tier3_name_service"] is False
+    assert report["privacy"]["network_calls_performed"] is True
+    html_text = (tmp_path / "report" / "assessment.html").read_text(encoding="utf-8")
+    assert "which did not answer" in html_text
+    assert "service received" not in html_text
