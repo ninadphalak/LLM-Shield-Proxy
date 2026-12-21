@@ -14,6 +14,7 @@ import asyncio
 import base64
 import json
 import logging
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -247,18 +248,119 @@ def test_a_failover_call_checks_the_gateways_name(air_gapped, monkeypatch, httpx
     assert second.headers["host"] == fallback.split("/")[2]
 
 
-@pytest.mark.parametrize("resolves", [True, False], ids=["resolved", "unresolved"])
+GATEWAY_NAME = "gateway.internal"
+
+
+@pytest.fixture
+def name_lookups(monkeypatch):
+    """The gateway's name resolves to the stub address, or fails, one answer per lookup.
+
+    Patched below the proxy and its HTTP client, so a lookup by either is counted.
+    """
+    state = SimpleNamespace(seen=0, answers=[True])
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        if host not in (GATEWAY_NAME, GATEWAY_NAME.encode()):
+            return real(host, port, *args, **kwargs)
+        state.seen += 1
+        answer = state.answers.pop(0) if len(state.answers) > 1 else state.answers[0]
+        if answer is not True:
+            raise answer
+        return real("127.0.0.1", port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return state
+
+
+@pytest.fixture
+def named_gateway(air_gapped, stubs, monkeypatch, name_lookups):
+    where = f"{GATEWAY_NAME}:{stubs.gateway.port}"
+    monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", f"http://proxyuser:proxypw@{where}/first/v1")
+    monkeypatch.setattr(settings, "FALLBACK_BASE_URL", f"http://seconduser:secondpw@{where}/second/v1")
+    return where
+
+
+def _warnings(caplog, text="") -> list:
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and text in r.getMessage()]
+
+
+lookup_errors = pytest.mark.parametrize(
+    "error", [socket.gaierror(11001, "getaddrinfo failed"), TimeoutError("timed out"), UnicodeError("label")]
+)
+
+
+@both_replies
+def test_a_gateway_given_by_name_is_called_on_its_resolved_address(named_gateway, stubs, name_lookups, stream):
+    stubs.gateway.statuses = [503, 200]
+
+    assert _chat(stream).status_code == 200
+
+    assert [r.path for r in stubs.gateway.seen] == ["/first/v1/chat/completions", "/second/v1/chat/completions"]
+    assert {r.headers["host"] for r in stubs.gateway.seen} == {named_gateway}
+    assert name_lookups.seen == 2  # one for each route, none by the HTTP client
+
+
+@lookup_errors
+@both_replies
+def test_a_gateway_name_that_does_not_resolve_is_not_called(
+    named_gateway, stubs, name_lookups, caplog, stream, error
+):
+    name_lookups.answers = [error]
+
+    with caplog.at_level(logging.INFO):
+        response = _chat(stream)
+
+    assert response.status_code == 503
+    assert response.json()["error"] == {
+        "message": "The proxy could not resolve the host name in EGRESS_GATEWAY_URL.",
+        "type": "upstream_error",
+        "code": 503,
+    }
+    assert name_lookups.seen == 1
+    assert stubs.gateway.seen == [] and stubs.provider.seen == []
+    assert _warnings(caplog) == [
+        f"The host name in EGRESS_GATEWAY_URL did not resolve ({type(error).__name__}); it is not called"
+    ]
+    for value in ("proxyuser", "proxypw", "/first"):
+        assert value not in caplog.text and value not in response.text
+
+
+def test_the_refusal_has_the_shape_of_the_clients_api(named_gateway, name_lookups):
+    name_lookups.answers = [OSError()]
+    response = client.post("/v1/messages", headers={"x-api-key": CLIENT_KEY}, json={"messages": []})
+    assert response.status_code == 503
+    assert response.json()["type"] == "error"
+
+
+@lookup_errors
+@both_replies
+def test_a_fallback_name_that_does_not_resolve_means_no_failover(
+    named_gateway, stubs, name_lookups, caplog, stream, error
+):
+    name_lookups.answers = [True, error]
+    stubs.gateway.statuses = [500]
+
+    with caplog.at_level(logging.INFO):
+        response = _chat(stream)
+
+    assert response.status_code == 500  # the gateway's own answer
+    assert name_lookups.seen == 2
+    assert [r.path for r in stubs.gateway.seen] == ["/first/v1/chat/completions"]
+    assert stubs.provider.seen == []
+    assert _warnings(caplog, "resolve") == [
+        f"The host name in FALLBACK_BASE_URL did not resolve ({type(error).__name__}); it is not called"
+    ]
+    assert "PROVIDER_FAILOVER_TRIGGERED" not in caplog.text
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", GATEWAY_NAME], ids=["address", "name"])
 @both_replies
 def test_a_user_in_the_gateway_url_is_sent_as_basic_authorization(
-    air_gapped, stubs, monkeypatch, caplog, stream, resolves
+    air_gapped, stubs, monkeypatch, caplog, name_lookups, stream, host
 ):
     """As for any provider URL: the Host header names the host and port only."""
-
-    async def resolve(hostname):
-        return "127.0.0.1" if resolves else None
-
-    monkeypatch.setattr(main, "_resolve_internal_hostname", resolve)
-    where = f"127.0.0.1:{stubs.gateway.port}"
+    where = f"{host}:{stubs.gateway.port}"
     monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", f"http://proxyuser:proxypw@{where}")
     monkeypatch.setattr(settings, "FALLBACK_BASE_URL", f"http://seconduser:secondpw@{where}/second/v1")
     monkeypatch.setattr(settings, "MAX_RETRIES", 1)

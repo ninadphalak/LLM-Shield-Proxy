@@ -44,6 +44,12 @@ resolver allows private addresses for `EGRESS_GATEWAY_URL`. It resolves the host
 connects to that IP, which prevents a second DNS lookup from changing the destination before the
 connection.
 
+A gateway whose name does not resolve is not called. The client gets `HTTP 503`
+(`upstream_error`), and the log has one warning with the type of the resolver error. When only the
+lookup for a `FALLBACK_BASE_URL` on the gateway fails, there is no failover and the client gets the
+gateway's first error. Until 1.13.0 the proxy called the gateway by name when its own lookup had
+failed. To avoid the lookup, give the gateway as an IP address.
+
 Connecting by resolved IP can fail hostname verification when the certificate contains the DNS name rather than that IP. The proxy separately carries the original `EGRESS_GATEWAY_URL` hostname as an `extensions={"sni_hostname": ...}` override, so the socket uses the validated IP while TLS verifies the configured hostname. The `Host` header is set separately. Exercise this behavior through the selected `httpx`/`httpcore` versions and gateway certificate chain.
 
 ### 2. Authorization Header Stripping

@@ -180,14 +180,11 @@ async def _resolve_and_validate_hostname(hostname: str) -> tuple[bool, Optional[
 
 
 async def _resolve_internal_hostname(hostname: str) -> Optional[str]:
-    """Async DNS resolution for trusted internal gateways."""
+    """Async DNS resolution for trusted internal gateways. Raises the resolver's error."""
     if not hostname:
         return None
     loop = asyncio.get_running_loop()
-    try:
-        infos = await loop.run_in_executor(None, socket.getaddrinfo, hostname, None)
-    except OSError:
-        return None
+    infos = await loop.run_in_executor(None, socket.getaddrinfo, hostname, None)
 
     if not infos:
         return None
@@ -199,20 +196,24 @@ async def _resolve_internal_hostname(hostname: str) -> Optional[str]:
     return None
 
 
-async def _egress_gateway_base(url: str) -> tuple[str, Optional[str], Optional[str]]:
+async def _egress_gateway_base(setting: str, url: str) -> Optional[Tuple[str, str, Optional[str]]]:
     """How AIR_GAPPED_MODE dials a URL on the egress gateway: (base URL, Host header, TLS name).
 
-    The base names the gateway's resolved address, so nothing resolves the name again. The
+    The base names the gateway's resolved address, so nothing resolves the name again. None,
+    with one warning naming `setting`, when the name does not resolve: it is then not dialled. The
     gateway may be on a private address. A user and password in the URL stay in the base, for
     httpx to send as Basic authorization, and out of the Host header.
     """
     parsed = urlparse(url)
-    if not parsed.hostname:
-        return url, None, None
     user, at, host = parsed.netloc.rpartition("@")
-    resolved_ip = await _resolve_internal_hostname(parsed.hostname)
+    reason = "no address"
+    try:
+        resolved_ip = await _resolve_internal_hostname(parsed.hostname or "")
+    except (OSError, UnicodeError) as exc:
+        resolved_ip, reason = None, type(exc).__name__
     if not resolved_ip:
-        return url, host, None
+        logger.warning("The host name in %s did not resolve (%s); it is not called", setting, reason)
+        return None
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme}://{user}{at}{ip_str}{port_str}{parsed.path}", host, parsed.hostname
@@ -1858,7 +1859,16 @@ async def _proxy_catch_all_internal(
     # Set in air-gapped mode. Read once, here: every route of this request follows it.
     egress_gateway_url = settings.EGRESS_GATEWAY_URL if settings.AIR_GAPPED_MODE else None
     if egress_gateway_url:
-        upstream_base, target_host, sni_hostname = await _egress_gateway_base(egress_gateway_url)
+        gateway = await _egress_gateway_base("EGRESS_GATEWAY_URL", egress_gateway_url)
+        if gateway is None:
+            return await _upstream_error_response(
+                None,
+                503,
+                None,
+                client_api_format(path),
+                "The proxy could not resolve the host name in EGRESS_GATEWAY_URL.",
+            )
+        upstream_base, target_host, sni_hostname = gateway
     else:
         upstream_base = settings.UPSTREAM_BASE_URL
 
@@ -2448,7 +2458,7 @@ async def _proxy_catch_all_internal(
                     # A plain FQDN with normal httpx hostname-based TLS.
                     return configured, urlparse(configured).hostname, None
                 if on_egress_gateway(configured, egress_gateway_url):
-                    return await _egress_gateway_base(configured)
+                    return await _egress_gateway_base("FALLBACK_BASE_URL", configured)
                 logger.warning("No failover: FALLBACK_BASE_URL is not on the egress gateway (AIR_GAPPED_MODE)")
                 return None
 
