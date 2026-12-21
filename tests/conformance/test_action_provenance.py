@@ -365,9 +365,11 @@ def test_main_ci_exercises_attestation_without_granting_write_tokens_to_pull_req
         "attestations": "write",
     }
     run_step = next(step for step in job["steps"] if step.get("id") == "control")
-    assert run_step["with"]["attest-report"] == "${{ github.event_name == 'push' && 'true' || 'false' }}"
+    assert run_step["with"]["attest-report"] == (
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}"
+    )
     proof_step = next(step for step in job["steps"] if step["name"].startswith("A main-branch run"))
-    assert proof_step["if"] == "${{ github.event_name == 'push' }}"
+    assert proof_step["if"] == "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 
 
 def test_public_benchmark_workflow_recomputes_published_evidence_from_raw_reports():
