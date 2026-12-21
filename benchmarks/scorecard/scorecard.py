@@ -170,22 +170,31 @@ def score(
     return {"recall": recall, "precision": precision, "overall": overall, "negatives": negatives}
 
 
-def rate(numerator: int, denominator: int) -> Optional[float]:
-    return None if denominator == 0 else round(numerator / denominator, 4)
+def rate(numerator: int, denominator: int, digits: Optional[int] = 4) -> Optional[float]:
+    if denominator == 0:
+        return None
+    return numerator / denominator if digits is None else round(numerator / denominator, digits)
 
 
-def summarize(metrics: Dict[str, Any]) -> Dict[str, Optional[float]]:
-    """The headline numbers: recall per type, precision per finding type, overall."""
+def summarize(metrics: Dict[str, Any], digits: Optional[int] = 4) -> Dict[str, Optional[float]]:
+    """The headline numbers: recall per type, precision per finding type, overall.
+
+    The result files keep them to 4 decimals. The page rounds the exact ratios (digits=None)
+    once, so that 1018/1033 shows as 98.5% and not as 0.9855 rounded again to 98.6%."""
     out: Dict[str, Optional[float]] = {}
     for kind, row in metrics["recall"].items():
-        out[f"recall.{kind}"] = rate(row["caught"], row["labeled"])
+        out[f"recall.{kind}"] = rate(row["caught"], row["labeled"], digits)
     for kind, row in metrics["precision"].items():
-        out[f"precision.{kind}"] = rate(row["correct"], row["found"])
+        out[f"precision.{kind}"] = rate(row["correct"], row["found"], digits)
     labeled = sum(r["labeled"] for r in metrics["recall"].values())
     caught = sum(r["caught"] for r in metrics["recall"].values())
-    out["recall.all"] = rate(caught, labeled)
-    out["precision.all"] = rate(metrics["overall"]["correct"], metrics["overall"]["found"])
+    out["recall.all"] = rate(caught, labeled, digits)
+    out["precision.all"] = rate(metrics["overall"]["correct"], metrics["overall"]["found"], digits)
     return out
+
+
+def _exact(variant: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    return summarize(variant["metrics"], digits=None)
 
 
 # --------------------------------------------------------------------------- runners
@@ -522,7 +531,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
             if g != group:
                 continue
             n = variants[0][1]["metrics"]["recall"][kind]["labeled"] if variants else 0
-            cells = " | ".join(_pct(v["summary"][f"recall.{kind}"]) for _, v in variants)
+            cells = " | ".join(_pct(_exact(v)[f"recall.{kind}"]) for _, v in variants)
             w(f"| {label} | {n} | {cells} |")
         w("")
         if group == "Secrets" and any(r["tool"] == "presidio" for r in results):
@@ -549,7 +558,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
             cells.append(
                 "none found"
                 if row["found"] == 0
-                else f"{_pct(v['summary'][f'precision.{kind}'])} ({row['correct']}/{row['found']})"
+                else f"{_pct(_exact(v)[f'precision.{kind}'])} ({row['correct']}/{row['found']})"
             )
         w(f"| {label} | {' | '.join(cells)} |")
     w("")
@@ -557,8 +566,8 @@ def render_page(results: List[Dict[str, Any]]) -> str:
     w("")
     w(f"| | {head} |")
     w(f"| :--- | {rule} |")
-    w(f"| Recall, all values | {' | '.join(_pct(v['summary']['recall.all']) for _, v in variants)} |")
-    w(f"| Precision, all findings | {' | '.join(_pct(v['summary']['precision.all']) for _, v in variants)} |")
+    w(f"| Recall, all values | {' | '.join(_pct(_exact(v)['recall.all']) for _, v in variants)} |")
+    w(f"| Precision, all findings | {' | '.join(_pct(_exact(v)['precision.all']) for _, v in variants)} |")
     w(
         f"| Clean texts with a finding | {' | '.join(str(v['metrics']['negatives']['with_a_finding']) + ' of ' + str(v['metrics']['negatives']['records']) for _, v in variants)} |"
     )
@@ -602,7 +611,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
 
 def conclusions(results: List[Dict[str, Any]]) -> List[str]:
     """Plain statements generated from the numbers, so the page cannot drift from them."""
-    by_id = {v["id"]: v["summary"] for r in results for v in r["variants"]}
+    by_id = {v["id"]: _exact(v) for r in results for v in r["variants"]}
     proxy = by_id.get("llm-shield-proxy")
     if proxy is None:
         return []

@@ -31,7 +31,7 @@ The test set has 1,159 short texts written to look like prompts, logs and config
 | Phone number | 86 | 100.0% | 100.0% | 89.5% | 46.5% | 100.0% |
 | Person's name | 104 | 0.0% | 100.0% | 96.2% | 96.2% | 98.1% |
 | US Social Security number | 68 | 80.9% | 80.9% | 100.0% | 88.2% | 85.3% |
-| Payment card number | 68 | 100.0% | 100.0% | 92.7% | 91.2% | 97.1% |
+| Payment card number | 68 | 100.0% | 100.0% | 92.6% | 91.2% | 97.1% |
 | IBAN | 68 | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
 | IP address | 68 | 100.0% | 100.0% | 100.0% | 100.0% | 88.2% |
 | UK National Insurance number | 68 | 100.0% | 100.0% | 39.7% | 2.9% | 0.0% |
@@ -66,14 +66,14 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
 | UK National Insurance number | 100.0% (68/68) | 100.0% (68/68) | none found | none found | none found |
 | Any secret | 100.0% (464/464) | 100.0% (464/464) | none found | none found | 97.2% (383/394) |
-| Other | none found | none found | 79.5% (264/332) | 71.0% (27/38) | 93.1% (1025/1101) |
+| Other | none found | none found | 79.5% (264/332) | 71.1% (27/38) | 93.1% (1025/1101) |
 
 ## Totals
 
 | | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.1% |
-| Precision, all findings | 98.6% | 96.1% | 91.3% | 96.6% | 95.1% |
+| Precision, all findings | 98.5% | 96.1% | 91.3% | 96.6% | 95.1% |
 | Clean texts with a finding | 7 of 129 | 12 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
 | Median time per text | 0.185 ms | 9.304 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
