@@ -81,7 +81,9 @@ Replace its `find_names` function to serve any other model.
 
 The proxy skips text that has no letters, and keeps recent answers in memory, by a keyed
 digest of the text (offsets only), so the earlier turns a chat client resends every time are
-not sent to the service again (`NER_PLUGIN_CACHE_ENTRIES`).
+not sent to the service again (`NER_PLUGIN_CACHE_ENTRIES`). The answers kept hold at most five
+names per allowed entry in total (50,000 names, about 7 MB, at the default). Past either limit
+the least recently used answers are dropped, and that text is sent to the service again.
 
 ## When The Service Fails
 

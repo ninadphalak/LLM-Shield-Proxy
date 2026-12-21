@@ -231,6 +231,11 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it.")
     if problem:
         logger.warning("%s Starting without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", problem)
+    refusal, warning = custom_pattern_name_check(settings, pii_engine)
+    if refusal:
+        raise StartupRefusal(refusal)
+    if warning:
+        server_log.warning("%s", warning)
     from llm_shield_proxy.engines.document_scan import reader_problem
 
     problem = reader_problem()
@@ -274,6 +279,27 @@ def check_before_serving(settings: Any) -> None:
         server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def custom_pattern_name_check(settings: Any, engine: Any) -> Tuple[str, str]:
+    """(refusal, warning) for custom pattern names with a ":". Either may be "".
+
+    A session vault in Redis stores "<r|w>:<type>:<value>" and reads the type up to the next
+    ":". With a type ACME:ID the next request of the session read the value as "ID:<value>"
+    and restored that. The in-memory vault does not write this text, so it restores such a
+    type correctly: there it is a warning, for the day REDIS_URL is set.
+    """
+    entries = engine.custom_patterns_with_colon
+    if not entries:
+        return "", ""
+    where = f"Custom patterns file {settings.CUSTOM_REGEX_PATH} (CUSTOM_REGEX_PATH): {', '.join(entries)} has a ':' in its name"
+    fix = "Rename it with letters, digits and underscores only"
+    if not settings.REDIS_URL:
+        return "", f"{where}. This works without REDIS_URL, but the proxy will not start with it once REDIS_URL is set. {fix}."
+    broken = "and with REDIS_URL set its values come back wrong from the second request of a session on"
+    if settings.CUSTOM_REGEX_ON_ERROR == "warn":
+        return "", f"{where}, {broken}. {fix}. Starting anyway (CUSTOM_REGEX_ON_ERROR=warn)."
+    return f"{where}, {broken}. {fix}, or set CUSTOM_REGEX_ON_ERROR=warn to start anyway.", ""
 
 
 def bedrock_sigv4_check(settings: Any) -> Tuple[str, str]:
