@@ -2896,6 +2896,9 @@ class PIIEngine:
         # Neither names a pattern's text or quotes the file: a pattern can be sensitive.
         self.custom_regex_problem = ""
         self.custom_pattern_names: List[str] = []
+        # "entry N (NAME)" of each loaded pattern whose name has a ":", which a session vault
+        # in Redis cannot hold (see custom_pattern_name_check in core/startup_checks.py).
+        self.custom_patterns_with_colon: List[str] = []
         path = settings.CUSTOM_REGEX_PATH
 
         if path and not os.path.exists(path):
@@ -2933,6 +2936,8 @@ class PIIEngine:
                         all_tier1.append((custom_pattern.name, compiled))
                         custom_compiled.append((custom_pattern, compiled))
                         self.custom_pattern_names.append(custom_pattern.name)
+                        if ":" in custom_pattern.name:
+                            self.custom_patterns_with_colon.append(f"entry {index} ({custom_pattern.name})")
 
                     # Every pattern of a built-in type; a custom pattern with the same name
                     # replaces them, and of two custom patterns with one name the last wins.
