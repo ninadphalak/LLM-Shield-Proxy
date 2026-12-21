@@ -422,6 +422,13 @@ def render_page(results: List[Dict[str, Any]]) -> str:
         "LLM Guard, so you can compare. Where another tool does better, the table says so."
     )
     w("")
+    w(
+        "It measures the detector alone: what share of many differently written values it finds, and how "
+        "often it flags harmless text. To see whether a whole gateway kept known test values away from "
+        "its provider and gave them back to the client, see the [results wall](../conformance/who-has-run-it.mdx), "
+        "which pii-leak-benchmark fills."
+    )
+    w("")
     labeled = sum(len(r.spans) for r in corpus.build())
     records = corpus.build()
     negatives = sum(1 for r in records if r.kind == "negative")
