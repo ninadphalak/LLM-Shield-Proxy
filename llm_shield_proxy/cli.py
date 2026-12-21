@@ -83,6 +83,17 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"  OSCAL results:    {oscal_summary['result_count']}")
     print(f"  Integrity files:  {len(result['checksums'])}")
 
+    # A mistyped --audit-log or --oscal-file path used to exit 0 with a pack that read as if
+    # no file was asked for. The operator named the file, so a pack without it is a failed run.
+    missing = [
+        summary["error"]
+        for given, summary in ((args.audit_log, audit_summary), (args.oscal_file, oscal_summary))
+        if given and summary.get("error")
+    ]
+    if missing:
+        for error in missing:
+            print(f"  Error:            {error}", file=sys.stderr)
+        return 1
     return 1 if audit_summary["chain_valid"] is False else 0
 
 

@@ -217,6 +217,12 @@ def _timed(
     return findings, round(statistics.median(timings), 3)
 
 
+# Set when git could not say whether the checkout is a release: a shallow clone with no tags,
+# say. `run proxy` refuses to write a result then, rather than label unreleased code as the
+# package version (see main()).
+_VERSION_UNCHECKED: set = set()
+
+
 def _proxy_version() -> str:
     """The released version measured, or the commit when the code is ahead of a release.
 
@@ -241,9 +247,13 @@ def _proxy_version() -> str:
             check=True,
         ).stdout.strip()
     except Exception:  # no git, no tags (a shallow CI checkout) or not a checkout
+        _VERSION_UNCHECKED.add(package)
         return package
     match = re.fullmatch(r"v(?P<tag>.+)-(?P<ahead>\d+)-g(?P<sha>[0-9a-f]+)", described)
-    if not match or match["ahead"] == "0":
+    if not match:
+        _VERSION_UNCHECKED.add(package)
+        return package
+    if match["ahead"] == "0":
         return package
     # No commit id: a squash merge gives the measured code a different one.
     return f"{match['tag']} plus unreleased changes on main"
@@ -733,6 +743,13 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if args.command == "run":
         records = corpus.build()
         result = build_result(RUNNERS[args.tool](records), records)
+        if args.tool == "proxy" and _VERSION_UNCHECKED:
+            print(
+                "git describe found no release tag, so this run cannot say whether the checkout is "
+                "a release or has unreleased changes. Fetch the tags (git fetch --tags) and run again.",
+                file=sys.stderr,
+            )
+            return 2
         Path(args.out).write_text(dump_result(result))
         for variant in result["variants"]:
             print(variant["name"], json.dumps(variant["summary"], indent=1))
