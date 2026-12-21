@@ -37,7 +37,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import ner_plugin, redaction_choices, scan_cache, syntax_hashes
+from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
@@ -3293,28 +3293,11 @@ class PIIEngine:
                     logits = self._onnx_session.run(None, ort_inputs)[0]
                     predictions = np.argmax(logits, axis=2)[0]
 
-                    current_entity = None
-                    current_start = -1
-
-                    for idx, pred_id in enumerate(predictions):
-                        # Simplified label parsing (assuming id > 0 means a named entity for now)
-                        if pred_id > 0:
-                            if current_entity is None:
-                                current_entity = "PERSON"
-                                current_start = idx
-                        else:
-                            if current_entity is not None:
-                                offsets = encoded.offsets
-                                if current_start < len(offsets) and idx - 1 < len(offsets):
-                                    start_char = offsets[current_start][0]
-                                    end_char = offsets[idx - 1][1]
-                                    if start_char < end_char:
-                                        match_text = text[start_char:end_char]
-                                        if current_entity in active_profile.tier3_ner_entities:
-                                            raw_spans.append(
-                                                (start_char, end_char, current_entity, match_text)
-                                            )
-                                current_entity = None
+                    names = onnx_names.names_in(
+                        predictions, encoded.offsets, getattr(encoded, "special_tokens_mask", None)
+                    )
+                    if "PERSON" in active_profile.tier3_ner_entities:
+                        raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
                     # There is nothing to fall back to, and that is the point. A failed
                     # inference means name redaction did not happen for this request; say

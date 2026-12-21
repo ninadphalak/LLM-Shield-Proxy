@@ -226,3 +226,11 @@ def test_the_engine_labels_every_model_entity_as_person(onnx_engine):
     assert entities, "the model found nothing, so this documents nothing"
     assert {entity for entity, _ in entities} == {"PERSON"}
     assert any(value == "Lisbon" for _, value in entities), entities
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+def test_a_name_that_ends_the_text_is_found(onnx_engine, fallback_engine, stop):
+    text = f"The report was written by Maria Garcia{stop}"
+
+    assert _entities(fallback_engine, text) == []
+    assert _entities(onnx_engine, text) == [("PERSON", "Maria Garcia")]

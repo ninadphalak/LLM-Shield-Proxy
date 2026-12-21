@@ -277,7 +277,7 @@ jobs:
           # extra were missing, and the job would pass having run nothing.
           SHIELD_REQUIRE_ONNX: "1"
         run: |
-          pytest -v tests/test_tier3_onnx_ner.py
+          pytest -v tests/test_tier3_onnx_ner.py tests/test_name_model_reads_the_whole_text.py
 
   chart-verification:
     name: Helm Render & Prometheus Rule Verification
