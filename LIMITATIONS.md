@@ -307,6 +307,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   its own text can arrive twice.
   On the native Gemini and Ollama routes a list or string does not end the stream; it is scanned
   and restored by itself in both modes.
+- A stream request that the provider answers with content type `application/json` and a body that
+  opens a JSON object or array is handled as a reply that is not streamed: the client gets one body,
+  with the provider's status and content type, after the whole body has arrived, and
+  `MAX_UPSTREAM_RESPONSE_BYTES` applies to it. Newline-delimited JSON sent with that content type is
+  therefore delivered at once, at the end; give it `application/x-ndjson` to keep it streaming. The
+  Ollama routes always read line by line.
+- A line of a stream that is not a `data:` line (a comment, a field name SSE does not define, a line
+  of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
+  cut across two such lines stays cut, and a value cut across two loses at most its second part.
+  `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
 - NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.

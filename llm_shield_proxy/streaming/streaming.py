@@ -631,12 +631,40 @@ async def _parse_loose(data: str, large: int) -> Any:
     return node
 
 
+def _is_json_body(text: str) -> bool:
+    return text.lstrip()[:1] in ("{", "[") and parse_lenient(text) is not NOT_JSON
+
+
+def repeats_a_key(data: str) -> bool:
+    """True when an object in `data` holds one key twice: a parser keeps the last value, and the
+    client may read the first, which nothing here has seen. Also when that cannot be told."""
+    repeated = False
+
+    def pairs(items: List[Tuple[str, Any]]) -> None:
+        nonlocal repeated
+        repeated = repeated or len({key for key, _ in items}) != len(items)
+
+    try:
+        stdlib_json.loads(data, object_pairs_hook=pairs)
+    except (ValueError, RecursionError):
+        return True
+    return repeated
+
+
+async def event_repeats_a_key(data: str) -> bool:
+    """`repeats_a_key`, in a worker thread for a large event."""
+    large = len(data) > 64 * 1024
+    return await asyncio.to_thread(repeats_a_key, data) if large else repeats_a_key(data)
+
+
 class _UpstreamPieces:
     """The upstream's pieces, with an empty one in between when `again` is set: lines already
-    read are waiting to be handled."""
+    read are waiting to be handled. After the last piece, a line break when `ends_open()`: the
+    last line is a whole JSON body with no line break of its own."""
 
-    def __init__(self, source: AsyncIterator[bytes]) -> None:
+    def __init__(self, source: AsyncIterator[bytes], ends_open: Callable[[], bool]) -> None:
         self._source = source.__aiter__()
+        self._ends_open = ends_open
         self.again = False
 
     def __aiter__(self) -> "_UpstreamPieces":
@@ -646,7 +674,12 @@ class _UpstreamPieces:
         if self.again:
             self.again = False
             return b""
-        return await self._source.__anext__()
+        try:
+            return await self._source.__anext__()
+        except StopAsyncIteration:
+            if self._ends_open():
+                return b"\n"
+            raise
 
 
 class _EventBudget:
@@ -1369,7 +1402,8 @@ async def rehydrate_sse_stream(
                     raise StreamCapacityExceeded("Rehydrated citation exceeded maximum safe length") from exc
                 raise
 
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # A byte order mark before the first line is not part of it.
+        decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
 
         def _bounded_output(piece: bytes) -> bytes:
             if len(piece) > max_output_piece_bytes:
@@ -1390,7 +1424,7 @@ async def rehydrate_sse_stream(
         # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
-        upstream_pieces = _UpstreamPieces(raw_stream)
+        upstream_pieces = _UpstreamPieces(raw_stream, lambda: _is_json_body(line_accumulator))
         stream_has_event_headers = False
         # True after a usage chunk the client did not ask for was dropped: the blank line
         # that ends its event goes with it.
@@ -1423,7 +1457,11 @@ async def rehydrate_sse_stream(
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
                     window.content_buffer = held_before.get(window_key, "")
-            args = (data, vault, sibling_tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
+            return await _restore_unread(data, received, sibling_tails)
+
+        async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
+            """`received` with `data`, the part of it that is not white space or a field name, restored."""
+            args = (data, vault, tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
             if len(data) > RESPONSES_INLINE_EVENT_CHARS:
                 # As for a large Responses event: off the event loop, and awaited, so in order.
                 restored = await asyncio.to_thread(restore_unread_event, *args)
@@ -1434,6 +1472,12 @@ async def rehydrate_sse_stream(
             # The data is the end of the line but for white space.
             head, _, rest = received.rpartition(data)
             return head + restored + rest
+
+        async def _restore_plain_line(line: str, stripped: str) -> str:
+            """A line that is no `data:` line: a comment, an unknown field, or part of a reply that
+            is not a stream. Its JSON is one event of many; its text belongs to no other line."""
+            tails = sibling_tails if stripped[0] in "{[" else _SiblingPathTails()
+            return await _restore_unread(stripped, line, tails)
 
         def _responses_tails() -> Iterator[bytes]:
             """Held Responses API text, as delta events, for a stream that ends early."""
@@ -1503,7 +1547,8 @@ async def rehydrate_sse_stream(
                         translated_line = False
 
                         if stripped.startswith(":"):
-                            # A comment pairs with nothing: written straight through.
+                            # A comment pairs with nothing: written at once.
+                            line = await _restore_plain_line(line, stripped)
                             for ready in _queue_output((line + "\n").encode("utf-8")):
                                 yield ready
                             continue
@@ -1513,6 +1558,8 @@ async def rehydrate_sse_stream(
                             # inserted before this event cannot be written under its header.
                             if stripped.startswith("event:"):
                                 stream_has_event_headers = True
+                            elif not stripped.startswith(("id:", "retry:")):
+                                line = await _restore_plain_line(line, stripped)
                             size = len(line.encode("utf-8")) + 1
                             if held_fields and (
                                 len(held_fields) >= MAX_HELD_FIELD_LINES
@@ -1988,6 +2035,14 @@ async def rehydrate_sse_stream(
                                                 _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
+                                if (
+                                    line is received
+                                    and not drop_event
+                                    and settings.ENABLE_RESPONSE_PII_REDACTION
+                                    and await event_repeats_a_key(sse_payload)
+                                ):
+                                    # Written again from what was scanned.
+                                    line = f"data: {event_json(data_obj)}"
                             except Exception as exc:  # noqa: BLE001
                                 line = await _restore_failed_event(exc, sse_payload, received)
                                 # Held text this event had released is back in its window, but

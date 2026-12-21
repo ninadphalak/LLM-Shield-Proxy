@@ -27,7 +27,7 @@ import time
 import traceback
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlparse
@@ -97,6 +97,7 @@ from llm_shield_proxy.security.watermark import generate_watermark_text
 from llm_shield_proxy.streaming.json_rpc import json_rpc_restorer
 from llm_shield_proxy.streaming.logprobs import LOGPROB_KEYS, token_text
 from llm_shield_proxy.streaming.native_formats import (
+    OLLAMA,
     native_reply_format,
     native_reply_shaped,
     native_reply_streams,
@@ -2508,6 +2509,28 @@ async def _proxy_catch_all_internal(
                     )
                     return error_response
 
+                provider_bytes = upstream_io.guarded_stream(upstream_res.aiter_bytes())
+                upstream_body = b""
+                one_reply = False
+                if native_format != OLLAMA and _is_json_type(upstream_res.headers.get("content-type")):
+                    # Not a stream, unless the provider gave its stream the wrong type.
+                    try:
+                        one_reply, upstream_body = await _read_one_reply(provider_bytes, request)
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
+                    except upstream_io.UpstreamReplyTooLarge:
+                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        audit_ended_by_proxy(502)
+                        return _upstream_reply_too_large_response(client_api_format(path))
+                    finally:
+                        if not upstream_body or one_reply:
+                            await upstream_res.aclose()
+                    provider_bytes = _with_start(upstream_body, provider_bytes)
+
                 AuditLogger.log_redaction_event(
                     session_ref,
                     vault.type_counters,
@@ -2528,7 +2551,6 @@ async def _proxy_catch_all_internal(
                     try:
                         # The values of a JSON-RPC body travel in the body itself (see json_rpc).
                         finish = json_rpc_restorer(v3_cipher) if is_v3 and v3_cipher else None
-                        provider_bytes = upstream_io.guarded_stream(upstream_res.aiter_bytes())
                         if native_format:
                             reader = rehydrate_native_stream(
                                 provider_bytes, vault, native_format, path, request_id, finish=finish
@@ -2567,12 +2589,13 @@ async def _proxy_catch_all_internal(
                         llm_shield_sse_active_streams.dec()
                         await upstream_res.aclose()
 
-                return StreamingResponse(
-                    wrapped_stream(),
-                    status_code=upstream_res.status_code,
-                    headers=res_headers,
-                    media_type="application/x-ndjson" if native_format == "ollama" else "text/event-stream",
-                )
+                if not one_reply:
+                    return StreamingResponse(
+                        wrapped_stream(),
+                        status_code=upstream_res.status_code,
+                        headers=res_headers,
+                        media_type="application/x-ndjson" if native_format == OLLAMA else "text/event-stream",
+                    )
             else:
                 attempt = 0
                 current_target_url = target_url
@@ -2690,157 +2713,158 @@ async def _proxy_catch_all_internal(
                     applied_role_name=applied_role_name,
                 )
 
-                res_headers = _without_framing_headers(upstream_res.headers)
-                upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
+            # A whole reply: of a request that asked for none, or of a stream request answered with one.
+            res_headers = _without_framing_headers(upstream_res.headers)
+            upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
 
-                try:
-                    if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_text:
-                        AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
-                        logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
-                        return Response(content="Forbidden", status_code=403)
+            try:
+                if enable_canary_tripwire and settings.CANARY_TOKEN and settings.CANARY_TOKEN in upstream_text:
+                    AuditLogger.log_tripwire_event(session_ref, path, virtual_key_id, request_id, applied_role_name=applied_role_name)
+                    logger.critical("Canary Tripwire triggered in standard REST response. Returning 403 Forbidden.")
+                    return Response(content="Forbidden", status_code=403)
 
-                    res_json = json.loads(upstream_body)
-                    loop = asyncio.get_running_loop()
-                    # The decoded reply too: JSON can write the canary with escapes the raw check cannot see.
-                    if enable_canary_tripwire and await _reply_holds_canary(json_holds_canary, res_json):
-                        return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
-
-                    if is_v3 and v3_cipher:
-                        from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
-                            NonStreamingRehydrator,
-                        )
-                        rehydrator = NonStreamingRehydrator(v3_cipher)
-                        v3_target = res_json
-                        if settings.ENABLE_RESPONSE_PII_REDACTION:
-                            # Model-originated PII is scanned on this branch too, before the
-                            # caller's own values are restored from their ciphertext siblings.
-                            v3_target = await asyncio.to_thread(
-                                _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
-                            )
-                        rehydrated_res = await loop.run_in_executor(None, rehydrator.rehydrate, v3_target)
-                    else:
-                        # Response-path model-originated PII redaction for the non-streaming
-                        # REST path: redact what the model produced that is not this session's
-                        # own token, then rehydrate the caller's own values -- the same order
-                        # as the SSE path.
-                        scan_target = res_json
-                        # A reply without the format's own shape on a native path is handled as 1.8.0 did.
-                        native_shaped = native_format if native_format and native_reply_shaped(native_format, res_json) else None
-                        if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
-                            # In the request's context, so the role's settings apply (as when streamed).
-                            scan_target = await asyncio.to_thread(
-                                _redact_model_originated_json_response, res_json, vault
-
-                            )
-                        if native_shaped:
-                            # Scanned (with response redaction on) and restored as its stream would be.
-                            rehydrated_res = await asyncio.to_thread(
-                                restore_native_reply, native_shaped, res_json, vault,
-                                settings.ENABLE_RESPONSE_PII_REDACTION,
-                                settings.CANARY_TOKEN if enable_canary_tripwire else None, _RehydrateBudget(),
-                            )
-                        elif converted_to_anthropic:
-                            rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
-                            rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
-                        else:
-                            rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
-
-                    if watermark_text and isinstance(rehydrated_res, dict):
-                        _append_watermark(rehydrated_res, watermark_text)
-
-                    # FinOps Usage Metering for REST (an array reply carries no usage object)
-                    if enable_finops_metering and background_tasks is not None and isinstance(res_json, dict):
-                        usage = res_json.get("usage", {})
-                        if usage and isinstance(usage, dict):
-                            prompt_tokens = usage.get("prompt_tokens", 0)
-                            completion_tokens = usage.get("completion_tokens", 0)
-                            total_tokens = usage.get("total_tokens", 0)
-                            model = res_json.get("model", "unknown")
-
-                            def _record_metrics(v_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, s_id: Optional[str]) -> None:
-                                try:
-                                    from llm_shield_proxy.observability.metrics import llm_shield_tokens_total
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
-                                except Exception as e:
-                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
-                                AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
-
-                            if total_tokens > 0:
-                                background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
-
-                    # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
-                    if (
-                        settings.TELEMETRY_ENABLED
-                        and settings.ANONYMOUS_USAGE_TRACKING
-                        and settings.TELEMETRY_ENDPOINT_URL
-                    ):
-                        _usage = res_json.get("usage", {}) if isinstance(res_json, dict) else {}
-                        _model = res_json.get("model", "unknown") if isinstance(res_json, dict) else "unknown"
-                        _total_tokens = _usage.get("total_tokens", 0) if isinstance(_usage, dict) else 0
-
-                        _tel_payload = {
-                            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                            "project_id": "llm-shield-proxy",
-                            "request_count": 1,
-                            "token_count": _total_tokens,
-                            "model": _model,
-                        }
-                        # Fire-and-forget; use shared http_client to avoid socket exhaustion.
-                        # Reference retained via app_state.background_tasks so this can't be
-                        # garbage-collected mid-flight.
-                        app_state.spawn_background_task(
-                            dispatch_telemetry(settings.TELEMETRY_ENDPOINT_URL, _tel_payload, http_client)
-                        )
-
-                    return JSONResponse(
-                        content=rehydrated_res,
-                        status_code=upstream_res.status_code,
-                        headers=res_headers,
-                    )
-                except CanaryTripped:
+                res_json = json.loads(upstream_body)
+                loop = asyncio.get_running_loop()
+                # The decoded reply too: JSON can write the canary with escapes the raw check cannot see.
+                if enable_canary_tripwire and await _reply_holds_canary(json_holds_canary, res_json):
                     return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
-                except (RehydratedOutputTooLarge, StreamCapacityExceeded):
+
+                if is_v3 and v3_cipher:
+                    from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
+                        NonStreamingRehydrator,
+                    )
+                    rehydrator = NonStreamingRehydrator(v3_cipher)
+                    v3_target = res_json
+                    if settings.ENABLE_RESPONSE_PII_REDACTION:
+                        # Model-originated PII is scanned on this branch too, before the
+                        # caller's own values are restored from their ciphertext siblings.
+                        v3_target = await asyncio.to_thread(
+                            _redact_v3_model_originated_tree, res_json, vault, 0, v3_cipher
+                        )
+                    rehydrated_res = await loop.run_in_executor(None, rehydrator.rehydrate, v3_target)
+                else:
+                    # Response-path model-originated PII redaction for the non-streaming
+                    # REST path: redact what the model produced that is not this session's
+                    # own token, then rehydrate the caller's own values -- the same order
+                    # as the SSE path.
+                    scan_target = res_json
+                    # A reply without the format's own shape on a native path is handled as 1.8.0 did.
+                    native_shaped = native_format if native_format and native_reply_shaped(native_format, res_json) else None
+                    if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
+                        # In the request's context, so the role's settings apply (as when streamed).
+                        scan_target = await asyncio.to_thread(
+                            _redact_model_originated_json_response, res_json, vault
+
+                        )
+                    if native_shaped:
+                        # Scanned (with response redaction on) and restored as its stream would be.
+                        rehydrated_res = await asyncio.to_thread(
+                            restore_native_reply, native_shaped, res_json, vault,
+                            settings.ENABLE_RESPONSE_PII_REDACTION,
+                            settings.CANARY_TOKEN if enable_canary_tripwire else None, _RehydrateBudget(),
+                        )
+                    elif converted_to_anthropic:
+                        rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
+                        rehydrated_res = AnthropicAdapter.transform_response(rehydrated_res)
+                    else:
+                        rehydrated_res = await loop.run_in_executor(None, _rehydrate_json_response, scan_target, vault)
+
+                if watermark_text and isinstance(rehydrated_res, dict):
+                    _append_watermark(rehydrated_res, watermark_text)
+
+                # FinOps Usage Metering for REST (an array reply carries no usage object)
+                if enable_finops_metering and background_tasks is not None and isinstance(res_json, dict):
+                    usage = res_json.get("usage", {})
+                    if usage and isinstance(usage, dict):
+                        prompt_tokens = usage.get("prompt_tokens", 0)
+                        completion_tokens = usage.get("completion_tokens", 0)
+                        total_tokens = usage.get("total_tokens", 0)
+                        model = res_json.get("model", "unknown")
+
+                        def _record_metrics(v_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, s_id: Optional[str]) -> None:
+                            try:
+                                from llm_shield_proxy.observability.metrics import llm_shield_tokens_total
+                                llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
+                                llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
+                            except Exception as e:
+                                logger.error("Failed to record token metrics (%s)", type(e).__name__)
+                            AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
+
+                        if total_tokens > 0:
+                            background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
+
+                # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
+                if (
+                    settings.TELEMETRY_ENABLED
+                    and settings.ANONYMOUS_USAGE_TRACKING
+                    and settings.TELEMETRY_ENDPOINT_URL
+                ):
+                    _usage = res_json.get("usage", {}) if isinstance(res_json, dict) else {}
+                    _model = res_json.get("model", "unknown") if isinstance(res_json, dict) else "unknown"
+                    _total_tokens = _usage.get("total_tokens", 0) if isinstance(_usage, dict) else 0
+
+                    _tel_payload = {
+                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "project_id": "llm-shield-proxy",
+                        "request_count": 1,
+                        "token_count": _total_tokens,
+                        "model": _model,
+                    }
+                    # Fire-and-forget; use shared http_client to avoid socket exhaustion.
+                    # Reference retained via app_state.background_tasks so this can't be
+                    # garbage-collected mid-flight.
+                    app_state.spawn_background_task(
+                        dispatch_telemetry(settings.TELEMETRY_ENDPOINT_URL, _tel_payload, http_client)
+                    )
+
+                return JSONResponse(
+                    content=rehydrated_res,
+                    status_code=upstream_res.status_code,
+                    headers=res_headers,
+                )
+            except CanaryTripped:
+                return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+            except (RehydratedOutputTooLarge, StreamCapacityExceeded):
+                logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
+                return _rehydrated_too_large_response()
+            except Exception as exc:
+                # Structured rehydration failed; fall back to rehydrating the raw body.
+                # Type name only: the message of a JSON error can quote the body.
+                logger.warning(
+                    "Structured response rehydration failed (%s), using raw-text fallback",
+                    type(exc).__name__,
+                )
+                loop = asyncio.get_running_loop()
+                raw_text = upstream_text
+                # Not one JSON document (NDJSON, plain text): checked line by line as decoded JSON.
+                # A reply that cannot be model text (a binary content type) is not read.
+                if (
+                    enable_canary_tripwire
+                    and reply_may_be_text(upstream_res.headers.get("content-type"))
+                    and await _reply_holds_canary(body_holds_canary, raw_text)
+                ):
+                    return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+                if settings.ENABLE_RESPONSE_PII_REDACTION:
+                    # The structured path scans model-originated text before restoring
+                    # the caller's values. The fallback must too, or a reply that is not
+                    # one JSON document (NDJSON, plain text) goes back unscanned.
+                    # A scanner error behaves as on the streaming path: logged, and the
+                    # text forwarded (see redact_model_originated_text).
+                    raw_text = await asyncio.to_thread(
+                        redact_model_originated_text, raw_text, vault
+                    )
+                try:
+                    rehydrated_text = await loop.run_in_executor(
+                        None, _RehydrateBudget().rehydrate, vault, raw_text
+                    )
+                except RehydratedOutputTooLarge:
                     logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
                     return _rehydrated_too_large_response()
-                except Exception as exc:
-                    # Structured rehydration failed; fall back to rehydrating the raw body.
-                    # Type name only: the message of a JSON error can quote the body.
-                    logger.warning(
-                        "Structured response rehydration failed (%s), using raw-text fallback",
-                        type(exc).__name__,
-                    )
-                    loop = asyncio.get_running_loop()
-                    raw_text = upstream_text
-                    # Not one JSON document (NDJSON, plain text): checked line by line as decoded JSON.
-                    # A reply that cannot be model text (a binary content type) is not read.
-                    if (
-                        enable_canary_tripwire
-                        and reply_may_be_text(upstream_res.headers.get("content-type"))
-                        and await _reply_holds_canary(body_holds_canary, raw_text)
-                    ):
-                        return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
-                    if settings.ENABLE_RESPONSE_PII_REDACTION:
-                        # The structured path scans model-originated text before restoring
-                        # the caller's values. The fallback must too, or a reply that is not
-                        # one JSON document (NDJSON, plain text) goes back unscanned.
-                        # A scanner error behaves as on the streaming path: logged, and the
-                        # text forwarded (see redact_model_originated_text).
-                        raw_text = await asyncio.to_thread(
-                            redact_model_originated_text, raw_text, vault
-                        )
-                    try:
-                        rehydrated_text = await loop.run_in_executor(
-                            None, _RehydrateBudget().rehydrate, vault, raw_text
-                        )
-                    except RehydratedOutputTooLarge:
-                        logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
-                        return _rehydrated_too_large_response()
-                    return Response(
-                        content=rehydrated_text,
-                        status_code=upstream_res.status_code,
-                        headers=res_headers,
-                    )
+                return Response(
+                    content=rehydrated_text,
+                    status_code=upstream_res.status_code,
+                    headers=res_headers,
+                )
 
     # Every other method, and a POST whose JSON root is not an object. Their bodies go out
     # with the proxy's key like any POST body, so they were scanned above (or refused);
@@ -2932,6 +2956,42 @@ async def _proxy_catch_all_internal(
         status_code=upstream_res.status_code,
         headers=_without_framing_headers(upstream_res.headers),
     )
+
+
+def _is_json_type(content_type: Optional[str]) -> bool:
+    return (content_type or "").partition(";")[0].strip().lower() == "application/json"
+
+
+async def _read_one_reply(source: AsyncIterator[bytes], request: Request) -> Tuple[bool, bytes]:
+    """(True, the whole body) when the body opens a JSON object or array, which no SSE stream does.
+
+    (False, what was read) otherwise; the rest is still in `source`. The body has the limits of a
+    reply that is not streamed: UpstreamReplyTooLarge past MAX_UPSTREAM_RESPONSE_BYTES, and
+    ClientGone when the client leaves.
+    """
+    limit = settings.MAX_UPSTREAM_RESPONSE_BYTES
+    pieces: List[bytes] = []
+    total = 0
+    is_json = False
+    async for piece in source:
+        pieces.append(piece)
+        total += len(piece)
+        if not is_json:
+            start = b"".join(pieces).lstrip(b"\xef\xbb\xbf \t\r\n")[:1]
+            is_json = start in (b"{", b"[")
+            if start and not is_json or total > settings.MAX_SSE_LINE_LENGTH and not start:
+                break
+        if limit and 0 < limit < total:
+            raise upstream_io.UpstreamReplyTooLarge()
+        if await request.is_disconnected():
+            raise upstream_io.ClientGone()
+    return is_json, b"".join(pieces)
+
+
+async def _with_start(start: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    yield start
+    async for piece in rest:
+        yield piece
 
 
 async def _reply_holds_canary(check: Callable[[Any, str], bool], reply: Any) -> bool:

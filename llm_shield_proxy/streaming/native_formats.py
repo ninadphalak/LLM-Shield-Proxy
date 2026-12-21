@@ -50,6 +50,7 @@ from llm_shield_proxy.streaming.streaming import (
     _SiblingPathTails,
     drain_window,
     event_json,
+    event_repeats_a_key,
     one_line,
     parse_lenient,
     redact_model_originated_text,
@@ -498,6 +499,8 @@ async def rehydrate_native_stream(
         else:
             frames, restored, changed = restorer.process(event, redact)
         out = [encoded(frame, eol, True) for frame in frames]
+        if not changed and redact and isinstance(event, dict):
+            changed = await event_repeats_a_key(payload)  # then written again from what was scanned
         out.append(encoded(restored, eol, False) if changed else (line + end).encode("utf-8"))
         return out
 
@@ -570,7 +573,7 @@ async def rehydrate_native_stream(
             yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
 
     async def inner() -> AsyncGenerator[bytes, None]:
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
         complete = False
         try:
             async for chunk in raw_stream:
