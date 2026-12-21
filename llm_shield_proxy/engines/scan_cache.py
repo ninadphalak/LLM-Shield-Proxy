@@ -62,6 +62,7 @@ DETECTOR_SETTINGS = (
     "REDACTION_DISABLED_TYPES",
     "ENABLE_TIER3_ONNX_NER",
     "ONNX_MODEL_PATH",
+    "ONNX_MAX_WINDOWS_PER_TEXT",
 )
 
 _SECRET = os.urandom(32)  # never logged or stored; a restart empties the cache anyway

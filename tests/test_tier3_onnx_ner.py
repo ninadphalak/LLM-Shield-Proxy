@@ -226,3 +226,56 @@ def test_the_engine_labels_every_model_entity_as_person(onnx_engine):
     assert entities, "the model found nothing, so this documents nothing"
     assert {entity for entity, _ in entities} == {"PERSON"}
     assert any(value == "Lisbon" for _, value in entities), entities
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+def test_a_name_that_ends_the_text_is_found(onnx_engine, fallback_engine, stop):
+    text = f"The report was written by Maria Garcia{stop}"
+
+    assert _entities(fallback_engine, text) == []
+    assert _entities(onnx_engine, text) == [("PERSON", "Maria Garcia")]
+
+
+_PROSE = "The quarterly plan lists the open items for the team and the next steps for each one. "
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+@pytest.mark.parametrize("before", [20, 5, 40])
+def test_names_in_a_text_longer_than_the_model_input_are_found(onnx_engine, fallback_engine, caplog, before, stop):
+    """The model reads 512 tokens at a time; a name anywhere in a long text is still found, whole."""
+    text = "Please call Maria Garcia. " + _PROSE * before + "Please call Janet Wilson. " + _PROSE * 40
+    text += f"The report was written by Angela Merkel{stop}"
+    assert len(onnx_engine._tokenizer.encode(text).ids) > 800
+
+    assert _entities(fallback_engine, text) == []
+    assert _entities(onnx_engine, text) == [
+        ("PERSON", "Maria Garcia"), ("PERSON", "Janet Wilson"), ("PERSON", "Angela Merkel")
+    ]
+    assert "inference failed" not in caplog.text
+
+
+def test_a_name_at_a_window_edge_is_found_whole(onnx_engine):
+    """One name moved a token at a time past the end of the first window (512 tokens)."""
+    for words in range(480, 520, 3):
+        text = "word " * (words - 6) + "and we met with Maria Garcia about it. " + _PROSE * 20
+        assert ("PERSON", "Maria Garcia") in _entities(onnx_engine, text), words
+
+
+def test_a_hindi_name_at_a_cut_for_the_tokenizer_is_found_whole(onnx_engine):
+    """A long text goes to the tokenizer in parts; a vowel sign is not a place to cut."""
+    from llm_shield_proxy.engines import onnx_names
+
+    filler = "\u0915\u0932 \u0926\u092b\u093c\u094d\u0924\u0930 \u092e\u0947\u0902 \u092c\u0948\u0920\u0915 \u0939\u0941\u0908 \u0914\u0930 \u0938\u092c\u0928\u0947 \u092f\u094b\u091c\u0928\u093e \u092a\u0930 \u091a\u0930\u094d\u091a\u093e \u0915\u0940\u0964 "
+    name = "\u092a\u094d\u0930\u093f\u092f\u093e \u0936\u0930\u094d\u092e\u093e"
+    sentence = name + " \u0928\u0947 \u0930\u093f\u092a\u094b\u0930\u094d\u091f \u0932\u093f\u0916\u0940\u0964 "
+    tokenizer = onnx_engine._tokenizer
+    for shift in range(-4, len(name) + 4):
+        at = onnx_names._PART_CHARS - shift
+        full = at // len(filler)
+        text = filler * full + " " * (at - full * len(filler)) + sentence + filler * 8
+        ids: list = []
+        offsets: list = []
+        onnx_names._tokenize(tokenizer, text, 0, len(text), 10**6, ids, offsets)
+        whole = tokenizer.encode(text)
+        assert (ids, offsets) == (whole.ids[1:-1], whole.offsets[1:-1]), shift
+    assert any(name in value for _entity, value in _entities(onnx_engine, text))

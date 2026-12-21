@@ -494,6 +494,9 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_COULD_NOT_RUN
     if problem:
         print(f"{problem} Going on without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", file=sys.stderr)
+    if pii_engine.name_model_problem:
+        print(pii_engine.name_model_problem, file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
     # REDACTION_ALLOW_VALUES and REDACTION_DISABLED_TYPES apply here as in the proxy.
     from llm_shield_proxy.core.startup_checks import redaction_choices_check
 
@@ -506,13 +509,16 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
 
     vault = _CountingVault(_vault_for_default_mode())
     # The proxy's call for one text, with the profile a key without its own profile gets.
-    from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded
+    from llm_shield_proxy.engines.pii_engine import NameModelFailed, ScanBudgetExceeded, scan_limit_setting
 
     try:
         # Charged to PAYLOAD_MAX_SCAN_CHARS, as the proxy charges a request.
         redacted = pii_engine.redact_text(text, vault, active_profile=pii_engine.get_profile("redact-command"))  # type: ignore[arg-type]
     except ScanBudgetExceeded as exc:
-        print(f"The text is longer than PAYLOAD_MAX_SCAN_CHARS={exc.limit} allows one request to scan.", file=sys.stderr)
+        print(f"The text is longer than {scan_limit_setting(exc.limit)}={exc.limit} allows one request to scan.", file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
+    except NameModelFailed as exc:
+        print(f"The local name model (ONNX_MODEL_PATH) failed ({exc}), so nothing was redacted.", file=sys.stderr)
         return EXIT_COULD_NOT_RUN
     names_on = pii_engine.name_redaction_active
 

@@ -399,7 +399,8 @@ def test_a_role_that_turns_ner_off_is_not_served_names_from_the_cache(monkeypatc
 # T10: a failed NER inference is not stored, so the next identical request runs NER again.
 
 
-def test_a_failed_ner_inference_is_not_repeated_from_the_cache(proxy, ner):
+def test_a_failed_ner_inference_is_not_repeated_from_the_cache(monkeypatch, proxy, ner):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")  # FAIL_CLOSED refuses the first request
     ner.fail = True
     _status, first, _reply = _post(proxy, _chat(NAME_TEXT), _headers())
     _status, second, _reply = _post(proxy, _chat(NAME_TEXT), _headers())

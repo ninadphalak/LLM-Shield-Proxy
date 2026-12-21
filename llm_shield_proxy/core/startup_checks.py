@@ -236,6 +236,9 @@ def check_before_serving(settings: Any) -> None:
     problem = reader_problem()
     if problem:
         raise StartupRefusal(problem)
+    if pii_engine.name_model_problem:
+        # Until 1.12.0 the proxy started and replaced no names; only /readyz said so.
+        raise StartupRefusal(pii_engine.name_model_problem)
     ner_plugin_refusal, ner_plugin_warning = ner_plugin_check(settings, pii_engine)
     if ner_plugin_refusal:
         raise StartupRefusal(ner_plugin_refusal)
@@ -537,7 +540,7 @@ _report_load_problems: List[bool] = []
 
 
 def report_load_problems() -> None:
-    """Log the settings file and custom patterns problems found so far, and later ones."""
+    """Log the settings file, custom patterns and name model problems found so far, and later ones."""
     import sys
 
     _report_load_problems.append(True)
@@ -548,10 +551,11 @@ def report_load_problems() -> None:
     engine = getattr(sys.modules.get("llm_shield_proxy.engines.pii_engine"), "pii_engine", None)
     if engine is not None:
         load_problem_found(engine.custom_regex_problem)
+        load_problem_found(engine.name_model_problem)
 
 
 def load_problem_found(line: str) -> None:
-    """Called where a settings file or a custom patterns file is rejected."""
+    """Called where a settings file, a custom patterns file or a name model is rejected."""
     if not line or not _report_load_problems or line in _load_problems_reported:
         return
     import logging

@@ -93,6 +93,8 @@ def run_assessment(
     tier2 = settings.ENABLE_TIER2_ENTROPY if enable_tier2 is None else enable_tier2
     tier3 = settings.ENABLE_TIER3_ONNX_NER if enable_tier3 is None else enable_tier3
     engine = PIIEngine(enable_tier2=tier2, enable_tier3=tier3)
+    if engine.name_model_problem:
+        raise ValueError(engine.name_model_problem)
     # What actually ran, not what was asked for: --enable-tier3 with no model file loads
     # nothing, and a configured name service receives every record's text.
     onnx_model_loaded = bool(tier3 and engine._onnx_session is not None and engine._tokenizer is not None)

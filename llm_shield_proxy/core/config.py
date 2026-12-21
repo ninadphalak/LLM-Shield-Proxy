@@ -1045,6 +1045,19 @@ class Settings(BaseSettings):
     ONNX_MODEL_PATH: Optional[str] = Field(
         default=None, description="Filesystem path to quantized ONNX BERT-NER model weights"
     )
+    ONNX_MAX_WINDOWS_PER_TEXT: int = Field(
+        default=64,
+        gt=0,
+        description=(
+            "Most windows the local name model (ONNX_MODEL_PATH) reads of one text. The model reads "
+            "512 tokens at a time, so a longer text is read in overlapping windows; the default "
+            "holds 28,608 tokens: about 128,000 characters of English, 92,000 of Python, 48,000 of "
+            "JSON or 28,600 of Chinese. A request with a longer text is refused "
+            "with 413 (type scan_budget_exceeded) under FAIL_CLOSED. Under FAIL_OPEN it is "
+            "forwarded with the names in the windows that were read replaced, and a WARNING is "
+            "logged. Overridable per virtual key."
+        ),
+    )
     NER_PLUGIN_URL: Optional[str] = Field(
         default=None,
         description=(

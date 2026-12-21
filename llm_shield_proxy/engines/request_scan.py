@@ -54,6 +54,7 @@ from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
     scan_budget_error_message,
+    scan_limit_setting,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_query
 from llm_shield_proxy.engines.scan_cache import session_scope
@@ -119,7 +120,8 @@ def _nesting_refusal() -> RequestRefused:
 def budget_refusal(error: ScanBudgetExceeded, virtual_key_id: str, request_id: Optional[str]) -> RequestRefused:
     """413 for a request with more text than one request may scan. Sizes only, no content."""
     logger.warning(
-        "Request refused: its text exceeds PAYLOAD_MAX_SCAN_CHARS=%d (virtual key %s, request %s)",
+        "Request refused: its text exceeds %s=%d (virtual key %s, request %s)",
+        scan_limit_setting(error.limit),
         error.limit,
         virtual_key_id,
         request_id,

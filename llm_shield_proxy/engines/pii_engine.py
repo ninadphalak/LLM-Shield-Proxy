@@ -37,7 +37,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import ner_plugin, redaction_choices, scan_cache, syntax_hashes
+from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
@@ -2667,6 +2667,32 @@ class ScanBudgetExceeded(ValueError):
         super().__init__(f"Request text exceeds the scan budget of {limit} characters")
 
 
+class _NameWindows(int):
+    """A limit that is ONNX_MAX_WINDOWS_PER_TEXT, for the refusals that name the setting."""
+
+    setting = "ONNX_MAX_WINDOWS_PER_TEXT"
+
+
+class NameScanLimitExceeded(ScanBudgetExceeded):
+    """A request text is longer than the name model reads in ONNX_MAX_WINDOWS_PER_TEXT windows.
+
+    Raised under FAIL_CLOSED only: the request is refused on every route the way
+    ScanBudgetExceeded refuses it, and the refusal names this setting.
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(_NameWindows(limit))
+        self.args = (scan_budget_error_message(self.limit),)
+
+
+class NameModelFailed(RuntimeError):
+    """The local name model failed on a request text under FAIL_CLOSED. Never holds the text.
+
+    The routes answer it as any engine failure, and as a name service that fails
+    (ner_plugin.NamePluginFailed): 503, type dlp_failure, nothing forwarded.
+    """
+
+
 class _ScanBudget:
     """Characters one request may still pass through the detectors.
 
@@ -2733,8 +2759,21 @@ def check_scan_budget(characters: int) -> None:
         raise ScanBudgetExceeded(budget.limit)
 
 
+def scan_limit_setting(limit: int) -> str:
+    """The setting behind the `limit` of a ScanBudgetExceeded."""
+    return getattr(limit, "setting", "PAYLOAD_MAX_SCAN_CHARS")
+
+
 def scan_budget_error_message(limit: int) -> str:
     """The client-facing text of a scan_budget_exceeded refusal, the same on every path."""
+    if scan_limit_setting(limit) == _NameWindows.setting:
+        tokens = onnx_names.tokens_in(limit)
+        return (
+            f"One text in the request is longer than the name model reads (ONNX_MAX_WINDOWS_PER_TEXT={limit}: "
+            f"{limit} windows of 512 tokens, {tokens:,} tokens in all; about {round(tokens * 9 // 2, -2):,} characters of "
+            f"English, {round(tokens, -2):,} of Chinese). Send it in shorter messages, or raise "
+            "ONNX_MAX_WINDOWS_PER_TEXT for this key."
+        )
     return (
         f"The request carries more text than the proxy scans for one request "
         f"(PAYLOAD_MAX_SCAN_CHARS={limit}). Send less text per request, or "
@@ -2838,6 +2877,9 @@ class PIIEngine:
         )
         self._onnx_session: Optional[Any] = None
         self._tokenizer: Optional[Any] = None
+        self._name_window: int = onnx_names.MODEL_TOKENS
+        # Why the model at ONNX_MODEL_PATH could not be used, for the start-up check; "" when it could.
+        self.name_model_problem = ""
         self._compiled_profiles: Dict[str, CompiledProfile] = {}
         self._tenant_mappings: Dict[str, str] = {}
         self._global_strict_profile: CompiledProfile = CompiledProfile(name="global_strict")
@@ -2855,28 +2897,29 @@ class PIIEngine:
         if not (self.enable_tier3 and settings.ENABLE_TIER3_ONNX_NER and settings.ONNX_MODEL_PATH):
             return
 
+        path = settings.ONNX_MODEL_PATH
         try:
-            import os
-
             import onnxruntime as ort  # type: ignore
             from tokenizers import Tokenizer  # type: ignore
 
-            self._onnx_session = ort.InferenceSession(
-                settings.ONNX_MODEL_PATH,
-                providers=["CPUExecutionProvider"],
-            )
-
-            model_dir = os.path.dirname(settings.ONNX_MODEL_PATH)
-            tokenizer_path = os.path.join(model_dir, "tokenizer.json")
-            if os.path.exists(tokenizer_path):
-                self._tokenizer = Tokenizer.from_file(tokenizer_path)
-            else:
-                logger.warning("ONNX tokenizer.json not found in model directory. Tier 3 will fallback to regex.")
-                self._tokenizer = None
+            session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            tokenizer = Tokenizer.from_file(os.path.join(os.path.dirname(path), "tokenizer.json"))
+            self._name_window = onnx_names.window_size(session, tokenizer)
+            # One run on a fixed word, so a model that does not take what the proxy gives it
+            # (input_ids and attention_mask), or a missing numpy, shows here.
+            onnx_names.find_names(session, tokenizer, "test", 1, self._name_window)
+            self._onnx_session, self._tokenizer = session, tokenizer
         except Exception as exc:
-            logger.error("Failed to initialize ONNX NER pipeline: %s", exc)
-            self._onnx_session = None
-            self._tokenizer = None
+            why = "the `ner` extra is not installed" if isinstance(exc, ImportError) else type(exc).__name__
+            self.name_model_problem = (
+                f"The local name model at {path} (ONNX_MODEL_PATH) cannot be used ({why}), so names would not "
+                "be replaced. Fix: check that the model file is there with its tokenizer.json beside it and takes "
+                'input_ids and attention_mask, and that llm-shield-proxy is installed as "llm-shield-proxy[ner]". '
+                "Or set ENABLE_TIER3_ONNX_NER=false to start without name detection by this model."
+            )
+            from llm_shield_proxy.core.startup_checks import load_problem_found
+
+            load_problem_found(self.name_model_problem)  # logged only by commands that serve no traffic
 
     def _init_ner_plugin(self) -> None:
         """The name-detection service NER_PLUGIN_URL names, when Tier 3 is on. No call is made here."""
@@ -3021,6 +3064,8 @@ class PIIEngine:
 
     def _warn_if_ner_is_declared_but_unbacked(self) -> None:
         """Log once per (re)compile if a profile expects PERSON and no model can supply it."""
+        if self.name_model_problem:
+            return  # that line says why, and start-up refuses with it
         coverage = self.describe_ner_coverage()
         if coverage["name_redaction_active"] or not coverage["unbacked_profiles"]:
             return
@@ -3277,55 +3322,68 @@ class PIIEngine:
         # Model-backed only. With no session loaded this block does nothing and no PERSON
         # span is produced; see the comment block above TIER3_NER_ENTITIES for why there
         # is no regex fallback, and describe_ner_coverage() for how the gap is surfaced.
-        if self.enable_tier3 and self._onnx_session and self._tokenizer and not tier1_only:
+        # A text longer than the model's input is read in overlapping windows (onnx_names.py).
+        names_wanted = (
+            self.enable_tier3
+            and self._onnx_session
+            and self._tokenizer
+            and not tier1_only
+            and "PERSON" in active_profile.tier3_ner_entities
+        )
+        choices = None
+        if operator_choices and not (tier1_only or formats_of_1_8):
+            choices = redaction_choices.current(
+                settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
+            )
+        if names_wanted and not (choices is not None and "PERSON" in choices.disabled):
+            # A reply scanned on the event loop gets one window: more would hold up every other
+            # request. Identifiers and encoded data are read only when they fit one window.
+            on_loop = not metered and ner_plugin.on_event_loop()
+            max_windows = int(settings.ONNX_MAX_WINDOWS_PER_TEXT)
+            if on_loop or formats_of_1_8:
+                max_windows = 0 if formats_of_1_8 else 1
+            refuse = metered and not formats_of_1_8 and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED"
+            read_to_the_end = True
             with tracer.start_as_current_span("onnx_tier"):
                 try:
-                    import numpy as np  # type: ignore
-
-                    encoded = self._tokenizer.encode(text)
-                    input_ids = np.array([encoded.ids], dtype=np.int64)
-                    attention_mask = np.array([encoded.attention_mask], dtype=np.int64)
-
-                    ort_inputs = {
-                        self._onnx_session.get_inputs()[0].name: input_ids,
-                        self._onnx_session.get_inputs()[1].name: attention_mask,
-                    }
-                    logits = self._onnx_session.run(None, ort_inputs)[0]
-                    predictions = np.argmax(logits, axis=2)[0]
-
-                    current_entity = None
-                    current_start = -1
-
-                    for idx, pred_id in enumerate(predictions):
-                        # Simplified label parsing (assuming id > 0 means a named entity for now)
-                        if pred_id > 0:
-                            if current_entity is None:
-                                current_entity = "PERSON"
-                                current_start = idx
-                        else:
-                            if current_entity is not None:
-                                offsets = encoded.offsets
-                                if current_start < len(offsets) and idx - 1 < len(offsets):
-                                    start_char = offsets[current_start][0]
-                                    end_char = offsets[idx - 1][1]
-                                    if start_char < end_char:
-                                        match_text = text[start_char:end_char]
-                                        if current_entity in active_profile.tier3_ner_entities:
-                                            raw_spans.append(
-                                                (start_char, end_char, current_entity, match_text)
-                                            )
-                                current_entity = None
+                    names, read_to_the_end = onnx_names.find_names(
+                        self._onnx_session,
+                        self._tokenizer,
+                        text,
+                        max_windows,
+                        self._name_window,
+                        skip=excluded_interiors,
+                        whole=refuse,
+                    )
+                    raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
-                    # There is nothing to fall back to, and that is the point. A failed
-                    # inference means name redaction did not happen for this request; say
-                    # so at warning level rather than substituting a heuristic that would
-                    # make the gap invisible.
+                    # There is nothing to fall back to, and that is the point: no heuristic
+                    # stands in for the model. A request is refused under FAIL_CLOSED; other
+                    # text goes on without name redaction, and the log says so.
+                    if metered and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                        logger.error(
+                            "The local name model (ONNX_MODEL_PATH) failed (%s); the request is refused "
+                            "(FAIL_CLOSED). Fix the model, or set ENABLE_TIER3_ONNX_NER=false to turn it off",
+                            type(exc).__name__,
+                        )
+                        raise NameModelFailed(type(exc).__name__) from None
                     logger.warning(
                         "Tier 3 ONNX inference failed; NO name (PERSON) spans were produced "
                         "for this request and none were approximated (%s)",
                         type(exc).__name__,
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
+            if not read_to_the_end and not formats_of_1_8:
+                if refuse:
+                    raise NameScanLimitExceeded(max_windows)
+                logger.warning(
+                    "Names were looked for only in the first %d windows of a text of %d characters%s; "
+                    "names past them are not replaced",
+                    max_windows,
+                    len(text),
+                    " (a reply scanned on the event loop)" if on_loop else " (ONNX_MAX_WINDOWS_PER_TEXT)",
+                )
+                scan_cache.scan_incomplete()  # never repeat this result from the cache
 
         # Tier 3 through the operator's own name-detection service (NER_PLUGIN_URL). It runs
         # alongside the ONNX model when both are set; the overlap rule below merges them.
@@ -3374,11 +3432,6 @@ class PIIEngine:
             raw_spans = _without_lookalikes(text, raw_spans)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
-        choices = None
-        if operator_choices and not (tier1_only or formats_of_1_8):
-            choices = redaction_choices.current(
-                settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
-            )
         if choices is None:
             return _resolve_overlaps(text, raw_spans, formats_of_1_8)
         # The operator's choices, in this one place. A type turned off leaves before the overlap
