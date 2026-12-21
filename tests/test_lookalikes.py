@@ -1,8 +1,10 @@
 """Values that only look like a detected type, checked at the HTTP boundary.
 
 The detection scorecard's clean texts showed which ordinary text the proxy rewrote. These
-rule covers one of them: the user and private host of a database URL read as an email. Version
-and build numbers are not covered: "version 10.20.30.40" may name a real host, and a number
+rules cover a database URL's user on a private host read as an email, a bare nine-digit run or
+two groups of four digits read as a phone, and a card-shaped number with no issuer prefix that
+fails Luhn. Each number is still replaced next to a word that says what it is. Version and
+build numbers are not covered: "version 10.20.30.40" may name a real host, and a number
 glued to a dotted build number may be a real phone.
 Each rule here has a test that the lookalike reaches the provider unchanged and a test that
 the real value of the same shape is still replaced.
@@ -46,6 +48,11 @@ def _forwarded(text: str, httpx_mock) -> str:
 LOOKALIKES = [
     "DATABASE_URL=postgres://app@db.internal:5432/orders",
     "BROKER_URL=amqp://worker@queue.local:5672/",
+    "Order 857436502 was split into 5 shipments.",
+    "Pick an integer between 100000000 and 999999999.",
+    "Lot 2023-0441-B passed inspection.",
+    "Batch code 6770657476441275 failed the checksum.",
+    "ISBN 978-0-306-40615-7 for the citation.",
 ]
 
 
@@ -69,6 +76,18 @@ STILL_REPLACED = {
     "a UK phone with one dash": ("try 0207946-0958 for the UK office.", "0207946-0958"),
     "a phone with one dot": ("Call support at 212555.1234 today.", "212555.1234"),
     "a phone after a dotted number": ("Reference 2024.212555.1234 in your reply.", "212555.1234"),
+    "nine digits after 'SSN'": ("SSN 943836517 is on file.", "943836517"),
+    "nine digits next to 'tax'": ("Verify that 943836517 matches the tax record.", "943836517"),
+    "nine digits after 'social'": ("social: 943836517", "943836517"),
+    "a nine-digit mobile after 'mobile'": ("mobile 612345678 after 6pm", "612345678"),
+    "nine digits after a plus": ("WhatsApp +34 612345678", "612345678"),
+    "a Hong Kong number after 'call'": ("call 2345 6789 after 5", "2345 6789"),
+    "a Hong Kong number with its country code": ("+852 2345 6789", "2345 6789"),
+    "four groups of four digits": ("ref 1234 5678 9012 3456 x", "1234 5678"),
+    "a card number with an underscore after it": ("cc=4111 1111 1111 1111_", "4111"),
+    "a store card that fails Luhn after 'card'": ("Store card 9900123456789015 on file.", "9900123456789015"),
+    "a card that fails Luhn with a Visa prefix": ("Batch code 4096139566609581 failed.", "4096139566609581"),
+    "a card that fails Luhn next to 'payment'": ("payment ref 6770657476441275", "6770657476441275"),
     "an email on a public domain in a URL with a port": (
         "SMTP_URL=smtp://alice.smith@gmail.com:587",
         "alice.smith@gmail.com",

@@ -123,6 +123,15 @@ EVERY_CONTEXT = set(CONTEXTS) - NO_BOUNDARY
 KNOWN_LIMITS: dict[str, set[str]] = {
     "email plain": {"dash-joined"},
     "email upper case": {"dash-joined"},
+    # A bare run of nine digits with no SSN, tax or phone word near it is a lookalike since
+    # 1.13.0 (REDACT_LOOKALIKES=false). Where other digits sit next to it, it is still replaced.
+    "ssn digits only": {
+        "after colon, no space", "after period, no space", "alone", "angle brackets", "backticks",
+        "braces", "brackets", "code", "comma, no space", "crlf", "csv", "double quotes",
+        "end of text", "json", "json escaped in a string", "key=value", "markdown table",
+        "mixed list", "newline", "pipe", "semicolon", "sentence", "single quotes",
+        "start of text", "tab", "url path", "url query",
+    },
 }
 
 _ALNUM_GROUP = re.compile(r"[A-Za-z0-9]{4,}")
@@ -171,6 +180,21 @@ def test_each_format_in_each_context_never_reaches_the_provider(name, httpx_mock
     expected = KNOWN_LIMITS.get(name, set())
     assert not leaking - expected, f"{name!r} reaches the provider in {sorted(leaking - expected)}"
     assert not expected - leaking, f"{name!r} is now caught in {sorted(expected - leaking)}: update KNOWN_LIMITS"
+
+
+def test_with_redact_lookalikes_a_bare_ssn_never_reaches_the_provider(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
+    value = FORMATS["ssn digits only"]
+    templates = [template for context, template in CONTEXTS.items() if context not in NO_BOUNDARY]
+    sent = _forwarded_messages([template.format(v=value) for template in templates], httpx_mock)
+    assert not [text for template, text in zip(templates, sent) if _leaks(value, template, text)]
+
+
+@pytest.mark.parametrize("word", ["SSN", "ssn:", "Social Security", "tax ID", "SIN"])
+def test_a_bare_ssn_next_to_an_ssn_word_never_reaches_the_provider(word, httpx_mock):
+    value = FORMATS["ssn digits only"]
+    sent = _forwarded_messages([f"{word} {value} on file"], httpx_mock)
+    assert value not in sent[0], sent
 
 
 # Look-alike spellings the normalizer is meant to fold, and values split by a line wrap.

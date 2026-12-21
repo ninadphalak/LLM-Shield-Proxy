@@ -21,8 +21,12 @@ The false positives are deliberate and are NOT a bug to be optimised away:
   when this repository's finite IIN table does not know them; a typo can also make
   such a card fail Luhn.
 
-The coverage floor is the point of the design: Luhn is never a gate, because a real
-card with one transposed digit fails Luhn and must never reach an upstream.
+The coverage floor is the point of the design: Luhn alone is never a gate, because a real
+card with one transposed digit fails Luhn and must never reach an upstream. Since 1.13.0
+one narrow case is sent unchanged in request text by default (REDACT_LOOKALIKES=false): a
+card-shaped number whose digits start no known issuer prefix, that fails Luhn, and that has
+no card word ("card", "visa", "payment", ...) near it. That takes three strings below off
+the list; REDACT_LOOKALIKES=true puts them back.
 """
 
 from __future__ import annotations
@@ -89,8 +93,7 @@ def _spans_over(engine, text, needle):
     ]
 
 
-def test_over_redaction_rate_on_ordinary_business_text(engine):
-    """Record the honest precision cost of keeping every plausible card shape."""
+def _over_redaction(engine):
     dirty = 0
     spans = 0
     for text, protected in NON_PII:
@@ -98,8 +101,22 @@ def test_over_redaction_rate_on_ordinary_business_text(engine):
         if hits:
             dirty += 1
             spans += len(hits)
-    assert dirty == 17, f"documented corpus result changed: {dirty}/{len(NON_PII)} strings"
-    assert spans == 18, f"documented corpus result changed: {spans} spans"
+    return dirty, spans
+
+
+def test_over_redaction_rate_on_ordinary_business_text(engine):
+    """Record the honest precision cost of keeping every plausible card shape."""
+    dirty, spans = _over_redaction(engine)
+    assert dirty == 14, f"documented corpus result changed: {dirty}/{len(NON_PII)} strings"
+    assert spans == 15, f"documented corpus result changed: {spans} spans"
+
+
+def test_redact_lookalikes_restores_the_1_12_rate(engine, monkeypatch):
+    """With REDACT_LOOKALIKES=true every card shape is replaced, as in 1.12.0."""
+    from llm_shield_proxy.core.config import settings
+
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
+    assert _over_redaction(engine) == (17, 18)
 
 
 @pytest.mark.parametrize("value,why", MUST_REDACT)

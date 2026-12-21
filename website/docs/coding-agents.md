@@ -91,7 +91,7 @@ llm-shield-proxy --host 127.0.0.1 --port 8000
 
 The agent sends `sk-my-agent-key`. The proxy replaces it with the provider key.
 
-`SYNTAX_HASHES=keep` sends a hash written in its own syntax (`sha256:<hex>`, `sha512-` integrity strings, image digests, git's `commit`, `index` and `Merge:` lines) unchanged when no key-like word or credential label is near it. What it gives up: a password hash written that way, such as a line of `sha256:<hex>` in a file the agent reads, also reaches the provider. The default, `redact`, replaces these hashes as 1.8.0 did.
+`SYNTAX_HASHES=keep` sends a hash written in its own syntax (`sha256:<hex>`, `sha512-` integrity strings, image digests, git's `commit`, `index` and `Merge:` lines) unchanged when no key-like word or credential label is near it. What it gives up: a password hash written that way, such as a line of `sha256:<hex>` in a file the agent reads, also reaches the provider. Since 1.13.0 this is the default for all traffic; `redact` replaces these hashes, as 1.12.0 did.
 
 Set `SHIELD_ENCRYPTION_KEY` yourself and keep it. Without it, each proxy process picks a
 random key, so the made-up values that stand in for your data change after a restart and

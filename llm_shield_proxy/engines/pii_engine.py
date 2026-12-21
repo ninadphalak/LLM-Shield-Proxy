@@ -2055,9 +2055,71 @@ _PORT_AFTER = re.compile(r":\d{1,5}(?![0-9])")
 _PRIVATE_HOST_SUFFIXES = frozenset({"internal", "local", "localhost", "localdomain", "lan", "home", "corp", "intranet", "svc"})
 
 
+# Words that say a nearby bare number is a phone, or a US, Canadian or tax identity number.
+# A number with one of these near it is replaced whatever its shape.
+_PHONE_WORDS = re.compile(
+    r"(?i)(?<![a-z])(?:phone|tel|telephone|call|calling|mobile|cell|whatsapp|sms|text me|fax|dial|"
+    r"ring|contact|reach me|landline)(?![a-z])"
+)
+_IDENTITY_WORDS = re.compile(
+    r"(?i)(?<![a-z])(?:ssn|ssns|social|security|sin|tin|itin|ein|taxpayer|tax id|tax number|"
+    r"national id|id number|identity|tax|taxes|irs|w-2|w2|1099)(?![a-z])"
+)
+_CARD_WORDS = re.compile(
+    r"(?i)(?<![a-z])(?:card|cards|visa|mastercard|amex|discover|cc|ccn|pan|credit|debit|payment|"
+    r"billing|charge)(?![a-z])"
+)
+_CONTEXT_BEFORE = 48
+_CONTEXT_AFTER = 24
+_FOUR_FOUR = re.compile(r"[0-9]{4}[ .-][0-9]{4}")
+_DIGIT_NEXT_BEFORE = re.compile(r"[0-9][ .\-_/]?\Z")
+_DIGIT_NEXT_AFTER = re.compile(r"[ .\-_/]?[0-9]")
+
+
+def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
+    """Whether one of `words` is within a few words of text[start:end], on the same line."""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end < 0:
+        line_end = len(text)
+    before = text[max(line_start, start - _CONTEXT_BEFORE) : start]
+    after = text[end : min(line_end, end + _CONTEXT_AFTER)]
+    return words.search(before) is not None or words.search(after) is not None
+
+
 def _lookalike(text: str, span: _Span) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
+    if entity_type == "PHONE":
+        if any(_near(text, start, end, words) for words in (_PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS)):
+            return False
+        before = text[max(0, start - 2) : start]
+        if "+" in before or "(" in before or "+" in matched or "(" in matched:
+            return False
+        # Part of a longer run of digit groups ("4111 1111 1111 1111"): the run may be a card
+        # or a phone the patterns split, so it is not judged by this piece alone.
+        if _DIGIT_NEXT_BEFORE.search(text, max(0, start - 2), start) or _DIGIT_NEXT_AFTER.match(text, end):
+            return False
+        # "Order 857436502": nine digits with nothing around them that says phone or SSN. A
+        # nine-digit SSN or a phone written without separators next to such a word is still
+        # replaced.
+        if len(matched) == 9 and matched.isdigit():
+            return True
+        # "Lot 2023-0441", "... 01 2345 6784": two groups of four. Hong Kong and Singapore
+        # write local numbers this way; next to a phone word they are still replaced.
+        return _FOUR_FOUR.fullmatch(matched) is not None
+    if entity_type == "CREDIT_CARD":
+        # "Batch code 2325411616183968": card-shaped, but no card issuer starts with these
+        # digits and the Luhn check digit is wrong, so it cannot be charged. A number with a
+        # known issuer prefix, or one that passes Luhn, is still replaced.
+        # Next to a card word it is still replaced, typo or not.
+        digits = "".join(character for character in matched if character.isdigit())
+        return (
+            not _near(text, start, end, _CARD_WORDS)
+            and _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS
+            and not _is_payment_iin(digits)
+            and not _luhn_ok(digits)
+        )
     if entity_type == "EMAIL":
         # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
         # on a private host name, so no mailbox. "smtp://alice@gmail.com:587" names a public
@@ -2078,7 +2140,16 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
-    return [span for span in raw_spans if not _lookalike(text, span)]
+
+    def overlapped(span: _Span) -> bool:
+        # A shape that another detection also touches ("219-09-1000-219-09-1001", two SSNs
+        # and the card shape over both) is judged with that detection, so it stays.
+        return any(
+            other is not span and other[2] != span[2] and other[0] < span[1] and span[0] < other[1]
+            for other in raw_spans
+        )
+
+    return [span for span in raw_spans if not (_lookalike(text, span) and not overlapped(span))]
 
 
 # Types found by what stands next to the value (a label, "born on", a street word) rather
