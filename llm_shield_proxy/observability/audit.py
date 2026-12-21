@@ -317,19 +317,37 @@ class AuditLogger:
                         # Security Note: Never let signing failures break hash-chain continuity.
                         pass
 
+                    persisted = False
                     if cls._durable_sink is not None:
                         cls._durable_sink.append(final_str)
+                        # The record is in the durable file, so the chain moves on now. If
+                        # the log stream fails below, the next record must still follow this
+                        # one; otherwise it reuses this sequence and previous_hash and the
+                        # file reads as tampered from then on.
+                        cls._last_hash = new_hash
+                        cls._sequence = next_sequence
+                        persisted = True
 
-                    if severity == "CRITICAL":
-                        audit_logger.critical(final_str)
-                    elif severity == "WARNING":
-                        audit_logger.warning(final_str)
-                    else:
-                        audit_logger.info(final_str)
+                    try:
+                        if severity == "CRITICAL":
+                            audit_logger.critical(final_str)
+                        elif severity == "WARNING":
+                            audit_logger.warning(final_str)
+                        else:
+                            audit_logger.info(final_str)
 
-                    for handler in audit_logger.handlers:
-                        handler.flush()
-                    sys.stdout.flush()
+                        for handler in audit_logger.handlers:
+                            handler.flush()
+                        sys.stdout.flush()
+                    except Exception as stream_exc:
+                        if not persisted:
+                            raise
+                        # The durable file has the record, which is what the caller waits
+                        # for. The type and the OS error name only, as below.
+                        logger.error(
+                            "Audit record persisted, but writing it to the log stream failed (%s)",
+                            _error_names(stream_exc),
+                        )
 
                     cls._last_hash = new_hash
                     cls._sequence = next_sequence

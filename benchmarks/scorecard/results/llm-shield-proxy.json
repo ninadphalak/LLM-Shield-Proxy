@@ -7,7 +7,7 @@
   "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
   "python": "3.13.18"
  },
- "median_ms_per_record": 0.079,
+ "median_ms_per_record": 0.078,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
