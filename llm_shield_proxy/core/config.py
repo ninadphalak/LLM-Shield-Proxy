@@ -1091,7 +1091,8 @@ class Settings(BaseSettings):
         description=(
             "Answers of the name-detection service kept in memory, by a keyed digest of the text "
             "(offsets only, never the text), so text a chat client sends again on every turn is "
-            "not sent to the service again. 0 turns it off."
+            "not sent to the service again. All answers together hold at most 5 names per entry "
+            "allowed here (at least 10,000); past either limit the oldest go. 0 turns it off."
         ),
     )
     CUSTOM_REGEX_PATH: Optional[str] = Field(
