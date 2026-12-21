@@ -343,3 +343,74 @@ def test_the_tokenizer_file_cannot_cut_a_text_short():
     assert tokenizer.truncation is None
     assert onnx_names.window_size(session("batch", "sequence"), tokenizer) == MODEL_TOKENS
     assert onnx_names.window_size(session(1, 256), tokenizer) == 256
+
+
+# A model run that fails.
+
+
+@pytest.fixture
+def broken(monkeypatch):
+    model = _use(monkeypatch)
+
+    def fail(_outputs, _inputs):
+        raise RuntimeError("cannot run on Ravi Kumar")
+
+    monkeypatch.setattr(model, "run", fail)
+
+
+def test_a_request_is_refused_when_the_model_fails_under_fail_closed(broken, provider, caplog):
+    caplog.set_level(logging.DEBUG)
+    status, received, reply = provider("please ask Ravi Kumar")
+    assert (status, received) == (503, None)
+    assert reply.json()["error"]["type"] == "dlp_failure"
+    assert "ONNX_MODEL_PATH) failed (RuntimeError)" in caplog.text and "ENABLE_TIER3_ONNX_NER=false" in caplog.text
+    assert "Ravi" not in caplog.text and "Ravi" not in reply.text
+
+
+def test_a_request_goes_on_with_a_warning_when_the_model_fails_under_fail_open(monkeypatch, broken, provider, caplog):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    status, received, _reply = provider("please ask Ravi Kumar at ravi@example.com")
+    assert (status, received) == (200, "please ask Ravi Kumar at [EMAIL_1]")
+    assert "NO name (PERSON) spans" in caplog.text and "Ravi" not in caplog.text
+
+
+def test_an_mcp_call_is_not_forwarded_when_the_model_fails(monkeypatch, broken, httpx_mock):
+    pytest.importorskip("numpy")
+    from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
+    from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
+
+    class Policy(BasePolicyResolver):
+        async def resolve_policy(self, virtual_key: str) -> dict:
+            return {"allowed_tools": ["write_note"], "blocked_tools": []}
+
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({KEY}))
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setitem(app.dependency_overrides, get_mcp_policy_resolver, lambda: Policy())
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": KEY, "X-Shield-Upstream-URL": "http://93.184.216.34/mcp"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+              "params": {"name": "write_note", "arguments": {"note": "please ask Ravi Kumar"}}},
+    )
+    assert response.status_code >= 500 and "Ravi" not in response.text
+    assert httpx_mock.get_requests() == []
+
+
+def test_the_guard_route_refuses_when_the_model_fails(monkeypatch, broken):
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    response = client.post(
+        "/v1/guard/redact",
+        headers={"X-Session-ID": "name-model", "Authorization": "Bearer dev-key"},
+        json={"texts": ["please ask Ravi Kumar"]},
+    )
+    # The answer this route gives for every engine failure, the name service included.
+    assert (response.status_code, response.json()["error"]["type"]) == (500, "redaction_error")
+    assert "Ravi" not in response.text
+
+
+def test_a_reply_is_read_on_when_the_model_fails(broken, caplog):
+    """Reply text is never refused, on the event loop or off it."""
+    assert pii_engine.detect_spans("please ask Ravi Kumar", metered=False) == []
+    assert "NO name (PERSON) spans" in caplog.text

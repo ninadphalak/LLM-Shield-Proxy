@@ -11,7 +11,10 @@ import logging
 import sys
 import types
 
-from llm_shield_proxy.engines.pii_engine import PIIEngine
+import pytest
+
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import NameModelFailed, PIIEngine
 from llm_shield_proxy.engines.vault import VaultStore
 
 PLANTED = "123-45-6789"
@@ -45,6 +48,11 @@ def test_onnx_inference_error_logs_type_only(monkeypatch, caplog):
     engine._onnx_session = object()
     engine._tokenizer = _Tokenizer()
     caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    with pytest.raises(NameModelFailed) as refused:
+        engine.detect_spans(f"my number is {PLANTED}")
+    assert str(refused.value) == "ValueError"
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
     engine.detect_spans(f"my number is {PLANTED}")
     assert calls, "the Tier 3 inference path was not reached: the tokenizer was never called"
     logged = _everything_logged(caplog)

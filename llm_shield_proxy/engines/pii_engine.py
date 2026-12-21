@@ -2685,6 +2685,14 @@ class NameScanLimitExceeded(ScanBudgetExceeded):
         self.args = (f"A request text needs more than {limit} windows of the name model",)
 
 
+class NameModelFailed(RuntimeError):
+    """The local name model failed on a request text under FAIL_CLOSED. Never holds the text.
+
+    The routes answer it as any engine failure, and as a name service that fails
+    (ner_plugin.NamePluginFailed): 503, type dlp_failure, nothing forwarded.
+    """
+
+
 class _ScanBudget:
     """Characters one request may still pass through the detectors.
 
@@ -3340,10 +3348,16 @@ class PIIEngine:
                     )
                     raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
-                    # There is nothing to fall back to, and that is the point. A failed
-                    # inference means name redaction did not happen for this request; say
-                    # so at warning level rather than substituting a heuristic that would
-                    # make the gap invisible.
+                    # There is nothing to fall back to, and that is the point: no heuristic
+                    # stands in for the model. A request is refused under FAIL_CLOSED; other
+                    # text goes on without name redaction, and the log says so.
+                    if metered and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                        logger.error(
+                            "The local name model (ONNX_MODEL_PATH) failed (%s); the request is refused "
+                            "(FAIL_CLOSED). Fix the model, or set ENABLE_TIER3_ONNX_NER=false to turn it off",
+                            type(exc).__name__,
+                        )
+                        raise NameModelFailed(type(exc).__name__) from None
                     logger.warning(
                         "Tier 3 ONNX inference failed; NO name (PERSON) spans were produced "
                         "for this request and none were approximated (%s)",
