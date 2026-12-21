@@ -1,8 +1,8 @@
 """Values that only look like a detected type, checked at the HTTP boundary.
 
 The detection scorecard's clean texts showed which ordinary text the proxy rewrote. These
-rules cover three of them: a version number read as an IP address, a database URL's user read
-as an email, and a build number read as a phone.
+rules cover two of them: a database URL's user read as an email, and a build number read as a
+phone. A four-part version number is not covered: "version 10.20.30.40" may name a real host.
 Each rule here has a test that the lookalike reaches the provider unchanged and a test that
 the real value of the same shape is still replaced.
 """
@@ -43,8 +43,6 @@ def _forwarded(text: str, httpx_mock) -> str:
 # --- Lookalikes reach the provider unchanged ---------------------------------------------------
 
 LOOKALIKES = [
-    "Upgrade from version 4.2.1.0 to 4.3.0.",
-    "The firmware 10.20.30.40 build is stable.",
     "DATABASE_URL=postgres://app@db.internal:5432/orders",
     "The build number is 10.0.19045.3803.",
 ]
@@ -60,6 +58,8 @@ def test_a_lookalike_reaches_the_provider_unchanged(text, httpx_mock):
 STILL_REPLACED = {
     "an IP address after another word": ("Connect to 10.20.30.40 now.", "10.20.30.40"),
     "an IP address after 'server'": ("server 4.2.1.0 is down", "4.2.1.0"),
+    "an IP address after 'version'": ("the server is running version 10.20.30.40", "10.20.30.40"),
+    "an IP address after 'firmware'": ("The firmware 10.20.30.40 build is stable.", "10.20.30.40"),
     "an email in a URL with no port": ("see https://alice.smith@example.com/x", "alice.smith@example.com"),
     "an email": ("mail alice.smith@example.com today", "alice.smith@example.com"),
     "a phone": ("call 415-555-0134 now", "415-555-0134"),

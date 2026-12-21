@@ -2049,17 +2049,12 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
 # Numbers and addresses that only look like a detected type, recognised by the shape or the
 # text right next to them. Each rule is narrow on purpose: a value it leaves alone has to be
 # one that cannot be the type it looks like, or one the text itself says is something else.
-_VERSION_BEFORE = re.compile(r"(?i)(?:^|[^A-Za-z0-9_])(?:version|release|build|firmware)[ \t]+$")
 _PORT_AFTER = re.compile(r":\d{1,5}(?![0-9])")
 
 
 def _lookalike(text: str, span: _Span) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
-    if entity_type == "IP_ADDRESS":
-        # "version 4.2.1.0": a version number with four parts. Only an IPv4 shape, and only
-        # with the word right before it.
-        return "." in matched and ":" not in matched and _VERSION_BEFORE.search(text, max(0, start - 24), start) is not None
     if entity_type == "EMAIL":
         # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
         # not a mailbox.
@@ -2076,9 +2071,9 @@ def _lookalike(text: str, span: _Span) -> bool:
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
-    """`raw_spans` without lookalikes: an IPv4 shape right after "version", the user and
-    host of a URL with a port, and a "phone" with a group of five digits or more before its
-    last four.
+    """`raw_spans` without lookalikes: the user and host of a URL with a port, and a "phone"
+    with a group of five digits or more before its last four. A four-part version number is
+    not one of them: "version 10.20.30.40" may name a real host, so it is still replaced.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
