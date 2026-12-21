@@ -67,9 +67,9 @@ python benchmarks/scorecard/scorecard.py page
 The Detection Scorecard workflow (`.github/workflows/scorecard.yml`) reruns Presidio and LLM
 Guard whenever this directory changes, every Monday and on demand. It compares each fresh
 run with the committed file and uploads the fresh file as an artifact. Model inference on
-another CPU can flip a borderline score, so each figure may move by one percentage point or by
-two values, whichever is more. On a data type with 68 labeled values, one flipped value moves
-recall by 1.5 points.
+another CPU can flip borderline scores, so each figure may move by one percentage point or by
+four values, whichever is more. LLM Guard caught 64, 65 and 68 of the 68 AWS access key IDs on
+three runs of the same code.
 
 ## Measured on unreleased code
 

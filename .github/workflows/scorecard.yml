@@ -9,7 +9,7 @@ name: Detection Scorecard
 # The comparison jobs install Presidio (with a spaCy model) and LLM Guard (with PyTorch and a
 # transformer model), which takes several minutes, so they run only when the scorecard itself
 # changes, every Monday, and on demand. They rerun each tool, compare it with the committed
-# result, allowing a value or two to flip (see allowed_drift in scorecard.py), and upload the
+# result, allowing a few values to flip (see allowed_drift in scorecard.py), and upload the
 # fresh result file as an artifact so it can be committed.
 
 on:

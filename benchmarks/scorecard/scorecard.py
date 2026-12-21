@@ -701,12 +701,12 @@ def _denominators(metrics: Dict[str, Any]) -> Dict[str, int]:
     return out
 
 
-def allowed_drift(denominator: int, points: float = 0.01, values: int = 2) -> float:
+def allowed_drift(denominator: int, points: float = 0.01, values: int = 4) -> float:
     """How far a figure may move between two runs of a model-based tool before it counts.
 
     The larger of `points` (one percentage point) and `values` values out of `denominator`.
-    Model inference on another CPU can flip a borderline score, and on a data type with 68
-    labeled values one flipped value alone moves recall by 1.5 points.
+    Model inference on another CPU can flip borderline scores: LLM Guard 0.3.16 with the same
+    packages caught 64, 65 and 68 of the 68 AWS access key IDs on three runs of the same code.
     """
     return max(points, values / denominator) if denominator else points
 
