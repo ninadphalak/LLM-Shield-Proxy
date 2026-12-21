@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any, Collection, Dict, NamedTuple
+from typing import Any, Collection, Dict, List, NamedTuple
+
+_MAX_SHOWN_ROLES = 5
 
 
 class PolicyFileError(ValueError):
@@ -22,6 +24,7 @@ class PolicyFile(NamedTuple):
     policies: Dict[Any, Any]  # key (or its fingerprint, or "default_role") to its role
     digest: str  # SHA-256 of the content
     empty: bool  # nothing in the file: no policy, as with no file
+    warnings: List[str]
 
 
 def _yaml_problem(exc: Exception) -> str:
@@ -58,11 +61,14 @@ def _role_label(role_name: Any, secret_names: Collection[Any], key_prefixes: tup
 
 
 def read_policies(
-    path: str, *, valid_keys: Collection[str] = (), key_prefixes: tuple[str, ...] = ("sk-",)
+    path: str, *, fail_closed: bool, valid_keys: Collection[str] = (), key_prefixes: tuple[str, ...] = ("sk-",)
 ) -> PolicyFile:
     """The policies in the file at `path`.
 
-    A key whose role is not defined is left out of the map.
+    A key whose role is not defined is left out of the map, so it is an unmapped key. That is
+    an error where an unmapped key is served (`default_role`, or `fail_closed` off), because
+    the key would get other permissions than its role's. Where an unmapped key is refused, it
+    is a warning. An undefined `default_role` follows the same rule.
     """
     try:
         with open(path, "rb") as f:
@@ -78,7 +84,7 @@ def read_policies(
 
     digest = hashlib.sha256(content).hexdigest()
     if data is None:
-        return PolicyFile({}, digest, True)
+        return PolicyFile({}, digest, True, [])
     if not isinstance(data, dict):
         raise PolicyFileError("its top level is not a mapping with 'roles' and 'virtual_keys'")
     roles, virtual_keys = _section(data, "roles"), _section(data, "virtual_keys")
@@ -90,12 +96,34 @@ def read_policies(
 
     policies: Dict[Any, Any] = {}
     default_role = data.get("default_role")
-    if default_role and _is_defined(default_role, roles):
-        policies["default_role"] = roles[default_role]
-    for key, role_name in virtual_keys.items():
+    undefined: List[str] = []
+    if default_role:
+        if _is_defined(default_role, roles):
+            policies["default_role"] = roles[default_role]
+        else:
+            undefined.append(f"'default_role' names {_role_label(default_role, secret_names, key_prefixes)}")
+    for position, (key, role_name) in enumerate(virtual_keys.items(), 1):
         if _is_defined(role_name, roles):
             policies[key] = roles[role_name]
-    return PolicyFile(policies, digest, False)
+        else:
+            undefined.append(
+                f"entry {position} under 'virtual_keys' names {_role_label(role_name, secret_names, key_prefixes)}"
+            )
+
+    warnings: List[str] = []
+    if undefined:
+        more = len(undefined) - _MAX_SHOWN_ROLES
+        found = "; ".join(undefined[:_MAX_SHOWN_ROLES]) + (f"; and {more} more" if more > 0 else "")
+        found += ", which 'roles' does not define" if len(undefined) == 1 else ". 'roles' defines none of these"
+        if "default_role" in policies or not fail_closed:
+            raise PolicyFileError(found)
+        warnings.append(f"{found}. Every key without a role is refused with HTTP 403.")
+    if not policies and not undefined:
+        effect = "every key is refused with HTTP 403" if fail_closed else "every key gets the global settings"
+        warnings.append(
+            f"it gives no key a role and sets no default_role, so per-key policy is not in force and {effect}."
+        )
+    return PolicyFile(policies, digest, False, warnings)
 
 
 def exists(path: str) -> bool:

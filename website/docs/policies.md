@@ -93,6 +93,25 @@ with status 2. The line never shows a key. The start stops when:
 With no file at the default path, the proxy starts without per-key policy, and every key gets the
 global settings.
 
+A role name that is not under `roles` is checked too. A key that names one is treated as a key
+with no role, and what happens depends on what such a key gets:
+
+| Keys with no role get | At start-up | On reload |
+| :--- | :--- | :--- |
+| `HTTP 403` (`FAIL_CLOSED`, no usable `default_role`) | One warning. The proxy starts and refuses the key. | One warning. The new file is applied and the key is refused. |
+| The `default_role` | The proxy does not start. | One error. The policy in force stays. |
+| The global settings (`FAIL_OPEN`) | The proxy does not start. | One error. The policy in force stays. |
+
+A `default_role` that is not under `roles` follows the first and the last row. The message names
+the role and the entry's position under `virtual_keys`, counted from 1.
+
+A policy file that defines nothing does not stop the start. One warning says that per-key policy
+is not in force:
+
+- An empty file, or one with only comments: every key gets the global settings.
+- A file that gives no key a role and sets no `default_role`: under `FAIL_CLOSED` every key is
+  refused with `HTTP 403`, under `FAIL_OPEN` every key gets the global settings.
+
 ## Reload Behavior
 
 The proxy checks the `policies.yaml` file for changes every 5 seconds (configurable via

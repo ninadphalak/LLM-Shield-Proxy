@@ -2,6 +2,8 @@
 
 * A policies file that cannot be put in force stops the start with one line naming the file
   and the reason. On a hot reload the policy in force stays and one ERROR is logged.
+* A key that names a role the file does not define never gets wider permissions than a role.
+* A policies file that defines nothing is reported at start-up.
 
 No message carries a key: the tests put made-up keys in the files and look for them.
 """
@@ -36,6 +38,7 @@ KEY_ONE = "pol-start-" + "key-one-7q"
 KEY_TWO = "pol-start-" + "key-two-8r"
 ROLES = "roles:\n  small:\n    MAX_PAYLOAD_SIZE_BYTES: 20\n  big: {}\n"
 SOUND = f"{ROLES}virtual_keys:\n  {KEY_ONE}: small\n  {KEY_TWO}: big\n"
+NOT_IN_FORCE = "per-key policy is not in force"
 
 
 @pytest.fixture
@@ -195,3 +198,90 @@ async def test_a_reload_that_fails_keeps_the_policy_in_force_and_logs_one_error(
     policies.write_text(UNUSABLE["not yaml"][0], encoding="utf-8")
     settings.reload_policies()
     assert len(_errors(caplog)) == 2
+
+
+# --- Roles that are not defined --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode, default", [("FAIL_CLOSED", "default_role: big\n"), ("FAIL_OPEN", "")])
+def test_a_key_with_an_undefined_role_stops_the_start_where_it_would_be_served(policies, monkeypatch, mode, default):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_TWO}: big\n  {KEY_ONE}: smal\n{default}", encoding="utf-8")
+    text = _refusal()
+    assert "entry 2 under 'virtual_keys' names role 'smal'" in text and str(policies) in text
+
+
+def test_an_undefined_default_role_stops_the_start_where_unmapped_keys_are_served(policies, monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: small\ndefault_role: smal\n", encoding="utf-8")
+    assert "'default_role' names role 'smal'" in _refusal()
+
+
+@pytest.mark.parametrize("role", [KEY_TWO, "sk-" + "made-up-7q", "x" * 80, "[small]"])
+def test_a_role_name_that_may_be_a_key_is_not_shown(policies, monkeypatch, role):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: {role}\n", encoding="utf-8")
+    text = _refusal()
+    assert "entry 1 under 'virtual_keys'" in text and role not in text
+
+
+@pytest.mark.asyncio
+async def test_an_undefined_role_is_a_warning_where_the_key_is_refused(policies, monkeypatch, caplog):
+    """FAIL_CLOSED without a default_role: the key gets 403, so it gains nothing and the
+    other keys are served."""
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: smal\n  {KEY_TWO}: small\ndefault_role: bigg\n", encoding="utf-8")
+    warnings = _start_warnings(caplog, monkeypatch)
+    assert len(warnings) == 1
+    assert "'default_role' names role 'bigg'" in warnings[0] and "entry 1 under 'virtual_keys' names role 'smal'" in warnings[0]
+    assert "refused with HTTP 403" in warnings[0]
+    assert [await _status(k) for k in (KEY_ONE, KEY_TWO)] == [403, 413]
+
+
+@pytest.mark.asyncio
+async def test_a_reload_with_an_undefined_role_keeps_the_policy_in_force(policies, caplog):
+    policies.write_text(SOUND + "default_role: big\n", encoding="utf-8")
+    check_before_serving(settings)
+    policies.write_text((SOUND + "default_role: big\n").replace(f"{KEY_ONE}: small", f"{KEY_ONE}: smal"), encoding="utf-8")
+    settings.reload_policies()
+    settings.reload_policies()
+    errors = _errors(caplog)
+    assert len(errors) == 1 and "role 'smal'" in errors[0]
+    assert await _status(KEY_ONE) == 413
+
+
+@pytest.mark.asyncio
+async def test_a_role_taken_out_on_reload_takes_effect_where_its_keys_are_refused(policies, caplog):
+    """Deleting a role withdraws it: the key is refused at the next poll, not kept on the old role."""
+    policies.write_text(SOUND, encoding="utf-8")
+    check_before_serving(settings)
+    policies.write_text(f"roles:\n  big: {{}}\nvirtual_keys:\n  {KEY_ONE}: small\n  {KEY_TWO}: big\n", encoding="utf-8")
+    settings.reload_policies()
+    assert await _status(KEY_ONE) == 403
+    assert _errors(caplog) == [] and "role 'small'" in caplog.text
+
+
+# --- A file that defines nothing -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", ["", "# to be filled in\n"])
+def test_an_empty_policies_file_is_one_warning(policies, monkeypatch, caplog, body):
+    policies.write_text(body, encoding="utf-8")
+    warnings = _start_warnings(caplog, monkeypatch)
+    assert len(warnings) == 1 and str(policies) in warnings[0]
+    assert NOT_IN_FORCE in warnings[0] and "global settings" in warnings[0]
+    # The first policy written to it later is applied by the poll.
+    policies.write_text(SOUND, encoding="utf-8")
+    settings.reload_policies()
+    assert set(settings._flattened_policies) == {KEY_ONE, KEY_TWO}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["{}\n", ROLES, "roles:\nvirtual_keys:\n"])
+@pytest.mark.parametrize("mode, effect", [("FAIL_CLOSED", "HTTP 403"), ("FAIL_OPEN", "global settings")])
+async def test_a_policies_file_that_gives_no_key_a_role_is_one_warning(policies, monkeypatch, caplog, body, mode, effect):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    policies.write_text(body, encoding="utf-8")
+    warnings = _start_warnings(caplog, monkeypatch)
+    assert len(warnings) == 1 and NOT_IN_FORCE in warnings[0] and effect in warnings[0]
+    if mode == "FAIL_CLOSED":
+        assert await _status(KEY_ONE) == 403

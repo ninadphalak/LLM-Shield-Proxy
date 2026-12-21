@@ -1653,6 +1653,7 @@ class Settings(BaseSettings):
                         return "", []
             loaded = read_policies(
                 path,
+                fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED",
                 valid_keys=self.valid_virtual_keys_set,
                 key_prefixes=("sk-", *self.byok_key_prefixes),
             )
@@ -1664,14 +1665,16 @@ class Settings(BaseSettings):
         if loaded.empty:
             if self._policies_loaded and not starting:
                 return f"{shown} was not applied: it is empty. Fix the file.", []
+            warnings = [f"{shown} is empty, so per-key policy is not in force and every key gets the global settings."]
         else:
             self._flattened_policies = types.MappingProxyType(loaded.policies)
             self._policies_loaded = True
+            warnings = [f"{shown}: {warning}" for warning in loaded.warnings]
             logger.info("Successfully hot-reloaded policies.yaml")
         self._policies_path = path
         self._policies_mtime = current_mtime
         self._policies_digest = loaded.digest
-        return "", []
+        return "", warnings
 
 
 request_policy_ctx: contextvars.ContextVar[dict] = contextvars.ContextVar("request_policy_ctx", default={})
