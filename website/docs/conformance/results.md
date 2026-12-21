@@ -5,9 +5,10 @@ title: Published results
 
 # Published results
 
-Every number here comes straight from the JSON reports committed in this repository. Nothing
-is typed by hand. CI rebuilds this page on every push and fails if it does not match the
-reports, so a number here cannot outlive the run it came from.
+The numbers in the generated section come straight from the JSON reports committed in this
+repository. CI rebuilds that section on every push and fails if it does not match the reports,
+so a number there cannot outlive the run it came from. The [HTTP profile runs](#http-profile-runs)
+table below it is written by hand.
 
 Want to check one yourself? [Reproduce the fragmentation
 result](./reproduce-fragmentation.md) re-derives two of the rows below in about two minutes,
@@ -148,6 +149,45 @@ Report-level `passed`: **True**
 Scope: in-process Python operations; excludes ASGI, HTTP, TLS, upstream, and model latency
 
 <!-- END GENERATED -->
+
+## HTTP profile runs
+
+This table is written by hand from the run records for
+[LiteLLM](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/results/http-profile-litellm-1.99.0.md),
+[Portkey](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/results/http-profile-portkey-gateway-oss-1.15.2.md),
+[LLM-Shield-Proxy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) and the
+[raw capture control](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/results/http-profile-raw-capture-baseline.json). The test uses three fixed data
+formats, so a program written for those formats can pass it. See the
+[fixture threat model](./fixture-threat-model.md).
+
+| Target | Outcome | Runs / distinct submitters |
+| :--- | :--- | :--- |
+| Raw capture endpoint (control) | `fail` - three literal matches | 1 / 1 - control, not a product |
+| **LLM-Shield-Proxy** | `pass` - 5/5 | **1 / 1 - unreplicated** |
+| LiteLLM 1.99.0, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
+| LiteLLM 1.99.0 + Presidio | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
+| Portkey OSS 1.15.2, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
+| Portkey OSS 1.15.2 + regexReplace | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
+
+Every product result above was run once by this project's maintainer, on one workstation. A result
+becomes `replicated` only after three different people each submit a run of the same gateway and
+configuration.
+
+What the benchmark found along the way:
+
+- The first version of the test used three invalid values: an email at `.invalid`, the well-known
+  invalid SSN `123-45-6789`, and a card number that fails the Luhn checksum. LLM-Shield-Proxy
+  matched their shapes without checking validity, which gave it an unfair advantage over detectors
+  that validate values. A LiteLLM and Presidio run exposed this. The affected result was not
+  published. The three values were replaced with valid, reserved test values and all six
+  configurations were run again. See the [fixture threat model](./fixture-threat-model.md).
+- It found two streaming bugs in LLM-Shield-Proxy. The proxy created an OpenTelemetry span for every
+  SSE event even when export was off, and it sent each event's blank terminator as a separate
+  write. Both are fixed and covered by
+  [`tests/test_streaming_write_efficiency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_streaming_write_efficiency.py). The
+  [run record](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
+- New stream-shape tests exposed two streamed-response redaction cases in the proxy. Release
+  [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1) fixed them.
 
 ## Limits that apply to every row above
 

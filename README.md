@@ -151,111 +151,36 @@ Stop it with `kill %1`.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Net["Your network"]
-        App["Your app, agent or RAG service<br/>(OpenAI SDK, LangChain, ...)"]
-        GW["Optional: your AI gateway<br/>(LiteLLM, Kong, Envoy)"]
-        subgraph Shield["LLM-Shield-Proxy"]
-            Detect["1. Detect<br/>patterns, checksums,<br/>entropy, optional NER"]
-            Mask["2. Replace with<br/>stand-ins"]
-            Vault[("Session vault<br/>stand-in to real value<br/>(memory or Redis)")]
-            Restore["4. Restore real values<br/>in the reply, including<br/>split stream events"]
-            Audit[("Audit records<br/>types and counts only,<br/>hash-linked")]
-        end
-    end
-    LLM["LLM provider<br/>(public API or internal<br/>model server)"]
-
-    App -->|"prompt with real data"| GW --> Detect --> Mask
-    Mask -.-> Vault
-    Mask -->|"3. masked prompt"| LLM
-    LLM -->|"reply with stand-ins"| Restore
-    Vault -.-> Restore
-    Restore -->|"reply with real data"| App
-    Mask -.-> Audit
-```
-
-The provider gets the request with every value the detectors found replaced by a stand-in. A value
-they miss is sent as written. The mapping from stand-in to real value stays in the session vault
-inside your network: in memory for one worker, or in Redis when you run several. In
-[air-gapped mode](website/docs/features/air-gapped-egress.md) the masked request goes to an
-internal model gateway instead of a public provider. More detail:
-[architecture guide](website/docs/architecture.md).
+The proxy runs inside your network and keeps the stand-in to real value mapping there. The
+[architecture guide](website/docs/architecture.md) has the diagram and each stage.
 
 ## Benchmarks
 
-**Added time.** This repository does not publish a timing figure yet.
-[LIMITATIONS.md](LIMITATIONS.md#performance-and-availability-are-environment-specific) says what a
-published figure needs. To measure on your own hardware, run
-[`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py). It needs no model account.
-It sends non-streaming chat requests straight to a local stub provider, then the same requests
-through the proxy (one worker, name detection off), and prints p50, p95 and p99 for both and the
-difference. It also checks that no planted value reached the stub and that the client got every
-value back.
+The [detection scorecard](website/docs/features/detection-scorecard.md) gives recall and precision
+for this proxy, Presidio and LLM Guard on one labeled synthetic test set, and says where other
+tools do better. [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
+gateway sends test values to its provider; see the
+[method and results](website/docs/conformance/results.md).
 
-```bash
-pip install llm-shield-proxy
-python benchmarks/added_latency_quick.py --requests 300
-```
-
-It does not measure streamed responses, throughput under concurrency, or name detection. Long
-coding-agent sessions have a [scan cache](website/docs/coding-agents.md#added-time).
-
-**Detection.** The [detection scorecard](website/docs/features/detection-scorecard.md) gives
-recall and precision for 16 kinds of personal data and secret, for this proxy, Presidio and LLM
-Guard, on one labeled synthetic test set. It says where other tools do better. CI re-measures
-the proxy on every pull request and fails if a figure drops. To rerun it, see
-[`benchmarks/scorecard`](benchmarks/scorecard/README.md).
-
-**Leak testing.** [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
-gateway sends test values to its provider, and whether the client gets them back. It needs no
-model account. See the [method, full results and how to submit a run](website/docs/conformance/results.md).
-
-| Target | Outcome | Runs / distinct submitters |
-| :--- | :--- | :--- |
-| Raw capture endpoint (control) | `fail` - three literal matches | 1 / 1 - control, not a product |
-| **LLM-Shield-Proxy** | `pass` - 5/5 | **1 / 1 - unreplicated** |
-| LiteLLM 1.99.0, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
-| LiteLLM 1.99.0 + Presidio | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
-| Portkey OSS 1.15.2, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
-| Portkey OSS 1.15.2 + regexReplace | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
-
-Every product result above was run once by this project's maintainer, on one workstation. A result
-becomes `replicated` only after three different people each submit a run of the same gateway and
-configuration.
-
-What the benchmark found along the way:
-
-- The first version of the test used three invalid values: an email at `.invalid`, the well-known
-  invalid SSN `123-45-6789`, and a card number that fails the Luhn checksum. LLM-Shield-Proxy
-  matched their shapes without checking validity, which gave it an unfair advantage over detectors
-  that validate values. A LiteLLM and Presidio run exposed this. The affected result was not
-  published. The three values were replaced with valid, reserved test values and all six
-  configurations were run again. See the [fixture threat model](website/docs/conformance/fixture-threat-model.md).
-- It found two streaming bugs in LLM-Shield-Proxy. The proxy created an OpenTelemetry span for every
-  SSE event even when export was off, and it sent each event's blank terminator as a separate
-  write. Both are fixed and covered by
-  [`tests/test_streaming_write_efficiency.py`](tests/test_streaming_write_efficiency.py). The
-  [run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
-- New stream-shape tests exposed two streamed-response redaction cases in the proxy. Release
-  [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1) fixed them.
-
-**Known limitation:** the test uses three fixed data formats. A small program written specifically
-for those formats can pass without being a general PII detector. The values change on every run,
-but the formats do not. Testing more formats caused two false failures in six trials. See the
-[fixture threat model](website/docs/conformance/fixture-threat-model.md) for the measurements.
+To measure added latency on your own hardware, run
+[`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py).
 
 ## How it relates to other tools
 
 LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
 built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
-guardrail (see above). Moving over from Presidio? See
+[guardrail](#already-on-litellm). Moving over from Presidio? See
 [migration from Presidio](website/docs/migration-from-presidio.md). Coming from LLM Guard, which is
-archived? See [coming from LLM Guard](website/docs/coming-from-llm-guard.md). The table above shows how
-LiteLLM and Portkey handled the benchmark's test values in one unreplicated run each.
+archived? See [coming from LLM Guard](website/docs/coming-from-llm-guard.md). The
+[results page](website/docs/conformance/results.md#http-profile-runs) shows how LiteLLM and Portkey
+handled the benchmark's test values in one unreplicated run each.
 
 ## Running it in production
 
+- **Footprint:** about 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)). No
+  ML model or GPU is needed by default.
+- **Data path:** detection runs in the proxy's process. Out of the box the proxy calls only the
+  provider; other outbound calls stay off until you configure them.
 - **Kubernetes:** [Helm chart](deploy/helm/llm-shield-proxy) and [deployment guide](website/docs/deployment.md).
 - **More than one worker or replica:** set `REDIS_URL` so every instance shares the session vault.
   Without it, a reply handled by another instance keeps its stand-ins.
@@ -325,11 +250,6 @@ python -m pytest
 ```
 
 Source code is Apache 2.0; documentation and diagrams may carry CC BY 4.0 terms. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the software, use [CITATION.cff](CITATION.cff)
-and give the commit hash you ran. To cite one of the two reports:
-
-> Phalak, N. (2026). *Split-Boundary Leaks in Streaming Guardrails*. Zenodo.
-> https://doi.org/10.5281/zenodo.22909585
-
-> Phalak, N. (2026). *Quantifying Latency and Token Overhead in Real-Time LLM Stream
-> Sanitization: A Tiered Detection Approach*. Zenodo. https://doi.org/10.5281/zenodo.21955770
+[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the software or one of the two reports, use
+[CITATION.cff](CITATION.cff) or the [research page](website/docs/research-publications.md), and give
+the commit hash you ran.
