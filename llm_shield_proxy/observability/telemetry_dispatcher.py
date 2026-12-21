@@ -10,6 +10,8 @@ from typing import Optional
 
 import httpx
 
+from llm_shield_proxy.observability.metrics import model_label
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,7 +28,12 @@ async def dispatch_telemetry(
         client:  Optional shared AsyncClient from app.state. When provided,
                  reuses its connection pool instead of opening a new socket.
                  When absent (e.g. tests), a short-lived client is used.
+
+    The payload's `model` is sent as the metric's label is written (see `model_label`): a
+    reply can echo text a client typed.
     """
+    if "model" in payload:
+        payload = {**payload, "model": model_label(payload["model"])}
     try:
         if client is not None and not getattr(client, "is_closed", False):
             await client.post(url, json=payload, timeout=2.0)

@@ -68,7 +68,6 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
     llm_shield_sse_active_streams,
-    model_label,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
@@ -2798,7 +2797,7 @@ async def _proxy_catch_all_internal(
                             "project_id": "llm-shield-proxy",
                             "request_count": 1,
                             "token_count": _total_tokens,
-                            "model": model_label(_model),  # a reply can echo text a client typed
+                            "model": _model,
                         }
                         # Fire-and-forget; use shared http_client to avoid socket exhaustion.
                         # Reference retained via app_state.background_tasks so this can't be
