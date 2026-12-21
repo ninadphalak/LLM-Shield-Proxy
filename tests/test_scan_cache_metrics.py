@@ -88,7 +88,7 @@ def test_a_reload_during_a_walk_counts_a_skipped_store_for_each_string(monkeypat
     profile = pii_engine.get_profile(KEY_A)
     with scan_cache.session_scope(KEY_A, "s-1", profile, "STRUCTURAL_TAG"):
         try:
-            object.__setattr__(_global_settings, "__dict__", {**original, "SYNTAX_HASHES": "keep"})
+            object.__setattr__(_global_settings, "__dict__", {**original, "SYNTAX_HASHES": "redact"})
             pii_engine._request_text_spans(text, profile)
             pii_engine._request_text_spans(text, profile)
         finally:

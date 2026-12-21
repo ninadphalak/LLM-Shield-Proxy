@@ -230,6 +230,8 @@ CHANGES = {
 
 @pytest.mark.parametrize("change", sorted(CHANGES))
 def test_a_settings_or_policy_change_is_not_served_from_the_cache(monkeypatch, proxy, change):
+    # The session's hashes are replaced, so the entropy changes show in what is sent.
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
     body = _session(12)[-1]
     patcher = pytest.MonkeyPatch()
 
@@ -323,7 +325,7 @@ def test_a_settings_reload_closes_the_open_scope_for_good(monkeypatch):
         assert scope is not None and scope.unchanged()
         try:
             # settings.reload() replaces every value in one piece.
-            object.__setattr__(_global_settings, "__dict__", {**original, "SYNTAX_HASHES": "keep"})
+            object.__setattr__(_global_settings, "__dict__", {**original, "SYNTAX_HASHES": "redact"})
             assert not scope.unchanged()
         finally:
             object.__setattr__(_global_settings, "__dict__", original)

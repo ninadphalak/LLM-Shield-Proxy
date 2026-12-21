@@ -53,6 +53,24 @@ SYNTAX_HASH_SHAPES: Tuple[Tuple[str, str, "re.Pattern[str]", bool], ...] = (
     ),
     # Up to 16 parents: an octopus merge rarely has more.
     ("git log Merge line", "Merge: ", re.compile(r"(?m)^Merge: [0-9a-f]{7,40}(?: [0-9a-f]{7,40}){1,16}(?=\r?$)"), True),
+    # "Merged commit <40 hex> into main", "Commit <40 hex> fixed the race": the word commit
+    # right before a full git object name, anywhere in a line.
+    ("commit in prose", "ommit ", re.compile(r"(?<![A-Za-z0-9_])(?P<label>[Cc]ommit) [0-9a-f]{40}(?![A-Za-z0-9_+/=-])"), False),
+    # "sha256 of the release tarball: <64 hex>": the algorithm's name, a few words, a colon
+    # or "=", and a digest of that algorithm's length. A key-like word in those few words
+    # ("sha256 of the api key: ...") makes it no shape.
+    *(
+        (
+            f"{algorithm} digest named in prose",
+            "",
+            re.compile(
+                rf"(?<![A-Za-z0-9_])(?P<label>(?i:{algorithm})[ \t][^\n:=]{{0,40}})[:=][ \t]*"
+                rf"[0-9a-f]{{{length}}}(?![A-Za-z0-9_+/=-])"
+            ),
+            False,
+        )
+        for algorithm, length in (("sha-?256", 64), ("sha-?1", 40), ("sha-?512", 128), ("md5", 32))
+    ),
 )
 
 # A shape next to one of these words is a credential, whatever its syntax says. Matched
@@ -70,6 +88,8 @@ _HASH_LABELS: frozenset[str] = frozenset({"hash", "integrity", "digest", "image"
 # Key and token formats found anywhere inside a shape make it no shape: the entropy check is
 # what replaced a key glued inside a digest, since the key's own pattern needs a boundary.
 _NAMED_INSIDE = re.compile(r"A[KS]IA[0-9A-Z]{16}|gh[pousr]_|github_pat_|xox[baprse]-|xapp-|sk-|-----BEGIN")
+# An algorithm's name followed by at least one more word.
+_PROSE_LABEL = re.compile(r"[ \t][A-Za-z]")
 _BEFORE = 64
 _AFTER = 32
 _VALUE_PADDING = " \t\r\n\"'"
@@ -144,11 +164,16 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
     for _name, needs, pattern, whole_line in SYNTAX_HASH_SHAPES:
         if needs not in text:
             continue
+        labeled = "label" in pattern.groupindex
         for match in pattern.finditer(text):
             start, end = match.span()
+            # A digest after "sha256 of the tarball:" is prose even as all the text holds,
+            # so it is not read as a bare JSON value whose key the check cannot see.
+            prose = labeled and _PROSE_LABEL.search(match.group("label")) is not None
             if not (
-                _whole_value(text, start, end)
+                (_whole_value(text, start, end) and not prose)
                 or _NAMED_INSIDE.search(match.group(0))
+                or (labeled and any(word in match.group("label").lower() for word in _KEY_WORDS))
                 or _next_to_key_word(text, start, end, whole_line)
             ):
                 regions.append((start, end))

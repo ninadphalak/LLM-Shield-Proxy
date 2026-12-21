@@ -947,23 +947,27 @@ class Settings(BaseSettings):
     )
     SHANNON_MIN_LENGTH: int = Field(default=16, description="Minimum token length to apply Shannon entropy analysis")
     SYNTAX_HASHES: Literal["keep", "redact"] = Field(
-        default="redact",
+        default="keep",
         description=(
             "Hashes whose syntax says they are hashes: 'sha256:<hex>' and the other algorithm "
-            "prefixes, image digests, 'sha512-' integrity strings, and git's 'commit', 'index' "
-            "and 'Merge:' lines. 'redact' (default) replaces them as 1.8.0 did. 'keep' sends "
-            "them unchanged when they sit inside larger text with no key-like word or credential "
-            "label near them, which includes a password hash written with its algorithm prefix. "
-            "Bare hex is replaced either way."
+            "prefixes, image digests, 'sha512-' integrity strings, git's 'commit', 'index' "
+            "and 'Merge:' lines, 'commit <40 hex>' in a sentence, and a digest after its "
+            "algorithm's name and a colon ('sha256 of the tarball: <hex>'). 'keep' (default) "
+            "sends them unchanged when they sit inside larger text with no key-like word or "
+            "credential label near them, which includes a password hash written with its "
+            "algorithm prefix. 'redact' replaces them, as 1.12.0 did. Bare hex is replaced "
+            "either way."
         ),
     )
     REDACT_LOOKALIKES: bool = Field(
         default=False,
         description=(
             "Values that only look like a detected type: the user and host of a URL with a "
-            "port on a private host name ('postgres://app@db.internal:5432'), which is not a "
-            "mailbox. False (default) sends them unchanged in request text. True replaces "
-            "them, as 1.12.0 did."
+            "port on a private host name ('postgres://app@db.internal:5432'), a bare run of "
+            "nine digits, two groups of four digits, and a card-shaped number with no issuer "
+            "prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
+            "(default) sends them unchanged in request text. True replaces them, as 1.12.0 "
+            "did; set it where 'dddd dddd' is a local phone number (Hong Kong, Singapore)."
         ),
     )
     DETECT_IPV6_ADDRESSES: bool = Field(

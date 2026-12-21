@@ -42,7 +42,8 @@ def defaults(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
     monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
-    # The hash tests below are about SYNTAX_HASHES=keep, the opt-in; the default is tested at the end.
+    # The hash tests below are about SYNTAX_HASHES=keep, the default since 1.13.0; redact is
+    # tested at the end.
     monkeypatch.setattr(settings, "SYNTAX_HASHES", "keep")
 
 
@@ -218,6 +219,9 @@ SHAPES = {
     "git diff index line": (f"diff --git a/auth.py b/auth.py\nindex {H40}..{H40B} 100644", H40, f"index {H40}..{H40B} # key"),
     "git index short digits": ("index 2044483..4912611 100644\n--- a/x", "2044483", "index 2044483..4912611 pwd"),
     "git Merge line": (f"commit {H40B}\nMerge: {H40} 5d2c9f1\nAuthor: Dev", H40, f"Merge: {H40} 5d2c9f1 secret"),
+    "commit in prose": (f"Merged commit {H40} into main.", H40, f"Merged commit {H40} with the token"),
+    "sha256 named in prose": (f"sha256 of the release tarball: {H64}", H64, f"sha256 of the api key: {H64}"),
+    "sha1 named in prose": (f"SHA1 of the file = {H40} ok", H40, f"sha1 of the secret = {H40} ok"),
 }
 
 
@@ -291,7 +295,10 @@ NEAR_MISSES = {
     "sha256 prefix, 128 hex": (f"digest sha256:{H128} ok", H128),
     "sha256 prefix, slash after": (f"blob sha256:{H64}/x", H64),
     "sha512 integrity, short": (f"integrity sha512-{B512[:40]}", B512[:40]),
-    "commit mid-line": (f"the commit {H40} fixed it", H40),
+    "commit mid-line, 32 hex": (f"the commit {H32} fixed it", H32),
+    "commit glued to a word": (f"recommit {H40} now", H40),
+    "sha256 named, 40 hex": (f"sha256 of the file: {H40} ok", H40),
+    "sha256 named, no space after the name": (f"sha256x of it: {H64} ok", H64),
     "commit line, 32 hex": (f"commit {H32}\nAuthor: Dev", H32),
     "commit line, 64 hex": (f"commit {H64}\nAuthor: Dev", H64),
 }
@@ -466,7 +473,7 @@ def test_every_pattern_is_linear_on_its_worst_case(case):
         assert time.perf_counter() - started < 2.0, case
 
 
-# --- The default: every hash shape is replaced as in 1.8.0 -------------------------------------
+# --- The default keeps every hash shape; SYNTAX_HASHES=redact replaces them as 1.12.0 did ------
 
 
 @pytest.fixture
@@ -474,8 +481,19 @@ def default_setting(monkeypatch):
     monkeypatch.setattr(settings, "SYNTAX_HASHES", Settings.model_fields["SYNTAX_HASHES"].default)
 
 
+def test_the_default_is_keep():
+    assert Settings.model_fields["SYNTAX_HASHES"].default == "keep"
+
+
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_by_default_a_hash_in_its_own_syntax_is_replaced_as_in_1_8(shape, httpx_mock, default_setting):
+def test_by_default_a_hash_in_its_own_syntax_is_left_alone(shape, httpx_mock, default_setting):
+    text, _digest, _keyed = SHAPES[shape]
+    assert _forwarded(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_with_redact_a_hash_in_its_own_syntax_is_replaced_as_in_1_12(shape, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
     text, digest, _keyed = SHAPES[shape]
     sent = _forwarded(text, httpx_mock)
     assert digest not in sent and digest[:16] not in sent, sent
@@ -486,14 +504,14 @@ def test_by_default_the_uuid_and_space_rules_still_apply(httpx_mock, default_set
     assert _forwarded(text, httpx_mock) == f"[SECRET_KEY_1] 4bae2c7d83 feat(duckdb): x id {UUID} ok"
 
 
-def test_a_role_can_opt_in_to_keep(default_setting):
+def test_a_role_can_opt_in_to_redact(default_setting):
     """SYNTAX_HASHES in a role of policies.yaml applies to that role's keys only."""
     from llm_shield_proxy.engines.pii_engine import pii_engine
 
     text = f'{{ url = "x.whl", hash = "sha256:{H64}" }}'
-    assert pii_engine.detect_spans(text)
-    token = request_policy_ctx.set({"SYNTAX_HASHES": "keep"})
+    assert pii_engine.detect_spans(text) == []
+    token = request_policy_ctx.set({"SYNTAX_HASHES": "redact"})
     try:
-        assert pii_engine.detect_spans(text) == []
+        assert pii_engine.detect_spans(text)
     finally:
         request_policy_ctx.reset(token)
