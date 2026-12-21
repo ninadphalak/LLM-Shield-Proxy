@@ -459,7 +459,7 @@ def _render_markdown_summary(
     meta = _FRAMEWORK_NARRATIVES[framework]
     chain_status = audit_summary["chain_valid"]
     chain_label = (
-        "N/A (no audit log provided)"
+        ("NOT VERIFIED (audit log not found)" if audit_summary.get("error") else "N/A (no audit log provided)")
         if chain_status is None
         else ("VALID" if chain_status else "TAMPER / DISCONTINUITY DETECTED")
     )
@@ -537,6 +537,8 @@ def _render_markdown_summary(
             )
 
     oscal_source_label = oscal_summary.get("source_path") or "generated fresh (no persisted OSCAL artifact provided)"
+    if oscal_summary.get("error"):
+        oscal_source_label = f"{oscal_source_label} (NOT FOUND: no results were read)"
     lines += [
         "",
         "## NIST OSCAL Assessment Results",

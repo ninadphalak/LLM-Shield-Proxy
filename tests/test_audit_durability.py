@@ -85,3 +85,37 @@ def test_required_or_durable_mode_requires_a_path(restore_audit_state):
         AuditLogger.configure_durability("required", None)
     with pytest.raises(ValueError):
         AuditLogger.configure_durability("durable", None)
+
+
+def test_log_stream_failure_after_the_durable_append_keeps_the_chain(tmp_path, monkeypatch, restore_audit_state):
+    """A record in the durable file is persisted even when stdout then fails.
+
+    The worker used to move the chain on only after the stdout flush. A broken log pipe
+    therefore left a record on disk without advancing the chain: the next records reused its
+    sequence and previous_hash, the caller got an error for a persisted record, and
+    verify_worm_log reported the file as tampered from then on.
+    """
+    import io
+    import sys
+
+    path = tmp_path / "audit.jsonl"
+    AuditLogger._last_hash = "0" * 64
+    AuditLogger._sequence = 0
+    AuditLogger.configure_durability("durable", str(path), fsync=False)
+    AuditLogger.log_security_event("BEFORE", "INFO", {})
+
+    class BrokenStdout(io.StringIO):
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stdout", BrokenStdout())
+    AuditLogger.log_security_event("DURING_ONE", "INFO", {})
+    AuditLogger.log_security_event("DURING_TWO", "INFO", {})
+    monkeypatch.undo()
+    AuditLogger.log_security_event("AFTER", "INFO", {})
+
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [r["event"] for r in records] == ["BEFORE", "DURING_ONE", "DURING_TWO", "AFTER"]
+    assert [r["sequence"] for r in records] == [1, 2, 3, 4]
+    summary = verify_worm_log(str(path), _AUDIT_PUBLIC_KEY_PEM)
+    assert summary["chain_valid"] is True
