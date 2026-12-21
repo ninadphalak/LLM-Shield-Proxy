@@ -199,3 +199,43 @@ def test_an_argument_a_tool_names_logprobs_is_restored(httpx_mock):
     body = {"model": "claude-3", "max_tokens": 9, "messages": [{"role": "user", "content": f"mail {EMAIL}"}]}
     response = client.post("/v1/messages", headers=KEY, json=body)
     assert response.json()["content"][0]["input"] == {"to": EMAIL, "logprobs": [{"token": EMAIL}]}
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/api/chat", GEMINI])
+@pytest.mark.parametrize("redact", [False, True])
+def test_tokens_sent_apart_from_their_text_are_dropped_while_text_is_held(httpx_mock, monkeypatch, path, redact):
+    """Some servers send the tokens of a text in an event of their own, with an empty text."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        stand_in = STAND_IN.search(request.content.decode()).group(0)  # type: ignore[union-attr]
+        first, empty = stream(path, stand_in[:4])[0], stream(path, "abcd")[0]
+        if path == "/v1/responses":
+            empty["delta"] = ""
+        elif path == "/v1/chat/completions":
+            empty["choices"][0]["delta"]["content"] = ""
+        elif path == "/v1/completions":
+            empty["choices"][0]["text"] = ""
+        elif path == "/api/chat":
+            empty["message"]["content"] = ""
+        else:
+            empty["candidates"][0]["content"]["parts"][0]["text"] = ""
+        prefix = "" if path == "/api/chat" else "data: "
+        parts = [f"{prefix}{json.dumps(event)}\n\n".encode() for event in (first, empty)]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(parts))
+
+    httpx_mock.add_callback(answer, method="POST")
+    url = path + "streamGenerateContent?alt=sse" if path == GEMINI else path
+    response = client.post(url, headers=KEY, json={"model": "m", "stream": True, **BODIES[path]})
+    assert "abcd" not in spelled(events(response)) and "[EMA" not in spelled(events(response))
+
+
+def test_a_stream_of_tokens_with_no_text_is_scanned_too(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    parts = []
+    for event in stream("/v1/chat/completions", f"mail {INVENTED} now"):
+        event["choices"][0]["delta"]["content"] = ""
+        parts.append(f"data: {json.dumps(event)}\n\n".encode())
+    httpx_mock.add_response(method="POST", headers={"content-type": "text/event-stream"}, stream=IteratorStream(parts))
+    response = client.post("/v1/chat/completions", headers=KEY, json={"model": "m", "stream": True, **BODIES["/v1/chat/completions"]})
+    assert len(events(response)) == len(parts) and spelled(events(response)) == ""
