@@ -150,6 +150,7 @@ def test_the_routes_reach_the_request_scanners_only_through_the_entry():
 ROUTE_MAY_USE = {
     "scan_request",
     "scan_request_sync",
+    "scan_client_base_url",
     "ROUTE_CATCH_ALL",
     "ROUTE_EXT_PROC",
     "ROUTE_MCP",
