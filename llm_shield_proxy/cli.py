@@ -83,6 +83,11 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"  OSCAL results:    {oscal_summary['result_count']}")
     print(f"  Integrity files:  {len(result['checksums'])}")
 
+    if args.audit_log and audit_summary.get("error"):
+        # A mistyped --audit-log path used to exit 0 with a pack that read as if no log was
+        # asked for. The operator named a log, so a pack without it is a failed run.
+        print(f"  Error:            {audit_summary['error']}", file=sys.stderr)
+        return 1
     return 1 if audit_summary["chain_valid"] is False else 0
 
 

@@ -459,7 +459,7 @@ def _render_markdown_summary(
     meta = _FRAMEWORK_NARRATIVES[framework]
     chain_status = audit_summary["chain_valid"]
     chain_label = (
-        "N/A (no audit log provided)"
+        ("NOT VERIFIED (audit log not found)" if audit_summary.get("error") else "N/A (no audit log provided)")
         if chain_status is None
         else ("VALID" if chain_status else "TAMPER / DISCONTINUITY DETECTED")
     )
