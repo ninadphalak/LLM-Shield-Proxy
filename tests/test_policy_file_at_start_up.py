@@ -72,6 +72,7 @@ def _start_warnings(caplog, monkeypatch) -> list[str]:
     for name in ("uvicorn", "uvicorn.error"):
         monkeypatch.setattr(logging.getLogger(name), "propagate", True)
         monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+        caplog.set_level(logging.WARNING, logger=name)
     caplog.set_level(logging.WARNING)
     check_before_serving(settings)
     assert KEY_ONE not in caplog.text and KEY_TWO not in caplog.text

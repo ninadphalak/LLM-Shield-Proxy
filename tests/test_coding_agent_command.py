@@ -8,6 +8,7 @@ program in the agent's place, which sends one request the way the agent would.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import signal
@@ -288,6 +289,8 @@ class _Provider:
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
+        # uvicorn sets its loggers' levels for the whole process; later tests read their warnings.
+        self.levels = {n: logging.getLogger(n).level for n in ("uvicorn", "uvicorn.error", "uvicorn.access")}
         self.server = uvicorn.Server(uvicorn.Config(self.app(), log_level="error", lifespan="off"))
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, daemon=True)
         self.thread.start()
@@ -299,6 +302,8 @@ class _Provider:
     def __exit__(self, *_exc: Any) -> None:
         self.server.should_exit = True
         self.thread.join(timeout=10)
+        for name, level in self.levels.items():
+            logging.getLogger(name).setLevel(level)
 
 
 # The stand-in agent: finds the proxy and key the way the real agent would, sends one
