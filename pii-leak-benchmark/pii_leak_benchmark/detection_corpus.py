@@ -569,13 +569,13 @@ _PER_TEMPLATE = {
     "IP_ADDRESS": 12,
     "UK_NINO": 15,
     "AWS_ACCESS_KEY": 15,
-    "GITHUB_TOKEN": 15,
-    "SLACK_TOKEN": 20,
+    "GITHUB_TOKEN": 15,  # nosec B105 - a count of templates, not a credential
+    "SLACK_TOKEN": 20,  # nosec B105 - a count of templates, not a credential
     "JWT": 20,
     "PRIVATE_KEY": 25,
     "VENDOR_API_KEY": 15,
-    "URL_PASSWORD": 15,
-    "LABELED_PASSWORD": 10,
+    "URL_PASSWORD": 15,  # nosec B105 - a count of templates, not a credential
+    "LABELED_PASSWORD": 10,  # nosec B105 - a count of templates, not a credential
 }
 _MIXED_COPIES = 8
 
