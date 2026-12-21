@@ -179,14 +179,47 @@ def _normalize(ip: IPAddress) -> IPAddress:
     return ip
 
 
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+_IPV4_TRANSLATED = ipaddress.IPv6Network("::ffff:0:0:0/96")  # RFC 2765
+_NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")  # RFC 8215
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+
+
+def _embedded_ipv4(ip: IPAddress) -> List[ipaddress.IPv4Address]:
+    """The IPv4 addresses an IPv6 transition address carries; each is judged by the IPv4 rules.
+
+    6to4, Teredo (server and client), IPv4-compatible, IPv4-translated and the local-use
+    NAT64 prefix. The mapped form is unwrapped by `_normalize`, and the well-known NAT64
+    prefix is in the denylist as a whole. A local-use NAT64 address does not say which
+    prefix length its network uses, so every RFC 6052 position is read. A position that was
+    not used mostly reads as 0.x.y.z; it is left out unless nothing else was found.
+    """
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return []
+    if ip.sixtofour is not None:
+        return [ip.sixtofour]
+    if ip.teredo is not None:
+        return list(ip.teredo)
+    raw = ip.packed
+    if ip in _IPV4_COMPATIBLE or ip in _IPV4_TRANSLATED:
+        return [ipaddress.IPv4Address(raw[12:])]
+    if ip in _NAT64_LOCAL_USE:
+        # Prefix lengths 48, 56, 64 and 96; octet 8 is never part of the address.
+        parts = (raw[6:8] + raw[9:11], raw[7:8] + raw[9:12], raw[9:13], raw[12:])
+        positions = [ipaddress.IPv4Address(part) for part in parts]
+        return [found for found in positions if found not in _THIS_NETWORK] or positions
+    return []
+
+
 def _blocking_network(ip_str: str, denied_networks: Sequence[IPNetwork]) -> Optional[IPNetwork]:
     try:
         ip = _normalize(ipaddress.ip_address(ip_str))
     except ValueError:
         return None
-    for net in denied_networks:
-        if ip.version == net.version and ip in net:
-            return net
+    for candidate in (ip, *_embedded_ipv4(ip)):
+        for net in denied_networks:
+            if candidate.version == net.version and candidate in net:
+                return net
     return None
 
 

@@ -38,9 +38,9 @@ Tests: `test_dns_resolution_failure_fails_closed`, `test_dns_timeout_fails_close
 
 ### 5. Parse addresses, do not match strings
 
-`::ffff:169.254.169.254` is the metadata address written as an IPv4-mapped IPv6 literal. `_normalize` unwraps it before the CIDR match. Literal hosts go through `ipaddress.ip_address`, not a regular expression. The baseline denylist (RFC 1918, loopback, link-local, CGNAT, the IETF special-purpose ranges and their IPv6 equivalents) applies in every mode and cannot be overridden; `additional_denied_cidrs` only adds to it. A policy whose `egress_mode` is misspelled falls to `ALLOWLIST_ONLY`, the stricter mode, rather than to the permissive default.
+`::ffff:169.254.169.254` is the metadata address written as an IPv4-mapped IPv6 literal. `_normalize` unwraps it before the CIDR match. `_embedded_ipv4` does the same for 6to4, Teredo, IPv4-compatible, IPv4-translated and local-use NAT64 addresses. Literal hosts go through `ipaddress.ip_address`, not a regular expression. The baseline denylist (RFC 1918, loopback, link-local, CGNAT, the IETF special-purpose ranges and their IPv6 equivalents) applies in every mode and cannot be overridden; `additional_denied_cidrs` only adds to it. A policy whose `egress_mode` is misspelled falls to `ALLOWLIST_ONLY`, the stricter mode, rather than to the permissive default.
 
-Tests: `test_cloud_metadata_ip_blocked`, `test_compile_policy_rejects_unknown_mode_by_failing_closed`.
+Tests: `test_cloud_metadata_ip_blocked`, `test_an_embedded_ipv4_address_is_judged_by_the_ipv4_rules`, `test_compile_policy_rejects_unknown_mode_by_failing_closed`.
 
 ### 6. Check and pin in one step
 
