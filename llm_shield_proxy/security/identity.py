@@ -89,7 +89,10 @@ def _failure_reason(exc: BaseException, stage: str) -> str:
 
 
 def _as_str_list(value: Any) -> list[str]:
-    """Normalize an audience setting or claim (str or list) to a list of strings."""
+    """Normalize an issuer or audience setting, or an ``aud`` claim, to a list of strings.
+
+    One string is a list of one, so membership is always equality with a whole entry.
+    """
     if isinstance(value, str):
         return [value] if value else []
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -172,9 +175,13 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         if not issuer:
             raise _Rejected("issuer claim missing")
 
-        # Strict Default-Closed Allowlist
-        allowed_issuers = tenant_policy.get("allowed_issuers", []) if tenant_policy else settings.ALLOWED_ISSUERS
-        if not allowed_issuers or issuer not in allowed_issuers:
+        # Strict Default-Closed Allowlist: the claim must equal a configured issuer. From
+        # here on ``issuer`` is the configured entry, which also decides the JWKS URL.
+        allowed_issuers = _as_str_list(
+            tenant_policy.get("allowed_issuers") if tenant_policy else settings.ALLOWED_ISSUERS
+        )
+        issuer = next((entry for entry in allowed_issuers if entry == issuer), None)
+        if issuer is None:
             raise _Rejected("issuer not allowed")
 
         # Audience binding is mandatory: a role without its own list inherits the global

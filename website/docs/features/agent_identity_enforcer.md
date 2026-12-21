@@ -52,7 +52,10 @@ PUBLIC_BASE_URL=https://shield.example.com
 ```
 
 * **Issuer allowlist:** a token whose `iss` is not in `ALLOWED_ISSUERS` (or the role's
-  `allowed_issuers`) is rejected.
+  `allowed_issuers`) is rejected. The `iss` must equal a configured issuer, character for
+  character, trailing slash included. In a role, one string is read as a list with one entry;
+  write several issuers as a YAML list, not as one comma-separated string. The signing keys come
+  from `/.well-known/jwks.json` under the configured issuer.
 * **Audience is mandatory:** the token's `aud` must match the role's `allowed_audiences`, or
   the global `ALLOWED_AUDIENCES` when the role has none. If neither is set, every token is
   rejected with `401`, so a token a trusted issuer minted for another service cannot be

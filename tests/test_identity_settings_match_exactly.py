@@ -1,0 +1,143 @@
+"""The identity settings are read exactly, over HTTP with signed tokens and a local JWKS.
+
+An issuer is accepted when it equals a configured issuer; a setting written as one string is
+read as a list of one. No network is used: PyJWKClient.fetch_data is replaced by a table of
+key sets, one per issuer.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import time
+
+import jwt
+import pytest
+import yaml
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from jwt.algorithms import RSAAlgorithm
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.security import identity
+
+ISSUER = "https://idp.example.com/tenant"
+AUDIENCE = "https://shield.example.com"
+PATH = "/v1/guard/redact"
+URL = f"http://testserver{PATH}"
+
+client = TestClient(app)
+_jti = itertools.count()
+
+
+def _key_and_jwk():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key, json.loads(RSAAlgorithm.to_jwk(key.public_key()))
+
+
+_ISSUER_KEY, _ISSUER_JWK = _key_and_jwk()
+_OTHER_KEY, _OTHER_JWK = _key_and_jwk()
+_DPOP_KEY, _DPOP_JWK = _key_and_jwk()
+
+
+@pytest.fixture
+def jwks_fetches(monkeypatch):
+    """The JWKS URLs the proxy asked for. The configured issuer has its key, any other issuer another."""
+    fetched: list[str] = []
+
+    def _fetch_data(self):
+        fetched.append(self.uri)
+        jwk = _ISSUER_JWK if self.uri == f"{ISSUER}/.well-known/jwks.json" else _OTHER_JWK
+        return {"keys": [{**jwk, "kid": "k1", "use": "sig"}]}
+
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", _fetch_data)
+    identity._jwks_clients.clear()
+    yield fetched
+    identity._jwks_clients.clear()
+
+
+@pytest.fixture
+def role(tmp_path, monkeypatch, jwks_fetches):
+    """Load a policies.yaml whose default role is the given one; put the old state back after."""
+    names = ("_flattened_policies", "_policies_loaded", "_policies_mtime", "_policies_path", "_policies_digest")
+    saved = {name: getattr(settings, name) for name in names}
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", str(tmp_path / "policies.yaml"))
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
+    identity._dpop_replay_cache.clear()
+
+    def load(**values) -> None:
+        policy = {
+            "agent_identity_enforcer": "strict",
+            "allowed_issuers": [ISSUER],
+            "allowed_audiences": [AUDIENCE],
+            **values,
+        }
+        doc = {"roles": {"agent": policy}, "virtual_keys": {}, "default_role": "agent"}
+        (tmp_path / "policies.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+        settings.reload_policies(force=True)
+
+    yield load
+    for name, value in saved.items():
+        setattr(settings, name, value)
+    request_policy_ctx.set({})
+
+
+def _call(key=_ISSUER_KEY, htm="POST", htu=URL, **overrides):
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER,
+        "aud": AUDIENCE,
+        "sub": "agent-1",
+        "exp": now + 300,
+        "cnf": {"jkt": identity._get_jwk_thumbprint(_DPOP_JWK)},
+        **overrides,
+    }
+    token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k1"})
+    proof = jwt.encode(
+        {"htm": htm, "htu": htu, "iat": now, "jti": f"jti-{next(_jti)}"},
+        _DPOP_KEY,
+        algorithm="RS256",
+        headers={"jwk": _DPOP_JWK},
+    )
+    return client.post(
+        PATH, headers={"Authorization": f"Bearer {token}", "DPoP": proof}, json={"texts": ["hello"]}
+    )
+
+
+# --- issuers and audiences -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("configured", [ISSUER, [ISSUER], ["https://first.example.com", ISSUER]])
+def test_a_configured_issuer_is_accepted(role, jwks_fetches, configured):
+    role(allowed_issuers=configured)
+    response = _call()
+    assert response.status_code == 200, response.text
+    assert jwks_fetches == [f"{ISSUER}/.well-known/jwks.json"]
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize("issuer", ["https://idp.example.com", ISSUER + "/", ISSUER + "/b", "https", ISSUER.upper()])
+def test_only_an_equal_issuer_is_accepted(role, jwks_fetches, issuer, as_list):
+    role(allowed_issuers=[ISSUER] if as_list else ISSUER)
+    response = _call(key=_OTHER_KEY, iss=issuer)
+    assert response.status_code == 401, response.text
+    assert jwks_fetches == []  # refused before any key set is fetched
+
+
+@pytest.mark.parametrize("configured", [None, "", [], [None, 7], {ISSUER: True}, 7])
+def test_an_issuer_setting_without_a_usable_issuer_refuses_every_token(role, jwks_fetches, configured):
+    role(allowed_issuers=configured)
+    assert _call().status_code == 401
+    assert jwks_fetches == []
+
+
+@pytest.mark.parametrize("configured", [AUDIENCE, [AUDIENCE]])
+def test_only_an_equal_audience_is_accepted(role, configured):
+    role(allowed_audiences=configured)
+    assert _call().status_code == 200
+    assert _call(aud=["https://other.example.com", AUDIENCE]).status_code == 200
+    assert _call(aud="https://shield.example").status_code == 401
+    assert _call(aud=AUDIENCE + "/b").status_code == 401
