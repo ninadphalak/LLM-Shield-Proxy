@@ -1,69 +1,57 @@
 # LLM-Shield-Proxy
 
-[![Build Status](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml)
-[![PyPI: llm-shield-proxy](https://img.shields.io/pypi/v/llm-shield-proxy.svg?color=green&label=llm-shield-proxy)](https://pypi.org/project/llm-shield-proxy/)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
-[![Docs & Playground](https://img.shields.io/badge/docs-browser%20playground-00a878)](https://llmshieldproxy.com)
+**A proxy you run yourself that keeps emails, card numbers, API keys and other personal data out of the requests you send to an LLM provider, and puts the real values back in the reply.**
 
-**Replace the personal data and secrets it detects before a request reaches your LLM provider.**
+[![PyPI: llm-shield-proxy](https://img.shields.io/pypi/v/llm-shield-proxy.svg?color=green&label=llm-shield-proxy)](https://pypi.org/project/llm-shield-proxy/) [![Build Status](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LICENSE) [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 
-LLM-Shield-Proxy is a self-hosted, Apache 2.0 proxy for OpenAI-compatible APIs. It replaces the card
-numbers, emails, phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a
-request leaves your network. It then puts the real values back into the reply, streamed or not,
-before your application sees it. Your app changes only its `base_url` and the key it sends.
-Detection is not complete: read [Know the limits](#know-the-limits) before you rely on it.
-
-| | |
-|---|---|
-| **Footprint** | About 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)); no ML model or GPU needed by default |
-| **Detection** | [16 built-in types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) found by pattern, including keys and tokens, passwords, dates of birth and postal addresses; entropy-based secret detection; optional name detection; your own rules |
-| **Streaming** | Restores values even when the provider splits a stand-in across stream events |
-| **Failure mode** | Fails closed by default: if a request cannot be masked, it is not sent |
-| **Data path** | Detection runs in your process. Out of the box the proxy calls only the provider; other outbound calls stay off until you configure them |
-| **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail |
-
----
-
-## Quickstart (60 seconds, Docker, no API key)
-
-This starts the proxy and sends it prompts full of synthetic emails, SSNs, card numbers and API
-keys. The checker plays the model provider, so it sees exactly what would have left your network.
-Nothing calls a real model.
-
-```bash
-docker run -d --name shield -p 127.0.0.1:8000:8000 \
-  -e VALID_VIRTUAL_KEYS=sk-shield-demo \
-  -e UPSTREAM_BASE_URL=http://127.0.0.1:8765 \
-  -e UPSTREAM_API_KEY=unused \
-  ghcr.io/ninadphalak/llm-shield-proxy:latest
-
-docker exec shield pii-leak-benchmark selfcheck --wait 60 \
-  --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
+```text
+Your app sent:          Refund jane.doe@example.com on card 4111 1111 1111 1111.
+The provider received:  Refund allisoncristian@example.org on card 4093851140305760.
+Your app got back:      Refund jane.doe@example.com on card 4111 1111 1111 1111.
 ```
 
-Expected output:
+It works with OpenAI-compatible APIs, streamed or not. Detection runs inside the proxy and needs no GPU. If detection fails on a request, that request is not sent.
 
-```
-  CLEAN
-
-  No fixture value reached the upstream; required restore checks passed.
-```
-
-Clean up with `docker rm -f shield`.
-
-No Docker? The same check with pip (Python 3.11 or later):
+## Try it in one minute, with no API key
 
 ```bash
 pip install llm-shield-proxy
-
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
-
-pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+llm-shield-proxy demo
 ```
 
-Stop it with `kill %1`. Or run `llm-shield-proxy demo`, which prints what your app sent, what the
-provider received, what your app got back, and the time the proxy added.
+The demo sends one request through the proxy to a stand-in for the provider on your machine. It prints what was sent, what the provider received and what came back for a sample text, and the time the proxy added. Use your own text with `demo --text "..."`. No Python? Type a prompt in the [browser playground](https://llmshieldproxy.com/playground).
+
+## Already on LiteLLM?
+
+It is a built-in guardrail in LiteLLM 1.106.0 and later. Start the proxy, then add this to LiteLLM's `config.yaml`:
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 -e VALID_VIRTUAL_KEYS=sk-shield-demo ghcr.io/ninadphalak/llm-shield-proxy:latest
+export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo   # in the shell that starts LiteLLM
+```
+
+```yaml
+guardrails:
+  - guardrail_name: llm-shield
+    litellm_params:
+      guardrail: llm_shield_proxy
+      mode: [pre_call, post_call]
+      default_on: true
+      api_base: http://localhost:8000
+      api_key: os.environ/LLM_SHIELD_PROXY_API_KEY
+```
+
+**Check your LiteLLM version first.** An older LiteLLM starts without the guardrail and sends every request unredacted. The [LiteLLM guide](https://llmshieldproxy.com/docs/features/litellm-integration) shows how to check that it is on.
+
+Not on LiteLLM? [Put the proxy in front of your provider](#put-it-in-front-of-your-provider): your app changes only its `base_url` and key.
+
+## What it catches, and what it does not
+
+- **Caught by default:** emails, phone numbers, card numbers, US Social Security numbers, IBANs, IP addresses, API keys and tokens, private keys, and passwords in a URL or after a label such as `DB_PASS=`. [All 16 types](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/supported-pii-types).
+- **Not caught by default:** people's names. They need a [name model or service you run](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/bring-your-own-name-model). Passwords in ordinary prose and text inside images are not caught.
+- **Measured:** on this project's synthetic test set, the default settings found 88.8% of 1,145 values. Names are 104 of the 128 missed. With a name model on, it found 97.9%. [The scorecard](https://llmshieldproxy.com/docs/features/detection-scorecard) has the figure for each type, beside Presidio and LLM Guard. Your traffic will differ, so test a sample of it.
+
+**More:** [production setup](https://llmshieldproxy.com/docs/deployment) (Docker, Helm, Terraform) · [limits](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md) · [security review answers](https://llmshieldproxy.com/docs/compliance/security-review) · [releases](https://github.com/ninadphalak/LLM-Shield-Proxy/releases) · [report a vulnerability](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md) · [ask a question](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions)
 
 ## Put it in front of your provider
 
@@ -105,13 +93,6 @@ python examples/demo.py
 
 Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 
-**Already running LiteLLM 1.106.0 or later?** Add `guardrail: llm_shield_proxy` with
-`mode: [pre_call, post_call]`. LiteLLM keeps its routing and the Shield masks and restores. See
-[Running behind LiteLLM](website/docs/features/litellm-integration.md). An older LiteLLM does not
-stop on that config. It logs one error line, `Skipping guardrail 'llm-shield': invalid
-configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail: llm_shield_proxy`,
-starts, and every request reaches the provider unredacted. Check that this line is absent from the startup log.
-
 ## Run Claude Code or Codex through it
 
 One command starts the proxy on `127.0.0.1`, opens the agent through it in the same terminal, and
@@ -128,6 +109,45 @@ llm-shield-proxy agent codex exec "fix the failing test"
 The agent gets a client key made for the run, never your provider key. Arguments after the
 agent's name go to the agent. [Coding agents](https://llmshieldproxy.com/docs/coding-agents) says
 what the command sets and what works.
+
+## Run a leak check
+
+No API key needed. With Docker, this starts the proxy and sends it prompts full of synthetic emails, SSNs, card numbers and API
+keys. The checker plays the model provider, so it sees exactly what would have left your network.
+Nothing calls a real model.
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-shield-demo \
+  -e UPSTREAM_BASE_URL=http://127.0.0.1:8765 \
+  -e UPSTREAM_API_KEY=unused \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+
+docker exec shield pii-leak-benchmark selfcheck --wait 60 \
+  --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
+```
+
+Expected output:
+
+```
+  CLEAN
+
+  No fixture value reached the upstream; required restore checks passed.
+```
+
+Clean up with `docker rm -f shield`.
+
+No Docker? The same check with pip (Python 3.11 or later):
+
+```bash
+pip install llm-shield-proxy
+
+UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
+
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+```
+
+Stop it with `kill %1`.
 
 ## Architecture
 
