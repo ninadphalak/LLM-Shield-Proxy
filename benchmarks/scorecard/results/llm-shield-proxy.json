@@ -7,7 +7,7 @@
   "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
   "python": "3.13.18"
  },
- "median_ms_per_record": 0.117,
+ "median_ms_per_record": 0.185,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
@@ -22,13 +22,13 @@
     },
     "overall": {
      "correct": 1018,
-     "found": 1034,
+     "found": 1033,
      "out_of_scope": 0
     },
     "precision": {
      "CREDIT_CARD": {
       "correct": 68,
-      "found": 71
+      "found": 72
      },
      "EMAIL": {
       "correct": 141,
@@ -52,7 +52,7 @@
      },
      "PHONE": {
       "correct": 96,
-      "found": 100
+      "found": 98
      },
      "SECRET": {
       "correct": 464,
@@ -153,17 +153,17 @@
    "min_score": 0.0,
    "name": "LLM-Shield-Proxy (default)",
    "summary": {
-    "precision.CREDIT_CARD": 0.9577,
+    "precision.CREDIT_CARD": 0.9444,
     "precision.EMAIL": 0.9463,
     "precision.IBAN": 1.0,
     "precision.IP_ADDRESS": 0.9855,
     "precision.OTHER": null,
     "precision.PERSON": null,
-    "precision.PHONE": 0.96,
+    "precision.PHONE": 0.9796,
     "precision.SECRET": 1.0,
     "precision.SSN": 1.0,
     "precision.UK_NINO": 1.0,
-    "precision.all": 0.9845,
+    "precision.all": 0.9855,
     "recall.AWS_ACCESS_KEY": 1.0,
     "recall.CREDIT_CARD": 1.0,
     "recall.EMAIL": 1.0,
@@ -716,7 +716,7 @@
   "mixed-5-5": [[65, 245, "JWT_TOKEN", 1.0], [265, 300, "EMAIL", 1.0]],
   "mixed-5-6": [[65, 252, "JWT_TOKEN", 1.0], [272, 299, "EMAIL", 1.0]],
   "mixed-5-7": [[65, 246, "JWT_TOKEN", 1.0], [266, 292, "EMAIL", 1.0]],
-  "negative-16": [[24, 33, "PHONE", 1.0], [34, 43, "PHONE", 1.0]],
+  "negative-16": [[24, 43, "CREDIT_CARD", 1.0]],
   "negative-2": [[30, 39, "PHONE", 1.0]],
   "negative-6": [[25, 35, "PHONE", 1.0]],
   "negative-7": [[21, 28, "IP_ADDRESS", 1.0]],

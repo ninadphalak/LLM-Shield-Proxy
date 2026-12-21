@@ -58,10 +58,10 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | Kind of finding | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Email address | 94.6% (141/149) | 94.6% (141/149) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
-| Phone number | 96.0% (96/100) | 96.0% (96/100) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
+| Phone number | 98.0% (96/98) | 96.0% (96/100) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
 | Person's name | none found | 78.2% (104/133) | 95.4% (124/130) | 95.4% (124/130) | 100.0% (160/160) |
 | US Social Security number | 100.0% (45/45) | 100.0% (45/45) | 87.2% (68/78) | 100.0% (58/58) | 100.0% (58/58) |
-| Payment card number | 95.8% (68/71) | 95.8% (68/71) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
+| Payment card number | 94.4% (68/72) | 95.8% (68/71) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
 | IBAN | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (150/150) |
 | IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
 | UK National Insurance number | 100.0% (68/68) | 100.0% (68/68) | none found | none found | none found |
@@ -73,9 +73,9 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.1% |
-| Precision, all findings | 98.5% | 96.1% | 91.3% | 96.6% | 95.1% |
+| Precision, all findings | 98.6% | 96.1% | 91.3% | 96.6% | 95.1% |
 | Clean texts with a finding | 7 of 129 | 12 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.117 ms | 9.304 ms | 5.377 ms | 5.377 ms | 126.13 ms |
+| Median time per text | 0.185 ms | 9.304 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
 Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
 

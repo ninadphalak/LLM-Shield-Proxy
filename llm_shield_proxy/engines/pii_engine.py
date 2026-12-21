@@ -2140,7 +2140,16 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
-    return [span for span in raw_spans if not _lookalike(text, span)]
+
+    def overlapped(span: _Span) -> bool:
+        # A shape that another detection also touches ("219-09-1000-219-09-1001", two SSNs
+        # and the card shape over both) is judged with that detection, so it stays.
+        return any(
+            other is not span and other[2] != span[2] and other[0] < span[1] and span[0] < other[1]
+            for other in raw_spans
+        )
+
+    return [span for span in raw_spans if not (_lookalike(text, span) and not overlapped(span))]
 
 
 # Types found by what stands next to the value (a label, "born on", a street word) rather

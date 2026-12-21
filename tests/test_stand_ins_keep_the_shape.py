@@ -49,6 +49,8 @@ FORMS = [(m.replace("[", "").replace("]", ""), m[m.index("[") + 1 : m.index("]")
 def synthetic(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", True)
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    # These hashes are here to be replaced: the shape of their stand-ins is what is tested.
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
 
 
 def _shape(value: str):

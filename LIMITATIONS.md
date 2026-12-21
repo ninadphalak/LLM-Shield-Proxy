@@ -30,6 +30,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
   read as one, so a value right after it is not found, in text or in decoded text.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
+- Since 1.13.0, in request text, some numbers that only look like a detected type are sent
+  unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
+  the default): a bare run of nine digits, two groups of four digits standing alone, and a
+  card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
+  without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
+  (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
+  word is near it. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
+- Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
+  (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
+  word or credential label near it is sent unchanged, and that includes a password hash written
+  that way. `SYNTAX_HASHES=redact` replaces them.
 - IPv6 addresses are found in text values and replies since 1.10.0, not in JSON keys, headers
   (an IPv6 address in a client-IP header is forwarded as before) or decoded text. An address with
   no group of three or four hex digits (`1:2:3:4:5:6:7:8`, `10::1`) is not found, nor is one with
