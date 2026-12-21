@@ -778,17 +778,16 @@ _PASSWORD_MAX_CHARS = 256
 _URL_WITH_USER = re.compile(r":(?:\\?/){2}(?=[^\s/?#\"'<>`\\@]{0,512}@)")
 _URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
 _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
-# A template or placeholder, never a literal secret: "${PW}", "{{ .Values.pw }}", a printf or
-# Python conversion with no width ("%s", "%d", "%(password)s") or a Windows variable
-# ("%DB_PASS%"). A "%" anywhere else is a character of the password: "Velvet181%",
-# "uIZJfO%V#lwY" and "Tr0ubl3%41f" are literal. A width is left out on purpose: "%41f" is a
-# printf conversion too, and reading it as one sent such passwords as written.
+# A template or placeholder, never a literal secret: "${PW}" or "{{ .Values.pw }}" anywhere in
+# the value, or a value that is nothing but a printf or Python conversion ("%s", "%(password)s")
+# or a Windows variable ("%DB_PASS%"). Any other "%" is a character of the password:
+# "Velvet181%", "uIZJfO%V#lwY", "Tr0ubl3%41f" and "Tr0ubl3%s!" are literal. A conversion inside
+# a longer value is not a template: reading one as a template sent such passwords as written.
 # Before this, any "%" not starting a percent-escape made the value a template, so passwords
 # that hold one were sent to the provider as written.
 _TEMPLATE = re.compile(
     r"\$\{|\{\{|\}\}"
-    r"|%(?:\([^)\s]{1,64}\))?[sdifrxXoeEgGcvq](?![A-Za-z0-9])"
-    r"|%[A-Za-z_][A-Za-z0-9_]{0,63}%"
+    r"|\A(?:%(?:\([^)\s]{1,64}\))?[sdifrxXoeEgGcvq]|%[A-Za-z_][A-Za-z0-9_]{0,63}%)\Z"
 )
 _MASKED = re.compile(r"[*xX\u2022#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
