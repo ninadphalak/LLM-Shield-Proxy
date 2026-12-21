@@ -181,6 +181,19 @@ def test_code_ahead_of_a_release_is_not_labeled_as_that_release(monkeypatch):
     assert "unreleased" not in scorecard._proxy_version()
 
 
+def test_a_checkout_git_cannot_place_is_not_labeled_as_the_package_version(monkeypatch):
+    import subprocess
+
+    def no_tags(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(128, "git describe")
+
+    monkeypatch.setattr(subprocess, "run", no_tags)
+    monkeypatch.setattr(scorecard, "_VERSION_UNCHECKED", set())
+    scorecard._proxy_version()
+    # `run proxy` reads this and refuses to write a result.
+    assert scorecard._VERSION_UNCHECKED
+
+
 # --------------------------------------------------------------------------- committed results
 
 
