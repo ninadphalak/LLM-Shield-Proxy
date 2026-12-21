@@ -494,6 +494,9 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_COULD_NOT_RUN
     if problem:
         print(f"{problem} Going on without the patterns that did not load (CUSTOM_REGEX_ON_ERROR=warn).", file=sys.stderr)
+    if pii_engine.name_model_problem:
+        print(pii_engine.name_model_problem, file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
     # REDACTION_ALLOW_VALUES and REDACTION_DISABLED_TYPES apply here as in the proxy.
     from llm_shield_proxy.core.startup_checks import redaction_choices_check
 

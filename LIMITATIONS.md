@@ -21,10 +21,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
 - The local name model (`ONNX_MODEL_PATH`) reads a text up to `ONNX_MAX_WINDOWS_PER_TEXT` windows
   of 512 tokens. A request with a longer text is refused under `FAIL_CLOSED`. Under `FAIL_OPEN`,
-  names past that point are forwarded and a WARNING is logged. Each window takes a model run, so
-  a long text is slow to scan. The limit is for each text, not for the request: many long texts in
-  one request are each read up to it. In a `/v1/mcp` batch the limit is met call by call: a call
-  over it refuses the batch, but calls before it, already redacted, may have been forwarded.
+  names past that point are forwarded and a WARNING is logged. The default holds 28,608 tokens:
+  about 128,000 characters of English, but only about 28,600 of Chinese. Each window takes a model
+  run, so a long text is slow to scan. The limit is for each text, not for the request: many long
+  texts in one request are each read up to it. In a `/v1/mcp` batch the limit is met call by call:
+  a call over it refuses the batch, but calls before it, already redacted, may have been forwarded.
+- The local name model does not read the inside of an unbroken run of more than 8,192 letters,
+  digits, `+`, `/`, `-` and `_`, only its first and last 256 characters. The entropy detector treats
+  such a run the same way. It can label only part of a word, and then the rest is sent on.
 - Name detection in replies (`ENABLE_RESPONSE_PII_REDACTION`) never refuses. In a streamed reply,
   one piece of text is read up to one window of the local name model, and a longer piece logs a
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is

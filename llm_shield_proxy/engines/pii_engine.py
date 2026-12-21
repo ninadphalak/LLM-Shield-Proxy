@@ -2682,7 +2682,7 @@ class NameScanLimitExceeded(ScanBudgetExceeded):
 
     def __init__(self, limit: int) -> None:
         super().__init__(_NameWindows(limit))
-        self.args = (f"A request text needs more than {limit} windows of the name model",)
+        self.args = (scan_budget_error_message(self.limit),)
 
 
 class NameModelFailed(RuntimeError):
@@ -2759,10 +2759,6 @@ def check_scan_budget(characters: int) -> None:
         raise ScanBudgetExceeded(budget.limit)
 
 
-# English prose in the window the CI model reads: 446 new tokens at about 4.5 characters each.
-_CHARS_PER_NAME_WINDOW = 2_000
-
-
 def scan_limit_setting(limit: int) -> str:
     """The setting behind the `limit` of a ScanBudgetExceeded."""
     return getattr(limit, "setting", "PAYLOAD_MAX_SCAN_CHARS")
@@ -2771,9 +2767,11 @@ def scan_limit_setting(limit: int) -> str:
 def scan_budget_error_message(limit: int) -> str:
     """The client-facing text of a scan_budget_exceeded refusal, the same on every path."""
     if scan_limit_setting(limit) == _NameWindows.setting:
+        tokens = onnx_names.tokens_in(limit)
         return (
-            f"One text in the request is longer than the name model reads (ONNX_MAX_WINDOWS_PER_TEXT={limit}, "
-            f"about {limit * _CHARS_PER_NAME_WINDOW} characters of English). Send it in shorter messages, or raise "
+            f"One text in the request is longer than the name model reads (ONNX_MAX_WINDOWS_PER_TEXT={limit}: "
+            f"{limit} windows of 512 tokens, {tokens:,} tokens in all; about {round(tokens * 9 // 2, -2):,} characters of "
+            f"English, {round(tokens, -2):,} of Chinese). Send it in shorter messages, or raise "
             "ONNX_MAX_WINDOWS_PER_TEXT for this key."
         )
     return (
@@ -3066,6 +3064,8 @@ class PIIEngine:
 
     def _warn_if_ner_is_declared_but_unbacked(self) -> None:
         """Log once per (re)compile if a profile expects PERSON and no model can supply it."""
+        if self.name_model_problem:
+            return  # that line says why, and start-up refuses with it
         coverage = self.describe_ner_coverage()
         if coverage["name_redaction_active"] or not coverage["unbacked_profiles"]:
             return
@@ -3342,11 +3342,18 @@ class PIIEngine:
             max_windows = int(settings.ONNX_MAX_WINDOWS_PER_TEXT)
             if on_loop or formats_of_1_8:
                 max_windows = 0 if formats_of_1_8 else 1
+            refuse = metered and not formats_of_1_8 and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED"
             read_to_the_end = True
             with tracer.start_as_current_span("onnx_tier"):
                 try:
                     names, read_to_the_end = onnx_names.find_names(
-                        self._onnx_session, self._tokenizer, text, max_windows, self._name_window
+                        self._onnx_session,
+                        self._tokenizer,
+                        text,
+                        max_windows,
+                        self._name_window,
+                        skip=excluded_interiors,
+                        whole=refuse,
                     )
                     raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
@@ -3367,7 +3374,7 @@ class PIIEngine:
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
             if not read_to_the_end and not formats_of_1_8:
-                if metered and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                if refuse:
                     raise NameScanLimitExceeded(max_windows)
                 logger.warning(
                     "Names were looked for only in the first %d windows of a text of %d characters%s; "

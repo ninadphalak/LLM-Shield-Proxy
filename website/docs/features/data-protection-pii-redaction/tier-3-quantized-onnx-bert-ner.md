@@ -28,7 +28,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `ENABLE_TIER3_ONNX_NER` | Enables the optional ONNX entity model. Defaults to `false`. | [View in deployment.md](/docs/deployment) |
 | `ONNX_MODEL_PATH` | Path to a custom quantized Hugging Face ONNX model and tokenizer. | [View in deployment.md](/docs/deployment) |
-| `ONNX_MAX_WINDOWS_PER_TEXT` | The longest text the model reads, in windows of 512 tokens. Defaults to `64`, about 128,000 characters of English. See [long texts](#long-texts). | [View in deployment.md](/docs/deployment) |
+| `ONNX_MAX_WINDOWS_PER_TEXT` | The longest text the model reads, in windows of 512 tokens. Defaults to `64` (28,608 tokens). See [long texts](#long-texts). | [View in deployment.md](/docs/deployment) |
 
 ## Turn on the model CI tests
 
@@ -59,9 +59,22 @@ The model reads 512 tokens at a time, about 2,300 characters of English. A longe
 
 Each window takes time. On one 16-thread laptop, with other work running, a full window took about 0.23 s and a text of 20,000 characters (10 windows) about 2.4 s. The time grows with the length of the text. The model runs on a worker thread, so other requests go on meanwhile.
 
-`ONNX_MAX_WINDOWS_PER_TEXT` (default `64`) bounds this for each text in a request: one message, one tool result, one system prompt. On that laptop, 64 windows take about 15 s. When a text needs more:
+`ONNX_MAX_WINDOWS_PER_TEXT` (default `64`) bounds this for each text in a request: one message, one tool result, one system prompt. On that laptop, 64 windows take about 15 s. They hold 28,608 tokens. How many characters that is depends on the text:
 
-- Under `SHIELD_FAILURE_MODE=FAIL_CLOSED` (the default) the request is refused with `HTTP 413`, type `scan_budget_exceeded`. The message names the setting, and nothing is forwarded.
+| Kind of text | Characters in 64 windows, about |
+| :--- | ---: |
+| English | 128,000 |
+| Python code | 92,000 |
+| Hindi | 65,000 |
+| JSON | 48,000 |
+| Base64 broken into lines | 34,000 |
+| Chinese | 28,600 |
+
+An unbroken run of more than 8,192 base64 characters (an image in a tool result, for example) uses no windows: only its first and last 256 characters are read, as by the entropy detector.
+
+When a text needs more windows:
+
+- Under `SHIELD_FAILURE_MODE=FAIL_CLOSED` (the default) the request is refused with `HTTP 413`, type `scan_budget_exceeded`, before the model runs. The message names the setting, and nothing is forwarded.
 - Under `FAIL_OPEN` the names in the windows that were read are replaced, the rest of the text is forwarded without name redaction, and a WARNING is logged.
 
 Raise the setting to accept longer texts, or lower it to bound the time one text can take. It can be set per virtual key. A key whose policy turns names off is not affected.
@@ -70,10 +83,9 @@ Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply 
 
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.
-* **A model that cannot be used stops the start.** With `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` set, the proxy loads the model and runs it once. If the file or its `tokenizer.json` is missing, the `ner` extra is not installed, or the model does not take `input_ids` and `attention_mask`, the proxy does not start and prints one line with the cause.
+* **A model that cannot be used stops the start.** With `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` set, the proxy loads the model and runs it once. If the file or its `tokenizer.json` is missing, the `ner` extra is not installed, or the model does not take `input_ids` and `attention_mask`, the proxy does not start and prints one line with the cause. The `redact` and `assess --enable-tier3` commands stop with the same line.
 * **A model that fails on a request.** Under `FAIL_CLOSED` the request is refused with `HTTP 503`, type `dlp_failure` (`/v1/guard/redact` answers `500`, type `redaction_error`), and nothing is forwarded. Under `FAIL_OPEN` it is forwarded with every other redaction but no name redactions, and a WARNING is logged. To stop the refusals, fix the model or set `ENABLE_TIER3_ONNX_NER=false`. Replies are never refused.
 * **No fallback:** The proxy does not guess names without a model. If `ENABLE_TIER3_ONNX_NER` is on and `ONNX_MODEL_PATH` is not set, it logs a warning and does not redact names, unless `NER_PLUGIN_URL` is set.
-* **Whole words:** When the model marks only part of a word, the whole word is replaced (`Smith-Jones`, `O'Neil`). A possessive `'s` is left in place.
 
 ## FAQ
 

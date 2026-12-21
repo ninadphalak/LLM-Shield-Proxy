@@ -129,7 +129,15 @@ def build_assess_parser() -> argparse.ArgumentParser:
 def assess_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_assess_parser().parse_args(argv)
     from llm_shield_proxy.assessment import run_assessment, write_assessment_report
+    from llm_shield_proxy.core.config import settings
+    from llm_shield_proxy.engines.pii_engine import NameModelFailed
 
+    if args.enable_tier3 and not settings.NER_PLUGIN_URL and not (settings.ENABLE_TIER3_ONNX_NER and settings.ONNX_MODEL_PATH):
+        print(
+            "Names are not looked for: --enable-tier3 needs ENABLE_TIER3_ONNX_NER=true with ONNX_MODEL_PATH, "
+            "or NER_PLUGIN_URL.",
+            file=sys.stderr,
+        )
     try:
         report = run_assessment(
             args.input,
@@ -138,6 +146,9 @@ def assess_main(argv: Optional[Sequence[str]] = None) -> int:
             assessment_plan_href=args.assessment_plan_href,
         )
         paths = write_assessment_report(report, args.out)
+    except NameModelFailed as exc:
+        print(f"Assessment failed: the local name model (ONNX_MODEL_PATH) failed ({exc}).", file=sys.stderr)
+        return 2
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"Assessment failed: {exc}", file=sys.stderr)
         return 2

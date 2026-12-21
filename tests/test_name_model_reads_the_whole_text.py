@@ -24,7 +24,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.engines import onnx_names
-from llm_shield_proxy.engines.onnx_names import names_in, whole_words
+from llm_shield_proxy.engines.onnx_names import names_in
 from llm_shield_proxy.engines.pii_engine import NameScanLimitExceeded, PIIEngine, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
@@ -221,14 +221,16 @@ def _over_the_limit() -> str:
 
 def test_a_text_past_the_limit_is_refused_under_fail_closed(monkeypatch, provider, caplog):
     caplog.set_level(logging.DEBUG)
-    _use(monkeypatch)
+    model = _use(monkeypatch)
 
     status, received, reply = provider(_over_the_limit())
 
     assert (status, received) == (413, None)
+    assert model.sizes == []  # known from the token count: no window is read first
     error = reply.json()["error"]
     assert error["type"] == "scan_budget_exceeded"
     assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in error["message"] and "PAYLOAD_MAX_SCAN_CHARS" not in error["message"]
+    assert "4 windows of 512 tokens, 1,848 tokens in all; about 8,300 characters of English, 1,800 of Chinese" in error["message"]
     assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in caplog.text
     for said in (reply.text, caplog.text):
         assert "Ravi" not in said and "Haddad" not in said
@@ -472,36 +474,169 @@ def test_a_model_is_tried_once_when_it_is_loaded(monkeypatch, tmp_path, fault):
     assert bool(engine.name_model_problem) is (fault != "")
 
 
-# A name is widened to the whole word.
+def test_start_up_does_not_also_say_that_names_are_off_by_default(monkeypatch, tmp_path, caplog):
+    engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
+    assert engine.name_model_problem and "Name redaction is off" not in caplog.text
 
 
-@pytest.mark.parametrize(
-    "text,labelled,names",
-    [
-        ("cc Okonkwo.", ["Oko"], ["Okonkwo"]),
-        ("cc Okonkwo.", ["nkwo"], ["Okonkwo"]),
-        ("ask O'Neil now", ["Neil"], ["O'Neil"]),
-        ("ask Jo Smith-Jones now", ["Jo Smith"], ["Jo Smith-Jones"]),
-        ("ask Ravi-Kumar now", ["Ravi", "Kumar"], ["Ravi-Kumar"]),
-        ("ask Ann Lee, Bo Chen", ["Ann Lee", "Bo Chen"], ["Ann Lee", "Bo Chen"]),
-        # What stands beside a word is not in it.
-        ("Kumar's team", ["Kumar"], ["Kumar"]),
-        ("it is 'Ravi' - yes", ["Ravi"], ["Ravi"]),
-        ("(Ravi)--or", ["Ravi"], ["Ravi"]),
-        ("\u5f35\u5049\u5728\u5317\u4eac", ["\u5f35\u5049"], ["\u5f35\u5049"]),  # Chinese has no spaces
-        ("", [], []),
-    ],
-)
-def test_a_name_covers_the_whole_word(text, labelled, names):
-    spans = [(text.index(part), text.index(part) + len(part)) for part in labelled]
-    assert [text[start:end] for start, end in whole_words(text, spans)] == names
+def test_the_redact_command_refuses_a_model_that_cannot_be_used(monkeypatch, tmp_path, capsys):
+    from llm_shield_proxy.demo import redact_main
+
+    engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
+    monkeypatch.setattr("llm_shield_proxy.engines.pii_engine.pii_engine", engine)
+    assert redact_main(["We met with Maria Garcia."]) != 0
+    out, err = capsys.readouterr()
+    assert out == "" and str(tmp_path / "model.onnx") in err and "ONNX_MODEL_PATH" in err
 
 
-def test_widening_reads_each_character_a_few_times_only(monkeypatch):
-    """One word of many joined names is read once, not once per name."""
-    reads = []
-    in_word = onnx_names._in_word
-    monkeypatch.setattr(onnx_names, "_in_word", lambda text, index: reads.append(index) or in_word(text, index))
-    text = "Ravi-" * 2000
-    assert whole_words(text, [(at, at + 3) for at in range(0, len(text), 5)]) == [(0, len(text) - 1)]
-    assert len(reads) <= 3 * len(text)
+def _assess(tmp_path, text="We met with Maria Garcia.") -> int:
+    from llm_shield_proxy.cli import assess_main
+
+    (tmp_path / "in.json").write_text(json.dumps([text]), encoding="utf-8")
+    return assess_main(["--input", str(tmp_path / "in.json"), "--out", str(tmp_path / "out"), "--enable-tier3"])
+
+
+def test_assess_refuses_a_model_that_cannot_be_used(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(settings, "ENABLE_TIER3_ONNX_NER", True)
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", str(tmp_path / "model.onnx"))
+    assert _assess(tmp_path) == 2
+    assert "ONNX_MODEL_PATH" in capsys.readouterr().err
+
+
+def test_assess_says_when_no_name_model_is_set(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(settings, "NER_PLUGIN_URL", None)
+    assert _assess(tmp_path) == 0
+    assert "Names are not looked for" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fault,said", [("too long", "ONNX_MAX_WINDOWS_PER_TEXT=4"), ("broken", "(RuntimeError)")])
+def test_assess_names_the_setting_when_a_text_cannot_be_read(monkeypatch, tmp_path, capsys, fault, said):
+    pytest.importorskip("numpy")
+    from llm_shield_proxy import assessment
+
+    engine, model = PIIEngine(), NameModel()
+    engine._onnx_session = engine._tokenizer = model
+    if fault == "broken":
+        monkeypatch.setattr(model, "get_inputs", lambda: (_ for _ in ()).throw(RuntimeError("Maria")))
+    monkeypatch.setattr(assessment, "PIIEngine", lambda **_how: engine)
+    monkeypatch.setattr(settings, "ONNX_MAX_WINDOWS_PER_TEXT", 4)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    assert _assess(tmp_path, _over_the_limit() if fault == "too long" else "ask Ravi Kumar") == 2
+    [err] = [line for line in capsys.readouterr().err.splitlines() if line.startswith("Assessment failed")]
+    assert said in err and "Ravi" not in err and "Maria" not in err
+
+
+# Values beside a name, and stand-ins in a reply.
+
+
+def test_a_key_or_an_ssn_joined_to_a_name_keeps_its_own_type(monkeypatch):
+    pytest.importorskip("numpy")
+    _use(monkeypatch)
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    for value, kind in ((key, "AWS_API_KEY"), ("219-09-9999", "SSN")):
+        text = f"ask Maria Garcia-{value} now"
+        found = {(entity, matched) for _s, _e, entity, matched in pii_engine.detect_spans(text)}
+        assert found == {("PERSON", "Maria Garcia"), (kind, value)}
+
+
+def test_the_audit_record_counts_a_key_joined_to_a_name_as_a_key(monkeypatch, provider, caplog):
+    caplog.set_level(logging.INFO)
+    _use(monkeypatch)
+    assert provider("ask Maria Garcia-" + "AKIA" + "IOSFODNN7EXAMPLE now")[0] == 200
+    records = [json.loads(r.getMessage()) for r in caplog.records if '"PII_REDACTION_EVENT"' in r.getMessage()]
+    assert records[-1]["entity_breakdown"] == {"AWS_API_KEY": 1, "PERSON": 1}
+
+
+def test_a_stand_in_inside_a_longer_word_of_a_reply_is_kept(monkeypatch):
+    pytest.importorskip("numpy")
+    from llm_shield_proxy.streaming.streaming import redact_model_originated_text
+
+    _use(monkeypatch)
+    vault = Vault(synthetic=False)
+    vault.token_to_original["Robert Hale"] = "Maria Garcia"
+    reply = "the post-Robert Hale era"
+    assert redact_model_originated_text(reply, vault) == reply
+
+
+# Where a long text is cut for the tokenizer.
+
+
+def test_a_part_ends_at_white_space_or_never_before_a_combining_mark(monkeypatch):
+    monkeypatch.setattr(onnx_names, "_PART_CHARS", 100)
+    assert onnx_names._part_end("a" * 80 + " " + "b" * 80, 0) == 80
+    assert onnx_names._part_end("a," * 200, 0) == 100
+    marks = "a" * 90 + "\u093f" * 30 + "b" * 80
+    assert onnx_names._part_end(marks, 0) == 89
+
+
+def test_a_name_at_a_cut_in_text_without_spaces_is_whole(monkeypatch):
+    """Two parts share characters where they meet inside a word."""
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(settings, "ONNX_MAX_WINDOWS_PER_TEXT", 64)
+    monkeypatch.setattr(onnx_names, "_PART_CHARS", 400)
+    for shift in range(-20, 20):
+        text = "ab," * 130 + "x" * (20 + shift) + ",Ravi,Kumar," + "ab," * 400
+        monkeypatch.setattr(onnx_names, "_PART_CHARS", 10**9)
+        _use(monkeypatch)
+        whole = pii_engine._tokenizer.encode(text)
+        monkeypatch.setattr(onnx_names, "_PART_CHARS", 400)
+        ids: list = []
+        offsets: list = []
+        onnx_names._tokenize(pii_engine._tokenizer, text, 0, len(text), 10**6, ids, offsets)
+        assert (ids, offsets) == (whole.ids[1:-1], whole.offsets[1:-1]), shift
+
+
+# The inside of a long base64-like run, which the entropy tier does not read either.
+
+
+def test_a_long_encoded_run_takes_no_windows_and_the_text_around_it_is_read(monkeypatch, provider):
+    model = _use(monkeypatch)
+    data = base64.b64encode(random.Random(3).randbytes(60_000)).decode()
+    status, received, _reply = provider(f"please ask Ravi Kumar about {data} and tell Omar Haddad")
+    assert status == 200
+    assert "Ravi" not in received and "Haddad" not in received
+    assert len(model.sizes) <= 2
+
+
+def test_a_name_never_crosses_a_skipped_run():
+    class Session:
+        def get_inputs(self):
+            return NameModel().get_inputs()
+
+        def run(self, _outputs, inputs):
+            import numpy as np
+
+            return [np.stack([inputs["input_ids"] * 0, inputs["input_ids"] * 0 + 1], axis=2)]
+
+    pytest.importorskip("numpy")
+    names, whole = onnx_names.find_names(Session(), NameModel(), "aa bbbb cc", 4, skip=[(3, 7)])
+    assert (names, whole) == ([(0, 2), (8, 10)], True)
+
+
+# The scan cache.
+
+
+def test_a_scan_that_stopped_at_the_limit_is_not_kept(monkeypatch, provider):
+    from llm_shield_proxy.engines import scan_cache
+
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    monkeypatch.setattr(scan_cache, "cache", scan_cache.ScanCache())
+    model = _use(monkeypatch)
+    headers = {"Authorization": f"Bearer {KEY}", "X-Session-ID": "limit-cache", "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}
+
+    def runs(text: str) -> int:
+        before = len(model.sizes)
+        body = {"model": "gpt-4o", "messages": [{"role": "user", "content": text}]}
+        assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+        return len(model.sizes) - before
+
+    fits = _words(LONGEST, (3, "Ravi Kumar"))
+    assert runs(fits) == 4 and runs(fits) == 0  # a full scan is kept
+    assert runs(_over_the_limit()) == 4 and runs(_over_the_limit()) == 4
+
+
+def test_the_window_limit_is_part_of_the_cache_key():
+    from llm_shield_proxy.engines import scan_cache
+
+    assert "ONNX_MAX_WINDOWS_PER_TEXT" in scan_cache.DETECTOR_SETTINGS
