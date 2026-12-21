@@ -778,7 +778,16 @@ _PASSWORD_MAX_CHARS = 256
 _URL_WITH_USER = re.compile(r":(?:\\?/){2}(?=[^\s/?#\"'<>`\\@]{0,512}@)")
 _URL_AUTHORITY = re.compile(r"[^\s/?#\"'<>`\\]{1,513}")
 _DIGEST_HOST = re.compile(r"(?:sha\d+|md5):")
-_TEMPLATE = re.compile(r"\$\{|\{\{|\}\}|%(?![0-9A-Fa-f]{2})")
+# A template or placeholder, never a literal secret: "${PW}", "{{ .Values.pw }}", a printf or
+# Python conversion ("%s", "%(password)s", "%-8d") or a Windows variable ("%DB_PASS%"). A "%"
+# anywhere else is a character of the password: "Velvet181%" and "uIZJfO%V#lwY" are literal.
+# Before this, any "%" not starting a percent-escape made the value a template, so passwords
+# that hold one were sent to the provider as written.
+_TEMPLATE = re.compile(
+    r"\$\{|\{\{|\}\}"
+    r"|%(?:\([^)\s]{1,64}\))?[-#0 +]*\d*(?:\.\d+)?[sdifrxXoeEgGcvq](?![A-Za-z0-9])"
+    r"|%[A-Za-z_][A-Za-z0-9_]{0,63}%"
+)
 _MASKED = re.compile(r"[*xX\u2022#._-]+")
 _PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")  # the synthetic stand-in of this type
 
@@ -1481,6 +1490,17 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
                 + _ASCII_RIGHT_BOUNDARY
             ),
             ("+",),
+        ),
+    ),
+    (
+        # A UK mobile number written the way people in the UK write it: "07700 900123", five
+        # digits, a space, six digits. With "+44" it was already found; written this way it
+        # matched no phone shape and reached the provider. Only mobiles (07 and a digit 1 to 9),
+        # because other numbers grouped five and six are rarer and less often a phone.
+        "PHONE",
+        _Gated(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"07[1-9]\d{2} \d{6}" + _ASCII_RIGHT_BOUNDARY),
+            ("07",),
         ),
     ),
     (

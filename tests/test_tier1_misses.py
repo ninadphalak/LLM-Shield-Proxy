@@ -174,6 +174,23 @@ def test_an_international_phone_number_is_redacted_whole(number, httpx_mock):
     assert re.fullmatch(r"call \[PHONE_\d+\] today", sent), sent
 
 
+# A UK mobile written the domestic way, "07700 900123", matched no phone shape: five digits,
+# a space and six digits. With "+44" it was already found.
+
+
+@pytest.mark.parametrize("number", ["07700 900123", "07911 123456"])
+def test_a_uk_mobile_written_the_domestic_way_is_redacted_whole(number, httpx_mock):
+    sent = _forwarded(f"ring {number} when you arrive", httpx_mock)
+
+    assert re.fullmatch(r"ring \[PHONE_\d+\] when you arrive", sent), sent
+
+
+def test_other_numbers_grouped_five_and_six_are_left_alone(httpx_mock):
+    text = "order 07012 345678 and batch 12345 678901 shipped"
+
+    assert _forwarded(text, httpx_mock) == text
+
+
 def test_short_signed_numbers_are_not_phone_numbers(httpx_mock):
     text = "diff +12 -3, score +5 points, C++ 17, x +1 2 3, offsets +0.25 0.5 0.75 and +1.5 2.0 3.25 4.75"
 

@@ -7,7 +7,7 @@
   "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
   "python": "3.13.18"
  },
- "median_ms_per_record": 0.075,
+ "median_ms_per_record": 0.079,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
@@ -21,8 +21,8 @@
      "with_a_finding": 50
     },
     "overall": {
-     "correct": 1005,
-     "found": 1064,
+     "correct": 1018,
+     "found": 1077,
      "out_of_scope": 0
     },
     "precision": {
@@ -51,12 +51,12 @@
       "found": 0
      },
      "PHONE": {
-      "correct": 91,
-      "found": 106
+      "correct": 96,
+      "found": 111
      },
      "SECRET": {
-      "correct": 456,
-      "found": 478
+      "correct": 464,
+      "found": 486
      },
      "SSN": {
       "correct": 45,
@@ -104,7 +104,7 @@
       "partial": 0
      },
      "LABELED_PASSWORD": {
-      "caught": 50,
+      "caught": 58,
       "labeled": 68,
       "partial": 0
      },
@@ -114,7 +114,7 @@
       "partial": 0
      },
      "PHONE": {
-      "caught": 81,
+      "caught": 86,
       "labeled": 86,
       "partial": 0
      },
@@ -159,11 +159,11 @@
     "precision.IP_ADDRESS": 0.9855,
     "precision.OTHER": null,
     "precision.PERSON": null,
-    "precision.PHONE": 0.8585,
-    "precision.SECRET": 0.954,
+    "precision.PHONE": 0.8649,
+    "precision.SECRET": 0.9547,
     "precision.SSN": 1.0,
     "precision.UK_NINO": 1.0,
-    "precision.all": 0.9445,
+    "precision.all": 0.9452,
     "recall.AWS_ACCESS_KEY": 1.0,
     "recall.CREDIT_CARD": 1.0,
     "recall.EMAIL": 1.0,
@@ -171,20 +171,20 @@
     "recall.IBAN": 1.0,
     "recall.IP_ADDRESS": 1.0,
     "recall.JWT": 1.0,
-    "recall.LABELED_PASSWORD": 0.7353,
+    "recall.LABELED_PASSWORD": 0.8529,
     "recall.PERSON": 0.0,
-    "recall.PHONE": 0.9419,
+    "recall.PHONE": 1.0,
     "recall.PRIVATE_KEY": 1.0,
     "recall.SLACK_TOKEN": 1.0,
     "recall.SSN": 0.8088,
     "recall.UK_NINO": 1.0,
     "recall.URL_PASSWORD": 0.9833,
     "recall.VENDOR_API_KEY": 1.0,
-    "recall.all": 0.8769
+    "recall.all": 0.8882
    }
   }
  ],
- "version": "1.12.0 plus unreleased changes on main",
+ "version": "1.12.0",
  "findings": {
   "aws_access_key-0-0": [[25, 45, "AWS_API_KEY", 1.0]],
   "aws_access_key-0-1": [[25, 45, "AWS_API_KEY", 1.0]],
@@ -621,6 +621,7 @@
   "labeled_password-0-0": [[12, 23, "PASSWORD", 1.0]],
   "labeled_password-0-1": [[12, 23, "PASSWORD", 1.0]],
   "labeled_password-0-2": [[12, 27, "PASSWORD", 1.0]],
+  "labeled_password-0-3": [[12, 22, "PASSWORD", 1.0]],
   "labeled_password-0-4": [[12, 24, "PASSWORD", 1.0]],
   "labeled_password-0-5": [[12, 28, "PASSWORD", 1.0]],
   "labeled_password-0-6": [[12, 26, "PASSWORD", 1.0]],
@@ -629,6 +630,7 @@
   "labeled_password-0-9": [[12, 29, "PASSWORD", 1.0]],
   "labeled_password-1-0": [[10, 21, "PASSWORD", 1.0]],
   "labeled_password-1-1": [[10, 26, "PASSWORD", 1.0]],
+  "labeled_password-1-2": [[10, 22, "PASSWORD", 1.0]],
   "labeled_password-1-3": [[10, 23, "PASSWORD", 1.0]],
   "labeled_password-1-4": [[10, 24, "PASSWORD", 1.0]],
   "labeled_password-1-5": [[10, 26, "PASSWORD", 1.0]],
@@ -638,13 +640,18 @@
   "labeled_password-1-9": [[10, 23, "PASSWORD", 1.0]],
   "labeled_password-2-0": [[41, 52, "PASSWORD", 1.0]],
   "labeled_password-2-1": [[41, 52, "PASSWORD", 1.0]],
+  "labeled_password-2-2": [[41, 58, "PASSWORD", 1.0]],
+  "labeled_password-2-3": [[41, 61, "PASSWORD", 1.0]],
+  "labeled_password-2-4": [[41, 52, "PASSWORD", 1.0]],
   "labeled_password-2-5": [[41, 58, "PASSWORD", 1.0]],
   "labeled_password-2-6": [[41, 61, "PASSWORD", 1.0]],
   "labeled_password-2-7": [[41, 51, "PASSWORD", 1.0]],
+  "labeled_password-2-8": [[41, 61, "PASSWORD", 1.0]],
   "labeled_password-2-9": [[41, 56, "PASSWORD", 1.0]],
   "labeled_password-4-0": [[11, 28, "PASSWORD", 1.0]],
   "labeled_password-4-1": [[11, 27, "PASSWORD", 1.0]],
   "labeled_password-4-2": [[11, 24, "PASSWORD", 1.0]],
+  "labeled_password-4-3": [[11, 22, "PASSWORD", 1.0]],
   "labeled_password-4-4": [[11, 28, "PASSWORD", 1.0]],
   "labeled_password-4-5": [[11, 26, "PASSWORD", 1.0]],
   "labeled_password-4-6": [[11, 22, "PASSWORD", 1.0]],
@@ -653,6 +660,7 @@
   "labeled_password-4-9": [[11, 22, "PASSWORD", 1.0]],
   "labeled_password-5-0": [[17, 28, "SECRET_KEY", 1.0]],
   "labeled_password-5-1": [[17, 28, "SECRET_KEY", 1.0]],
+  "labeled_password-5-2": [[17, 34, "SECRET_KEY", 1.0]],
   "labeled_password-5-3": [[17, 35, "SECRET_KEY", 1.0]],
   "labeled_password-5-4": [[17, 37, "SECRET_KEY", 1.0]],
   "labeled_password-5-5": [[17, 33, "SECRET_KEY", 1.0]],
@@ -663,10 +671,10 @@
   "mixed-0-0": [[34, 64, "EMAIL", 1.0], [66, 82, "PHONE", 1.0], [89, 108, "CREDIT_CARD", 1.0]],
   "mixed-0-1": [[34, 57, "EMAIL", 1.0], [59, 71, "PHONE", 1.0], [79, 95, "CREDIT_CARD", 1.0]],
   "mixed-0-2": [[37, 70, "EMAIL", 1.0], [72, 88, "PHONE", 1.0], [95, 114, "CREDIT_CARD", 1.0]],
-  "mixed-0-3": [[35, 58, "EMAIL", 1.0], [80, 99, "CREDIT_CARD", 1.0]],
+  "mixed-0-3": [[35, 58, "EMAIL", 1.0], [60, 72, "PHONE", 1.0], [80, 99, "CREDIT_CARD", 1.0]],
   "mixed-0-4": [[41, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 99, "CREDIT_CARD", 1.0]],
   "mixed-0-5": [[41, 66, "EMAIL", 1.0], [68, 85, "PHONE", 1.0], [92, 111, "CREDIT_CARD", 1.0]],
-  "mixed-0-6": [[36, 61, "EMAIL", 1.0], [83, 102, "CREDIT_CARD", 1.0]],
+  "mixed-0-6": [[36, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 102, "CREDIT_CARD", 1.0]],
   "mixed-0-7": [[35, 60, "EMAIL", 1.0], [62, 76, "PHONE", 1.0], [84, 103, "CREDIT_CARD", 1.0]],
   "mixed-1-0": [[39, 50, "SSN", 1.0], [70, 92, "IBAN", 1.0]],
   "mixed-1-1": [[41, 52, "SSN", 1.0], [72, 94, "IBAN", 1.0]],
@@ -787,6 +795,8 @@
   "phone-2-6": [[23, 36, "PHONE", 1.0]],
   "phone-2-7": [[23, 36, "PHONE", 1.0]],
   "phone-2-8": [[23, 35, "PHONE", 1.0]],
+  "phone-2-9": [[23, 35, "PHONE", 1.0]],
+  "phone-3-0": [[50, 62, "PHONE", 1.0]],
   "phone-3-1": [[50, 66, "PHONE", 1.0]],
   "phone-3-2": [[50, 65, "PHONE", 1.0]],
   "phone-3-3": [[50, 63, "PHONE", 1.0]],
@@ -797,6 +807,7 @@
   "phone-3-8": [[50, 66, "PHONE", 1.0]],
   "phone-3-9": [[50, 66, "PHONE", 1.0]],
   "phone-4-0": [[30, 43, "PHONE", 1.0]],
+  "phone-4-1": [[30, 42, "PHONE", 1.0]],
   "phone-4-2": [[30, 43, "PHONE", 1.0]],
   "phone-4-3": [[30, 46, "PHONE", 1.0]],
   "phone-4-4": [[30, 43, "PHONE", 1.0]],
