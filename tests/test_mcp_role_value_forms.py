@@ -1,8 +1,8 @@
 """How /v1/mcp reads the list keys of a role: `allowed_tools`, `blocked_tools`,
 `allowed_resources`, `allowed_domains`, `additional_denied_cidrs`.
 
-One string is a list of one entry. A value that is neither a string nor a list of strings
-never widens what the role allows, and is logged once at ERROR by key name.
+One string is a list of one entry, and white space around an entry is dropped. A value of any
+other form never widens what the role allows, and is logged once at ERROR by key name.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
+from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.middleware.mcp_pruner import MCPDiscoveryPrunerMiddleware
 from llm_shield_proxy.security import role_lists
@@ -34,7 +34,9 @@ UPSTREAM_URL = "http://93.184.216.34/mcp"
 KEY = "vk-mcp-role-forms"
 MARKER = "zz-value-marker"
 # None of these is a string or a list of strings. MARKER must never reach a log line.
-BAD_VALUES = [7, True, {MARKER: True}, [MARKER, 7], [[MARKER]], [None]]
+BAD_VALUES = [7, True, {}, {MARKER: True}, [MARKER, 7], [[MARKER]], [None], [""], [MARKER, " "], "  "]
+# One string that holds several entries.
+SEVERAL = [f"{MARKER},fetch", f"{MARKER}, fetch", f"{MARKER} fetch", f"{MARKER}\nfetch", "fetch,"]
 
 
 class _Static(BasePolicyResolver):
@@ -152,11 +154,54 @@ def test_allowed_domains_as_one_string_is_one_domain(upstream):
     assert _forbidden(_send(name="fetch", arguments={"url": "http://34.200.1.1/x"}))
 
 
+def test_white_space_around_an_entry_is_dropped(upstream, caplog):
+    for blocked in (" shell_exec ", ["other", "shell_exec\n"]):
+        _use(_Static({"blocked_tools": blocked}))
+        assert _forbidden(_tool("shell_exec")) and "result" in _tool("fetch").json()
+    policy = {
+        "allowed_tools": " fetch",
+        "allowed_resources": " file:///docs/* ",
+        "egress_mode": "ALLOWLIST_ONLY",
+        "allowed_domains": " 93.184.216.34 ",
+    }
+    _use(_Static(policy))
+    assert "result" in _tool("fetch").json()
+    assert "result" in _send("resources/read", uri="file:///docs/a.md").json()
+    _use(_Static({**policy, "additional_denied_cidrs": " 93.184.0.0/16 "}))
+    assert _forbidden(_tool("fetch"))
+    assert not [r for r in caplog.records if r.name == role_lists.logger.name]
+
+
+def test_a_resource_pattern_in_one_string_may_hold_a_comma_or_a_space(upstream):
+    for pattern, uri in (("file:///a,b/*", "file:///a,b/c"), ("file:///a b/*", "file:///a%20b/c")):
+        _use(_Static({"allowed_tools": ["fetch"], "allowed_resources": pattern}))
+        assert "result" in _send("resources/read", uri=uri).json()
+        assert _forbidden(_send("resources/read", uri="file:///a"))
+
+
+def test_the_log_line_for_several_entries_in_one_string_asks_for_a_list(upstream, caplog):
+    _use(_Static({"blocked_tools": f"{MARKER},shell_exec"}))
+    assert _forbidden(_tool("shell_exec"))
+    (line,) = [r.getMessage() for r in caplog.records if r.name == role_lists.logger.name]
+    assert "must be a list, with one string for each entry" in line and MARKER not in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["BLOCKLIST_ONLY", "DENY_ALL"])
+@pytest.mark.parametrize("policy", [{"allowed_tools": None}, {"allowed_tools": ["fetch"], "blocked_tools": 7}])
+async def test_the_start_up_line_says_that_every_call_is_refused(caplog, monkeypatch, policy, mode):
+    monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", mode)
+    _use(_Static(policy))
+    await warn_if_mcp_policy_is_empty_at_startup(app)
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "llm_shield_proxy.api.mcp_router"]
+    assert "Every MCP call under this policy is refused" in line
+
+
 # --- a value of any other form ------------------------------------------------------------
 
 
 @pytest.mark.parametrize("mode", ["BLOCKLIST_ONLY", "DENY_ALL"])
-@pytest.mark.parametrize("value", [*BAD_VALUES, None], ids=repr)
+@pytest.mark.parametrize("value", [*BAD_VALUES, *SEVERAL, None], ids=repr)
 @pytest.mark.parametrize("key", ["allowed_tools", "blocked_tools"])
 def test_a_tool_list_of_another_form_refuses_every_method(upstream, monkeypatch, caplog, key, value, mode):
     monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", mode)
@@ -179,7 +224,7 @@ def test_allowed_resources_of_another_form_grants_nothing(upstream, caplog, valu
     _logged_once(caplog, "allowed_resources")
 
 
-@pytest.mark.parametrize("value", [*BAD_VALUES, ["34.200.0.0/99"], MARKER, ""], ids=repr)
+@pytest.mark.parametrize("value", [*BAD_VALUES, 0, False, "34.200.0.0/16,34.201.0.0/16", ["34.200.0.0/99"], MARKER, ""], ids=repr)
 def test_additional_denied_cidrs_that_cannot_be_read_refuse_the_call(upstream, caplog, value):
     _use(_Static({"allowed_tools": ["fetch"], "additional_denied_cidrs": value}))
     if value == "":  # an empty string is an empty list
@@ -191,7 +236,7 @@ def test_additional_denied_cidrs_that_cannot_be_read_refuse_the_call(upstream, c
     _logged_once(caplog, "additional_denied_cidrs")
 
 
-@pytest.mark.parametrize("value", [*BAD_VALUES, ["93.184.216.34", 7]], ids=repr)
+@pytest.mark.parametrize("value", [*BAD_VALUES, "93.184.216.34,example.com", "93.184.216.34 example.com", ["93.184.216.34", 7]], ids=repr)
 def test_allowed_domains_of_another_form_allows_no_domain(upstream, caplog, value):
     _use(_Static({"allowed_tools": ["fetch"], "egress_mode": "ALLOWLIST_ONLY", "allowed_domains": value}))
     with caplog.at_level(logging.DEBUG):

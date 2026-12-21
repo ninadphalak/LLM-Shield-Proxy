@@ -63,7 +63,7 @@ Tests: `test_a_rewritten_host_that_is_forbidden_is_blocked`, `test_every_forward
 
 ### 8. The upstream target is input too
 
-`X-Shield-Upstream-URL` and `UPSTREAM_MCP_BASE_URL` name the server the gateway will dial. They clear the same firewall as URLs inside the request, once per gateway call, and the dial goes to the pinned address. With `AIR_GAPPED_MODE` on, a request with `X-Shield-Upstream-URL` is refused with HTTP 403 before the name is looked up.
+`X-Shield-Upstream-URL` and `UPSTREAM_MCP_BASE_URL` name the server the gateway will dial. They clear the same firewall as URLs inside the request, once per gateway call, and the dial goes to the pinned address. With `AIR_GAPPED_MODE` on, a request with a valid virtual key and `X-Shield-Upstream-URL` is refused with HTTP 403 before the name is looked up; for an `anonymous` caller (`OVERRIDE_CLIENT_AUTH=true`) the header is ignored, as with the mode off. This check still looks up the host of a URL inside a call's arguments in that mode, so the DNS resolver of the proxy's host sees the name: use an internal resolver there.
 
 Test: `test_upstream_hostname_resolving_to_metadata_ip_is_blocked_before_any_dispatch`.
 

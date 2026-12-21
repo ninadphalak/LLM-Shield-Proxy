@@ -1,9 +1,10 @@
 """Reads the list keys of a role (`allowed_tools`, `blocked_tools`, `allowed_resources`,
 `allowed_domains`, `additional_denied_cidrs`), whichever resolver supplied it.
 
-One string is a list of one entry and an empty string is an empty list. Any other value that
-is not a list of strings gives None: the caller then takes the closed option for that key,
-never the empty list.
+One string is a list of one entry and an empty string is an empty list. White space around an
+entry is dropped. Any other value that is not a list of strings gives None, and so does a list
+with an empty entry, or one string that holds several entries (a comma or white space inside).
+The caller then takes the closed option for that key, never the empty list.
 """
 
 from __future__ import annotations
@@ -35,9 +36,15 @@ def report_unusable(key: str, value: Any, needed: str) -> None:
 
 def read_string_list(value: Any, key: str) -> Optional[List[str]]:
     """The entries of a role's list key, or None (logged) for a value of another form."""
-    if isinstance(value, str):
-        return [value] if value else []
-    if isinstance(value, (list, tuple, set, frozenset)) and all(isinstance(entry, str) for entry in value):
-        return list(value)
-    report_unusable(key, value, "a string or a list of strings")
+    if value == "" and isinstance(value, str):
+        return []
+    needed = "a string with one entry or a list of strings that are not empty"
+    # A URI pattern may hold a comma or a space, so `allowed_resources` takes such a string.
+    if isinstance(value, str) and key != "allowed_resources" and ("," in value or len(value.split()) > 1):
+        needed = "a list, with one string for each entry, because this string holds more than one"
+    else:
+        entries = [value] if isinstance(value, str) else value
+        if isinstance(entries, (list, tuple, set, frozenset)) and all(isinstance(e, str) and e.strip() for e in entries):
+            return [entry.strip() for entry in entries]
+    report_unusable(key, value, needed)
     return None

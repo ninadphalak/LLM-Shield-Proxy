@@ -9,7 +9,7 @@ Callers authenticate exactly as on the guard API: the X-Shield-Virtual-Key (or B
 value must match VALID_VIRTUAL_KEYS, else the request is refused with HTTP 401 before
 the body is read. OVERRIDE_CLIENT_AUTH=true admits unmatched callers as "anonymous"
 (policy looked up as "anonymous", X-Shield-Upstream-URL ignored). With AIR_GAPPED_MODE on,
-a request with that header is refused with HTTP 403. The caller then passes
+an authenticated request with that header is refused with HTTP 403. The caller then passes
 the per-key policy layer the provider and guard routes run (`enforce_key_policy` in
 api/main.py): policies.yaml role, FAIL_CLOSED refusal of a key without one, agent identity,
 rate limit. The role's settings apply to the rest of the request.
@@ -168,7 +168,15 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
 
 def _warn_for_empty_allowlist(policy: Dict[str, Any], mode: str, *, phase: str) -> None:
     """Make an empty MCP allowlist visible without conflating its two supported semantics."""
-    if policy.get("allowed_tools"):
+    allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
+    if allowed is None or read_string_list(policy.get("blocked_tools", []), "blocked_tools") is None:
+        logger.warning(
+            "The MCP route is enabled and a tool list of the %s policy cannot be read. "
+            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings.",
+            phase,
+        )
+        return
+    if allowed:
         return
 
     if mode == "BLOCKLIST_ONLY":
@@ -350,7 +358,7 @@ def _is_resource_forbidden(uri: Any, policy: Dict[str, Any]) -> bool:
     value = policy.get("allowed_resources")
     # None after a value of another form too: no pattern then grants anything.
     patterns = read_string_list(value, "allowed_resources") if value is not None else None
-    return not any(p and fnmatch.fnmatchcase(normalized, p) for p in patterns or [])
+    return not any(fnmatch.fnmatchcase(normalized, p) for p in patterns or [])
 
 
 def _check_depth(value: Any, depth: int = 0) -> None:

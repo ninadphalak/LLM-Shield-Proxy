@@ -86,6 +86,18 @@ def test_a_client_chosen_server_is_refused_before_any_lookup_or_call(servers, lo
     assert lookups == [] and servers.get_requests() == []
 
 
+def test_the_refusal_comes_before_the_body_is_read(servers, lookups, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 10)
+    assert _post().status_code == 413  # the same body without the header
+    assert _post(CHOSEN).status_code == 403
+
+    async def unreadable(*args):
+        raise AssertionError("the body was read")
+
+    monkeypatch.setattr("llm_shield_proxy.api.mcp_router._read_body_capped", unreadable)
+    assert _post(CHOSEN).status_code == 403
+
+
 def test_the_refusal_is_in_the_audit_record_without_the_path(servers, lookups, monkeypatch):
     events: list = []
     monkeypatch.setattr(AuditLogger, "log_security_event", lambda **event: events.append(event))
