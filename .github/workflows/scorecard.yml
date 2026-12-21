@@ -9,7 +9,7 @@ name: Detection Scorecard
 # The comparison jobs install Presidio (with a spaCy model) and LLM Guard (with PyTorch and a
 # transformer model), which takes several minutes, so they run only when the scorecard itself
 # changes, every Monday, and on demand. They rerun each tool, compare it with the committed
-# result, allowing a value or two to flip (see allowed_drift in scorecard.py), and upload the
+# result, allowing a few values to flip (see allowed_drift in scorecard.py), and upload the
 # fresh result file as an artifact so it can be committed.
 
 on:
@@ -94,6 +94,65 @@ jobs:
         with:
           name: scorecard-presidio
           path: presidio.json
+          if-no-files-found: ignore
+
+  proxy-name-model:
+    name: Rerun the proxy with its name model
+    needs: changes
+    if: needs.changes.outputs.scorecard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The model the Tier 3 tests pin in ci.yml, with the same checksums and cache key.
+    env:
+      ONNX_REPO: Xenova/distilbert-base-multilingual-cased-ner-hrl
+      ONNX_REVISION: c2a4dbf593c57f47004c5bc2d3770d311aee9c43
+      ONNX_MODEL_SHA256: 24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986
+      ONNX_TOKENIZER_SHA256: bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088
+      SHIELD_TEST_ONNX_MODEL_DIR: ${{ github.workspace }}/.onnx-ner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The tags, so the result can say whether the code is a release.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Restore cached NER model
+        id: onnx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ github.workspace }}/.onnx-ner
+          key: onnx-ner-${{ env.ONNX_REVISION }}-quantized
+      - name: Download the pinned NER model
+        if: steps.onnx-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$SHIELD_TEST_ONNX_MODEL_DIR"
+          base="https://huggingface.co/${ONNX_REPO}/resolve/${ONNX_REVISION}"
+          curl -fsSL "$base/onnx/model_quantized.onnx" -o "$SHIELD_TEST_ONNX_MODEL_DIR/model.onnx"
+          curl -fsSL "$base/tokenizer.json" -o "$SHIELD_TEST_ONNX_MODEL_DIR/tokenizer.json"
+      - name: Verify the model checksums
+        run: |
+          cd "$SHIELD_TEST_ONNX_MODEL_DIR"
+          echo "${ONNX_MODEL_SHA256}  model.onnx" | sha256sum -c -
+          echo "${ONNX_TOKENIZER_SHA256}  tokenizer.json" | sha256sum -c -
+      - name: Install the proxy with the ner extra
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./pii-leak-benchmark
+          pip install -r requirements.txt
+          pip install -e ".[ner]"
+      - name: Measure the proxy with its name model
+        env:
+          SCORECARD_ONNX_MODEL: ${{ github.workspace }}/.onnx-ner/model.onnx
+        run: python benchmarks/scorecard/scorecard.py run proxy-name-model --out llm-shield-proxy-name-model.json
+      - name: Compare with the committed result
+        run: python benchmarks/scorecard/scorecard.py compare llm-shield-proxy-name-model.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: scorecard-proxy-name-model
+          path: llm-shield-proxy-name-model.json
           if-no-files-found: ignore
 
   llm-guard:

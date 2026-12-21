@@ -44,6 +44,11 @@ dependencies.
 pip install -r requirements.txt && pip install -e .
 python benchmarks/scorecard/scorecard.py run proxy --out benchmarks/scorecard/results/llm-shield-proxy.json
 
+# This proxy with its name model on: the Tier 3 model the tests pin (see ci.yml), with
+# `pip install -e ".[ner]"`. SCORECARD_ONNX_MODEL is model.onnx, with tokenizer.json beside it.
+SCORECARD_ONNX_MODEL=/path/to/model.onnx \
+  python benchmarks/scorecard/scorecard.py run proxy-name-model --out benchmarks/scorecard/results/llm-shield-proxy-name-model.json
+
 # Presidio
 python -m venv /tmp/presidio && /tmp/presidio/bin/pip install presidio-analyzer==2.2.366 spacy==3.8.21
 /tmp/presidio/bin/python -m spacy download en_core_web_lg
