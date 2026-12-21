@@ -59,7 +59,11 @@ What it does on each run:
   environment wins.
 - **Reads no settings file from your project.** The proxy runs in a private temporary folder, so
   a `.env`, `config.yaml` or `policies.yaml` in the folder the agent works on is not read. Other
-  proxy settings come from your environment, as when you start the proxy yourself.
+  proxy settings come from your environment, as when you start the proxy yourself. A relative path in
+  `POLICIES_FILE_PATH`, or in another setting that names a file for the proxy to read or write (audit
+  log and key, custom patterns, name model, outbound TLS files), means the folder you run the command in.
+  A policy file set this way applies to the agent. The agent's client key is new on each run, so the
+  agent gets the policy's `default_role`. Without one it is refused with `HTTP 403` (`FAIL_CLOSED`).
 - **Fails closed.** If the proxy stops while the agent runs, the agent's requests fail and none
   reaches the provider. The command then shows the proxy's last output.
 

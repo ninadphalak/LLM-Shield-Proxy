@@ -82,33 +82,39 @@ virtual_keys:
 ## Start-Up Checks
 
 The proxy loads the file at `POLICIES_FILE_PATH` (default `policies.yaml` in the working folder)
-before it answers the first request. If the file cannot be used, the proxy does not start. It
-prints one line with the file's path and the reason, and the `llm-shield-proxy` command exits
-with status 2. The line never shows a key. The start stops when:
+before it answers the first request. If the file cannot be used, the proxy does not start. One
+line gives the file's path and the reason, and the `llm-shield-proxy` command exits with status 2.
+The line contains no text from the file: an entry is named by its position, counted from 1. The
+start stops when:
 
 - the file cannot be read, or is not valid YAML;
-- the top level, `roles`, `virtual_keys` or a role is not a mapping;
-- `POLICIES_FILE_PATH` is set to a path other than the default and nothing is there.
+- the top level, `roles`, `virtual_keys` or a role is not a mapping (a section or a role with
+  nothing under it is fine);
+- `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
+  one (nothing in it, or only comments).
 
 With no file at the default path, the proxy starts without per-key policy, and every key gets the
 global settings.
 
-A role name that is not under `roles` is checked too. A key that names one is treated as a key
-with no role, and what happens depends on what such a key gets:
+A role with `DOCUMENT_SCAN` on also stops the start when the PDF reader is not installed. Install
+it with `pip install "llm-shield-proxy[documents]"`.
 
-| Keys with no role get | At start-up | On reload |
+An entry under `virtual_keys` can name a role that is not under `roles`, or have no role at all
+(`"vk-1":` with nothing after it). Such a key is treated as a key that is not listed, and what
+happens depends on what an unlisted key gets:
+
+| Unlisted keys get | At start-up | On reload |
 | :--- | :--- | :--- |
 | `HTTP 403` (`FAIL_CLOSED`, no usable `default_role`) | One warning. The proxy starts and refuses the key. | One warning. The new file is applied and the key is refused. |
 | The `default_role` | The proxy does not start. | One error. The policy in force stays. |
-| The global settings (`FAIL_OPEN`) | The proxy does not start. | One error. The policy in force stays. |
+| The global settings (`FAIL_OPEN`, no usable `default_role`) | The proxy does not start. | One error. The policy in force stays. |
 
-A `default_role` that is not under `roles` follows the first and the last row. The message names
-the role and the entry's position under `virtual_keys`, counted from 1.
+Define the role, give the entry a role, or remove the entry. A `default_role` that is not under
+`roles` follows the first and the last row.
 
-A policy file that defines nothing does not stop the start. One warning says that per-key policy
-is not in force:
+These files do not stop the start. One warning says that per-key policy is not in force:
 
-- An empty file, or one with only comments: every key gets the global settings.
+- An empty file at the default path: every key gets the global settings.
 - A file that gives no key a role and sets no `default_role`: under `FAIL_CLOSED` every key is
   refused with `HTTP 403`, under `FAIL_OPEN` every key gets the global settings.
 
@@ -116,6 +122,6 @@ is not in force:
 
 The proxy checks the `policies.yaml` file for changes every 5 seconds (configurable via
 `POLICIES_RELOAD_INTERVAL_SECONDS`). Process restarts are not required. When a changed file cannot
-be used for one of the reasons above, or has been emptied or deleted, the policy in force stays,
-and the proxy logs one error with the path and the reason. A corrected file is applied at the next
+be put in force, or has been emptied or deleted, the policy in force stays, and the proxy logs one
+error with the path and the reason. A corrected file is applied at the next
 check.

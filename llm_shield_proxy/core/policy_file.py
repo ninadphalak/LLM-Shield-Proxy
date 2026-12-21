@@ -3,17 +3,17 @@
 `read_policies` returns the flattened key-to-role map, or raises PolicyFileError with one
 line that says what is wrong. Settings.reload_policies decides what a problem does: it stops
 the start, and on a hot reload it leaves the policy in force as it is. No message here
-carries a key or any other text of the file except a role name, and a role name that may be
-a key is left out.
+carries text of the file: an entry is named by its position, because a role name can be a key
+written in the wrong place.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any, Collection, Dict, List, NamedTuple
+from typing import Any, Dict, List, NamedTuple
 
-_MAX_SHOWN_ROLES = 5
+_MAX_SHOWN_ENTRIES = 5
 
 
 class PolicyFileError(ValueError):
@@ -50,22 +50,10 @@ def _is_defined(role_name: Any, roles: Dict[Any, Any]) -> bool:
         return False
 
 
-def _role_label(role_name: Any, secret_names: Collection[Any], key_prefixes: tuple[str, ...]) -> str:
-    """The role name in quotes, unless it may be a key written in the wrong place."""
-    if not isinstance(role_name, (str, int)):
-        return "a role name that is not text"
-    text = str(role_name)
-    if role_name in secret_names or text.startswith(key_prefixes) or len(text) > 64 or not text.isprintable():
-        return "a role name that is not shown because it may be a key"
-    return f"role '{text}'"
-
-
-def read_policies(
-    path: str, *, fail_closed: bool, valid_keys: Collection[str] = (), key_prefixes: tuple[str, ...] = ("sk-",)
-) -> PolicyFile:
+def read_policies(path: str, *, fail_closed: bool) -> PolicyFile:
     """The policies in the file at `path`.
 
-    A key whose role is not defined is left out of the map, so it is an unmapped key. That is
+    A key whose role is not defined, or that has none, is left out of the map, so it is an unmapped key. That is
     an error where an unmapped key is served (`default_role`, or `fail_closed` off), because
     the key would get other permissions than its role's. Where an unmapped key is refused, it
     is a warning. An undefined `default_role` follows the same rule.
@@ -88,11 +76,9 @@ def read_policies(
     if not isinstance(data, dict):
         raise PolicyFileError("its top level is not a mapping with 'roles' and 'virtual_keys'")
     roles, virtual_keys = _section(data, "roles"), _section(data, "virtual_keys")
-    secret_names = {*valid_keys, *virtual_keys}
-    for position, (name, role) in enumerate(roles.items(), 1):
+    for position, role in enumerate(roles.values(), 1):
         if role and not isinstance(role, dict):
-            label = _role_label(name, secret_names, key_prefixes)
-            raise PolicyFileError(f"{label} (entry {position} under 'roles') is not a mapping of settings")
+            raise PolicyFileError(f"entry {position} under 'roles' is not a mapping of settings")
 
     policies: Dict[Any, Any] = {}
     default_role = data.get("default_role")
@@ -101,20 +87,19 @@ def read_policies(
         if _is_defined(default_role, roles):
             policies["default_role"] = roles[default_role]
         else:
-            undefined.append(f"'default_role' names {_role_label(default_role, secret_names, key_prefixes)}")
+            undefined.append("'default_role' names a role that 'roles' does not define")
     for position, (key, role_name) in enumerate(virtual_keys.items(), 1):
         if _is_defined(role_name, roles):
             policies[key] = roles[role_name]
+        elif role_name is None or role_name == "":
+            undefined.append(f"entry {position} under 'virtual_keys' has no role")
         else:
-            undefined.append(
-                f"entry {position} under 'virtual_keys' names {_role_label(role_name, secret_names, key_prefixes)}"
-            )
+            undefined.append(f"entry {position} under 'virtual_keys' names a role that 'roles' does not define")
 
     warnings: List[str] = []
     if undefined:
-        more = len(undefined) - _MAX_SHOWN_ROLES
-        found = "; ".join(undefined[:_MAX_SHOWN_ROLES]) + (f"; and {more} more" if more > 0 else "")
-        found += ", which 'roles' does not define" if len(undefined) == 1 else ". 'roles' defines none of these"
+        more = len(undefined) - _MAX_SHOWN_ENTRIES
+        found = "; ".join(undefined[:_MAX_SHOWN_ENTRIES]) + (f"; and {more} more" if more > 0 else "")
         if "default_role" in policies or not fail_closed:
             raise PolicyFileError(found)
         warnings.append(f"{found}. Every key without a role is refused with HTTP 403.")

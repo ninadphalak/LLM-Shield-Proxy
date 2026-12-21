@@ -69,6 +69,13 @@ def test_an_empty_key_file_stops_the_start(app_dir):  # noqa: F811
     assert len(_lines_naming(output, "AUDIT_SIGNING_KEY_FILE", str(path))) == 1, output[-3000:]
 
 
+def test_several_workers_are_refused_before_they_start(app_dir):  # noqa: F811
+    code, output = _refused(app_dir, **{NAME: MARKER, "WORKERS": "2"})
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output and MARKER not in output, output[-3000:]
+    assert len(_lines_naming(output, NAME)) == 1, output[-3000:]
+
+
 def _public_key(app_dir, **extra):  # noqa: F811
     port = free_port()
     proc = _start(app_dir, port, **extra)
@@ -98,11 +105,13 @@ def test_with_no_key_the_proxy_starts_and_says_the_key_is_its_own(app_dir, extra
     assert len(_lines_naming(output, UNSET_WARNING)) == 1, output[-3000:]
 
 
-def test_a_command_that_serves_no_traffic_reports_it_in_one_line(app_dir):  # noqa: F811
+@pytest.mark.parametrize("command", ["assess", "benchmark", "redact"])
+def test_a_command_that_serves_no_traffic_reports_it_in_one_line(app_dir, command):  # noqa: F811
     records = app_dir / "records.jsonl"
     records.write_text(json.dumps({"text": "hello"}) + "\n", encoding="utf-8")
+    args = {"assess": ["--input", str(records)], "benchmark": [], "redact": ["hello"]}[command]
     done = subprocess.run(
-        [sys.executable, "-m", "llm_shield_proxy.cli", "assess", "--input", str(records)],
+        [sys.executable, "-m", "llm_shield_proxy.cli", command, *args],
         cwd=app_dir, env=_env(**{NAME: MARKER}), capture_output=True, text=True, timeout=120,
     )
     output = done.stdout + done.stderr

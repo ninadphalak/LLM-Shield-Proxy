@@ -1633,14 +1633,14 @@ class Settings(BaseSettings):
         from llm_shield_proxy.core.policy_file import PolicyFileError, exists, read_policies
 
         path = self.POLICIES_FILE_PATH
-        shown = f"Policies file {os.path.abspath(path)}" if path else ""
+        shown = f"Policies file {os.path.abspath(path)}" if path else "POLICIES_FILE_PATH is empty."
+        # A path the operator chose is expected to hold a policy; the default one may be absent.
+        chosen = bool(path) and path != type(self).model_fields["POLICIES_FILE_PATH"].default
         if not exists(path):
-            # No file at the default path is an install without per-key policy. A path the
-            # operator chose, or a file that was in force, is expected to be there.
-            if path and path != type(self).model_fields["POLICIES_FILE_PATH"].default:
+            if chosen:
                 return f"{shown} does not exist. Fix POLICIES_FILE_PATH, or unset it to run without per-key policy.", []
             if self._policies_loaded and not starting:
-                return f"{shown} is gone.", []
+                return (f"{shown} is gone." if path else shown), []
             return "", []
 
         # Change detection is by content digest. An mtime "newer than" test skipped a
@@ -1652,12 +1652,7 @@ class Settings(BaseSettings):
                 with open(path, "rb") as f:
                     if hashlib.sha256(f.read()).hexdigest() == self._policies_digest:
                         return "", []
-            loaded = read_policies(
-                path,
-                fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED",
-                valid_keys=self.valid_virtual_keys_set,
-                key_prefixes=("sk-", *self.byok_key_prefixes),
-            )
+            loaded = read_policies(path, fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED")
         except PolicyFileError as exc:
             return f"{shown} was not applied: {exc}. Fix the file.", []
         except OSError as exc:
@@ -1666,6 +1661,12 @@ class Settings(BaseSettings):
         if loaded.empty:
             if self._policies_loaded and not starting:
                 return f"{shown} was not applied: it is empty. Fix the file.", []
+            if chosen and starting:
+                return (
+                    f"{shown} is empty. Put the policy in it, or unset POLICIES_FILE_PATH to run without "
+                    "per-key policy.",
+                    [],
+                )
             warnings = [f"{shown} is empty, so per-key policy is not in force and every key gets the global settings."]
         else:
             self._flattened_policies = types.MappingProxyType(loaded.policies)

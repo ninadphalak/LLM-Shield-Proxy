@@ -151,6 +151,56 @@ def settings_file_refusal(settings: Any) -> str:
     return f"{problem} {SETTINGS_FILE_WARN_HINT}"
 
 
+def configured_audit_key(settings: Any) -> Any:
+    """The Ed25519 key in AUDIT_SIGNING_KEY_FILE, else in AUDIT_SIGNING_PRIVATE_KEY (PEM or a
+    32-byte seed in base64 or hex), or None when neither is set. A key that is set and cannot be
+    loaded raises StartupRefusal: records are never signed with another key than the configured one."""
+    from pathlib import Path
+
+    from llm_shield_proxy.compliance.evidence import load_ed25519_private_key_material
+
+    raw = settings.AUDIT_SIGNING_PRIVATE_KEY
+    key_file = settings.AUDIT_SIGNING_KEY_FILE
+    if key_file:
+        try:
+            raw = Path(key_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise StartupRefusal(
+                f"Could not read AUDIT_SIGNING_KEY_FILE {key_file} ({type(exc).__name__}). "
+                "Fix the path or the file's permissions."
+            ) from exc
+        except UnicodeDecodeError:
+            raw = ""  # not text, so not a key: refused below
+    if not (key_file or raw):
+        return None
+    try:
+        return load_ed25519_private_key_material(raw or "")
+    except Exception as exc:
+        if key_file:
+            raise StartupRefusal(
+                f"AUDIT_SIGNING_KEY_FILE {key_file} does not hold an Ed25519 private key (PEM, or a "
+                "32-byte seed in base64 or hex). Put the audit signing key in that file."
+            ) from exc
+        # No text of the error: it can describe the value.
+        raise StartupRefusal(
+            f"AUDIT_SIGNING_PRIVATE_KEY is set but does not hold an Ed25519 private key ({type(exc).__name__}). "
+            "Set it to a PEM with its line breaks, or to a 32-byte seed in base64 or hex, or unset it "
+            "to sign with a key made at each start."
+        ) from None
+
+
+def refusal_before_workers(settings: Any) -> str:
+    """The refusal line of the two checks that would stop every worker process, or "".
+
+    uvicorn runs several workers in processes of their own and starts a stopped one again, so
+    the command looks before it starts them."""
+    try:
+        configured_audit_key(settings)
+    except StartupRefusal as refused:
+        return str(refused)
+    return settings.load_policies_at_start()[0]
+
+
 def check_before_serving(settings: Any) -> None:
     """Checks the app runs first in its lifespan, whichever server starts it."""
     import logging

@@ -103,7 +103,7 @@ UNUSABLE: Dict[str, tuple[str, str]] = {
     "a list at the top": (f"- {KEY_ONE}\n", "top level is not a mapping"),
     "roles is a list": (f"roles: [small]\nvirtual_keys:\n  {KEY_ONE}: small\n", "'roles' is not a mapping"),
     "virtual_keys is a list": (f"{ROLES}virtual_keys: [{KEY_ONE}]\n", "'virtual_keys' is not a mapping"),
-    "a role is a string": (f"roles:\n  small: x\nvirtual_keys:\n  {KEY_ONE}: small\n", "role 'small'"),
+    "a role is a string": (f"roles:\n  big: {{}}\n  {KEY_ONE}: x\n", "entry 2 under 'roles' is not a mapping"),
 }
 
 
@@ -132,6 +132,15 @@ def test_the_command_refuses_an_unusable_policies_file_in_one_line(app_dir):  # 
     code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=KEY_ONE)
     assert code == 2, output[-3000:]
     assert "Traceback" not in output and KEY_ONE not in output, output[-3000:]
+    assert len(_lines_naming(output, str(path), "not valid YAML")) == 1, output[-3000:]
+
+
+def test_several_workers_are_refused_before_they_start(app_dir):  # noqa: F811
+    path = app_dir / "policies.yaml"
+    path.write_text(UNUSABLE["not yaml"][0], encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=KEY_ONE, WORKERS="2")
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output and "Started parent process" not in output, output[-3000:]
     assert len(_lines_naming(output, str(path), "not valid YAML")) == 1, output[-3000:]
 
 
@@ -200,6 +209,56 @@ async def test_a_reload_that_fails_keeps_the_policy_in_force_and_logs_one_error(
     assert len(_errors(caplog)) == 2
 
 
+def _use_the_default_path(policies: Path, monkeypatch) -> None:
+    monkeypatch.chdir(policies.parent)
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", "policies.yaml")
+
+
+def test_a_file_deleted_at_the_default_path_keeps_the_policy_and_logs_one_error(policies, monkeypatch, caplog):
+    _use_the_default_path(policies, monkeypatch)
+    policies.write_text(SOUND, encoding="utf-8")
+    check_before_serving(settings)
+    before = dict(settings._flattened_policies)
+    os.remove(policies)
+    settings.reload_policies()
+    settings.reload_policies()
+    [error] = _errors(caplog)
+    assert f"{policies} is gone. The policy in force was not changed." in error
+    assert dict(settings._flattened_policies) == before
+
+
+def test_a_path_emptied_while_a_policy_is_in_force_is_named_in_the_error(policies, monkeypatch, caplog):
+    policies.write_text(SOUND, encoding="utf-8")
+    check_before_serving(settings)
+    before = dict(settings._flattened_policies)
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", "")
+    settings.reload_policies()
+    assert _errors(caplog) == ["POLICIES_FILE_PATH is empty. The policy in force was not changed."]
+    assert dict(settings._flattened_policies) == before
+
+
+def test_a_link_at_the_default_path_whose_target_is_gone_stops_the_start(policies, monkeypatch):
+    _use_the_default_path(policies, monkeypatch)
+    try:
+        policies.symlink_to(policies.with_name("not-there.yaml"))
+    except OSError:
+        pytest.skip("this user may not make symbolic links")
+    text = _refusal()
+    assert str(policies) in text and "could not be read" in text
+
+
+def test_an_unchanged_file_is_not_applied_or_reported_again(policies, monkeypatch, caplog):
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: smal\n  {KEY_TWO}: big\n", encoding="utf-8")
+    assert len(_start_warnings(caplog, monkeypatch)) == 1
+    in_force = settings._flattened_policies
+    caplog.clear()
+    caplog.set_level(logging.INFO)
+    for _ in range(3):
+        settings.reload_policies()
+    assert settings._flattened_policies is in_force
+    assert [r for r in caplog.records if r.name == "llm_shield_proxy.core.config"] == []
+
+
 # --- Roles that are not defined --------------------------------------------------------------
 
 
@@ -208,21 +267,32 @@ def test_a_key_with_an_undefined_role_stops_the_start_where_it_would_be_served(p
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
     policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_TWO}: big\n  {KEY_ONE}: smal\n{default}", encoding="utf-8")
     text = _refusal()
-    assert "entry 2 under 'virtual_keys' names role 'smal'" in text and str(policies) in text
+    assert "entry 2 under 'virtual_keys' names a role that 'roles' does not define" in text and str(policies) in text
 
 
 def test_an_undefined_default_role_stops_the_start_where_unmapped_keys_are_served(policies, monkeypatch):
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
     policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: small\ndefault_role: smal\n", encoding="utf-8")
-    assert "'default_role' names role 'smal'" in _refusal()
+    assert "'default_role' names a role that 'roles' does not define" in _refusal()
 
 
-@pytest.mark.parametrize("role", [KEY_TWO, "sk-" + "made-up-7q", "x" * 80, "[small]"])
-def test_a_role_name_that_may_be_a_key_is_not_shown(policies, monkeypatch, role):
+@pytest.mark.parametrize("form", ["virtual_keys:\n  small: {}\n", "default_role: {}\n", "virtual_keys:\n  small: [{}]\n"])
+def test_a_key_written_where_a_role_belongs_is_in_no_message(policies, monkeypatch, caplog, form):
+    """Key and role swapped: the name of the undefined role is then the key."""
+    value = "team-alpha-" + "7f3k9q2m"
+    policies.write_text(ROLES + form.format(value), encoding="utf-8")
+    [warning] = _start_warnings(caplog, monkeypatch)
+    assert "a role that 'roles' does not define" in warning
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
-    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: {role}\n", encoding="utf-8")
+    assert value not in _refusal()
+    settings.reload_policies(force=True)
+    assert len(_errors(caplog)) == 1 and value not in caplog.text
+
+
+def test_a_key_with_no_role_written_stops_the_start_where_it_would_be_served(policies):
+    policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}:\n  {KEY_TWO}: ''\ndefault_role: big\n", encoding="utf-8")
     text = _refusal()
-    assert "entry 1 under 'virtual_keys'" in text and role not in text
+    assert "entry 1 under 'virtual_keys' has no role; entry 2 under 'virtual_keys' has no role" in text
 
 
 @pytest.mark.asyncio
@@ -232,7 +302,8 @@ async def test_an_undefined_role_is_a_warning_where_the_key_is_refused(policies,
     policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: smal\n  {KEY_TWO}: small\ndefault_role: bigg\n", encoding="utf-8")
     warnings = _start_warnings(caplog, monkeypatch)
     assert len(warnings) == 1
-    assert "'default_role' names role 'bigg'" in warnings[0] and "entry 1 under 'virtual_keys' names role 'smal'" in warnings[0]
+    assert "'default_role' names a role" in warnings[0] and "entry 1 under 'virtual_keys' names a role" in warnings[0]
+    assert "smal" not in warnings[0] and "bigg" not in warnings[0]
     assert "refused with HTTP 403" in warnings[0]
     assert [await _status(k) for k in (KEY_ONE, KEY_TWO)] == [403, 413]
 
@@ -245,7 +316,7 @@ async def test_a_reload_with_an_undefined_role_keeps_the_policy_in_force(policie
     settings.reload_policies()
     settings.reload_policies()
     errors = _errors(caplog)
-    assert len(errors) == 1 and "role 'smal'" in errors[0]
+    assert len(errors) == 1 and "entry 1 under 'virtual_keys' names a role" in errors[0]
     assert await _status(KEY_ONE) == 413
 
 
@@ -257,14 +328,22 @@ async def test_a_role_taken_out_on_reload_takes_effect_where_its_keys_are_refuse
     policies.write_text(f"roles:\n  big: {{}}\nvirtual_keys:\n  {KEY_ONE}: small\n  {KEY_TWO}: big\n", encoding="utf-8")
     settings.reload_policies()
     assert await _status(KEY_ONE) == 403
-    assert _errors(caplog) == [] and "role 'small'" in caplog.text
+    assert _errors(caplog) == [] and "entry 1 under 'virtual_keys' names a role" in caplog.text
 
 
 # --- A file that defines nothing -------------------------------------------------------------
 
 
 @pytest.mark.parametrize("body", ["", "# to be filled in\n"])
-def test_an_empty_policies_file_is_one_warning(policies, monkeypatch, caplog, body):
+def test_an_empty_policies_file_at_a_configured_path_stops_the_start(policies, body):
+    policies.write_text(body, encoding="utf-8")
+    text = _refusal()
+    assert str(policies) in text and "is empty. Put the policy in it, or unset POLICIES_FILE_PATH" in text
+
+
+@pytest.mark.parametrize("body", ["", "# to be filled in\n"])
+def test_an_empty_policies_file_at_the_default_path_is_one_warning(policies, monkeypatch, caplog, body):
+    _use_the_default_path(policies, monkeypatch)
     policies.write_text(body, encoding="utf-8")
     warnings = _start_warnings(caplog, monkeypatch)
     assert len(warnings) == 1 and str(policies) in warnings[0]
