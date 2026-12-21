@@ -87,6 +87,33 @@ You configure the gateway to use the benchmark's capture server as its model pro
 
 If the capture cannot safely inspect part of a request, such as an unsupported protocol or malformed header line, the run ends with an error instead of assuming that no value leaked. The repository records ten rounds of tests against bypass attempts.
 
+## How much of a larger test set it catches
+
+The checks above send one test value per data type. That shows a gateway handles the basic
+shapes, not how much of the varied data in real prompts it catches. `detection` sends the
+1,159 texts of the detection test set through the gateway, one request each: prompts, logs
+and config files holding 1,145 labeled values of 16 kinds (emails, phone numbers in ten
+styles, SSNs, cards, keys and tokens, passwords), and 129 clean texts with lookalikes such as
+order numbers and hashes.
+
+```bash
+pii-leak-benchmark detection --target-base-url http://127.0.0.1:4000/v1
+```
+
+It prints how many labeled values never reached the provider, per data type, and how many
+clean texts the gateway changed anyway. A value counts as caught when its letters and digits
+do not reach the provider as written. Against a local gateway it takes seconds to a minute.
+In CI, `pii-leak-benchmark ci --detection` (or `detection: 'true'` in the GitHub Action) runs
+it after the leak check, and a submitted result then shows the figure on its card on the
+results wall. The figure is not one of the scored checks and does not change the verdict.
+
+The report holds counts only, never a text or a value. Every value in the set is synthetic,
+and the set is built at run time from a fixed seed and checked against a frozen hash. A set
+made by one project favors its own idea of what a value looks like, so these numbers describe
+these formats, not your traffic. The same set is behind the
+[detection scorecard](https://llmshieldproxy.com/docs/features/detection-scorecard), which
+runs it through detectors in-process.
+
 ## The v2 response-split profile
 
 The package also ships `pii_leak_benchmark.v2_emitter`, which measures the **response** path

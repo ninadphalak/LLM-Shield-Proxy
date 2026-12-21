@@ -63,7 +63,7 @@ jobs:
         run: |
           if [ "$EVENT" != "pull_request" ]; then
             echo "scorecard=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" "$HEAD" | grep -qE '^(benchmarks/scorecard/|\.github/workflows/scorecard\.yml$)'; then
+          elif git diff --name-only "$BASE" "$HEAD" | grep -qE '^(benchmarks/scorecard/|pii-leak-benchmark/pii_leak_benchmark/detection_corpus\.py$|\.github/workflows/scorecard\.yml$)'; then
             echo "scorecard=true" >> "$GITHUB_OUTPUT"
           else
             echo "scorecard=false" >> "$GITHUB_OUTPUT"

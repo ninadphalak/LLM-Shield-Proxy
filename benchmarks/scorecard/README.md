@@ -7,7 +7,7 @@ it is generated from the result files here and must not be edited by hand.
 
 | File | What it is |
 | :--- | :--- |
-| `scorecard_corpus.py` | Builds the test set from a fixed seed. `CORPUS_SHA256` freezes it. |
+| `scorecard_corpus.py` | The test set, re-exported from `pii-leak-benchmark/pii_leak_benchmark/detection_corpus.py`, which builds it from a fixed seed. `CORPUS_SHA256` freezes it. |
 | `scorecard.py` | Runs a tool, scores it, writes the page, and checks the proxy in CI. |
 | `results/*.json` | One file per tool: versions, settings, every finding by position, and the figures. |
 
@@ -82,6 +82,8 @@ intended, refresh them too and explain the trade in the pull request.
 
 ## Changing the test set
 
-Any change that alters one byte of the generated set changes its hash. Update `CORPUS_SHA256`,
+The set lives in the `pii-leak-benchmark` package, because `pii-leak-benchmark detection` sends
+the same texts through any gateway over HTTP. Any change that alters one byte of the generated
+set changes its hash. Update `CORPUS_SHA256`,
 rerun all three tools, and regenerate the page in the same commit. Comparing figures across two
 test sets means nothing, so the tests refuse a result file measured on a different one.

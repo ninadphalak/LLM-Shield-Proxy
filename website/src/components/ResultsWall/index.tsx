@@ -800,6 +800,27 @@ function Fidelity({row}: {row: ResultRow}): ReactNode {
 }
 
 /**
+ * The detection run's figure, when the run measured it. Not a check: no pip colour, no
+ * effect on the shield, and nothing at all when the run did not turn it on.
+ */
+function Detection({row}: {row: ResultRow}): ReactNode {
+  const scorecard = useBaseUrl('/docs/features/detection-scorecard');
+  if (!row.detected || row.detectedN === undefined) {
+    return null;
+  }
+  return (
+    <p className={styles.detection}>
+      Detection test set:{' '}
+      <strong>
+        kept {row.detected} values from the provider ({(row.detectedN * 100).toFixed(1)}%)
+      </strong>
+      {row.cleanChanged && <span className={styles.caveat}>, and changed {row.cleanChanged} clean texts</span>}.{' '}
+      <Link href={safeHref(scorecard)}>What this measures</Link>
+    </p>
+  );
+}
+
+/**
  * Open disputes against a row, as a number a reader can click.
  *
  * A caveat on the whole row, not another measurement of the product. Zero renders nothing:
@@ -1423,6 +1444,7 @@ function ProxyCard({
         <div className={styles.summary}>
           <Checks row={row} />
           <Fidelity row={row} />
+          <Detection row={row} />
           <p className={styles.note}>{row.note}</p>
           <ReplicationSummary proxy={proxy} />
         </div>
@@ -1524,6 +1546,10 @@ const EXAMPLE_ROWS: ResultRow[] = [
     leakWholeN: 0,
     leakSplit: '4 of 16',
     leakSplitN: 0.25,
+    detected: '1,002 of 1,145',
+    detectedN: 0.8751,
+    cleanChanged: '31 of 129',
+    cleanChangedN: 0.2403,
     note: 'Sample data. Kept everything out of the provider request and caught values sent whole, but let some through once a value was split across two chunks.',
     provenance: 'submitted-fork',
     architecture: 'per-chunk',

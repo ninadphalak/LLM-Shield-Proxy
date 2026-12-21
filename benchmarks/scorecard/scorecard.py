@@ -426,7 +426,9 @@ def render_page(results: List[Dict[str, Any]]) -> str:
         "It measures the detector alone: what share of many differently written values it finds, and how "
         "often it flags harmless text. To see whether a whole gateway kept known test values away from "
         "its provider and gave them back to the client, see the [results wall](../conformance/who-has-run-it.mdx), "
-        "which pii-leak-benchmark fills."
+        "which pii-leak-benchmark fills. Any gateway can be measured on this same test set over HTTP "
+        "with `pii-leak-benchmark detection`, and a result submitted to the wall shows the figure on "
+        "its card."
     )
     w("")
     labeled = sum(len(r.spans) for r in corpus.build())
@@ -438,7 +440,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
         "but contain lookalikes such as order numbers, hashes and version strings. Every value is synthetic: "
         "reserved example domains, fictional phone ranges, published test card numbers and random keys. "
         "The set is built from a fixed seed by "
-        "[`benchmarks/scorecard/scorecard_corpus.py`](https://github.com/ninadphalak/llm-shield-proxy/blob/main/benchmarks/scorecard/scorecard_corpus.py), "
+        "[`detection_corpus.py`](https://github.com/ninadphalak/llm-shield-proxy/blob/main/pii-leak-benchmark/pii_leak_benchmark/detection_corpus.py) in pii-leak-benchmark, "
         f"and its SHA-256 is `{corpus.CORPUS_SHA256}`."
     )
     w("")
