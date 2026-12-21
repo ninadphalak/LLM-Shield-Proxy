@@ -1314,6 +1314,7 @@ class Settings(BaseSettings):
     _policies_mtime: float = 0.0
     _policies_path: str = ""  # Track last-seen path to invalidate the change cache on path change
     _policies_digest: str = ""  # SHA-256 of the last loaded policies file content
+    _policies_problem: str = ""  # why the last reload changed nothing, so it is logged once
     _canary_token_generated: bool = False
     _settings_files_read: tuple[str, ...] = ()  # paths only, for the start-up summary
     _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
@@ -1598,79 +1599,80 @@ class Settings(BaseSettings):
     def reload_policies(self, force: bool = False) -> None:
         """Safely hot-swap the immutable RBAC policy dictionary on file changes.
 
-        Args:
-            force: If True, bypasses the mtime/path staleness check and always reloads
-                   from disk. Use for explicit reloads (e.g., tests, admin triggers).
-                   The background polling loop uses force=False (default) to skip
-                   unchanged files efficiently.
-        """
-        path = self.POLICIES_FILE_PATH
-        if not os.path.exists(path):
-            return
+        A file that cannot be put in force changes nothing: the policy in force stays, and
+        the reason is logged once at ERROR.
 
-        # Read once, before the branch. `current_mtime` used to be assigned only on the
-        # non-forced path while the success branch below assigns it unconditionally, so
-        # every FORCED reload raised UnboundLocalError -- swallowed by the broad handler
-        # and logged as "Failed loading policies YAML configuration". The policies were
-        # in fact applied, but the mtime bookkeeping and the success log were lost, and
-        # the error text said the opposite of what had happened.
-        current_mtime = os.path.getmtime(path)
+        Args:
+            force: If True, bypasses the change check and always reloads from disk. Use for
+                   explicit reloads (e.g., tests, admin triggers). The background polling
+                   loop uses force=False (default) to skip unchanged files efficiently.
+        """
+        if not _config_reload_lock.acquire(blocking=False):
+            return  # a settings reload is running; the next poll looks again
+        try:
+            problem, warnings = self._load_policies(force=force, starting=False)
+        finally:
+            _config_reload_lock.release()
+        for warning in warnings:
+            logger.warning("%s", warning)
+        if problem and problem != self._policies_problem:
+            logger.error("%s The policy in force was not changed.", problem)
+        self._policies_problem = problem
+
+    def load_policies_at_start(self) -> tuple[str, list[str]]:
+        """Load the policies file before the first request: (refusal, warnings), without key material.
+
+        The refusal is empty when the start can go on.
+        """
+        with _config_reload_lock:
+            return self._load_policies(force=True, starting=True)
+
+    def _load_policies(self, *, force: bool, starting: bool) -> tuple[str, list[str]]:
+        """Read the policies file and put it in force if it is sound: (problem, warnings)."""
+        from llm_shield_proxy.core.policy_file import PolicyFileError, exists, read_policies
+
+        path = self.POLICIES_FILE_PATH
+        shown = f"Policies file {os.path.abspath(path)}" if path else ""
+        if not exists(path):
+            # No file at the default path is an install without per-key policy. A path the
+            # operator chose, or a file that was in force, is expected to be there.
+            if path and path != type(self).model_fields["POLICIES_FILE_PATH"].default:
+                return f"{shown} does not exist. Fix POLICIES_FILE_PATH, or unset it to run without per-key policy.", []
+            if self._policies_loaded and not starting:
+                return f"{shown} is gone.", []
+            return "", []
 
         # Change detection is by content digest. An mtime "newer than" test skipped a
         # restored file carrying an older mtime (cp -p, rsync -a, mv of a backup), so a
-        # reverted grant stayed live. The digest is taken before parsing: if the file
-        # changes in between, the next poll sees a different digest and reloads again.
+        # reverted grant stayed live.
         try:
-            with open(path, "rb") as fb:
-                current_digest = hashlib.sha256(fb.read()).hexdigest()
+            current_mtime = os.path.getmtime(path)
+            if not force and path == self._policies_path:
+                with open(path, "rb") as f:
+                    if hashlib.sha256(f.read()).hexdigest() == self._policies_digest:
+                        return "", []
+            loaded = read_policies(
+                path,
+                valid_keys=self.valid_virtual_keys_set,
+                key_prefixes=("sk-", *self.byok_key_prefixes),
+            )
+        except PolicyFileError as exc:
+            return f"{shown} was not applied: {exc}. Fix the file.", []
         except OSError as exc:
-            logger.error("Failed reading policies file: %s", type(exc).__name__)
-            return
+            return f"{shown} was not applied: it could not be read ({type(exc).__name__}). Fix the file.", []
 
-        if not force:
-            if path == self._policies_path and current_digest == self._policies_digest:
-                return
-            self._policies_path = path
+        if loaded.empty:
+            if self._policies_loaded and not starting:
+                return f"{shown} was not applied: it is empty. Fix the file.", []
         else:
-            # Force-reload: forget the cache so the next poll also re-checks the file
-            self._policies_path = path
-            self._policies_mtime = 0.0
-            self._policies_digest = ""
+            self._flattened_policies = types.MappingProxyType(loaded.policies)
+            self._policies_loaded = True
+            logger.info("Successfully hot-reloaded policies.yaml")
+        self._policies_path = path
+        self._policies_mtime = current_mtime
+        self._policies_digest = loaded.digest
+        return "", []
 
-        if not _config_reload_lock.acquire(blocking=False):
-            return
-        try:
-            import yaml
-
-            with open(path, "r", encoding="utf-8") as f:
-                yaml_data = yaml.safe_load(f)
-                if not isinstance(yaml_data, dict):
-                    return
-
-                roles = yaml_data.get("roles", {})
-                virtual_keys = yaml_data.get("virtual_keys", {})
-
-                new_policies = {}
-
-                # Store default role if exists
-                default_role_name = yaml_data.get("default_role")
-                if default_role_name and default_role_name in roles:
-                    new_policies["default_role"] = roles[default_role_name]
-
-                # Flatten virtual keys
-                for vk, role_name in virtual_keys.items():
-                    if role_name in roles:
-                        new_policies[vk] = roles[role_name]
-
-                self._flattened_policies = types.MappingProxyType(new_policies)
-                self._policies_loaded = True
-                self._policies_mtime = current_mtime
-                self._policies_digest = current_digest
-                logger.info("Successfully hot-reloaded policies.yaml")
-        except Exception as exc:
-            logger.error("Failed loading policies YAML configuration: %s", exc)
-        finally:
-            _config_reload_lock.release()
 
 request_policy_ctx: contextvars.ContextVar[dict] = contextvars.ContextVar("request_policy_ctx", default={})
 agent_identity_ctx: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("agent_identity_ctx", default=None)

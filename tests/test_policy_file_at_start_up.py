@@ -1,0 +1,197 @@
+"""The policies file at start-up and on a hot reload.
+
+* A policies file that cannot be put in force stops the start with one line naming the file
+  and the reason. On a hot reload the policy in force stays and one ERROR is logged.
+
+No message carries a key: the tests put made-up keys in the files and look for them.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Dict
+
+import httpx
+import pytest
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
+from tests.fault_harness import free_port
+from tests.test_first_hour_startup import (  # noqa: F401 (fixtures)
+    _chat,
+    _lines_naming,
+    _refused,
+    _serving,
+    _start,
+    _stop,
+    app_dir,
+    stub,
+)
+
+# Built at run time: made-up client keys that no message may show.
+KEY_ONE = "pol-start-" + "key-one-7q"
+KEY_TWO = "pol-start-" + "key-two-8r"
+ROLES = "roles:\n  small:\n    MAX_PAYLOAD_SIZE_BYTES: 20\n  big: {}\n"
+SOUND = f"{ROLES}virtual_keys:\n  {KEY_ONE}: small\n  {KEY_TWO}: big\n"
+
+
+@pytest.fixture
+def policies(tmp_path, monkeypatch) -> Path:
+    """A policies path for the live settings, which are put back afterwards."""
+    for name in ("_flattened_policies", "_policies_loaded", "_policies_mtime", "_policies_path", "_policies_digest"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    monkeypatch.setattr(settings, "_policies_problem", "")
+    monkeypatch.setattr(settings, "_flattened_policies", {})
+    monkeypatch.setattr(settings, "_policies_loaded", False)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", f"{KEY_ONE},{KEY_TWO}")
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({KEY_ONE, KEY_TWO}))
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "stub-key")
+    path = tmp_path / "policies.yaml"
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", str(path))
+    yield path
+    request_policy_ctx.set({})
+
+
+def _refusal() -> str:
+    with pytest.raises(StartupRefusal) as refused:
+        check_before_serving(settings)
+    text = str(refused.value)
+    assert "\n" not in text
+    assert KEY_ONE not in text and KEY_TWO not in text
+    return text
+
+
+def _start_warnings(caplog, monkeypatch) -> list[str]:
+    for name in ("uvicorn", "uvicorn.error"):
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+    caplog.set_level(logging.WARNING)
+    check_before_serving(settings)
+    assert KEY_ONE not in caplog.text and KEY_TWO not in caplog.text
+    seen = {id(r): r.getMessage() for r in caplog.records if r.levelno == logging.WARNING}
+    return [m for m in seen.values() if m.startswith("Policies file")]
+
+
+def _errors(caplog) -> list[str]:
+    assert KEY_ONE not in caplog.text and KEY_TWO not in caplog.text
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+
+
+async def _status(key: str) -> int:
+    """What a request with this key gets. `small` refuses its body (413); no provider is needed."""
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post(
+            "/v1/chat/completions",
+            headers={"authorization": f"Bearer {key}"},
+            json={"model": "stub", "messages": [{"role": "user", "content": "hello"}]},
+        )
+    return response.status_code
+
+
+# --- A file that cannot be put in force ------------------------------------------------------
+
+UNUSABLE: Dict[str, tuple[str, str]] = {
+    "not yaml": (f"roles: [\n{KEY_ONE}: x\n", "not valid YAML"),
+    "a tag no loader knows": (f"virtual_keys: !{KEY_ONE} x\n", "not valid YAML"),
+    "a list at the top": (f"- {KEY_ONE}\n", "top level is not a mapping"),
+    "roles is a list": (f"roles: [small]\nvirtual_keys:\n  {KEY_ONE}: small\n", "'roles' is not a mapping"),
+    "virtual_keys is a list": (f"{ROLES}virtual_keys: [{KEY_ONE}]\n", "'virtual_keys' is not a mapping"),
+    "a role is a string": (f"roles:\n  small: x\nvirtual_keys:\n  {KEY_ONE}: small\n", "role 'small'"),
+}
+
+
+@pytest.mark.parametrize("case", UNUSABLE)
+def test_an_unusable_policies_file_stops_the_start_with_file_and_reason(policies, case):
+    body, reason = UNUSABLE[case]
+    policies.write_text(body, encoding="utf-8")
+    text = _refusal()
+    assert str(policies) in text and reason in text
+
+
+def test_a_policies_path_that_cannot_be_read_stops_the_start(policies):
+    policies.mkdir()
+    text = _refusal()
+    assert str(policies) in text and "could not be read" in text
+
+
+def test_a_configured_policies_file_that_is_missing_stops_the_start(policies):
+    text = _refusal()
+    assert str(policies) in text and "does not exist" in text and "POLICIES_FILE_PATH" in text
+
+
+def test_the_command_refuses_an_unusable_policies_file_in_one_line(app_dir):  # noqa: F811
+    path = app_dir / "policies.yaml"
+    path.write_text(UNUSABLE["not yaml"][0], encoding="utf-8")
+    code, output = _refused(app_dir, VALID_VIRTUAL_KEYS=KEY_ONE)
+    assert code == 2, output[-3000:]
+    assert "Traceback" not in output and KEY_ONE not in output, output[-3000:]
+    assert len(_lines_naming(output, str(path), "not valid YAML")) == 1, output[-3000:]
+
+
+# --- What starts as before -------------------------------------------------------------------
+
+
+def test_a_sound_policies_file_is_in_force_from_the_first_request(app_dir, stub):  # noqa: F811
+    (app_dir / "policies.yaml").write_text(SOUND, encoding="utf-8")
+    port = free_port()
+    proc = _start(
+        app_dir, port, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="stub-key", VALID_VIRTUAL_KEYS=f"{KEY_ONE},{KEY_TWO},other-key"
+    )
+    try:
+        assert _serving(proc, port)
+        assert [_chat(port, k) for k in (KEY_ONE, KEY_TWO, "other-key")] == [413, 200, 403]
+    finally:
+        output = _stop(proc)
+    assert not _lines_naming(output, "Policies file"), output[-3000:]
+
+
+@pytest.mark.parametrize("path", ["policies.yaml", ""])
+def test_no_policies_file_at_the_default_path_starts_without_a_word(policies, tmp_path, monkeypatch, caplog, path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", path)
+    assert _start_warnings(caplog, monkeypatch) == []
+    settings.reload_policies()
+    assert _errors(caplog) == [] and settings._policies_loaded is False
+
+
+def test_a_role_with_no_settings_and_a_default_role_alone_are_sound(policies, caplog, monkeypatch):
+    policies.write_text("roles:\n  plain:\nvirtual_keys:\ndefault_role: plain\n", encoding="utf-8")
+    assert _start_warnings(caplog, monkeypatch) == []
+    assert dict(settings._flattened_policies) == {"default_role": None}
+
+
+# --- Hot reload ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["not yaml", "roles is a list", "empty", "only comments", "deleted"])
+async def test_a_reload_that_fails_keeps_the_policy_in_force_and_logs_one_error(policies, caplog, change):
+    policies.write_text(SOUND, encoding="utf-8")
+    check_before_serving(settings)
+    before = dict(settings._flattened_policies)
+    assert await _status(KEY_ONE) == 413
+
+    if change == "deleted":
+        os.remove(policies)
+    else:
+        body = {"empty": "", "only comments": "# later\n", **{k: v[0] for k, v in UNUSABLE.items()}}[change]
+        policies.write_text(body, encoding="utf-8")
+    for _ in range(3):  # three polls, one line
+        settings.reload_policies()
+
+    errors = _errors(caplog)
+    assert len(errors) == 1 and str(policies) in errors[0] and "policy in force was not changed" in errors[0]
+    assert dict(settings._flattened_policies) == before
+    assert await _status(KEY_ONE) == 413
+
+    # The repaired file is applied, and a later failure is reported again.
+    policies.write_text(SOUND.replace(f"{KEY_ONE}: small", f"{KEY_ONE}: big"), encoding="utf-8")
+    settings.reload_policies()
+    assert settings._flattened_policies[KEY_ONE] == {}
+    policies.write_text(UNUSABLE["not yaml"][0], encoding="utf-8")
+    settings.reload_policies()
+    assert len(_errors(caplog)) == 2

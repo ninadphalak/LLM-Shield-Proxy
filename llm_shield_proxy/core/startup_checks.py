@@ -165,6 +165,13 @@ def check_before_serving(settings: Any) -> None:
     # so an INFO line there would not show.
     server_log = logging.getLogger("uvicorn.error")
 
+    # The per-key policy is in force before the first request, or the proxy does not start.
+    refusal, policy_warnings = settings.load_policies_at_start()
+    if refusal:
+        raise StartupRefusal(refusal)
+    for line in policy_warnings:
+        server_log.warning("%s", line)
+
     # Custom patterns (CUSTOM_REGEX_PATH) that did not load: 1.8.0 started without them, so
     # values the operator meant to protect reached the provider.
     from llm_shield_proxy.engines.pii_engine import pii_engine

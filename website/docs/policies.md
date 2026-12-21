@@ -79,6 +79,24 @@ virtual_keys:
 # default_role: "strict_compliance_role"
 ```
 
+## Start-Up Checks
+
+The proxy loads the file at `POLICIES_FILE_PATH` (default `policies.yaml` in the working folder)
+before it answers the first request. If the file cannot be used, the proxy does not start. It
+prints one line with the file's path and the reason, and the `llm-shield-proxy` command exits
+with status 2. The line never shows a key. The start stops when:
+
+- the file cannot be read, or is not valid YAML;
+- the top level, `roles`, `virtual_keys` or a role is not a mapping;
+- `POLICIES_FILE_PATH` is set to a path other than the default and nothing is there.
+
+With no file at the default path, the proxy starts without per-key policy, and every key gets the
+global settings.
+
 ## Reload Behavior
 
-The proxy polls the local `policies.yaml` file for changes every 5 seconds (configurable via `POLICIES_RELOAD_INTERVAL_SECONDS`). Process restarts are not required. If a syntax error is introduced to the file, the proxy logs a warning and retains the last known good configuration in memory.
+The proxy checks the `policies.yaml` file for changes every 5 seconds (configurable via
+`POLICIES_RELOAD_INTERVAL_SECONDS`). Process restarts are not required. When a changed file cannot
+be used for one of the reasons above, or has been emptied or deleted, the policy in force stays,
+and the proxy logs one error with the path and the reason. A corrected file is applied at the next
+check.
