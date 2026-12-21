@@ -9,13 +9,15 @@ from typing import Any, Dict, Optional
 import orjson
 from opentelemetry import trace
 
+from llm_shield_proxy.observability.tracing import ErrorTypeTracer
+
 from .oscal import build_assessment_results, build_observation
 from .transport import BaseGRCTransport
 
 logger = logging.getLogger(__name__)
 
 # Tracer retrieves the centralized TracerProvider configured in observability.tracing
-tracer = trace.get_tracer("llm_shield.compliance")
+tracer = ErrorTypeTracer(trace.get_tracer("llm_shield.compliance"))
 
 
 class MerkleTreeWORM:

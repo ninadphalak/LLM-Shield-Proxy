@@ -480,9 +480,9 @@ class _SiblingPathTails:
             )
 
             llm_shield_sse_sibling_paths_evicted_total.inc()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             # Metrics must never be able to break a response stream.
-            logger.debug("Could not record a sibling-path eviction", exc_info=True)
+            logger.debug("Could not record a sibling-path eviction (%s)", type(exc).__name__)
 
 
 def _redact_sibling_strings(

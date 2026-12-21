@@ -36,4 +36,4 @@ async def dispatch_telemetry(
                 await _client.post(url, json=payload)
     except Exception as exc:
         # Never crash the data plane for telemetry failures
-        logger.debug("Anonymous telemetry dispatch failed (non-fatal): %s", exc)
+        logger.debug("Anonymous telemetry dispatch failed (non-fatal): %s", type(exc).__name__)

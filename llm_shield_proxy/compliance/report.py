@@ -444,8 +444,8 @@ def summarize_redaction_coverage() -> Dict[str, Any]:
 
         return pii_engine.describe_ner_coverage()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not read PII engine NER coverage for the report: %s", exc)
-        return {"name_redaction_active": None, "error": str(exc)}
+        logger.warning("Could not read PII engine NER coverage for the report: %s", type(exc).__name__)
+        return {"name_redaction_active": None, "error": type(exc).__name__}
 
 
 # What was established about an audit chain, worst case last. Continuity (every hash follows
