@@ -75,7 +75,7 @@ reply = client.chat.completions.create(
 - `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
 - The provider key stays on the proxy, so clients never hold it.
 - For another provider, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`. All settings are in
-  [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md).
+  [`.env.example`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.env.example) and the [deployment guide](https://llmshieldproxy.com/docs/deployment).
 - To confirm it is working, the log shows the type and count of what was replaced, never the value:
   `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
 
@@ -152,47 +152,47 @@ Stop it with `kill %1`.
 ## Architecture
 
 The proxy runs inside your network and keeps the stand-in to real value mapping there. The
-[architecture guide](website/docs/architecture.md) has the diagram and each stage.
+[architecture guide](https://llmshieldproxy.com/docs/architecture) has the diagram and each stage.
 
 ## Benchmarks
 
-The [detection scorecard](website/docs/features/detection-scorecard.md) gives recall and precision
+The [detection scorecard](https://llmshieldproxy.com/docs/features/detection-scorecard) gives recall and precision
 for this proxy, Presidio and LLM Guard on one labeled synthetic test set, and says where other
-tools do better. [`pii-leak-benchmark`](pii-leak-benchmark/) checks whether any OpenAI-compatible
+tools do better. [`pii-leak-benchmark`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/pii-leak-benchmark) checks whether any OpenAI-compatible
 gateway sends test values to its provider; see the
-[method and results](website/docs/conformance/results.md).
+[method and results](https://llmshieldproxy.com/docs/conformance/results).
 
 To measure added latency on your own hardware, run
-[`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py).
+[`benchmarks/added_latency_quick.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/added_latency_quick.py).
 
 ## How it relates to other tools
 
 LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
 built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
 [guardrail](#already-on-litellm). Moving over from Presidio? See
-[migration from Presidio](website/docs/migration-from-presidio.md). Coming from LLM Guard, which is
-archived? See [coming from LLM Guard](website/docs/coming-from-llm-guard.md). The
-[results page](website/docs/conformance/results.md#http-profile-runs) shows how LiteLLM and Portkey
+[migration from Presidio](https://llmshieldproxy.com/docs/migration-from-presidio). Coming from LLM Guard, which is
+archived? See [coming from LLM Guard](https://llmshieldproxy.com/docs/coming-from-llm-guard). The
+[results page](https://llmshieldproxy.com/docs/conformance/results#http-profile-runs) shows how LiteLLM and Portkey
 handled the benchmark's test values in one unreplicated run each.
 
 ## Running it in production
 
-- **Footprint:** about 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)). No
+- **Footprint:** about 75-100 MiB of memory idle ([deployment guide](https://llmshieldproxy.com/docs/deployment)). No
   ML model or GPU is needed by default.
 - **Data path:** detection runs in the proxy's process. Out of the box the proxy calls only the
   provider; other outbound calls stay off until you configure them.
-- **Kubernetes:** [Helm chart](deploy/helm/llm-shield-proxy) and [deployment guide](website/docs/deployment.md).
+- **Kubernetes:** [Helm chart](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/deploy/helm/llm-shield-proxy) and [deployment guide](https://llmshieldproxy.com/docs/deployment).
 - **More than one worker or replica:** set `REDIS_URL` so every instance shares the session vault.
   Without it, a reply handled by another instance keeps its stand-ins.
 - **Failure mode:** `SHIELD_FAILURE_MODE=FAIL_CLOSED` is the default. Behind LiteLLM, a request is
   blocked if the Shield is unreachable.
 - **Observability:** Prometheus metrics at `/metrics`, health at `/healthz`. See the
-  [operations guide](website/docs/operations.md).
-- **Security and compliance:** [security model](website/docs/security.md) ·
-  [compliance evidence mapping](website/docs/compliance-overview.md) (SOC 2, HIPAA, GDPR, EU AI Act).
+  [operations guide](https://llmshieldproxy.com/docs/operations).
+- **Security and compliance:** [security model](https://llmshieldproxy.com/docs/security) ·
+  [compliance evidence mapping](https://llmshieldproxy.com/docs/compliance-overview) (SOC 2, HIPAA, GDPR, EU AI Act).
   The proxy supplies technical controls and evidence; it does not certify a deployment.
 - **Stability:** every feature is labelled Supported, Beta, Experimental or Research. See
-  [STABILITY.md](STABILITY.md).
+  [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md).
 
 ## Know the limits
 
@@ -209,36 +209,36 @@ Read these before you rely on it:
   as "my password is hunter2", is not found.
 - Dates of birth are found only after a label such as `DOB:` or `date of birth`. Postal addresses
   are found only in the street-address and post-office-box shapes listed in
-  [supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md).
+  [supported types](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/supported-pii-types).
 - PDF and Word documents in a request are read only with `DOCUMENT_SCAN` on (off by default), and
   then text in their pictures is not read. Images, other binary attachments and large base64
   payloads are only partly inspected.
 - Real values exist in the proxy's memory while it works, so run it inside your trust boundary.
 - It does not replace network policy that blocks direct access to providers.
 
-The full list is in [LIMITATIONS.md](LIMITATIONS.md).
+The full list is in [LIMITATIONS.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md).
 
 ## Get help or pilot it
 
 - **30-day design-partner pilot:** run it on your own traffic with help from the maintainer.
-  See [how the pilot works](website/docs/design-partner-pilot.md).
+  See [how the pilot works](https://llmshieldproxy.com/docs/design-partner-pilot).
 - **Questions and bugs:** [Discussions](https://github.com/ninadphalak/LLM-Shield-Proxy/discussions) ·
   [Issues](https://github.com/ninadphalak/LLM-Shield-Proxy/issues).
-- **Security reports:** see [SECURITY.md](SECURITY.md).
+- **Security reports:** see [SECURITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md).
 
 ## Also in this repository
 
-- [`pii-leak-benchmark`](pii-leak-benchmark/): test whether any gateway leaks personal data to its provider.
-- [`mcp-ssrf-check`](mcp-ssrf-check/): check an MCP server you run for SSRF and missing Host and Origin checks.
-- [`chunk-invariance`](chunk-invariance/): a test assertion that a streaming filter gives the same
+- [`pii-leak-benchmark`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/pii-leak-benchmark): test whether any gateway leaks personal data to its provider.
+- [`mcp-ssrf-check`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/mcp-ssrf-check): check an MCP server you run for SSRF and missing Host and Origin checks.
+- [`chunk-invariance`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/chunk-invariance): a test assertion that a streaming filter gives the same
   output however its input is split.
 
-Each installs on its own. The [conformance docs](website/docs/conformance/index.md) explain how
+Each installs on its own. The [conformance docs](https://llmshieldproxy.com/docs/conformance) explain how
 they fit together.
 
 ## Contributing, license and citation
 
-Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). The most useful contribution is
+Contributions are welcome; see [CONTRIBUTING.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CONTRIBUTING.md). The most useful contribution is
 an independent benchmark run against a gateway you operate. To work on the code:
 
 ```bash
@@ -249,6 +249,6 @@ python -m pytest
 ```
 
 Source code is Apache 2.0; documentation and diagrams may carry CC BY 4.0 terms. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE). To cite the software or one of the two reports, use
-[CITATION.cff](CITATION.cff) or the [research page](website/docs/research-publications.md), and give
+[LICENSE](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LICENSE) and [NOTICE](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/NOTICE). To cite the software or one of the two reports, use
+[CITATION.cff](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CITATION.cff) or the [research page](https://llmshieldproxy.com/docs/research-publications), and give
 the commit hash you ran.
