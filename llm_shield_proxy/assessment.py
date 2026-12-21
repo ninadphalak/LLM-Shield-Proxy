@@ -99,17 +99,17 @@ def run_assessment(
     name_service_calls = 0
     plugin = engine._ner_plugin if tier3 else None
     if plugin is not None:
-        # Counted at the call, so an empty input or records with no text to send do not
-        # read as a network call. The plugin's answer cache is new with this engine, so the
-        # first call of a run always reaches the service.
-        find_names = plugin.find_names
+        # Counted at the HTTP request, so text the plugin answers without asking (no letters,
+        # a cached answer, an empty input) does not read as a network call.
+        client = plugin._http()
+        post = client.post
 
-        def _counted_find_names(text: str) -> Any:
+        def _counted_post(*args: Any, **kwargs: Any) -> Any:
             nonlocal name_service_calls
             name_service_calls += 1
-            return find_names(text)
+            return post(*args, **kwargs)
 
-        plugin.find_names = _counted_find_names  # type: ignore[method-assign]
+        client.post = _counted_post  # type: ignore[method-assign]
     records = load_assessment_records(source)
     entity_counts: Counter[str] = Counter()
     records_with_findings = 0

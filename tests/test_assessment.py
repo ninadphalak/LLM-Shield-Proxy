@@ -152,3 +152,18 @@ def test_assessment_with_a_name_service_and_no_records_claims_no_call(tmp_path, 
 
     assert report["configuration"]["tier3_name_service"] is False
     assert report["privacy"]["network_calls_performed"] is False
+
+
+def test_assessment_with_a_name_service_and_no_letters_claims_no_call(tmp_path, monkeypatch):
+    """The plugin answers text with no letters without asking the service."""
+    from llm_shield_proxy.core.config import settings
+
+    monkeypatch.setattr(settings, "NER_PLUGIN_URL", "http://127.0.0.1:9/analyze")
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", "")
+    source = tmp_path / "traffic.json"
+    source.write_text(json.dumps({"input": "4242-4242-4242-4242"}), encoding="utf-8")
+
+    report = run_assessment(str(source), enable_tier2=False, enable_tier3=True)
+
+    assert report["configuration"]["tier3_name_service"] is False
+    assert report["privacy"]["network_calls_performed"] is False
