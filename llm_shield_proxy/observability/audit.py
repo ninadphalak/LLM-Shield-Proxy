@@ -93,7 +93,9 @@ if not audit_logger.handlers:
 
 def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
     """Loads the Ed25519 audit-signing key from AUDIT_SIGNING_PRIVATE_KEY (PEM or raw 32-byte
-    seed, base64/hex), falling back to a freshly generated ephemeral key."""
+    seed, base64/hex), or from AUDIT_SIGNING_KEY_FILE, which wins. With neither set, a fresh
+    ephemeral key. A key that is set and cannot be loaded raises StartupRefusal: records are
+    never signed with another key than the configured one."""
     raw = settings.AUDIT_SIGNING_PRIVATE_KEY
     key_file = settings.AUDIT_SIGNING_KEY_FILE
     if key_file:
@@ -104,18 +106,21 @@ def _load_or_generate_signing_key() -> ed25519.Ed25519PrivateKey:
                 f"Could not read AUDIT_SIGNING_KEY_FILE {key_file} ({type(exc).__name__}). "
                 "Fix the path or the file's permissions."
             ) from exc
-    if raw:
+    if key_file or raw:
         try:
-            return load_ed25519_private_key_material(raw)
+            return load_ed25519_private_key_material(raw or "")
         except Exception as exc:
             if key_file:
                 raise StartupRefusal(
                     f"AUDIT_SIGNING_KEY_FILE {key_file} does not hold an Ed25519 private key (PEM, or a "
                     "32-byte seed in base64 or hex). Put the audit signing key in that file."
                 ) from exc
-            logger.warning(
-                "Failed to parse AUDIT_SIGNING_PRIVATE_KEY (%s); falling back to an ephemeral Ed25519 key.", exc
-            )
+            # No text of the error: it can describe the value.
+            raise StartupRefusal(
+                f"AUDIT_SIGNING_PRIVATE_KEY is set but does not hold an Ed25519 private key ({type(exc).__name__}). "
+                "Set it to a PEM with its line breaks, or to a 32-byte seed in base64 or hex, or unset it "
+                "to sign with a key made at each start."
+            ) from None
 
     logger.warning(
         "AUDIT_SIGNING_PRIVATE_KEY is unset; generated an ephemeral Ed25519 audit-signing key. "

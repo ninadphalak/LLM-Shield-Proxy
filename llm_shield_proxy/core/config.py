@@ -345,7 +345,8 @@ class Settings(BaseSettings):
         description=(
             "Ed25519 private key used to sign audit receipts, as a PEM string or a "
             "32-byte seed (base64 or hex). An ephemeral key is generated at startup if unset "
-            "(receipts remain internally verifiable but are not stable across restarts)."
+            "(receipts remain internally verifiable but are not stable across restarts). "
+            "A value that is not such a key fails startup."
         ),
     )
     AUDIT_SIGNING_KEY_FILE: Optional[str] = Field(

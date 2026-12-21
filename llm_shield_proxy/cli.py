@@ -699,10 +699,15 @@ def operator_main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     command, command_args = arguments[0], arguments[1:]
     if command in SUBCOMMANDS:
-        from llm_shield_proxy.core.startup_checks import report_load_problems
+        from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, StartupRefusal, report_load_problems
 
         report_load_problems()  # a skipped settings or patterns file is named, as on 1.8.0
-        return SUBCOMMANDS[command][1](command_args)
+        try:
+            return SUBCOMMANDS[command][1](command_args)
+        except StartupRefusal as refused:
+            # Raised while the engine loads (an audit signing key): one line, as at start-up.
+            print(str(refused), file=sys.stderr)
+            return EXIT_BAD_SETTING
     print(f"Unknown operator subcommand: {command}", file=sys.stderr)
     return 2
 
