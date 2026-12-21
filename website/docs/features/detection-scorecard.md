@@ -25,29 +25,29 @@ The test set has 1,159 short texts written to look like prompts, logs and config
 
 ### Personal data
 
-| Data type | Labeled | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
-| :--- | ---: | :---: | :---: | :---: | :---: | :---: |
-| Email address | 105 | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
-| Phone number | 86 | 100.0% | 100.0% | 89.5% | 46.5% | 100.0% |
-| Person's name | 104 | 0.0% | 100.0% | 96.2% | 96.2% | 98.1% |
-| US Social Security number | 68 | 80.9% | 80.9% | 100.0% | 88.2% | 85.3% |
-| Payment card number | 68 | 100.0% | 100.0% | 92.7% | 91.2% | 97.1% |
-| IBAN | 68 | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
-| IP address | 68 | 100.0% | 100.0% | 100.0% | 100.0% | 88.2% |
-| UK National Insurance number | 68 | 100.0% | 100.0% | 39.7% | 2.9% | 0.0% |
+| Data type | Labeled | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
+| :--- | ---: | :---: | :---: | :---: | :---: |
+| Email address | 105 | 100.0% | 100.0% | 100.0% | 100.0% |
+| Phone number | 86 | 100.0% | 89.5% | 46.5% | 100.0% |
+| Person's name | 104 | 0.0% | 96.2% | 96.2% | 98.1% |
+| US Social Security number | 68 | 80.9% | 100.0% | 88.2% | 85.3% |
+| Payment card number | 68 | 100.0% | 92.7% | 91.2% | 97.1% |
+| IBAN | 68 | 100.0% | 100.0% | 100.0% | 100.0% |
+| IP address | 68 | 100.0% | 100.0% | 100.0% | 88.2% |
+| UK National Insurance number | 68 | 100.0% | 39.7% | 2.9% | 0.0% |
 
 ### Secrets
 
-| Data type | Labeled | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
-| :--- | ---: | :---: | :---: | :---: | :---: | :---: |
-| AWS access key ID | 68 | 100.0% | 100.0% | 10.3% | 10.3% | 95.6% |
-| GitHub token | 68 | 100.0% | 100.0% | 25.0% | 25.0% | 100.0% |
-| Slack token | 68 | 100.0% | 100.0% | 20.6% | 20.6% | 100.0% |
-| JSON Web Token | 68 | 100.0% | 100.0% | 8.8% | 8.8% | 100.0% |
-| Private key block | 50 | 100.0% | 100.0% | 0.0% | 0.0% | 0.0% |
-| Other vendor API key | 60 | 100.0% | 100.0% | 5.0% | 5.0% | 73.3% |
-| Password in a URL | 60 | 98.3% | 98.3% | 6.7% | 6.7% | 41.7% |
-| Labeled password or secret | 68 | 85.3% | 85.3% | 10.3% | 10.3% | 0.0% |
+| Data type | Labeled | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
+| :--- | ---: | :---: | :---: | :---: | :---: |
+| AWS access key ID | 68 | 100.0% | 10.3% | 10.3% | 95.6% |
+| GitHub token | 68 | 100.0% | 25.0% | 25.0% | 100.0% |
+| Slack token | 68 | 100.0% | 20.6% | 20.6% | 100.0% |
+| JSON Web Token | 68 | 100.0% | 8.8% | 8.8% | 100.0% |
+| Private key block | 50 | 100.0% | 0.0% | 0.0% | 0.0% |
+| Other vendor API key | 60 | 100.0% | 5.0% | 5.0% | 73.3% |
+| Password in a URL | 60 | 98.3% | 6.7% | 6.7% | 41.7% |
+| Labeled password or secret | 68 | 85.3% | 10.3% | 10.3% | 0.0% |
 
 Presidio ships no recognizers for secrets. The secrets it covers here were covered by a finding of another kind, such as a place name or a driver's license number.
 
@@ -55,34 +55,33 @@ Presidio ships no recognizers for secrets. The secrets it covers here were cover
 
 Secrets are one row, because the tools divide them up differently. LLM Guard, for example, gives every secret the same label. "Other" holds findings of kinds the test set has no row for, such as Presidio's bank and passport numbers, LLM Guard's UUIDs and this proxy's long digit runs.
 
-| Kind of finding | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Email address | 94.6% (141/149) | 94.6% (141/149) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
-| Phone number | 87.3% (96/110) | 87.3% (96/110) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
-| Person's name | none found | 78.2% (104/133) | 95.4% (124/130) | 95.4% (124/130) | 100.0% (160/160) |
-| US Social Security number | 100.0% (45/45) | 100.0% (45/45) | 87.2% (68/78) | 100.0% (58/58) | 100.0% (58/58) |
-| Payment card number | 85.0% (68/80) | 85.0% (68/80) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
-| IBAN | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (150/150) |
-| IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
-| UK National Insurance number | 100.0% (68/68) | 100.0% (68/68) | none found | none found | none found |
-| Any secret | 95.5% (464/486) | 95.5% (464/486) | none found | none found | 97.2% (383/394) |
-| Other | none found | none found | 79.5% (264/332) | 71.0% (27/38) | 93.1% (1025/1101) |
+| Kind of finding | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
+| :--- | :---: | :---: | :---: | :---: |
+| Email address | 94.6% (141/149) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
+| Phone number | 86.5% (96/111) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
+| Person's name | none found | 95.4% (124/130) | 95.4% (124/130) | 100.0% (160/160) |
+| US Social Security number | 100.0% (45/45) | 87.2% (68/78) | 100.0% (58/58) | 100.0% (58/58) |
+| Payment card number | 85.0% (68/80) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
+| IBAN | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (150/150) |
+| IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
+| UK National Insurance number | 100.0% (68/68) | none found | none found | none found |
+| Any secret | 95.5% (464/486) | none found | none found | 97.2% (383/394) |
+| Other | none found | 79.5% (264/332) | 71.0% (27/38) | 93.1% (1025/1101) |
 
 ## Totals
 
-| | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.1% |
-| Precision, all findings | 94.7% | 92.9% | 91.3% | 96.6% | 95.1% |
-| Clean texts with a finding | 48 of 129 | 52 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.091 ms | 5.456 ms | 5.377 ms | 5.377 ms | 126.13 ms |
+| | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
+| :--- | :---: | :---: | :---: | :---: |
+| Recall, all values | 88.8% | 55.4% | 49.2% | 77.1% |
+| Precision, all findings | 94.6% | 91.3% | 96.6% | 95.1% |
+| Clean texts with a finding | 49 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
+| Median time per text | 0.097 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
 Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
 
 ## What was run
 
 - **LLM-Shield-Proxy 1.12.0 plus unreleased changes on main.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.13.18 on Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39. These figures include changes on the main branch that are not in a release yet, so the latest released package can score lower.
-- **LLM-Shield-Proxy 1.12.0 plus unreleased changes on main.** Default settings with the Tier 3 name model on (ENABLE_TIER3_ONNX_NER=true, ONNX_MODEL_PATH set): Xenova/distilbert-base-multilingual-cased-ner-hrl (quantized ONNX, revision c2a4dbf). The model is not shipped with the proxy. Python 3.12.16 on Linux-7.0.0-1024-azure-x86_64-with-glibc2.43. These figures include changes on the main branch that are not in a release yet, so the latest released package can score lower.
 - **Microsoft Presidio Analyzer 2.2.366.** AnalyzerEngine() with its default recognizers and spaCy 3.8.21 en_core_web_lg, English. Two readings of the same run: every finding (the engine's default threshold is 0) and findings scored 0.5 or more. Python 3.13.18 on Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39.
 - **LLM Guard 0.3.16.** The Anonymize input scanner with its defaults (Presidio plus its default transformer name model, its own entity list and threshold) and the Secrets input scanner with its defaults (detect-secrets plugins), both run on CPU. Python 3.11.18 on Linux-7.0.0-1020-azure-x86_64-with-glibc2.43.
 
@@ -90,9 +89,8 @@ Times are in-process, on the machines listed below, and only roughly comparable.
 
 - Other tools catch more of: Person's name (LLM Guard (default) 98.1%, this proxy 0.0%); US Social Security number (Presidio (every finding) 100.0%, this proxy 80.9%).
 - This proxy catches more of: UK National Insurance number, Private key block, Other vendor API key, Password in a URL, Labeled password or secret.
-- This proxy flags something in more of the clean texts than any other tool here (48 of 129), so it redacts more text that was not sensitive.
+- This proxy flags something in more of the clean texts than any other tool here (49 of 129), so it redacts more text that was not sensitive.
 - This proxy finds no names by default, because no name model ships with it. See [Limitations](../limitations.md).
-- With the name model on, this proxy finds 100.0% of names and 97.9% of all values, and flags something in 52 of 129 clean texts.
 
 ## How it is checked
 

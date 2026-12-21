@@ -16,6 +16,9 @@ on:
     # filter with it or stranger-supplied text reaches the site unchecked.
     paths-ignore:
       - 'website/src/data/submitted-rows.json'
+  # branch-ci.yml calls this whole workflow for a pushed claude/* branch that has no open
+  # pull request into main yet, so agent work is tested before anyone opens a PR for it.
+  workflow_call:
 
 permissions:
   contents: read
@@ -436,8 +439,10 @@ jobs:
           source: "./pii-leak-benchmark"
           artifact-name: "composite-action-negative-control"
           # Pull requests exercise the action without write credentials. A push to main
-          # additionally proves that the finished report bytes can be attested.
-          attest-report: ${{ github.event_name == 'push' && 'true' || 'false' }}
+          # additionally proves that the finished report bytes can be attested. A branch run
+          # through branch-ci.yml is also a push event, and it attests nothing: provenance is
+          # published for main only.
+          attest-report: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
           # A leak is the expected result here.
           fail-on-non-pass: "false"
           # Both profiles: the response profile runs its pass-through policy against
@@ -479,7 +484,7 @@ jobs:
           PY
 
       - name: A main-branch run must publish verifiable report provenance
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: test -n "${{ steps.control.outputs.attestation-url }}"
 
   chunk-invariance-python:

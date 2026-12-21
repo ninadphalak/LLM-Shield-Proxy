@@ -7,7 +7,7 @@
   "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
   "python": "3.13.18"
  },
- "median_ms_per_record": 0.091,
+ "median_ms_per_record": 0.097,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
@@ -18,11 +18,11 @@
    "metrics": {
     "negatives": {
      "records": 129,
-     "with_a_finding": 48
+     "with_a_finding": 49
     },
     "overall": {
      "correct": 1018,
-     "found": 1075,
+     "found": 1076,
      "out_of_scope": 0
     },
     "precision": {
@@ -52,7 +52,7 @@
      },
      "PHONE": {
       "correct": 96,
-      "found": 110
+      "found": 111
      },
      "SECRET": {
       "correct": 464,
@@ -159,11 +159,11 @@
     "precision.IP_ADDRESS": 0.9855,
     "precision.OTHER": null,
     "precision.PERSON": null,
-    "precision.PHONE": 0.8727,
+    "precision.PHONE": 0.8649,
     "precision.SECRET": 0.9547,
     "precision.SSN": 1.0,
     "precision.UK_NINO": 1.0,
-    "precision.all": 0.947,
+    "precision.all": 0.9461,
     "recall.AWS_ACCESS_KEY": 1.0,
     "recall.CREDIT_CARD": 1.0,
     "recall.EMAIL": 1.0,
@@ -723,6 +723,7 @@
   "negative-2": [[30, 39, "PHONE", 1.0]],
   "negative-21": [[24, 33, "PHONE", 1.0], [38, 47, "PHONE", 1.0]],
   "negative-26": [[4, 13, "PHONE", 1.0]],
+  "negative-6": [[25, 35, "PHONE", 1.0]],
   "negative-7": [[21, 28, "IP_ADDRESS", 1.0]],
   "negative-generated-1": [[14, 54, "SECRET_KEY", 1.0]],
   "negative-generated-10": [[6, 15, "PHONE", 1.0]],
