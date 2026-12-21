@@ -108,6 +108,20 @@ value reaching the provider is a control that was switched on and did not hold.
 
 None of these are product defects in the abstract. Each card is one version in one configuration.
 
+## The detection line {#the-detection-line}
+
+Some cards have a line under the checks that reads, for example, "Detection test set: kept
+1,002 of 1,145 values from the provider". It is there when the submitter turned on the
+detection run, which sends the 1,159 texts of the
+[detection test set](../features/detection-scorecard.md) through the gateway: varied
+personal data and secrets in prompts, logs and config files, plus clean texts that only look
+sensitive. The line also says how many of those clean texts the gateway changed anyway.
+
+It answers a different question from the checks. The checks send one value per data type and
+ask whether it leaked; the detection line says how much of a larger, messier set the gateway
+catches. It is never scored and does not move the shield. A card without the line was not
+measured this way, which says nothing either way about how it would do.
+
 ## Ours did not pass either, at first
 
 With its response scan on, 1.6.0 leaked 2 of the 16 values sent whole and 4 of the 16 sent

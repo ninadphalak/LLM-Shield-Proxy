@@ -1125,6 +1125,9 @@ def _handler_for(state: _CaptureState):
             except (AttributeError, IndexError, TypeError):
                 self.send_error(400)
                 return
+            # What the provider was asked, as text. Read by the detection run to tell a
+            # clean text the gateway left alone from one it changed; never published.
+            record["chat_content"] = content
 
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")

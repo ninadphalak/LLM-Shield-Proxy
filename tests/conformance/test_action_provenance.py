@@ -38,6 +38,8 @@ ROOT_ACTION_INPUTS = {
     # Off by default: the reports are uploaded, and a crashing start command may print the
     # secrets it was given (review on #174).
     "startup-log": (False, "false"),
+    # Off by default: it sends 1,159 more requests, and it is never part of the verdict.
+    "detection": (False, "false"),
 }
 
 RESEARCH_ACTION_INPUTS = {

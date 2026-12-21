@@ -31,6 +31,7 @@ Other subcommands:
   ci        : Run as a pipeline step (starts gateway, runs control, writes summary).
   cite      : Generate a citation block for a finished report.
   submit    : Open a public submission with the citation block.
+  detection : Count how much of a 1,159-text labeled test set the gateway catches.
 
 The gateway under test MUST route upstream traffic to the capture server.
 """
@@ -237,6 +238,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from pii_leak_benchmark.submit import main as submit_main
 
         return submit_main(arguments[1:])
+
+    # `detection` sends the detection test set through a gateway and counts what it caught.
+    if arguments and arguments[0] == "detection":
+        from pii_leak_benchmark.detection import main as detection_main
+
+        return detection_main(arguments[1:])
 
     # `badge` generates a Shields.io JSON endpoint from a report.
     if arguments and arguments[0] == "badge":

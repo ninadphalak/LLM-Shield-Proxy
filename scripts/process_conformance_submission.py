@@ -456,6 +456,58 @@ def _words(entities: list[str]) -> str:
     return ", ".join(said[:-1]) + " and " + said[-1]
 
 
+# The detection test set a run must have used for its figure to be shown. Read from this
+# repository's copy of the package rather than imported, so an older installed harness
+# cannot vouch for a different set.
+DETECTION_CORPUS = REPO_ROOT / "pii-leak-benchmark" / "pii_leak_benchmark" / "detection_corpus.py"
+DETECTION_SCHEMA = "pii-leak-benchmark/detection/v1"
+
+
+def detection_corpus_sha256() -> str:
+    found = re.search(r'^CORPUS_SHA256 = "([0-9a-f]{64})"$', DETECTION_CORPUS.read_text(encoding="utf-8"), re.M)
+    if not found:
+        raise RuntimeError(f"No CORPUS_SHA256 in {DETECTION_CORPUS}")
+    return found.group(1)
+
+
+def _count(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def detection_columns(block: Any) -> dict[str, Any]:
+    """The wall's detection figures, or nothing if the block is not a complete, checkable run.
+
+    Incomplete, malformed or measured on another test set: no figure. A number the wall
+    cannot trace to the published set would be a claim, not a measurement.
+    """
+    if not isinstance(block, dict) or block.get("schema") != DETECTION_SCHEMA:
+        return {}
+    if block.get("complete") is not True or block.get("corpus_sha256") != detection_corpus_sha256():
+        return {}
+    values = block.get("values") or {}
+    clean = block.get("clean_texts") or {}
+    by_type = block.get("by_type") or {}
+    if not isinstance(values, dict) or not isinstance(clean, dict) or not isinstance(by_type, dict):
+        return {}
+    labeled, caught = _count(values.get("labeled")), _count(values.get("caught"))
+    texts, changed = _count(clean.get("texts")), _count(clean.get("changed"))
+    if labeled is None or caught is None or texts is None or changed is None:
+        return {}
+    if not labeled or caught > labeled or not texts or changed > texts:
+        return {}
+    rows = [row for row in by_type.values() if isinstance(row, dict)]
+    if (len(rows) != len(by_type)
+            or sum(_count(row.get("labeled")) or 0 for row in rows) != labeled
+            or sum(_count(row.get("caught")) or 0 for row in rows) != caught):
+        return {}
+    return {
+        "detected": f"{caught:,} of {labeled:,}",
+        "detectedN": round(caught / labeled, 4),
+        "cleanChanged": f"{changed} of {texts}",
+        "cleanChangedN": round(changed / texts, 4),
+    }
+
+
 def derive_measurements(reports: dict[str, Any]) -> dict[str, Any]:
     """Derive columns from the reports. Reads provider reach from operator run, and fidelity from raw report."""
     operator = next(
@@ -530,6 +582,9 @@ def derive_measurements(reports: dict[str, Any]) -> dict[str, Any]:
             if value:
                 derived["harness"] = str(value)[:32]
                 break
+
+    if operator:
+        derived.update(detection_columns(operator.get("detection")))
 
     identity = reports.get("source-identity.json")
     if isinstance(identity, dict) and identity.get("schema") == "pii-leak-benchmark/source-build/v1":

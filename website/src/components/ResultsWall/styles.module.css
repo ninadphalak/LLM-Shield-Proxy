@@ -653,6 +653,12 @@ a.person:hover {
   color: var(--w-muted);
 }
 
+/* The detection figure: a plain line under the checks, not a check of its own. */
+.detection {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
 .trendBetter,
 .trendWorse {
   margin-left: 0.4rem;

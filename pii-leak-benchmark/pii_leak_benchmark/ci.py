@@ -150,6 +150,10 @@ def render_summary(run: dict[str, Any], baseline: dict[str, Any] | None = None, 
     lines.extend(["", "## Required behavior", ""])
     for check, passed in run["required_checks"].items():
         lines.append(f"- `{check}`: {'pass' if passed else 'FAIL'}")
+    if run.get("detection"):
+        from .detection import render_summary as render_detection
+
+        lines.extend([""] + render_detection(run["detection"]))
     if run.get("comparison"):
         comp = run["comparison"]
         lines.extend(["", f"**Comparison: {comp['status']}**", "",
@@ -330,6 +334,10 @@ def main(argv: list[str] | None = None) -> int:
     baseline_group.add_argument("--baseline-base-url", help="Live previous gateway's /v1 URL")
     parser.add_argument("--baseline-start-command")
     parser.add_argument("--baseline-version", default="baseline")
+    parser.add_argument("--detection", action="store_true",
+                        help="Also send the 1,159-text detection test set through each gateway and record how "
+                             "many labeled values it kept from the provider. Adds about a request per text; "
+                             "the verdict and exit code do not change.")
     args = parser.parse_args(argv)
     if args.json_out:
         parser.error("use --out; this command writes raw and operator reports together")
@@ -379,6 +387,17 @@ def main(argv: list[str] | None = None) -> int:
                     include_credentials=credentials, fixture_seed=args.seed,
                     implementation_version=version,
                 )
+                detection = None
+                if args.detection:
+                    # Same gateway, same capture, after the check above has read its records:
+                    # the detection run reads only what arrives while each of its own texts is
+                    # in flight, so neither measurement sees the other's traffic.
+                    from .detection import run_detection
+
+                    detection = run_detection(
+                        url, session=capture, api_key=args.target_api_key, model=args.target_model,
+                        timeout_seconds=args.timeout_seconds, extra_headers=headers_from_args(args),
+                    )
         write_json_artifact(out / f"{label}.raw.json", report, indent=2)
         verdict, reason = verdict_for(report, duty=args.duty)
         # Build findings without specimens to prevent accidental artifact leakage.
@@ -395,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
                 "generated_at": report["generated_at"], "entities": measured_entities(report),
                 "required_checks": {name: check["passed"] for name, check in report["checks"].items() if name not in ignored},
                 "findings": findings,
-                "coverage": coverage(report["fixture"]["formats"])}
+                "coverage": coverage(report["fixture"]["formats"]),
+                **({"detection": detection} if detection is not None else {})}
 
     try:
         floor = run_http_conformance("capture://self", capture_port=0, iterations=1,

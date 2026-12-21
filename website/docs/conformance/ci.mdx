@@ -295,6 +295,25 @@ That is the whole setup. Everything below is optional.
 
 ## Optional: the rest
 
+### Count how much of a larger test set it catches
+
+The check sends one test value per data type. `detection: 'true'` also sends the 1,159 texts
+of the detection test set through your gateway after the check, one request each, and adds
+a table to the step summary: how many of the 1,145 labeled values never reached the provider,
+per data type, and how many of the 129 clean texts the gateway changed anyway. Submit the run
+as usual and your card on the [results wall](./who-has-run-it.mdx) shows the figure. It is not
+one of the scored checks and never changes the verdict or the exit code. This needs a harness
+release later than 0.8.0, or `source: ./pii-leak-benchmark` from a current checkout.
+
+```yaml
+      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0
+        with:
+          target-base-url: http://127.0.0.1:4000/v1
+          start-command: ./scripts/start-test-gateway.sh
+          upstream-env: UPSTREAM_BASE_URL
+          detection: 'true'
+```
+
 ### Run the response-split profile as well
 
 `profiles: operator` is the default and runs the request-path check above. `profiles: both`

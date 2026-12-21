@@ -130,6 +130,20 @@ export type ResultRow = {
   leakWholeN?: number;
   leakSplit?: string;
   leakSplitN?: number;
+  /**
+   * The detection run, when the submitter turned it on: how many of the detection test
+   * set's labeled values never reached the provider ("1,005 of 1,145"), and how many of its
+   * clean texts the gateway changed anyway ("50 of 129").
+   *
+   * OPTIONAL and never scored. It is not one of the three checks and does not move the
+   * shield: a gateway can pass every check on the basic shapes and still miss formats this
+   * set holds, which is what the figure is for. Unset means the run did not measure it, and
+   * the card then says nothing rather than zero.
+   */
+  detected?: string;
+  detectedN?: number;
+  cleanChanged?: string;
+  cleanChangedN?: number;
   note: string;
   provenance: Provenance;
   architecture: Architecture;
@@ -423,12 +437,14 @@ const REQUIRED_TEXT: (keyof ResultRow)[] = [
 const REQUIRED_NUMBERS: (keyof ResultRow)[] = ['sentN', 'restoredN'];
 
 /**
- * The two optional columns, each a string and a number that only make sense together.
+ * The optional columns, each a string and a number that only make sense together.
  * A row with a count but no text, or the reverse, renders a number with no denominator.
  */
 const PAIRED_OPTIONAL: [keyof ResultRow, keyof ResultRow][] = [
   ['leakWhole', 'leakWholeN'],
   ['leakSplit', 'leakSplitN'],
+  ['detected', 'detectedN'],
+  ['cleanChanged', 'cleanChangedN'],
 ];
 
 function publishedRows(entries: SubmittedEntry[]): ResultRow[] {
