@@ -50,6 +50,9 @@ def resolver(monkeypatch):
     monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({KEY, OTHER_KEY}))
     monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", False)
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    # The limits a test does not set itself: the shipped values, whatever ran before.
+    for name in ("RATE_LIMIT_RPM", "RATE_LIMIT_BURST", "BLAST_RADIUS_BURST_CAPACITY", "BLAST_RADIUS_REPLENISH_RATE_PER_MIN"):
+        monkeypatch.setattr(settings, name, type(settings._base).model_fields[name].default)
     monkeypatch.delenv("UPSTREAM_MCP_BASE_URL", raising=False)
     rate_limiter._in_memory_buckets.clear()
     blast_radius_limiter._in_memory_buckets.clear()

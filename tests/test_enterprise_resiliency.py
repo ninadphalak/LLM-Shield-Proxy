@@ -62,10 +62,10 @@ def test_enterprise_secret_injection():
 
 
 @pytest.mark.asyncio
-async def test_rate_limiter_429():
+async def test_rate_limiter_429(monkeypatch):
     settings.ENABLE_RATE_LIMITING = True
-    settings.RATE_LIMIT_RPM = 6000
-    settings.RATE_LIMIT_BURST = 1
+    monkeypatch.setattr(settings, "RATE_LIMIT_RPM", 6000)
+    monkeypatch.setattr(settings, "RATE_LIMIT_BURST", 1)
 
     try:
         # Force in-memory limiter to be used by mocking the Redis check
