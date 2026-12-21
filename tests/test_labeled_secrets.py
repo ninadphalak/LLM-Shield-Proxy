@@ -58,6 +58,8 @@ LABELED = {
     "percent in json": ('{"password": "YX7O' 'j0CH%*D73V2zv"}', "YX7O" "j0CH%*D73V2zv", "PASSWORD"),
     "percent, digits and a letter": ("DB_PASSWORD=Tr0u" "bl3%41f", "Tr0u" "bl3%41f", "PASSWORD"),
     "percent and a conversion letter after digits": ("password: Ab9%" "12x!z", "Ab9%" "12x!z", "PASSWORD"),
+    "a conversion inside a longer value": ("password: Tr0u" "bl3%s!", "Tr0u" "bl3%s!", "PASSWORD"),
+    "a conversion at the end": ("DB_PASSWORD=MyP@" "ssw0rd%d", "MyP@" "ssw0rd%d", "PASSWORD"),
     "token": ("export GITHUB_TOKEN=abcd1234" "efgh5678", "abcd1234" "efgh5678", "SECRET_KEY"),
     "client secret": ("client_secret: 'a8f7d6s5" "a4q3'", "a8f7d6s5" "a4q3", "SECRET_KEY"),
     "api key": ('API_KEY="key-1234' '5678abcd"', "key-1234" "5678abcd", "SECRET_KEY"),
