@@ -471,6 +471,14 @@ def audit_chain_status(audit_summary: Dict[str, Any]) -> str:
     return CHAIN_BROKEN
 
 
+def set_audit_chain_status(audit_summary: Dict[str, Any]) -> None:
+    """Add `chain_status` to a summary a command writes out, where `chain_valid: true` means
+    that the signatures were checked too."""
+    audit_summary["chain_status"] = audit_chain_status(audit_summary)
+    if audit_summary["chain_valid"] and audit_summary["chain_status"] != CHAIN_VERIFIED:
+        audit_summary["chain_valid"] = None
+
+
 def describe_audit_chain(audit_summary: Dict[str, Any]) -> str:
     """The chain's status in words, for the command's output and SUMMARY.md."""
     status = audit_summary["chain_status"]
@@ -616,10 +624,7 @@ def generate_compliance_pack(
     pubkey_pem = Path(pubkey_file_path).read_text(encoding="utf-8") if pubkey_file_path else None
 
     audit_summary = verify_worm_log(audit_log_path, pubkey_pem)
-    audit_summary["chain_status"] = audit_chain_status(audit_summary)
-    if audit_summary["chain_valid"] and audit_summary["chain_status"] != CHAIN_VERIFIED:
-        # In a pack handed to an auditor, `chain_valid: true` means the signatures were checked.
-        audit_summary["chain_valid"] = None
+    set_audit_chain_status(audit_summary)
     oscal_summary = summarize_oscal(oscal_file_path)
     redaction_coverage = summarize_redaction_coverage()
 

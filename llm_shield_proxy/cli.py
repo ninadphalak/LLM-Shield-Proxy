@@ -199,7 +199,7 @@ def build_audit_verify_parser() -> argparse.ArgumentParser:
 
 def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_audit_verify_parser().parse_args(argv)
-    from llm_shield_proxy.compliance.report import verify_worm_log
+    from llm_shield_proxy.compliance.report import describe_audit_chain, set_audit_chain_status, verify_worm_log
 
     try:
         pubkey = Path(args.pubkey_file).read_text(encoding="utf-8") if args.pubkey_file else None
@@ -207,6 +207,8 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"Audit verification failed: {exc}", file=sys.stderr)
         return 2
+    continuous = result["chain_valid"] is True
+    set_audit_chain_status(result)
 
     if args.json_out:
         import json
@@ -216,7 +218,7 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
         destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     print(f"Audit events:       {result['total_events']}")
-    print(f"Chain valid:        {result['chain_valid']}")
+    print(f"Audit chain:        {describe_audit_chain(result)}")
     print(f"Authenticity:       {'verified' if result['authenticity_verified'] else 'NOT VERIFIED'}")
     print(f"Integrity issues:   {len(result['chain_breaks'])}")
     print(f"Unsigned events:    {result['unsigned_events']}")
@@ -243,13 +245,13 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr,
         )
     print(
-        "NOTE: records deleted from the END of a chain leave a valid shorter chain. "
+        "NOTE: records deleted from the END of a chain leave a shorter chain that is still continuous. "
         "Compare the terminal sequence and hash above against an independently held "
         "anchor to detect truncation.",
         file=sys.stderr,
     )
 
-    if result["chain_valid"] is not True:
+    if not continuous:
         return 1
     # Exit 0 is what automation reads. It must mean the log was verified against a
     # key, not merely that it is self-consistent.
