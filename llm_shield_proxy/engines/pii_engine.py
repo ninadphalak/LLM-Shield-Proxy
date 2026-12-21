@@ -2060,19 +2060,19 @@ def _lookalike(text: str, span: _Span) -> bool:
         # not a mailbox.
         return text[max(0, start - 3) : start] == "://" and _PORT_AFTER.match(text, end) is not None
     if entity_type == "PHONE":
-        # "10.0.19045.3803": five digits or more, a separator and four. No phone number is
-        # written with a group of five or more before its last four, unless it has a "+" or an
-        # area code in brackets, which this leaves alone.
-        if "+" in matched or "(" in matched:
-            return False
-        groups = [group for group in re.split(r"[^0-9]+", matched) if group]
-        return len(groups) == 2 and len(groups[0]) >= 5 and len(groups[1]) == 4
+        # "10.0.19045.3803": the last two parts of a dotted version, five digits or more, a dot
+        # and four, right after "<digit>.". A phone written "212555-1234" or "212555.1234" on
+        # its own is not one: it has no dotted part before it, so it is still replaced.
+        return (
+            re.fullmatch(r"[0-9]{5,}\.[0-9]{4}", matched) is not None
+            and re.search(r"[0-9]\.\Z", text[max(0, start - 2) : start]) is not None
+        )
     return False
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without lookalikes: the user and host of a URL with a port, and a "phone"
-    with a group of five digits or more before its last four. A four-part version number is
+    that is the last two parts of a dotted version number. A four-part version number is
     not one of them: "version 10.20.30.40" may name a real host, so it is still replaced.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:

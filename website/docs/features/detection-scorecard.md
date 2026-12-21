@@ -75,7 +75,7 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | Recall, all values | 88.8% | 55.4% | 49.2% | 77.1% |
 | Precision, all findings | 94.7% | 91.3% | 96.6% | 95.1% |
 | Clean texts with a finding | 48 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.091 ms | 5.377 ms | 5.377 ms | 126.13 ms |
+| Median time per text | 0.077 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
 Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
 

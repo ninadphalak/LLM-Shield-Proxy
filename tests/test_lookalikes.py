@@ -64,6 +64,9 @@ STILL_REPLACED = {
     "an email": ("mail alice.smith@example.com today", "alice.smith@example.com"),
     "a phone": ("call 415-555-0134 now", "415-555-0134"),
     "a phone with a country code": ("call +1 415 555 0134 now", "+1 415 555 0134"),
+    "a phone with one dash": ("Call support at 212555-1234 today.", "212555-1234"),
+    "a UK phone with one dash": ("try 0207946-0958 for the UK office.", "0207946-0958"),
+    "a phone with one dot": ("Call support at 212555.1234 today.", "212555.1234"),
 }
 
 
