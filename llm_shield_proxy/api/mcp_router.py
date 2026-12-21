@@ -8,7 +8,10 @@ requests and JSON-RPC 2.0 batch arrays per spec.
 Callers authenticate exactly as on the guard API: the X-Shield-Virtual-Key (or Bearer)
 value must match VALID_VIRTUAL_KEYS, else the request is refused with HTTP 401 before
 the body is read. OVERRIDE_CLIENT_AUTH=true admits unmatched callers as "anonymous"
-(policy looked up as "anonymous", X-Shield-Upstream-URL ignored).
+(policy looked up as "anonymous", X-Shield-Upstream-URL ignored). The caller then passes
+the per-key policy layer the provider and guard routes run (`enforce_key_policy` in
+api/main.py): policies.yaml role, FAIL_CLOSED refusal of a key without one, agent identity,
+rate limit. The role's settings apply to the rest of the request.
 
 Policy keys honoured here, beyond `allowed_tools` / `blocked_tools` and the egress keys
 documented in `security/egress_guard.py`:
@@ -39,7 +42,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 import orjson
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive
 
@@ -449,35 +452,57 @@ def _prune_tools(tools: List[Dict[str, Any]], allowed: set, blocked: set) -> Lis
     return pruned
 
 
-def _key_policy_role(virtual_key: str, audit_id: str) -> Dict[str, Any]:
-    """The caller's policies.yaml role, looked up as the provider routes look it up (the
-    configured key, its fingerprint, then default_role); {} when there is none. Membership
-    decides, as in enforce_key_policy: a key mapped to an empty role gets that role, never
-    default_role's."""
-    from llm_shield_proxy.core.config import settings
-
-    policies = getattr(settings, "_flattened_policies", None) or {}
-    role: Any = None
-    for name in (virtual_key, audit_id, "default_role"):
-        if name and name in policies:
-            role = policies[name]
-            break
-    return role if isinstance(role, dict) else {}
-
-
-def _mcp_scans_keys(virtual_key: str, audit_id: str) -> bool:
-    """MCP_KEY_PII_POLICY for this caller: the role's value, else the global one."""
-    from llm_shield_proxy.core.config import settings
-
-    return _key_policy_role(virtual_key, audit_id).get("MCP_KEY_PII_POLICY", settings.MCP_KEY_PII_POLICY) != "pass"
-
-
 def _jsonrpc_error(req_id: Any, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
 def _jsonrpc_error_response(req_id: Any, code: int, message: str, status_code: int = 200) -> JSONResponse:
     return JSONResponse(status_code=status_code, content=_jsonrpc_error(req_id, code, message))
+
+
+async def _enforce_key_policy(request: Request, virtual_key: str, authenticated: bool) -> Optional[JSONResponse]:
+    """Runs the per-key policy layer of the provider and guard routes for an MCP caller.
+
+    None to continue, with `settings` serving the role's values from here on; otherwise the
+    refusal, with that layer's HTTP status and message in a JSON-RPC error.
+    """
+    # Imported here: api.main imports this module.
+    from llm_shield_proxy.api.main import enforce_key_policy
+
+    virtual_key_id = get_virtual_key_id(virtual_key) if authenticated else "anonymous"
+    request.state.virtual_key_id = virtual_key_id
+    try:
+        _, refused = await enforce_key_policy(request, virtual_key_id, virtual_key if authenticated else None)
+    except HTTPException as exc:  # the agent identity check; its details are fixed texts
+        return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, str(exc.detail), status_code=exc.status_code)
+    if refused is None:
+        return None
+    code = JSONRPC_TOOL_FORBIDDEN if refused.status_code == 403 else JSONRPC_UPSTREAM_ERROR
+    message = orjson.loads(bytes(refused.body))["error"]["message"]
+    response = _jsonrpc_error_response(None, code, message, status_code=refused.status_code)
+    if "retry-after" in refused.headers:
+        response.headers["Retry-After"] = refused.headers["retry-after"]
+    return response
+
+
+async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) -> bool:
+    """The entity-weighted limit of the provider routes (ENABLE_BLAST_RADIUS_LIMITS), charged
+    with the values replaced in one MCP call; the key has one budget on all routes."""
+    from llm_shield_proxy.core.config import settings
+
+    if not settings.ENABLE_BLAST_RADIUS_LIMITS or entities <= 0:
+        return True
+    from llm_shield_proxy.security.rate_limit import blast_radius_limiter
+
+    if await blast_radius_limiter.check_blast_radius(virtual_key_id, entities):
+        return True
+    AuditLogger.log_security_event(
+        event_type="BLAST_RADIUS_EXCEEDED",
+        severity="CRITICAL",
+        details={"reason": "Data exfiltration threshold exceeded", "method": method, "total_entities_detected": entities},
+        virtual_key_id=virtual_key_id,
+    )
+    return False
 
 
 def _client_gone_response() -> Response:
@@ -708,6 +733,9 @@ async def _process_single_call(
             else None
         )
 
+    if not await _within_entity_limit(audit_id, scanned.entities, method):
+        return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
+
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
 
     try:
@@ -815,6 +843,11 @@ async def mcp_gateway(
         return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
     audit_id = get_virtual_key_id(virtual_key)
 
+    # Also before the body is read, as on the provider routes.
+    refused = await _enforce_key_policy(request, virtual_key, authenticated)
+    if refused is not None:
+        return refused
+
     try:
         raw_body = await _read_body_capped(request, settings.MAX_PAYLOAD_SIZE_BYTES)
     except _PayloadTooLarge:
@@ -835,7 +868,7 @@ async def mcp_gateway(
     # The whole request is checked against its scan budget before any call is forwarded:
     # a batch goes upstream one call at a time, so a budget hit on a later call would
     # come after earlier calls had already left.
-    scan_keys = _mcp_scans_keys(virtual_key, audit_id)
+    scan_keys = settings.MCP_KEY_PII_POLICY != "pass"
     try:
         check_scan_budget(_inbound_scan_chars(req_data, count_keys=scan_keys))
     except ScanBudgetExceeded as budget_error:

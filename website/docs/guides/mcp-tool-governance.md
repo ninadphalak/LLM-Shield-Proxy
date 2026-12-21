@@ -175,6 +175,16 @@ app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 
 `/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).
 
+After the key check, and still before the body is read, `/v1/mcp` runs the same per-key policy checks as the provider routes and the guard API:
+
+| Check | Answer when it refuses (JSON-RPC error, `id` is `null`) |
+| :--- | :--- |
+| A policies file is loaded, the key has no role and there is no `default_role` | HTTP 403, `-32003`. Map the key to a role or add a `default_role`. `SHIELD_FAILURE_MODE=FAIL_OPEN` serves the key with the global settings. |
+| The role or `AGENT_IDENTITY_ENFORCER` asks for an agent identity | HTTP 401, `-32001`. Send the proxy key in `X-Shield-Virtual-Key`, the agent's token in `Authorization: Bearer` and the proof in `DPoP`. |
+| `ENABLE_RATE_LIMITING=true` and the key is over `RATE_LIMIT_RPM` / `RATE_LIMIT_BURST` | HTTP 429, `-32000`, with `Retry-After`. A key has one request bucket for chat, guard and MCP requests. A JSON-RPC batch counts as one request. |
+
+The role's settings from `policies.yaml` (for example `MAX_PAYLOAD_SIZE_BYTES`, `REDACTION_DISABLED_TYPES`, `MCP_EMPTY_ALLOWLIST_MODE`) apply to the MCP request as they do to a chat request. With `ENABLE_BLAST_RADIUS_LIMITS` on, the values replaced in each call are charged to the key's entity budget. A call over the budget gets a JSON-RPC error `-32000` for that call, is not forwarded, and writes a `BLAST_RADIUS_EXCEEDED` audit record. Without a policies file and with these limits off, which is the default, none of these checks refuses a configured key.
+
 `resources/read` is default-deny. Grant it per role with `allowed_resources`, a list of case-sensitive `fnmatch` patterns matched against the requested `uri` (`*` also matches `/`):
 
 ```yaml
