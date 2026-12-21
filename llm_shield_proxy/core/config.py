@@ -961,9 +961,9 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Values that only look like a detected type, recognised by their shape or the text "
-            "next to them: an IPv4 shape right after 'version', 'release', 'build' or 'firmware', "
-            "the user and host of a URL with a port ('postgres://app@db:5432'), and a 'phone' "
-            "with a group of five digits or more before its last four ('19045.3803'). False "
+            "next to them: the user and host of a URL with a port ('postgres://app@db:5432'), "
+            "and a 'phone' with a group of five digits or more before its last four "
+            "('19045.3803'). A four-part version number is still replaced. False "
             "(default) sends them unchanged in request text. True replaces them, as 1.12.0 did."
         ),
     )
