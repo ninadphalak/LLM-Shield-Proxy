@@ -45,7 +45,7 @@ flowchart LR
 A: No, the proxy emits standard OpenAI-style SSE framing. However, custom protocols, client library quirks, or malformed events require integration testing.
 
 **Q: What happens if the upstream provider sends malformed SSE JSON?**
-A: Several `data:` lines of one event are joined and read as one event, and NaN or Infinity is read as `null`. An event that still is not JSON is not repaired. Its placeholders are restored, its text is scanned when `ENABLE_RESPONSE_PII_REDACTION` is on, and it is sent on. An event may hold as much data as one line may (`MAX_SSE_LINE_LENGTH`); past that the stream ends with an error event.
+A: Each `data:` line is read on its own, and NaN or Infinity is read as `null`. A line that still is not JSON is not repaired. Its placeholders are restored, its text is scanned when `ENABLE_RESPONSE_PII_REDACTION` is on, and it is sent on at once as one line. An event written over several `data:` lines is handled that way line by line.
 
 ## Practical Effect
 This feature safely rehydrates masked PII on streaming responses without waiting for the entire generation to finish. It preserves incremental streaming delivery while ensuring split tokens do not bypass redaction rules.

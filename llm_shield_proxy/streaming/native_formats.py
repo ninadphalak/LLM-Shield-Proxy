@@ -49,6 +49,7 @@ from llm_shield_proxy.streaming.streaming import (
     _SiblingPathTails,
     drain_window,
     event_json,
+    one_line,
     parse_lenient,
     redact_model_originated_text,
     restore_unread_event,
@@ -385,7 +386,8 @@ class NativeRestorer:
     def plain_line(self, text: str, redact: bool) -> str:
         """A line that is not a JSON event: scanned (with response redaction), whole stand-ins restored."""
         self._budget = self._max_output_bytes
-        return self._whole(redact_model_originated_text(text, self._vault) if redact else text)
+        out = self._whole(redact_model_originated_text(text, self._vault) if redact else text)
+        return text if out == text else one_line(out.rstrip("\r")) + ("\r" if text.endswith("\r") else "")
 
     def finish(self, into_last: bool = False) -> List[Dict[str, Any]]:
         """Closes every open window: its held text as extra events, or onto its last text."""
@@ -493,14 +495,9 @@ async def rehydrate_native_stream(
     async def handle_whole(line: str, end: str) -> bytes:
         """A line whose event is not an object, or could not be handled (FAIL_OPEN)."""
         stripped = line.strip()
-        is_data = not ndjson and stripped.startswith("data:")
-        data = stripped[5:].strip() if is_data else stripped
-        head, _, rest = line.partition(data)
-        restored = await asyncio.to_thread(restorer.unread, data, redact)
-        if restored != data:
-            # Every line of a restored value stays in the same event.
-            line = head + restored.replace("\n", "\n" + head if is_data else " ") + rest
-        return (line + end).encode("utf-8")
+        data = stripped[5:].strip() if not ndjson and stripped.startswith("data:") else stripped
+        head, _, rest = line.rpartition(data)
+        return (head + await asyncio.to_thread(restorer.unread, data, redact) + rest + end).encode("utf-8")
 
     state: Dict[str, Any] = {"pending": "", "canary_tail": "", "ended": False, "open": False}
 

@@ -2,10 +2,10 @@
 
 Every event of a stream gets the reply rules, whatever its form:
 
-- the `data:` lines of one event are one event, joined with a newline as the SSE standard says;
+- every `data:` line is read on its own and sent on at once;
 - NaN and Infinity, which some servers write for a log probability, are read, and sent as null;
-- an event that is not JSON, or not of a shape the proxy knows, has its stand-ins restored and,
-  with response redaction on, its text scanned;
+- a line that is not JSON has its stand-ins restored and, with response redaction on, its text
+  scanned, and stays one line;
 - an event nested deeper than orjson writes is an ordinary event;
 - JSON that is not an object, or a failure while an event is handled, ends the stream under FAIL_CLOSED, and concerns that event only
   under FAIL_OPEN.
@@ -110,12 +110,12 @@ def said(text: str) -> str:
 DONE = "data: [DONE]\n\n"
 
 
-# --- An event over several data lines ---------------------------------------------------------
+# --- Every data line is read on its own ---------------------------------------------------------
 
 
 @pytest.mark.parametrize("width", [0, 1, 7])
 @pytest.mark.parametrize("end", ["\n", "\r\n"])
-def test_an_event_over_several_data_lines_is_one_event(httpx_mock, redaction, width, end):
+def test_an_event_over_several_data_lines_is_restored_and_scanned_line_by_line(httpx_mock, redaction, width, end):
     def frames(tag: str) -> List[str]:
         first, last = chunk(f"to {tag} from {INVENTED} ").split(', "choices"')
         return [f'id: 7{end}data: {first},{end}data: "choices"{last}{end}{end}', frame(chunk("bye")), DONE]
@@ -136,7 +136,7 @@ SPLIT = {
 
 
 @pytest.mark.parametrize("path", sorted(SPLIT))
-def test_the_other_routes_join_the_data_lines_too(httpx_mock, redaction, path):
+def test_the_other_routes_restore_and_scan_every_line_too(httpx_mock, redaction, path):
     def frames(tag: str) -> List[str]:
         lines = json.dumps(SPLIT[path](tag), indent=1).split("\n")
         return ["".join(f"data: {line}\n" for line in lines) + "\n", DONE]
@@ -144,18 +144,55 @@ def test_the_other_routes_join_the_data_lines_too(httpx_mock, redaction, path):
     text = ask(httpx_mock, frames, path=path)
 
     joined = "".join(sse_events(text))
+    assert text.count("\ndata:") > 5  # still one line for each line the provider sent
     assert EMAIL in joined and INVENTED not in joined and "[EMAIL_REDACTED]" in joined
     for data in sse_events(text)[:-1]:
         json.loads(data)
 
 
-def test_an_event_past_the_line_limit_ends_the_stream(httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 4096)
-    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+def anthropic_text(text: str) -> str:
+    return json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}})
 
-    text = ask(httpx_mock, lambda tag: [f"data: part {tag}\n"] * 400 + [frame(chunk("after"))])
 
-    assert "shield_stream_aborted" in text and text.endswith(DONE) and "after" not in text
+@pytest.mark.parametrize("stray", ["ping", '{"p": NaN}'])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages"])
+@pytest.mark.parametrize("redact", [True, False])
+@pytest.mark.parametrize("cut", ["value", "stand-in"])
+@pytest.mark.parametrize("beside", [0, 1])
+def test_a_chunk_beside_a_stray_line_is_an_ordinary_event(httpx_mock, monkeypatch, beside, cut, redact, path, stray):
+    """The chunk shares its event with a line that is not strict JSON; its text still goes through the window."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+    write = chunk if path == "/v1/chat/completions" else anthropic_text
+
+    def frames(tag: str) -> List[str]:
+        whole, at = (INVENTED, 13) if cut == "value" else (tag, 5)
+        parts = [frame(write(text)) for text in (f"mail {whole[:at]}", f"{whole[at:]} ok ", "tail")]
+        parts[beside] = f"data: {stray}\n" + parts[beside]
+        return parts
+
+    text = ask(httpx_mock, frames, path=path)
+
+    events = [json.loads(line[6:]) for line in text.split("\n") if line.startswith('data: {"') and '"p"' not in line]
+    heard = "".join(e["choices"][0]["delta"]["content"] if "choices" in e else e["delta"]["text"] for e in events)
+    expected = EMAIL if cut == "stand-in" else "[EMAIL_REDACTED]" if redact else INVENTED
+    assert heard == f"mail {expected} ok tail"
+
+
+async def test_a_line_that_is_not_json_holds_nothing_back():
+    """A server that ends every event with one newline: each read is answered before the next."""
+    lines = [chunk("a "), "ping", chunk("n ", p=0.5).replace("0.5", "NaN"), chunk("b "), "[1,", chunk("c ")]
+    read, written = 0, []
+
+    async def upstream() -> Any:
+        nonlocal read
+        for line in lines:
+            read += 1
+            yield f"data: {line}\n".encode()
+
+    async for _piece in streaming.rehydrate_sse_stream(upstream(), streaming.Vault(synthetic=False)):
+        written.append(read)
+
+    assert written == [1, 2, 3, 4, 5, 6]
 
 
 # --- JSON the strict parser refuses -----------------------------------------------------------
@@ -193,6 +230,12 @@ def test_an_event_that_is_not_json_is_restored_and_scanned(httpx_mock, redaction
     assert sse_events(text)[0] == f" to {EMAIL},\nfrom [EMAIL_REDACTED]"
 
 
+def test_the_second_part_of_a_value_cut_across_two_lines_of_text_is_replaced(httpx_mock, redaction):
+    text = ask(httpx_mock, lambda tag: [f"data: mail {INVENTED[:13]}\ndata: {INVENTED[13:]} ok\n\n", DONE])
+
+    assert sse_events(text)[0] == f"mail {INVENTED[:13]}\n[EMAIL_REDACTED] ok"
+
+
 def test_a_cut_json_event_is_restored_with_the_value_escaped(httpx_mock):
     text = ask(httpx_mock, lambda tag: [frame(chunk(f"to {tag}")[:-3]), DONE])
 
@@ -205,14 +248,24 @@ def test_a_plain_text_event_with_nothing_to_change_is_sent_as_received(httpx_moc
     assert ask(httpx_mock, lambda tag: sent) == "".join(sent)
 
 
-def test_a_restored_value_with_line_breaks_stays_inside_its_event():
+@pytest.mark.parametrize("fmt", ["chat", "gemini", "ollama"])
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+async def test_a_restored_value_with_line_breaks_stays_on_its_line(fmt, end):
     vault = streaming.Vault(synthetic=False)
-    vault.token_to_original["[NOTE_1]"] = "one\r\ntwo"
-    vault.original_to_token["one\r\ntwo"] = "[NOTE_1]"
+    vault.token_to_original["[NOTE_1]"] = "one\r\ntwo\nthree"
+    vault.original_to_token["one\r\ntwo\nthree"] = "[NOTE_1]"
+    prefix = "" if fmt == "ollama" else "data: "
 
-    out = streaming.restore_unread_event("see [NOTE_1] now", vault, streaming._SiblingPathTails(), 1000, None, False)
+    async def upstream() -> Any:
+        yield f"{prefix}data: [NOTE_1] now{end}{end}".encode()
 
-    assert out == "see one\ntwo now"
+    if fmt == "chat":
+        stream = streaming.rehydrate_sse_stream(upstream(), vault)
+    else:
+        stream = native_formats.rehydrate_native_stream(upstream(), vault, fmt)
+    text = b"".join([piece async for piece in stream]).decode()
+
+    assert text == f"{prefix}data: one two three now{end}{end}"
 
 
 def test_the_last_event_is_kept_when_the_stream_ends_without_a_blank_line(httpx_mock, redaction):
@@ -241,7 +294,6 @@ NOT_OBJECTS: Dict[str, Callable[[str], str]] = {
     "a list": lambda t: json.dumps([{"note": f"to {t} from {INVENTED} "}]),
     "a string": lambda t: json.dumps(f"to {t} from {INVENTED} "),
     "a list nested very deep": lambda t: f'[{NEST}, "to {t} from {INVENTED} "]',
-    "a list over two lines": lambda t: f'["to {t} from {INVENTED} ",\ndata: 1]',
 }
 
 
@@ -643,6 +695,22 @@ def test_an_ordinary_stream_never_reaches_the_fallback(httpx_mock, monkeypatch, 
     text = ask(httpx_mock, lambda tag: ordinary())
 
     assert said(text) == "Sure, here is caf\u00e9 \U0001f600\n\n```py\nx = {'a': 1} done"
+
+
+def test_held_responses_text_is_sent_when_the_event_that_released_it_fails(httpx_mock, monkeypatch, redaction):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    fail_writing(monkeypatch, RuntimeError)
+    delta = {"type": "response.output_text.delta", "item_id": "m", "output_index": 0, "content_index": 0}
+
+    def frames(tag: str) -> List[str]:
+        done = {**SPLIT["/v1/responses"](tag), "note": "breaks"}
+        return [frame(json.dumps({**delta, "delta": f"held {tag}"})), frame(json.dumps(done))]
+
+    text = ask(httpx_mock, frames, path="/v1/responses")
+
+    events = [json.loads(data) for data in sse_events(text)]
+    assert "".join(e["delta"] for e in events if "delta" in e) == f"held {EMAIL}"
+    assert events[-1]["text"] == f"to {EMAIL} from [EMAIL_REDACTED] "
 
 
 def test_the_responses_stream_failure_is_scoped_to_its_event(httpx_mock, monkeypatch):
