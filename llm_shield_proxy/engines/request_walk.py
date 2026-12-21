@@ -105,8 +105,10 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Values that are token ids, not text: `logit_bias` maps token ids to weights.
-TOKEN_ID_KEYS: frozenset[str] = frozenset({"logit_bias"})
+# `logit_bias` maps token ids to weights. It is left as sent only when it is such a map (see
+# _is_token_weights); any other value under the key is walked like an unknown field.
+TOKEN_WEIGHT_KEYS: frozenset[str] = frozenset({"logit_bias"})
+_TOKEN_ID = re.compile(r"[0-9]{1,8}")
 
 # Paths (walk labels) whose integer elements are token ids: legacy `prompt`, embeddings `input`.
 TOKEN_ID_PATH = re.compile(r"(?:prompt|input)(?:\[\d+\])*")
@@ -160,7 +162,9 @@ REPLAYED_TEXT_KEYS: frozenset[str] = frozenset(
 # A field a row handles, whose value is a string when a client follows the API. A row only
 # touches the string form, so an object or list under one of these is walked as a value of
 # unknown type instead of going out as sent.
-TEXT_VALUED_KEYS: frozenset[str] = frozenset({"role", "type", "text", "name", "id", "title", "context", "url"})
+TEXT_VALUED_KEYS: frozenset[str] = frozenset(
+    {"role", "type", "text", "name", "id", "title", "context", "url", "media_type"}
+)
 
 # Anthropic document sources that hold media or a reference: read like media.
 MEDIA_SOURCE_TYPES: Tuple[str, ...] = ("base64", "url", "file")
@@ -586,15 +590,15 @@ MESSAGE = Shape(
     variant=Holding("messages", Request(deeper=1)),
 )
 
-# A Responses API prompt object: only its `variables` are the caller's values. Its `id`,
-# `version`, any other field and the variable names go out as sent (kept on purpose).
+# A Responses API prompt object: its `variables` are the caller's values. Its `id` gets the
+# reference scan and any other field is walked like an unknown field. The variable names go out
+# as sent (kept on purpose).
 PROMPT = Shape(
     "prompt object",
     fields=(
         Field("variables", obj=EachValue(ByType(string=TEXT, otherwise=Value(deeper=1))), null=KEEP,
               otherwise=Value(deeper=1)),
     ),
-    rest=None,
 )
 
 # The request itself, field by field in this order (stand-ins are numbered in it), then the
@@ -625,9 +629,9 @@ REQUEST = Shape(
         Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
         Field("safety_identifier", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
         # A gateway such as LiteLLM merges `extra_body` into the provider request, so it can
-        # carry `system` and `tools` too: walked as a request of its own. Not an object: goes
-        # out unscanned (kept on purpose).
-        Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=KEEP),
+        # carry `system` and `tools` too: walked as a request of its own. Not an object: a
+        # value of unknown type.
+        Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=Value(deeper=1)),
     ),
     rest=RequestRest(),
 )
@@ -667,6 +671,18 @@ def _path_scans_numbers(json_path: str) -> bool:
 
 def _is_numeric_setting(key: Any, value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and key in NUMERIC_SETTING_KEYS
+
+
+def _is_token_weights(value: Any) -> bool:
+    """True for a flat map of token ids to weights, the shape the API gives `logit_bias`."""
+    return isinstance(value, dict) and all(
+        isinstance(token, str)
+        and _TOKEN_ID.fullmatch(token) is not None
+        and isinstance(weight, (int, float))
+        and not isinstance(weight, bool)
+        and -100 <= weight <= 100
+        for token, weight in value.items()
+    )
 
 
 def _is_privileged_role(role: Any) -> bool:
@@ -1279,7 +1295,9 @@ class RequestWalk:
                         if not structural or _is_named_structure(key, value)
                         else value
                     )
-                elif not keys_are_names and (key in TOKEN_ID_KEYS or _is_numeric_setting(key, value)):
+                elif not keys_are_names and (
+                    _is_numeric_setting(key, value) or (key in TOKEN_WEIGHT_KEYS and _is_token_weights(value))
+                ):
                     new_value = value
                 elif (
                     not keys_are_names

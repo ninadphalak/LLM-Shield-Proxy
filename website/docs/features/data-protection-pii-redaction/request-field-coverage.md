@@ -176,6 +176,18 @@ JSON is schemaless, so a deployment's own field names cannot be known in advance
 is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
 and `examples` the built-in keys are only field names, so they are scanned in full there.
 
+## Numeric settings and token weights
+
+These are forwarded as sent, and only when the value has the shape the provider's API defines:
+
+- a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
+  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
+- `logit_bias` as a flat map of token ids to weights from -100 to 100.
+
+Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
+the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
+is text or a list, and a document source's `media_type` that is not a string.
+
 ## Blobs
 
 A blob is a base64 `data:` URI whose payload encodes binary, or a string longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
@@ -682,4 +694,4 @@ detection in it is written as `[key]`.
   `tests/test_request_header_allowlist.py`
 - `benchmarks/payload_walk_latency.py`
 - `tests/test_pii_engine.py`
-- `tests/test_tool_definition_redaction.py`
+- `tests/test_tool_definition_redaction.py`, `tests/test_every_request_field_is_read.py`

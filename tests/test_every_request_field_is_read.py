@@ -1,0 +1,176 @@
+"""A request field is left as sent only when its value has the shape the provider's API defines.
+
+`logit_bias` is a flat map of token ids to weights and a numeric setting is a number. Text under
+such a key, at any depth, is scanned like text in any other field. The same holds for the fields
+of a prompt object, an `extra_body` that is not an object, and a document source's `media_type`.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Dict
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import request_walk
+
+OPENAI = "https://api.openai.com"
+EMAIL = "marta.kowalczyk@example.org"
+CHAT = "/v1/chat/completions"
+client = TestClient(app)
+
+
+@pytest.fixture
+def vk(monkeypatch):
+    key = "vk-every-request-field"
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", OPENAI)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "sk-proxy-global-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", True)
+    for name in ("ENABLE_FINOPS_METERING", "ENABLE_RETRY_FAILOVER", "ENABLE_BLAST_RADIUS_LIMITS",
+                 "ENABLE_CANARY_TRIPWIRE", "ENABLE_WATERMARKING", "ENABLE_AGENT_BREAKER"):
+        monkeypatch.setattr(settings, name, False)
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _sent(httpx_mock, vk, body: Any, path: str = CHAT) -> str:
+    """The body the stub provider receives, as text."""
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}{path}", json={"choices": []})
+    response = client.post(path, headers={**vk, "Content-Type": "application/json"}, content=json.dumps(body))
+    assert response.status_code == 200, response.text
+    return httpx_mock.get_requests()[-1].content.decode()
+
+
+def _chat(**fields: Any) -> Dict[str, Any]:
+    return {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], **fields}
+
+
+def _levels(value: Any, count: int) -> Any:
+    for _ in range(count):
+        value = {"note": value}
+    return value
+
+
+VALUES = {
+    "text": EMAIL,
+    "one level": _levels(EMAIL, 1),
+    "three levels": _levels(EMAIL, 3),
+    "list": [EMAIL],
+    "list of pairs": [[EMAIL, 1.0]],
+}
+
+# Every key a key set of the walk names: a string under any of them must be replaced.
+NAMED_KEYS = sorted(
+    set().union(
+        *(value for name, value in vars(request_walk).items() if name.isupper() and isinstance(value, frozenset))
+    )
+)
+
+PLACES: Dict[str, Callable[[str, Any], Dict[str, Any]]] = {
+    "request": lambda key, value: _chat(**{key: value}),
+    "metadata": lambda key, value: _chat(metadata={key: value}),
+    "message": lambda key, value: {"messages": [{"role": "user", "content": "hi", "extra": {key: value}}]},
+    "tool input": lambda key, value: {
+        "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {key: value}}]}
+        ]
+    },
+    "tool definition": lambda key, value: _chat(
+        tools=[{"type": "function", "function": {"name": "f", "parameters": {"type": "object", key: value}}}]
+    ),
+    "gemini config": lambda key, value: {"contents": [{"parts": [{"text": "hi"}]}], "generationConfig": {key: value}},
+    "prompt object": lambda key, value: {"prompt": {"id": "pmpt_1", key: value}},
+    "document source": lambda key, value: {
+        "messages": [
+            {"role": "user", "content": [{"type": "document", "source": {"type": "text", "data": "hi", key: value}}]}
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("value", VALUES.values(), ids=VALUES.keys())
+@pytest.mark.parametrize("place", PLACES.values(), ids=PLACES.keys())
+def test_text_under_logit_bias_is_replaced(httpx_mock, vk, place, value):
+    assert EMAIL not in _sent(httpx_mock, vk, place("logit_bias", value))
+
+
+@pytest.mark.parametrize("key", sorted(request_walk.NUMERIC_SETTING_KEYS))
+def test_text_under_a_numeric_setting_is_replaced(httpx_mock, vk, key):
+    for count in (0, 1, 3):
+        assert EMAIL not in _sent(httpx_mock, vk, _chat(metadata={key: _levels(EMAIL, count)}))
+
+
+@pytest.mark.parametrize("place", PLACES.values(), ids=PLACES.keys())
+def test_text_under_every_key_the_walk_names_is_replaced(place):
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+    from llm_shield_proxy.engines.vault import Vault
+
+    assert len(NAMED_KEYS) > 60
+    missed = [
+        (key, name)
+        for key in NAMED_KEYS
+        for name, value in VALUES.items()
+        if EMAIL in json.dumps(pii_engine.redact_payload(place(key, value), Vault(synthetic=False)))
+    ]
+    assert missed == []
+
+
+@pytest.mark.parametrize("value", VALUES.values(), ids=VALUES.keys())
+def test_an_extra_body_that_is_not_an_object_is_scanned(httpx_mock, vk, value):
+    assert EMAIL not in _sent(httpx_mock, vk, _chat(extra_body=value))
+
+
+@pytest.mark.parametrize("field", ["version", "note", "messages"])
+def test_the_other_fields_of_a_prompt_object_are_scanned(httpx_mock, vk, field):
+    for count in (0, 1, 3):
+        body = {"model": "gpt-4.1", "prompt": {"id": "pmpt_1", "variables": {"a": "b"}, field: _levels(EMAIL, count)}}
+        assert EMAIL not in _sent(httpx_mock, vk, body, "/v1/responses")
+
+
+ORDINARY_CHAT = _chat(
+    logit_bias={"50256": -100, "15043": 2.5, "9906": 0},
+    temperature=0.7, top_p=0.95, max_tokens=4096, max_completion_tokens=8192, seed=4155551234, n=1,
+    logprobs=True, top_logprobs=5, stop=["\n\n"], user="tenant-42",
+    response_format={
+        "type": "json_schema",
+        "json_schema": {
+            "name": "answer", "strict": True,
+            "schema": {"type": "object", "properties": {"total": {"type": "number", "maximum": 9999999999}}},
+        },
+    },
+    tools=[
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup", "description": "Find an order",
+                "parameters": {"type": "object", "properties": {"order": {"type": "string"}}, "required": ["order"]},
+            },
+        }
+    ],
+    extra_body={"logit_bias": {"50256": -100}, "seed": 4155551234, "top_k": 40},
+    metadata={"defaults": {"logit_bias": {"50256": -100, "100257": 100}, "seed": 4155551234}},
+)
+ORDINARY_RESPONSE = {
+    "model": "gpt-4.1",
+    "prompt": {"id": "pmpt_68a1b2c3d4e5f60718293a4b", "version": "12", "variables": {"city": "Paris"}},
+    "input": "hi", "max_output_tokens": 256, "temperature": 0.2,
+}
+
+
+@pytest.mark.parametrize("deep", [True, False])
+@pytest.mark.parametrize(
+    ("path", "body"), [(CHAT, ORDINARY_CHAT), ("/v1/responses", ORDINARY_RESPONSE)], ids=["chat", "responses"]
+)
+def test_an_ordinary_request_is_forwarded_as_sent(httpx_mock, vk, monkeypatch, path, body, deep):
+    monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
+    sent = _sent(httpx_mock, vk, body, path)
+
+    # Key order and number spelling included.
+    assert json.dumps(json.loads(sent)) == json.dumps(body)
