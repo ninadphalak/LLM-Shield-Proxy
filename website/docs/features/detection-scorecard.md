@@ -57,13 +57,13 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 
 | Kind of finding | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: |
-| Email address | 94.0% (141/150) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
-| Phone number | 86.5% (96/111) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
+| Email address | 94.6% (141/149) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
+| Phone number | 87.3% (96/110) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
 | Person's name | none found | 95.4% (124/130) | 95.4% (124/130) | 100.0% (160/160) |
 | US Social Security number | 100.0% (45/45) | 87.2% (68/78) | 100.0% (58/58) | 100.0% (58/58) |
 | Payment card number | 85.0% (68/80) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
 | IBAN | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (150/150) |
-| IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
+| IP address | 100.0% (68/68) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
 | UK National Insurance number | 100.0% (68/68) | none found | none found | none found |
 | Any secret | 95.5% (464/486) | none found | none found | 97.2% (383/394) |
 | Other | none found | 79.5% (264/332) | 71.0% (27/38) | 93.1% (1025/1101) |
@@ -73,9 +73,9 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | | LLM-Shield-Proxy (default) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: |
 | Recall, all values | 88.8% | 55.4% | 49.2% | 77.1% |
-| Precision, all findings | 94.5% | 91.3% | 96.6% | 95.1% |
-| Clean texts with a finding | 50 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.079 ms | 5.377 ms | 5.377 ms | 126.13 ms |
+| Precision, all findings | 94.8% | 91.3% | 96.6% | 95.1% |
+| Clean texts with a finding | 47 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
+| Median time per text | 0.078 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
 Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
 
@@ -89,7 +89,7 @@ Times are in-process, on the machines listed below, and only roughly comparable.
 
 - Other tools catch more of: Person's name (LLM Guard (default) 98.1%, this proxy 0.0%); US Social Security number (Presidio (every finding) 100.0%, this proxy 80.9%).
 - This proxy catches more of: UK National Insurance number, Private key block, Other vendor API key, Password in a URL, Labeled password or secret.
-- This proxy flags something in more of the clean texts than any other tool here (50 of 129), so it redacts more text that was not sensitive.
+- This proxy flags something in more of the clean texts than any other tool here (47 of 129), so it redacts more text that was not sensitive.
 - This proxy finds no names by default, because no name model ships with it. See [Limitations](../limitations.md).
 
 ## How it is checked
