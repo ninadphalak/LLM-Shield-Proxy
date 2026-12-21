@@ -184,7 +184,7 @@
    }
   }
  ],
- "version": "1.12.0",
+ "version": "1.12.0 plus unreleased changes on main",
  "findings": {
   "aws_access_key-0-0": [[25, 45, "AWS_API_KEY", 1.0]],
   "aws_access_key-0-1": [[25, 45, "AWS_API_KEY", 1.0]],
