@@ -81,7 +81,7 @@ Times are in-process, on the machines listed below, and only roughly comparable.
 
 ## What was run
 
-- **LLM-Shield-Proxy 1.12.0.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.13.18 on Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39.
+- **LLM-Shield-Proxy 1.12.0 plus unreleased changes on main.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.13.18 on Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39. These figures include changes on the main branch that are not in a release yet, so the latest released package can score lower.
 - **Microsoft Presidio Analyzer 2.2.366.** AnalyzerEngine() with its default recognizers and spaCy 3.8.21 en_core_web_lg, English. Two readings of the same run: every finding (the engine's default threshold is 0) and findings scored 0.5 or more. Python 3.13.18 on Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39.
 - **LLM Guard 0.3.16.** The Anonymize input scanner with its defaults (Presidio plus its default transformer name model, its own entity list and threshold) and the Secrets input scanner with its defaults (detect-secrets plugins), both run on CPU. Python 3.11.18 on Linux-7.0.0-1020-azure-x86_64-with-glibc2.43.
 
