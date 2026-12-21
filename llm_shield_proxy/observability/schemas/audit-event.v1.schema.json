@@ -1,0 +1,1252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:llm-shield-proxy:audit-event:v1",
+  "title": "LLM-Shield-Proxy audit event, schema version 1",
+  "description": "One record of the proxy's signed, hash-chained audit log, as written to stdout, to AUDIT_DURABLE_PATH and (format raw) to the SIEM sink. Records name counts, entity types, header and parameter names, origins and digests; they never carry a value found in a request or a reply. The producer is tested against this schema with every field closed (unevaluatedProperties: false), so a new field is a reviewed change. Consumers should ignore fields they do not know: a later 1.x adds fields and never removes or renames one.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$",
+      "description": "1.<minor>. A minor version adds fields only."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC time the record was made (ISO 8601)."
+    },
+    "event": {
+      "type": "string",
+      "description": "The record type: one of the upper-case names below, or a lower-case security event name.",
+      "anyOf": [
+        {
+          "enum": [
+            "PROXY_STARTUP",
+            "PROXY_RESUME",
+            "PII_REDACTION_EVENT",
+            "PROXY_TRAFFIC_EVENT",
+            "UNMAPPED_BLOB_FORWARDED",
+            "REQUEST_HEADER_PII",
+            "REQUEST_HEADER_POSSIBLE_CARD",
+            "REQUEST_HEADER_NOT_FORWARDED",
+            "QUERY_PARAMETER_DROPPED",
+            "REQUEST_PATH_PII",
+            "CANARY_TRIPWIRE_TRIGGERED",
+            "BLAST_RADIUS_EXCEEDED",
+            "FINOPS_USAGE_METERED",
+            "UPSTREAM_RETRY_ATTEMPT",
+            "PROVIDER_FAILOVER_TRIGGERED",
+            "CIRCUIT_BREAKER_TRIPPED",
+            "UNHANDLED_EXCEPTION",
+            "AUDIT_SERIALIZATION_FAILURE"
+          ]
+        },
+        {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        }
+      ]
+    },
+    "service": {
+      "const": "LLM-Shield"
+    },
+    "instance_id": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "The host name of the process (the pod name on Kubernetes)."
+    },
+    "process_id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "agent_identity_claim": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "The verified agent identity of the caller, when agent identity is on."
+    },
+    "chain_id": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The hash chain the record belongs to: one per process, or recovered from AUDIT_DURABLE_PATH."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Position in the chain, from 1."
+    },
+    "previous_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "hash of the previous record in the chain (the genesis value for the first)."
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the record serialized with sorted keys, without hash, signature and public_key_fingerprint."
+    },
+    "signature": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Ed25519 signature over the serialized record including hash; verify with /api/v1/audit/pubkey."
+    },
+    "public_key_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the raw Ed25519 public key that made signature."
+    }
+  },
+  "required": [
+    "schema_version",
+    "timestamp",
+    "event",
+    "chain_id",
+    "sequence",
+    "previous_hash",
+    "hash"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "enum": [
+              "PROXY_STARTUP",
+              "PROXY_RESUME"
+            ]
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/PROXY_STARTUP"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "PII_REDACTION_EVENT"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/PII_REDACTION_EVENT"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "PROXY_TRAFFIC_EVENT"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/PROXY_TRAFFIC_EVENT"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "UNMAPPED_BLOB_FORWARDED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/UNMAPPED_BLOB_FORWARDED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "QUERY_PARAMETER_DROPPED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/QUERY_PARAMETER_DROPPED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "REQUEST_PATH_PII"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/REQUEST_PATH_PII"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "CANARY_TRIPWIRE_TRIGGERED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/CANARY_TRIPWIRE_TRIGGERED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "BLAST_RADIUS_EXCEEDED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/BLAST_RADIUS_EXCEEDED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "FINOPS_USAGE_METERED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/FINOPS_USAGE_METERED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "UPSTREAM_RETRY_ATTEMPT"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/UPSTREAM_RETRY_ATTEMPT"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "PROVIDER_FAILOVER_TRIGGERED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/PROVIDER_FAILOVER_TRIGGERED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "CIRCUIT_BREAKER_TRIPPED"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/CIRCUIT_BREAKER_TRIPPED"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "UNHANDLED_EXCEPTION"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/UNHANDLED_EXCEPTION"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "enum": [
+              "REQUEST_HEADER_PII",
+              "REQUEST_HEADER_POSSIBLE_CARD",
+              "REQUEST_HEADER_NOT_FORWARDED"
+            ]
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/REQUEST_HEADER"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "$ref": "#/$defs/security_event"
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "AUDIT_SERIALIZATION_FAILURE"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/AUDIT_SERIALIZATION_FAILURE"
+          }
+        ]
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "source": {
+      "description": "Who wrote the record.",
+      "properties": {},
+      "required": [
+        "service",
+        "instance_id",
+        "process_id"
+      ]
+    },
+    "PROXY_STARTUP": {
+      "description": "A process started a new hash chain.",
+      "properties": {
+        "initial_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "audit_durability": {
+          "enum": [
+            "best_effort",
+            "durable",
+            "required"
+          ]
+        }
+      },
+      "required": [
+        "initial_hash",
+        "audit_durability"
+      ]
+    },
+    "PII_REDACTION_EVENT": {
+      "description": "Personal data in a request body was replaced before it was forwarded.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The request path after the URL scan: a segment that carried personal data is replaced."
+        },
+        "status_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        },
+        "total_entities_redacted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "entity_breakdown": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "description": "Count per entity type name. Numbers only, never a value."
+        },
+        "allowed_breakdown": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "description": "Count per entity type name. Numbers only, never a value."
+        },
+        "patch_operations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "AUDIT_LOG_FORMAT=RFC6902_DIFF only: JSON Patch operations whose values are the stand-ins sent upstream."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "path",
+        "status_code",
+        "applied_role_name",
+        "total_entities_redacted",
+        "entity_breakdown"
+      ]
+    },
+    "PROXY_TRAFFIC_EVENT": {
+      "description": "A request other than POST reached the provider route and got its answer.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The request path after the URL scan: a segment that carried personal data is replaced."
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[A-Z]{1,16}$"
+        },
+        "status_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "path",
+        "method",
+        "status_code",
+        "applied_role_name"
+      ]
+    },
+    "UNMAPPED_BLOB_FORWARDED": {
+      "description": "A blob past the inspection ceiling in a field no policy claims.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "json_path": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "edge_scan": {
+          "enum": [
+            "clean",
+            "pii_found",
+            "not_run"
+          ]
+        },
+        "action": {
+          "enum": [
+            "REDACTED_EDGE_PII",
+            "FORWARDED_UNINSPECTED"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "A fixed text written by the proxy; it never quotes the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "json_path",
+        "size_bytes",
+        "severity",
+        "edge_scan",
+        "action",
+        "message"
+      ]
+    },
+    "REQUEST_HEADER": {
+      "description": "Personal data in a request header, or a header not forwarded (REQUEST_HEADER_PII, REQUEST_HEADER_POSSIBLE_CARD, REQUEST_HEADER_NOT_FORWARDED).",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "header": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The header's name, never its value."
+        },
+        "entity_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "uniqueItems": true,
+          "description": "Entity type names (EMAIL_ADDRESS, US_SSN ...), never a value."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "action": {
+          "enum": [
+            "REDACTED",
+            "BLOCKED",
+            "DROPPED",
+            "POSSIBLE_CARD",
+            "NOT_ALLOWLISTED"
+          ]
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "header",
+        "entity_types",
+        "severity",
+        "action"
+      ]
+    },
+    "QUERY_PARAMETER_DROPPED": {
+      "description": "An allowlisted URL query parameter that was not forwarded.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "parameter": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "The parameter's name (or names, comma-separated, for too_many), never its value."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "entity_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "uniqueItems": true,
+          "description": "Entity type names (EMAIL_ADDRESS, US_SSN ...), never a value."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "action": {
+          "const": "DROPPED"
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "parameter",
+        "reason",
+        "entity_types",
+        "count",
+        "severity",
+        "action"
+      ]
+    },
+    "REQUEST_PATH_PII": {
+      "description": "Personal data in the URL of a request.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "route": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "part": {
+          "enum": [
+            "path",
+            "query"
+          ]
+        },
+        "segment_indexes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxItems": 20
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "entity_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "uniqueItems": true,
+          "description": "Entity type names (EMAIL_ADDRESS, US_SSN ...), never a value."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "action": {
+          "enum": [
+            "REDACTED",
+            "BLOCKED"
+          ]
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "route",
+        "part",
+        "segment_indexes",
+        "findings",
+        "entity_types",
+        "severity",
+        "action"
+      ]
+    },
+    "CANARY_TRIPWIRE_TRIGGERED": {
+      "description": "The canary token came back from the provider; the reply was refused.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The request path after the URL scan: a segment that carried personal data is replaced."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "action": {
+          "const": "CONNECTION_SEVERED"
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "A fixed text written by the proxy; it never quotes the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "path",
+        "severity",
+        "action",
+        "applied_role_name",
+        "message"
+      ]
+    },
+    "BLAST_RADIUS_EXCEEDED": {
+      "description": "Too many entities in one request or window; the request was refused.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The request path after the URL scan: a segment that carried personal data is replaced."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "action": {
+          "const": "REQUEST_BLOCKED_HTTP_429"
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        },
+        "total_entities_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "A fixed text written by the proxy; it never quotes the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "path",
+        "severity",
+        "action",
+        "applied_role_name",
+        "total_entities_detected",
+        "message"
+      ]
+    },
+    "FINOPS_USAGE_METERED": {
+      "description": "Token usage the provider reported for a reply.",
+      "properties": {
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "The model name the provider's reply gave."
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        },
+        "prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "virtual_key_id",
+        "session_id",
+        "severity",
+        "model",
+        "applied_role_name",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens"
+      ]
+    },
+    "UPSTREAM_RETRY_ATTEMPT": {
+      "description": "An attempt to the provider is being retried.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[a-z][a-z0-9+.-]*://[^/?#@]*$",
+          "description": "Scheme, host and port only: no user info, path or query."
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "severity",
+        "attempt",
+        "url",
+        "applied_role_name"
+      ]
+    },
+    "PROVIDER_FAILOVER_TRIGGERED": {
+      "description": "The request fell back to the failover provider.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "fallback_url": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[a-z][a-z0-9+.-]*://[^/?#@]*$",
+          "description": "Scheme, host and port only: no user info, path or query."
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "severity",
+        "fallback_url",
+        "applied_role_name"
+      ]
+    },
+    "CIRCUIT_BREAKER_TRIPPED": {
+      "description": "The agent-loop circuit breaker refused a request.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "session_id": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "The session reference: the X-Session-ID as sent only when it holds no personal data (AUDIT_SESSION_ID=auto), otherwise sid- plus an HMAC digest; ephemeral when there was none."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "consecutive_loops": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_role_name": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The policy role applied to the request."
+        }
+      },
+      "required": [
+        "request_id",
+        "virtual_key_id",
+        "session_id",
+        "severity",
+        "consecutive_loops",
+        "applied_role_name"
+      ]
+    },
+    "UNHANDLED_EXCEPTION": {
+      "description": "A request ended in an unhandled exception. Its type name only, never its message.",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The proxy's id for the request (X-Request-ID it assigned or accepted), or n/a."
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The request path after the URL scan: a segment that carried personal data is replaced."
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[A-Z]{1,16}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "INFO",
+            "WARNING",
+            "CRITICAL"
+          ]
+        },
+        "exception_type": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+        }
+      },
+      "required": [
+        "request_id",
+        "path",
+        "method",
+        "severity",
+        "exception_type"
+      ]
+    },
+    "security_event": {
+      "description": "A policy or security event named in lower case (mcp_tool_forbidden, rbac_fetch_failure ...). details holds fixed reasons, names and origins written by the proxy.",
+      "properties": {
+        "virtual_key_id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The virtual key's id or a key fingerprint (HMAC-SHA256), BYOK or anonymous. Never a key."
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity the caller gave: INFO, WARNING or CRITICAL in practice."
+        },
+        "details": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "virtual_key_id",
+        "severity",
+        "details"
+      ]
+    },
+    "AUDIT_SERIALIZATION_FAILURE": {
+      "description": "A record could not be serialized; this stand-in keeps the chain unbroken.",
+      "properties": {
+        "severity": {
+          "type": "string",
+          "description": "Severity the caller gave: INFO, WARNING or CRITICAL in practice."
+        }
+      },
+      "required": [
+        "severity"
+      ]
+    }
+  }
+}

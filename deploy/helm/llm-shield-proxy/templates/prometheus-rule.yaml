@@ -48,4 +48,58 @@ spec:
         description: >
           The proxy failed to automatically refresh its Vault token or cached secrets.
           Review the Vault server availability and the kubernetes service account token.
+
+    - alert: LLMShieldCanaryTripwire
+      expr: |
+        sum(increase(llm_shield_requests_refused_total{reason="canary_tripwire"}[5m])) > 0
+      for: 1m
+      labels:
+        severity: critical
+        team: security-sre
+      annotations:
+        summary: Canary token came back from a provider
+        description: >
+          A reply carried the canary token, so a prompt-extraction attempt reached the
+          provider and the proxy refused the reply. The CANARY_TRIPWIRE_TRIGGERED audit
+          records name the key and the request.
+
+    - alert: LLMShieldAuditEventsDropped
+      expr: |
+        sum(increase(audit_events_dropped_total[10m])) > 0
+      for: 1m
+      labels:
+        severity: critical
+        team: security-sre
+      annotations:
+        summary: Audit records were dropped
+        description: >
+          At least one audit record was dropped in the last 10 minutes (the sink label
+          says where: a stdout or chain queue, or the SIEM sink's queue or delivery).
+          Under AUDIT_DURABILITY=best_effort the record is lost to that sink.
+
+    - alert: LLMShieldAuditSiemBacklog
+      expr: |
+        max(llm_shield_audit_siem_queue_depth) > 1000
+      for: 10m
+      labels:
+        severity: warning
+        team: security-sre
+      annotations:
+        summary: Audit SIEM sink is falling behind
+        description: >
+          More than 1000 audit records have waited for the SIEM for 10 minutes. The SIEM
+          is slow or unreachable; check llm_shield_audit_siem_events_total{outcome="retried"}.
+
+    - alert: LLMShieldUpstreamLatencyHigh
+      expr: |
+        histogram_quantile(0.95, sum by (le, provider) (rate(llm_shield_upstream_latency_seconds_bucket{status_class="2xx"}[10m]))) > 30
+      for: 10m
+      labels:
+        severity: warning
+        team: platform-sre
+      annotations:
+        summary: Provider response time is high
+        description: >
+          The 95th percentile time for a provider to start answering has been over 30 seconds
+          for 10 minutes. This is the provider's time, not the proxy's scanning.
 {{- end }}

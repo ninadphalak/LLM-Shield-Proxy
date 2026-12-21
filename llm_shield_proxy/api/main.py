@@ -61,14 +61,11 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
+from llm_shield_proxy.observability import request_metrics
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
-from llm_shield_proxy.observability.metrics import (
-    llm_shield_latency_seconds_bucket,
-    llm_shield_requests_total,
-    llm_shield_sse_active_streams,
-)
+from llm_shield_proxy.observability.metrics import llm_shield_sse_active_streams
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import propagator, tracer
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
@@ -1690,7 +1687,7 @@ async def proxy_catch_all(
     policy_resolver: BasePolicyResolver = Depends(get_policy_resolver),
 ) -> Response:
     """Main reverse-proxy catch-all endpoint handling redaction and rehydration."""
-    start_time = time.perf_counter()
+    observation, observation_token = request_metrics.begin(path)
     ctx = propagator.extract(request.headers)
     with tracer.start_as_current_span("proxy_catch_all", context=ctx):
         try:
@@ -1703,19 +1700,23 @@ async def proxy_catch_all(
                 background_tasks,
                 policy_resolver,
             )
-            llm_shield_requests_total.labels(status_code=response.status_code).inc()
-            llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
+            request_metrics.finish(observation, response.status_code, response)
+            if isinstance(response, StreamingResponse):
+                request_metrics.instrument_stream(observation, response)
             _record_traffic(request, path, x_session_id, response.status_code)
             return response
         except Exception as exc:
-            llm_shield_requests_total.labels(status_code=500).inc()
-            llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
             status = getattr(exc, "status_code", None)
             if not isinstance(status, int):
                 # A session-store error is answered 503 by its handler, anything else 500.
                 status = 503 if _RedisError is not None and isinstance(exc, _RedisError) else 500
+            # Counted as 500, as before: llm_shield_requests_total's status_code is what the
+            # handler saw, and dashboards built on it keep their meaning.
+            request_metrics.finish(observation, 500)
             _record_traffic(request, path, x_session_id, status)
             raise exc
+        finally:
+            request_metrics.end(observation_token)
 
 
 def _record_traffic(request: Request, path: str, x_session_id: Optional[str], status_code: int) -> None:
@@ -1833,6 +1834,7 @@ async def _proxy_catch_all_internal(
 
     # Effective upstream hostname before SSRF IP pinning.
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
+    request_metrics.note_provider(upstream_host)
 
     try:
         target_url = _upstream_target(upstream_base, path, raw_path)
@@ -2772,9 +2774,9 @@ async def _proxy_catch_all_internal(
 
                             def _record_metrics(v_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, s_id: Optional[str]) -> None:
                                 try:
-                                    from llm_shield_proxy.observability.metrics import llm_shield_tokens_total
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
+                                    from llm_shield_proxy.observability.metrics import record_tokens
+
+                                    record_tokens(v_id, mdl, p_tok, c_tok)
                                 except Exception as e:
                                     logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
