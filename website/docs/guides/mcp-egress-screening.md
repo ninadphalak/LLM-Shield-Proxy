@@ -20,9 +20,9 @@ Test: `test_a_forbidden_tool_is_rejected_before_any_dns_resolution` in [`tests/t
 
 ### 2. Scan all of `params`, on every method
 
-`resources/read` exists to fetch a URI. A URL in `_meta` reaches an upstream tool as readily as one in `arguments`. The scan therefore walks the whole `params` object for every supported method, to a bounded depth, and collects every `http(s)://` substring it finds. `find_urls` in `egress_guard.py` is the walker.
+`resources/read` exists to fetch a URI. A URL in `_meta` reaches an upstream tool as readily as one in `arguments`. The scan therefore walks the whole `params` object for every supported method, to a bounded depth, and collects every `http(s)://` substring it finds, in string values and in object keys. `find_urls` in `egress_guard.py` is the walker.
 
-Tests: `test_tools_call_ssrf_loopback_ip_nested_in_arguments_blocked`, `test_tools_call_ssrf_metadata_ip_blocked_and_does_not_route_upstream`.
+Tests: `test_tools_call_ssrf_loopback_ip_nested_in_arguments_blocked`, `test_tools_call_ssrf_metadata_ip_blocked_and_does_not_route_upstream`, and `test_a_denied_address_in_an_object_key_is_refused` in [`tests/test_audit_2026_10_mcp.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_audit_2026_10_mcp.py).
 
 ### 3. Every record, not the first
 

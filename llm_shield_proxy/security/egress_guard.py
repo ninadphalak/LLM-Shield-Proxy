@@ -383,7 +383,8 @@ def _is_prose_port(candidate: str) -> bool:
 
 
 def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
-    """Recursively AST-walks arbitrary JSON-RPC arguments, collecting http(s) URL substrings.
+    """Recursively AST-walks arbitrary JSON-RPC arguments, collecting http(s) URL substrings
+    from every string value and every object key.
 
     Fails closed past `max_depth`: raises `EgressPolicyViolationError` rather than
     silently skipping, because an unscanned value is still forwarded upstream.
@@ -416,7 +417,8 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
                 if re.match(r"https?:", collapsed, re.IGNORECASE):
                     _add(collapsed)
         elif isinstance(v, dict):
-            for item in v.values():
+            for key, item in v.items():
+                _walk(key, depth + 1)  # forwarded like a value, so checked like one
                 _walk(item, depth + 1)
         elif isinstance(v, (list, tuple)):
             for item in v:

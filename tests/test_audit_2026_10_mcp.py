@@ -357,3 +357,40 @@ def test_streaming_validator_never_grants_the_fail_closed_sentinel():
 
     with pytest.raises(ToolAccessForbiddenException):
         RBACValidator(RecordingResolver({})).check_tool("_FAIL_CLOSED_", {"_FAIL_CLOSED_"}, set())
+
+
+# --- object keys are checked like values ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"arguments": {"http://10.0.0.5/": 1}},
+        {"arguments": {"a": [{"b": {"see http://10.0.0.5/ here": {}}}]}},
+        {"_meta": {"http://10.0.0.5/": None}},
+    ],
+)
+def test_a_denied_address_in_an_object_key_is_refused(httpx_mock, params):
+    _override({"allowed_tools": ["fetch"]})
+    r = _post(_call(**params))
+    assert r.json()["error"]["code"] == -32003
+    assert r.json()["error"]["message"].startswith("SSRF Policy Violation")
+    assert httpx_mock.get_requests() == []
+
+
+def test_an_allowed_address_and_plain_keys_are_forwarded_unchanged(httpx_mock):
+    _override({"allowed_tools": ["fetch"]})
+    _ok(httpx_mock)
+    arguments = {"http://93.184.216.34/a": 1, "http": "x", "https:": {"url_count": 2}, "note: https:443": []}
+    assert "result" in _post(_call(arguments=arguments, _meta={"example.com/progress": 1})).json()
+    (sent,) = httpx_mock.get_requests()
+    assert json.loads(sent.content)["params"]["arguments"] == arguments
+
+
+def test_find_urls_reads_keys_at_every_depth_within_the_bound():
+    nested: dict = {"http://93.184.216.34/deep": 1}
+    for _ in range(19):
+        nested = {"k": nested}
+    assert find_urls(nested) == ["http://93.184.216.34/deep"]
+    with pytest.raises(EgressPolicyViolationError):
+        find_urls({"k": nested})

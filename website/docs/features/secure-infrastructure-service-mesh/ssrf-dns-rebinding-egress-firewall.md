@@ -8,7 +8,7 @@ The **SSRF & DNS-Rebinding Egress Firewall** scans `tools/call` arguments on the
 ## How It Works
 If a language model hallucinates or is prompted to use a "fetch" tool against an internal IP (like `169.254.169.254` or `10.0.0.1`), this constitutes Server-Side Request Forgery (SSRF). The egress firewall blocks this.
 
-1. **AST-Walk Discovery:** The proxy recursively scans the raw `tools/call` arguments for `http(s)://` strings *before* any other sanitization occurs.
+1. **AST-Walk Discovery:** The proxy recursively scans the raw `tools/call` arguments (string values and object keys, at every depth) for `http(s)://` strings *before* any other sanitization occurs.
 2. **Comprehensive DNS Resolution:** The proxy resolves the hostname to *all* associated A/AAAA records. If an attacker's DNS server returns one public IP and one private IP (a rebinding attack technique), the firewall evaluates all of them and blocks the request if *any* record is in a denied CIDR block.
 3. **Pinning the IP:** To prevent Time-To-Live (TTL) DNS rebinding attacks, the proxy connects directly to the validated IP address rather than re-resolving the hostname. The original hostname is passed in the `Host` header and TLS SNI extension to maintain virtual-host routing.
 4. **Baseline Denylist:** By default, RFC 1918 (10.x, 172.16.x, 192.168.x), loopback (127.x), and cloud metadata (169.254.x) ranges are unconditionally blocked.
