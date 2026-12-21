@@ -14,7 +14,7 @@ import logging
 import math
 import re
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
 
 import orjson as json
 
@@ -1022,6 +1022,7 @@ async def rehydrate_sse_stream(
     request_id: Optional[str] = None,
     client_format: str = "openai",
     hide_added_usage: bool = False,
+    finish: Optional[Callable[[bytes], bytes]] = None,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -1034,6 +1035,8 @@ async def rehydrate_sse_stream(
     usage. Metering still reads it, but the client gets the stream the provider would have
     sent it without the request: no usage-only chunk and no `"usage": null` on a chunk
     that carries choices.
+
+    `finish` is applied to each piece of output, last (see `json_rpc.py`).
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -2208,6 +2211,8 @@ async def rehydrate_sse_stream(
     try:
         async for outgoing_chunk in _inner_stream():
             emitted_chunks += 1
+            if finish is not None:
+                outgoing_chunk = finish(outgoing_chunk)
             attestation.update(outgoing_chunk)
             yield outgoing_chunk
     finally:

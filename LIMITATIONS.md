@@ -251,6 +251,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
+- The streamed reply to a `"jsonrpc": "2.0"` body on a provider route is read like any other
+  stream, line by line. A value is restored only when its ciphertext (`_ctx_hash_<name>`) comes back
+  in the same JSON object, in one event; a line that is not JSON leaves with the replacements. With
+  `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the
+  replacement or a `[..._REDACTED]` marker. A reply that is not streamed restores them.
 - Log probabilities repeat the reply's text token by token, so where the proxy restores or
   redacts a text it removes the `logprobs` beside it (`logprobsResult` on Gemini): `null`, or an
   empty list on the Responses and Ollama APIs. In a stream this is decided event by event: an event

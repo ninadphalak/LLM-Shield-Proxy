@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import logging
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote_plus
 
 import orjson as json
@@ -431,7 +431,8 @@ def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: 
 
 
 async def rehydrate_native_stream(
-    raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None
+    raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None,
+    finish: Optional[Callable[[bytes], bytes]] = None,
 ) -> AsyncGenerator[bytes, None]:
     """A Gemini SSE stream or an Ollama NDJSON stream, restored line by line as it arrives.
 
@@ -445,6 +446,7 @@ async def rehydrate_native_stream(
     scanned with response redaction on, and every whole stand-in in it restored. The last line
     is handled even without a newline.
     Work on a line or an event longer than 64 KiB runs in a worker thread, in order.
+    `finish` is applied to each piece of output, last (see `json_rpc.py`).
     """
     from llm_shield_proxy.api.main import app_state
     from llm_shield_proxy.observability.audit import AuditLogger
@@ -604,6 +606,8 @@ async def rehydrate_native_stream(
     span = tracer.start_span("buffer_flush")
     try:
         async for piece in inner():
+            if finish is not None:
+                piece = finish(piece)
             attestation.update(piece)
             yield piece
     finally:

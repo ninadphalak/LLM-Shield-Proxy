@@ -94,6 +94,8 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.json_rpc import json_rpc_restorer
+from llm_shield_proxy.streaming.logprobs import LOGPROB_KEYS, token_text
 from llm_shield_proxy.streaming.native_formats import (
     native_reply_format,
     native_reply_shaped,
@@ -101,7 +103,6 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
-from llm_shield_proxy.streaming.logprobs import LOGPROB_KEYS, token_text
 from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
 from llm_shield_proxy.streaming.streaming import (
     CanaryTripped,
@@ -2525,42 +2526,27 @@ async def _proxy_catch_all_internal(
                     llm_shield_sse_active_streams.inc()
                     client_format = native_format or client_api_format(path)
                     try:
-                        if is_v3 and v3_cipher:
-                            from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
-                                StatelessStreamingLexer,
+                        # The values of a JSON-RPC body travel in the body itself (see json_rpc).
+                        finish = json_rpc_restorer(v3_cipher) if is_v3 and v3_cipher else None
+                        provider_bytes = upstream_io.guarded_stream(upstream_res.aiter_bytes())
+                        if native_format:
+                            reader = rehydrate_native_stream(
+                                provider_bytes, vault, native_format, path, request_id, finish=finish
                             )
-                            lexer = StatelessStreamingLexer(v3_cipher)
-                            try:
-                                async for chunk in upstream_io.guarded_stream(upstream_res.aiter_text()):
-                                    safe_chunk = lexer.feed_chunk(chunk)
-                                    if safe_chunk:
-                                        yield safe_chunk.encode("utf-8")
-                            except upstream_io.UpstreamStreamStopped:
-                                # Held text goes out on a failure too, as at a normal end,
-                                # and before the error event: nothing restored follows it.
-                                final_chunk = lexer.flush()
-                                if final_chunk:
-                                    yield final_chunk.encode("utf-8")
-                                raise
-                            final_chunk = lexer.flush()
-                            if final_chunk:
-                                yield final_chunk.encode("utf-8")
-                        elif native_format:
-                            async for b_chunk in rehydrate_native_stream(
-                                upstream_io.guarded_stream(upstream_res.aiter_bytes()), vault, native_format, path, request_id
-                            ):
-                                yield b_chunk
                         else:
-                            async for b_chunk in rehydrate_sse_stream(
-                                upstream_io.guarded_stream(upstream_res.aiter_bytes()),
+                            reader = rehydrate_sse_stream(
+                                provider_bytes,
                                 vault,
-                                watermark_text=watermark_text,  # type: ignore
+                                # A JSON-RPC client reads no chat chunks: no watermark, as before.
+                                watermark_text=None if finish else watermark_text,
                                 path=path,
                                 request_id=request_id,
                                 client_format=client_format,
                                 hide_added_usage=hide_added_usage,
-                            ):
-                                yield b_chunk
+                                finish=finish,
+                            )
+                        async for b_chunk in reader:
+                            yield b_chunk
                     except upstream_io.UpstreamStreamStopped as stopped:
                         # The provider failed or the stream ran out of time. The client gets
                         # one error event and the end of the stream, not a cut connection.
