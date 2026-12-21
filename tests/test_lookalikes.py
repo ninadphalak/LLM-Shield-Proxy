@@ -1,8 +1,9 @@
 """Values that only look like a detected type, checked at the HTTP boundary.
 
 The detection scorecard's clean texts showed which ordinary text the proxy rewrote. These
-rules cover two of them: a database URL's user read as an email, and a build number read as a
-phone. A four-part version number is not covered: "version 10.20.30.40" may name a real host.
+rule covers one of them: the user and private host of a database URL read as an email. Version
+and build numbers are not covered: "version 10.20.30.40" may name a real host, and a number
+glued to a dotted build number may be a real phone.
 Each rule here has a test that the lookalike reaches the provider unchanged and a test that
 the real value of the same shape is still replaced.
 """
@@ -44,7 +45,7 @@ def _forwarded(text: str, httpx_mock) -> str:
 
 LOOKALIKES = [
     "DATABASE_URL=postgres://app@db.internal:5432/orders",
-    "The build number is 10.0.19045.3803.",
+    "BROKER_URL=amqp://worker@queue.local:5672/",
 ]
 
 
@@ -67,6 +68,11 @@ STILL_REPLACED = {
     "a phone with one dash": ("Call support at 212555-1234 today.", "212555-1234"),
     "a UK phone with one dash": ("try 0207946-0958 for the UK office.", "0207946-0958"),
     "a phone with one dot": ("Call support at 212555.1234 today.", "212555.1234"),
+    "a phone after a dotted number": ("Reference 2024.212555.1234 in your reply.", "212555.1234"),
+    "an email on a public domain in a URL with a port": (
+        "SMTP_URL=smtp://alice.smith@gmail.com:587",
+        "alice.smith@gmail.com",
+    ),
 }
 
 

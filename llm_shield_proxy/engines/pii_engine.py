@@ -2050,6 +2050,9 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
 # text right next to them. Each rule is narrow on purpose: a value it leaves alone has to be
 # one that cannot be the type it looks like, or one the text itself says is something else.
 _PORT_AFTER = re.compile(r":\d{1,5}(?![0-9])")
+# Last labels of host names that are not on the public internet (RFC 6762, RFC 8375, and
+# common internal ones), so an address on them cannot be anyone's mailbox.
+_PRIVATE_HOST_SUFFIXES = frozenset({"internal", "local", "localhost", "localdomain", "lan", "home", "corp", "intranet", "svc"})
 
 
 def _lookalike(text: str, span: _Span) -> bool:
@@ -2057,23 +2060,21 @@ def _lookalike(text: str, span: _Span) -> bool:
     start, end, entity_type, matched = span
     if entity_type == "EMAIL":
         # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
-        # not a mailbox.
-        return text[max(0, start - 3) : start] == "://" and _PORT_AFTER.match(text, end) is not None
-    if entity_type == "PHONE":
-        # "10.0.19045.3803": the last two parts of a dotted version, five digits or more, a dot
-        # and four, right after "<digit>.". A phone written "212555-1234" or "212555.1234" on
-        # its own is not one: it has no dotted part before it, so it is still replaced.
+        # on a private host name, so no mailbox. "smtp://alice@gmail.com:587" names a public
+        # domain and may be a real address, so it is still replaced.
+        host = matched.rpartition("@")[2].lower()
         return (
-            re.fullmatch(r"[0-9]{5,}\.[0-9]{4}", matched) is not None
-            and re.search(r"[0-9]\.\Z", text[max(0, start - 2) : start]) is not None
+            text[max(0, start - 3) : start] == "://"
+            and _PORT_AFTER.match(text, end) is not None
+            and ("." not in host or host.rpartition(".")[2] in _PRIVATE_HOST_SUFFIXES)
         )
     return False
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
-    """`raw_spans` without lookalikes: the user and host of a URL with a port, and a "phone"
-    that is the last two parts of a dotted version number. A four-part version number is
-    not one of them: "version 10.20.30.40" may name a real host, so it is still replaced.
+    """`raw_spans` without lookalikes: the user and private host of a URL with a port. Version and
+    build numbers that look like an IP address or a phone are not covered, since text that
+    looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
