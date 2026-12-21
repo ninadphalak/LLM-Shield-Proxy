@@ -270,3 +270,17 @@ def test_compliance_report_cli_without_audit_log_still_exits_zero(tmp_path):
     out_path = tmp_path / "cli_pack_no_log.zip"
 
     assert compliance_report_main(["--framework", "soc2", "--out", str(out_path)]) == 0
+
+
+def test_compliance_report_cli_nonzero_exit_when_oscal_file_is_missing(tmp_path, capsys):
+    out_path = tmp_path / "cli_pack_missing_oscal.zip"
+
+    exit_code = compliance_report_main(
+        ["--framework", "soc2", "--out", str(out_path), "--oscal-file", str(tmp_path / "no-such-oscal.json")]
+    )
+
+    assert exit_code == 1
+    assert "OSCAL artifact not found" in capsys.readouterr().err
+    with zipfile.ZipFile(out_path) as zf:
+        summary_md = zf.read("SUMMARY.md").decode("utf-8")
+    assert "NOT FOUND: no results were read" in summary_md

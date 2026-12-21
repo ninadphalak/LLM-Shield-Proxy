@@ -37,7 +37,7 @@ flowchart TD
 
 ## Implementation Details & Edge Cases
 * **Missing Evidence is Permitted:** Omitting the log or OSCAL files will produce an empty or `chain_valid: null` report. This tests the pipeline but does not constitute complete evidence.
-* **Non-Zero Exit on Tamper:** The CLI returns exit code `1` if the hash chain or signatures fail validation, or if the file given to `--audit-log` does not exist, allowing it to gate CI/CD pipelines or cron jobs.
+* **Non-Zero Exit on Tamper:** The CLI returns exit code `1` if the hash chain or signatures fail validation, or if the file given to `--audit-log` or `--oscal-file` does not exist, allowing it to gate CI/CD pipelines or cron jobs.
 * **Opt-In Signature Verification:** If `--pubkey-file` is omitted, the CLI only verifies the unkeyed hash chain.
 
 ## FAQ

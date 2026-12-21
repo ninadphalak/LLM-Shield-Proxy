@@ -537,6 +537,8 @@ def _render_markdown_summary(
             )
 
     oscal_source_label = oscal_summary.get("source_path") or "generated fresh (no persisted OSCAL artifact provided)"
+    if oscal_summary.get("error"):
+        oscal_source_label = f"{oscal_source_label} (NOT FOUND: no results were read)"
     lines += [
         "",
         "## NIST OSCAL Assessment Results",
