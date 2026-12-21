@@ -1,14 +1,19 @@
 """The identity settings are read exactly, over HTTP with signed tokens and a local JWKS.
 
 An issuer is accepted when it equals a configured issuer; a setting written as one string is
-read as a list of one. No network is used: PyJWKClient.fetch_data is replaced by a table of
-key sets, one per issuer.
+read as a list of one. An enforcer mode that is not one of the documented modes gets the
+checks of the strictest one, and as the global setting it stops the start. No network is
+used: PyJWKClient.fetch_data is replaced by a table of key sets, one per issuer.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
+import logging
+import os
+import subprocess
+import sys
 import time
 
 import jwt
@@ -141,3 +146,71 @@ def test_only_an_equal_audience_is_accepted(role, configured):
     assert _call(aud=["https://other.example.com", AUDIENCE]).status_code == 200
     assert _call(aud="https://shield.example").status_code == 401
     assert _call(aud=AUDIENCE + "/b").status_code == 401
+
+
+# --- the enforcer mode -----------------------------------------------------------------
+
+_MODE_LINE = "agent_identity_enforcer is not one of off, lenient, strict"
+_UNKNOWN_MODES = ["STRICT", "Lenient", "OFF", "", "true", None, 1, 0, ["lenient"], {"mode": "off"}]
+
+
+@pytest.mark.parametrize("mode", ["strict", True, *_UNKNOWN_MODES])
+def test_strict_and_unknown_modes_check_the_method_and_the_url(role, mode):
+    role(agent_identity_enforcer=mode)
+    assert _call().status_code == 200
+    assert _call(htm="GET").status_code == 401
+    assert _call(htu="http://testserver/v1/guard/rehydrate").status_code == 401
+    assert client.post(PATH, json={"texts": ["hello"]}).status_code == 401
+
+
+def test_lenient_mode_still_accepts_another_method_or_url(role, caplog):
+    role(agent_identity_enforcer="lenient")
+    assert _call(htm="GET").status_code == 200
+    assert _call(htu="http://testserver/v1/guard/rehydrate").status_code == 200
+    assert _call(key=_OTHER_KEY).status_code == 401
+    assert _MODE_LINE not in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["off", False])
+def test_off_still_needs_no_token(role, mode):
+    role(agent_identity_enforcer=mode)
+    assert client.post(PATH, json={"texts": ["hello"]}).status_code == 200
+
+
+def test_an_unknown_mode_is_logged_once_as_an_error_without_its_value(role, caplog):
+    identity._reported_modes.clear()
+    role(agent_identity_enforcer="Strict-c4n4ry")
+    with caplog.at_level(logging.ERROR, logger=identity.__name__):
+        for _ in range(3):
+            assert _call().status_code == 200
+    lines = [r.getMessage() for r in caplog.records if _MODE_LINE in r.getMessage()]
+    assert len(lines) == 1
+    assert "policy=default_role" in lines[0]
+    assert "c4n4ry" not in caplog.text
+
+
+def _start(tmp_path, *command, **env):
+    names = ("AGENT_IDENTITY_ENFORCER", "STARTUP_SETTINGS_FILE_CHECK")
+    clean = {k: v for k, v in os.environ.items() if k not in names}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return subprocess.run(
+        [sys.executable, *command],
+        cwd=tmp_path,
+        env={**clean, "PYTHONPATH": root, "TELEMETRY_ENABLED": "false", **env},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_an_unknown_global_mode_stops_the_start(tmp_path):
+    result = _start(tmp_path, "-m", "llm_shield_proxy.cli", "--port", "0", AGENT_IDENTITY_ENFORCER="STRICT")
+    assert result.returncode == 2, result.stderr
+    assert "Setting AGENT_IDENTITY_ENFORCER is not valid: Input should be 'off', 'lenient' or 'strict'" in result.stderr
+
+
+def test_an_unknown_global_mode_in_config_yaml_stops_the_start(tmp_path):
+    (tmp_path / "config.yaml").write_text("AGENT_IDENTITY_ENFORCER: STRICT\n", encoding="utf-8")
+    result = _start(tmp_path, "-m", "uvicorn", "llm_shield_proxy.api.main:app", "--port", "0")
+    assert result.returncode != 0
+    assert "setting AGENT_IDENTITY_ENFORCER is not valid" in result.stderr

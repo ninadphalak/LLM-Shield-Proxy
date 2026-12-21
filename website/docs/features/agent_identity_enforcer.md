@@ -42,6 +42,10 @@ AGENT_IDENTITY_ENFORCER="off"
 * `"lenient"`: Verifies the base JWT/Identity and signature, but skips the strict DPoP URI (htu) and Method (htm) validations.
 * `"strict"`: Validates the configured JWT and DPoP checks, including `cnf.jkt`, method, URI, freshness, and replay state. It protects that authentication path only; issuer/audience policy, key discovery, cache behavior, proxies, and authorization remain separate boundaries.
 
+The three words are lower case. `true` means `"strict"` and `false` means `"off"`. Any other
+value of `AGENT_IDENTITY_ENFORCER` stops the start with a line that names the setting. Any other
+value in a role is treated as `"strict"` and logged once at `ERROR`.
+
 When the Enforcer is on (`"lenient"` or `"strict"`), it also needs:
 
 ```env

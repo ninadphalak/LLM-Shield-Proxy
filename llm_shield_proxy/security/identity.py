@@ -100,6 +100,35 @@ def _as_str_list(value: Any) -> list[str]:
     return []
 
 
+# "off" asks for no token. "lenient" checks the token, the proof, the key binding and replay,
+# and only logs a method (htm) or URL (htu) mismatch. "strict" refuses those too.
+_ENFORCER_MODES = ("off", "lenient", "strict")
+
+# (policy label, value) pairs already reported, so a bad mode is one line, not one per request.
+_reported_modes: set[tuple[str, str]] = set()
+_MAX_REPORTED_MODES = 1000
+
+
+def _enforcer_mode(value: Any, policy_label: str) -> str:
+    """The mode to enforce for a configured value. An unknown value gets the strictest mode."""
+    # Old boolean form, also what YAML makes of an unquoted off or on.
+    if value is True:
+        return "strict"
+    if value is False:
+        return "off"
+    if isinstance(value, str) and value in _ENFORCER_MODES:
+        return value
+    seen = (policy_label, repr(value)[:64])
+    if seen not in _reported_modes and len(_reported_modes) < _MAX_REPORTED_MODES:
+        _reported_modes.add(seen)
+        logger.error(
+            "agent_identity_enforcer is not one of off, lenient, strict (policy=%s). "
+            "The strict checks apply. Fix the value in the policies file.",
+            policy_label,
+        )
+    return "strict"
+
+
 def _get_jwk_thumbprint(jwk_dict: dict) -> str:
     kty = jwk_dict.get("kty")
     if kty == "RSA":
@@ -130,19 +159,13 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
     3. Drops connection (401) immediately if invalid.
     4. Injects agent_identity_claim into request.state.
     """
-    enforce_identity = "off"
-
     # Check tenant policy first, fallback to global setting
     if tenant_policy and "agent_identity_enforcer" in tenant_policy:
-        enforce_identity = tenant_policy["agent_identity_enforcer"]
+        configured_mode = tenant_policy["agent_identity_enforcer"]
     else:
-        enforce_identity = settings.AGENT_IDENTITY_ENFORCER
-
-    # handle old bools for backward compatibility
-    if enforce_identity is True:
-        enforce_identity = "strict"
-    elif enforce_identity is False:
-        enforce_identity = "off"
+        configured_mode = settings.AGENT_IDENTITY_ENFORCER
+    # The label is "default_role", "global_env" or the key's fingerprint, never the key.
+    enforce_identity = _enforcer_mode(configured_mode, getattr(request.state, "applied_role_name", "unnamed"))
 
     if enforce_identity == "off":
         request.state.agent_identity_claim = None
@@ -281,12 +304,11 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
             dpop_error_msg = "DPoP htu mismatch"
 
         if not is_dpop_valid:
-            if enforce_identity == "strict":
+            if enforce_identity != "lenient":
                 raise _Rejected(dpop_error_msg)
-            elif enforce_identity == "lenient":
-                logger.warning("DPoP Validation Warning (lenient mode): reason=%s", dpop_error_msg)
-                # For prometheus metric and admin review telemetry (and tests)
-                request.state.dpop_warning = dpop_error_msg
+            logger.warning("DPoP Validation Warning (lenient mode): reason=%s", dpop_error_msg)
+            # For prometheus metric and admin review telemetry (and tests)
+            request.state.dpop_warning = dpop_error_msg
 
         # Ensure the DPoP token's thumbprint matches the access token's 'cnf' (Confirmation) claim
         cnf = decoded_token.get("cnf", {})
