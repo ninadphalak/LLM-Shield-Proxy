@@ -78,7 +78,7 @@ const FAQ = [
   },
   {
     q: 'Which data does it detect?',
-    a: 'Eleven structured types by pattern and checksum (emails, card numbers, SSNs, API keys and other identifiers), high-entropy secrets, and names when the optional local NER model is enabled. It does not promise to find every value; the limitations page says what it misses.',
+    a: '16 structured types by pattern (emails, card numbers, SSNs, API keys and other identifiers), high-entropy secrets, and names when the optional local NER model is enabled. It does not promise to find every value; the limitations page says what it misses.',
   },
   {
     q: 'Can I test a gateway I already use?',
