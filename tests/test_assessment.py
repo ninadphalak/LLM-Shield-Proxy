@@ -137,3 +137,18 @@ def test_assessment_without_tier3_reports_no_name_detection(tmp_path):
     assert report["configuration"]["tier3_onnx_ner"] is False
     assert report["configuration"]["tier3_name_service"] is False
     assert report["privacy"]["network_calls_performed"] is False
+
+
+def test_assessment_with_a_name_service_and_no_records_claims_no_call(tmp_path, monkeypatch):
+    from llm_shield_proxy.core.config import settings
+
+    # Nothing listens here: a call would fail, and the test would see it.
+    monkeypatch.setattr(settings, "NER_PLUGIN_URL", "http://127.0.0.1:9/analyze")
+    monkeypatch.setattr(settings, "ONNX_MODEL_PATH", "")
+    source = tmp_path / "traffic.json"
+    source.write_text("[]", encoding="utf-8")
+
+    report = run_assessment(str(source), enable_tier2=False, enable_tier3=True)
+
+    assert report["configuration"]["tier3_name_service"] is False
+    assert report["privacy"]["network_calls_performed"] is False

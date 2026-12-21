@@ -96,7 +96,20 @@ def run_assessment(
     # What actually ran, not what was asked for: --enable-tier3 with no model file loads
     # nothing, and a configured name service receives every record's text.
     onnx_model_loaded = bool(tier3 and engine._onnx_session is not None and engine._tokenizer is not None)
-    name_service_used = bool(tier3 and engine._ner_plugin is not None)
+    name_service_calls = 0
+    plugin = engine._ner_plugin if tier3 else None
+    if plugin is not None:
+        # Counted at the call, so an empty input or records with no text to send do not
+        # read as a network call. The plugin's answer cache is new with this engine, so the
+        # first call of a run always reaches the service.
+        find_names = plugin.find_names
+
+        def _counted_find_names(text: str) -> Any:
+            nonlocal name_service_calls
+            name_service_calls += 1
+            return find_names(text)
+
+        plugin.find_names = _counted_find_names  # type: ignore[method-assign]
     records = load_assessment_records(source)
     entity_counts: Counter[str] = Counter()
     records_with_findings = 0
@@ -114,6 +127,7 @@ def run_assessment(
         vault.original_to_token.clear()
         vault.token_to_original.clear()
 
+    name_service_used = name_service_calls > 0
     generated = _generated_at()
     source_sha256 = _sha256_path(source)
     identity = ":".join(
