@@ -4,7 +4,7 @@ Every event of a stream gets the reply rules, whatever its form:
 
 - the `data:` lines of one event are one event, joined with a newline as the SSE standard says;
 - NaN and Infinity, which some servers write for a log probability, are read, and sent as null;
-- an event that is not JSON has its stand-ins restored and,
+- an event that is not JSON, or not of a shape the proxy knows, has its stand-ins restored and,
   with response redaction on, its text scanned;
 
 The upstream is a stub that answers with the stand-ins it received.
@@ -216,6 +216,67 @@ def test_the_last_event_is_kept_when_the_stream_ends_without_a_blank_line(httpx_
     assert sse_events(text) == [f"to {EMAIL} from [EMAIL_REDACTED]"]
 
 
+# --- An event of an unexpected shape --------------------------------------------------------------
+
+
+def deep(tag: str) -> str:
+    return '{"note": "to %s from %s", "x": %s1%s}' % (tag, INVENTED, "[" * 300, "]" * 300)
+
+
+ODD: Dict[str, Callable[[str], str]] = {
+    "tool_calls is a number": lambda t: chunk(f"to {t} from {INVENTED} ", tool_calls=5),
+    "token counts are text": lambda t: chunk(f"to {t} from {INVENTED} ")[:-1] + ', "usage": {"total_tokens": "9"}}',
+    "a list": lambda t: json.dumps([{"note": f"to {t} from {INVENTED} "}]),
+    "a string": lambda t: json.dumps(f"to {t} from {INVENTED} "),
+    "nested very deep": deep,
+}
+
+
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+@pytest.mark.parametrize("shape", sorted(ODD))
+def test_an_event_of_an_unexpected_shape_is_restored_and_scanned(httpx_mock, monkeypatch, redaction, shape, mode):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", True)
+    before = "words before the event " * 12  # more than the stream window holds
+
+    def frames(tag: str) -> List[str]:
+        return [frame(chunk(before)), frame(ODD[shape](tag)), frame(chunk(f"then {tag} and {INVENTED} ")), DONE]
+
+    text = ask(httpx_mock, frames)
+
+    assert "shield_stream_aborted" not in text and text.endswith(DONE)
+    in_chunks = shape in ("tool_calls is a number", "token counts are text")
+    assert (said(text) if in_chunks else text).count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1
+    assert f"then {EMAIL} and [EMAIL_REDACTED]" in said(text)
+    assert INVENTED not in text and not STAND_IN.search(text.replace("[EMAIL_REDACTED]", ""))
+
+
+@pytest.mark.parametrize("error", [TypeError, KeyError, AttributeError, IndexError, ValueError])
+def test_a_shape_error_after_the_text_was_read_loses_and_repeats_nothing(httpx_mock, monkeypatch, caplog, error):
+    """The event's own text comes out once, and the text held before it is still there."""
+    dumps, failed = streaming.json.dumps, []
+
+    class Json:
+        JSONDecodeError = streaming.json.JSONDecodeError
+        loads = staticmethod(streaming.json.loads)
+
+        @staticmethod
+        def dumps(value: Any) -> bytes:
+            if not failed and "middle" in str(value):
+                failed.append(1)
+                raise error("private text")
+            return dumps(value)
+
+    monkeypatch.setattr(streaming, "json", Json)
+
+    text = ask(httpx_mock, lambda t: [frame(chunk("start [EMAIL")), frame(chunk(f" middle {t} ")), frame(chunk("end")), DONE])
+
+    assert failed
+    spoken = said(text)
+    assert spoken.count("start ") == spoken.count("[EMAIL") == spoken.count(f"middle {EMAIL}") == spoken.count("end") == 1
+    assert "private text" not in caplog.text and error.__name__ in caplog.text
+
+
 # --- The native streams ---------------------------------------------------------------------------
 
 GEMINI_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
@@ -234,6 +295,14 @@ def test_a_gemini_event_with_nan_is_read(httpx_mock, redaction):
 
     heard = "".join(json.loads(d)["candidates"][0]["content"]["parts"][0]["text"] for d in sse_events(text))
     assert heard == f"to {EMAIL} from [EMAIL_REDACTED] bye"
+
+
+def test_a_native_event_nested_very_deep_is_restored_and_scanned(httpx_mock, redaction):
+    odd = lambda t: gemini(f"to {t} from {INVENTED}").replace("0.5", "[" * 300 + "]" * 300)  # noqa: E731
+
+    text = ask(httpx_mock, lambda t: [frame(odd(t)), frame(gemini("bye"))], path=GEMINI_PATH)
+
+    assert text.count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1 and "bye" in text and INVENTED not in text
 
 
 # --- Ordinary streams ---------------------------------------------------------------------------
