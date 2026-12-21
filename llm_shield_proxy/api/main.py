@@ -1833,6 +1833,8 @@ async def _proxy_catch_all_internal(
     client_chosen_host: Optional[str] = None
     client_chosen_scheme: Optional[str] = None
     client_chosen_port: Optional[int] = None
+    # Set together with client_chosen_host; the path and query are scanned below.
+    client_base_origin = client_base_path = client_base_query = ""
 
     # SSRF Protection on Dynamic Client Upstream Override
     if x_upstream_base_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE:
@@ -1862,7 +1864,9 @@ async def _proxy_catch_all_internal(
             sni_hostname = hostname
             ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
             port_str = f":{parsed.port}" if parsed.port else ""
-            upstream_base = f"{parsed.scheme}://{ip_str}{port_str}{parsed.path}"
+            client_base_origin = f"{parsed.scheme}://{ip_str}{port_str}"
+            client_base_path, client_base_query = parsed.path, parsed.query
+            upstream_base = client_base_origin + client_base_path
 
     # Effective upstream hostname before SSRF IP pinning.
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
@@ -1974,6 +1978,21 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
+
+    if client_chosen_host:
+        # The key's policy is known now: the base URL's path is scanned before it is used.
+        try:
+            upstream_base = client_base_origin + await request_scan.scan_client_base_url(
+                "X-Upstream-Base-Url",
+                client_base_path,
+                client_base_query,
+                request_scan.profile_for(virtual_key_id, resolved_role),
+                virtual_key_id,
+                request_id,
+            )
+        except request_scan.RequestRefused as refusal:
+            return _refusal_response(refusal)
+        target_url = _upstream_target(upstream_base, path, raw_path)
 
     # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
     # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
@@ -2355,7 +2374,18 @@ async def _proxy_catch_all_internal(
                 ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
                 port_str = f":{fallback_port}" if fallback_port else ""
                 fallback_scheme = parsed_fallback.scheme.lower()
-                fallback_url_override = f"{parsed_fallback.scheme}://{ip_str}{port_str}{parsed_fallback.path}"
+                try:
+                    fallback_path = await request_scan.scan_client_base_url(
+                        "X-Shield-Fallback-Url",
+                        parsed_fallback.path,
+                        parsed_fallback.query,
+                        request_scan.profile_for(virtual_key_id, resolved_role),
+                        virtual_key_id,
+                        request_id,
+                    )
+                except request_scan.RequestRefused as refusal:
+                    return _refusal_response(refusal)
+                fallback_url_override = f"{parsed_fallback.scheme}://{ip_str}{port_str}{fallback_path}"
 
             # The credential a failover attempt carries. A client-picked fallback follows the
             # same rule as X-Upstream-Base-Url: it never receives a proxy-held key it may not

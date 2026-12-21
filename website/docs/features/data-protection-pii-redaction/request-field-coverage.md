@@ -494,6 +494,11 @@ a URL gets the same answer in every process.
 | `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. The values of the signed-URL parameters listed below are not scanned and never refuse a request. |
 | `pass` | The URL is forwarded as sent. The access line, the error lines and `PROXY_TRAFFIC_EVENT` are written exactly as 1.8.0 wrote them. |
 
+The path and query of a base URL the client sends in `X-Upstream-Base-Url` or
+`X-Shield-Fallback-Url` (with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` on) follow the same policy, before
+any provider call. Each is scanned as a URL of its own, with the limits below; an error message
+starts with the header's name. Its query is never forwarded.
+
 Under `redact` and `block`:
 
 - a URL with more than 128 pieces (path segments, query names and query values) or more than
@@ -550,7 +555,7 @@ Not covered (forwarded as sent):
 - a phone number with `+` between its groups in a path segment (`415+555+0132`);
 - hex, UTF-16 base64 and three or more rounds of percent-encoding;
 - a value split over two pieces, and an email inside a JWT's claims;
-- the path part of `X-Upstream-Base-Url`, and a second `:path` entry on `ext_proc`.
+- a second `:path` entry on `ext_proc`.
 
 ## URL query
 
