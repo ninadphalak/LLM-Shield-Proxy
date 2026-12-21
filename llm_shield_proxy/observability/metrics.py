@@ -1,6 +1,93 @@
 """Prometheus Metrics Instrumentation for LLM-Shield-Proxy."""
 
+import re
+import threading
+from typing import Any, FrozenSet, Set, Tuple
+
 from prometheus_client import Counter, Gauge, Histogram
+
+OTHER_LABEL = "other"
+
+# The characters model ids are written with (gpt-4o, meta-llama/Llama-3, ft:gpt-4o:org::id,
+# claude@20240620). At least one letter, so a phone or card number is not a model name.
+_MODEL_NAME = re.compile(r"(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9._\-:/@]+")
+# What else those characters can spell: an email address, or a provider key.
+_NOT_A_MODEL_NAME = re.compile(r"[^/@]@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}|^sk-")
+_MODEL_NAME_LENGTH = 128
+# (key, model) pairs with a series of their own, two series each at about 650 bytes: 13 MB.
+_MAX_TOKEN_PAIRS = 10_000
+
+
+def model_label(model: Any) -> str:
+    """`model` as a label value: cut to 128 characters, or "other" when it is not written
+    like a model id. Providers and local servers can echo the model text a client typed."""
+    if model is None or model == "":
+        return "unknown"
+    if not isinstance(model, str) or not _MODEL_NAME.fullmatch(model) or _NOT_A_MODEL_NAME.search(model):
+        return OTHER_LABEL
+    return model[:_MODEL_NAME_LENGTH]
+
+
+class _TokensCounter(Counter):
+    """llm_shield_tokens_total, with a limit on the series that requests can create.
+
+    A client picks the model name and, with its own provider key, the key fingerprint. The
+    first METRICS_MAX_MODEL_LABELS models and METRICS_MAX_VIRTUAL_KEY_LABELS keys get their
+    own series; later ones are counted as "other". Keys in VALID_VIRTUAL_KEYS always keep
+    theirs. The limit lives in labels() so that every place that counts tokens has it.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._admission = threading.Lock()
+        self._models: Set[str] = set()
+        self._keys: Set[str] = set()
+        self._pairs: Set[Tuple[str, str]] = set()
+        self._configured: Tuple[FrozenSet[str], FrozenSet[str]] = (frozenset(), frozenset())
+
+    def labels(self, *labelvalues: Any, **labelkwargs: Any) -> Any:
+        if labelvalues and not labelkwargs and len(labelvalues) == len(self._labelnames):
+            labelvalues, labelkwargs = (), dict(zip(self._labelnames, labelvalues))
+        if "virtual_key_id" in labelkwargs and "model" in labelkwargs:
+            key, model = self._admit(str(labelkwargs["virtual_key_id"]), model_label(labelkwargs["model"]))
+            labelkwargs.update(virtual_key_id=key, model=model)
+        return super().labels(*labelvalues, **labelkwargs)
+
+    def _is_configured(self, key: str) -> bool:
+        """Whether `key` is the fingerprint of a key in VALID_VIRTUAL_KEYS."""
+        from llm_shield_proxy.core.config import _global_settings
+        from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+        keys = _global_settings.valid_virtual_keys_set
+        if self._configured[0] is not keys:
+            self._configured = (keys, frozenset(get_virtual_key_id(raw) for raw in keys))
+        return key in self._configured[1]
+
+    def _admit(self, key: str, model: str) -> Tuple[str, str]:
+        from llm_shield_proxy.core.config import _global_settings
+
+        max_keys = _global_settings.METRICS_MAX_VIRTUAL_KEY_LABELS
+        max_models = _global_settings.METRICS_MAX_MODEL_LABELS
+        with self._admission:
+            if (key, model) in self._pairs:
+                return key, model
+            if max_models and model not in self._models and model != OTHER_LABEL:
+                if len(self._models) >= max_models:
+                    model = OTHER_LABEL
+                else:
+                    self._models.add(model)
+            if max_keys and key not in self._keys and not self._is_configured(key):
+                if len(self._keys) >= max_keys:
+                    key = OTHER_LABEL
+                else:
+                    self._keys.add(key)
+            if model != OTHER_LABEL and (key, model) not in self._pairs:
+                if max_models and len(self._pairs) >= _MAX_TOKEN_PAIRS:
+                    model = OTHER_LABEL
+                else:
+                    self._pairs.add((key, model))
+        return key, model
+
 
 llm_shield_requests_total = Counter(
     "llm_shield_requests_total",
@@ -61,9 +148,11 @@ try:
     if "llm_shield_tokens_total" in REGISTRY._names_to_collectors:
         llm_shield_tokens_total: Counter = REGISTRY._names_to_collectors["llm_shield_tokens_total"]  # type: ignore
     else:
-        llm_shield_tokens_total = Counter(
+        llm_shield_tokens_total = _TokensCounter(
             "llm_shield_tokens_total",
-            "Total number of tokens consumed by the virtual key",
+            "Total number of tokens consumed by the virtual key. A model or key past "
+            "METRICS_MAX_MODEL_LABELS or METRICS_MAX_VIRTUAL_KEY_LABELS, and a model that is not "
+            "written like a model id, is counted as other",
             ["virtual_key_id", "model", "type"],
         )
 except ValueError:
