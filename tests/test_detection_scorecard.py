@@ -131,10 +131,10 @@ def test_the_same_span_is_counted_once_in_overall_precision():
     assert metrics["precision"]["OTHER"]["found"] == 1
 
 
-def test_a_few_flipped_values_are_within_the_drift_allowed_for_a_model_based_tool():
-    # LLM Guard caught 64, 65 and 68 of 68 AWS keys on three runs of the same code.
-    assert abs(64 / 68 - 68 / 68) <= scorecard.allowed_drift(68) + 1e-9
-    assert abs(63 / 68 - 68 / 68) > scorecard.allowed_drift(68)
+def test_one_flipped_value_is_within_the_drift_allowed_for_a_model_based_tool():
+    # 64 of 68 against 65 of 68 is 1.5 points: a single borderline score moving on another CPU.
+    assert abs(64 / 68 - 65 / 68) <= scorecard.allowed_drift(68)
+    assert abs(62 / 68 - 65 / 68) > scorecard.allowed_drift(68)
     # On a large total the one-point floor applies.
     assert scorecard.allowed_drift(2311) == 0.01
 
@@ -155,8 +155,8 @@ def _result_with(caught: int, labeled: int = 68) -> dict:
     }
 
 
-@pytest.mark.parametrize(("committed", "fresh", "fails"), [(65, 68, False), (65, 61, False), (65, 60, True)])
-def test_compare_allows_a_few_values_to_flip_and_no_more(tmp_path, monkeypatch, committed, fresh, fails):
+@pytest.mark.parametrize(("committed", "fresh", "fails"), [(65, 64, False), (65, 65, False), (65, 62, True)])
+def test_compare_allows_a_value_or_two_to_flip_and_no_more(tmp_path, monkeypatch, committed, fresh, fails):
     results = tmp_path / "results"
     results.mkdir()
     (results / "llm-guard.json").write_text(json.dumps(_result_with(committed)))
