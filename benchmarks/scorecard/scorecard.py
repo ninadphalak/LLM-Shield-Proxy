@@ -49,7 +49,7 @@ PAGE = ROOT / "website" / "docs" / "features" / "detection-scorecard.md"
 SCHEMA = 1
 
 # Order of the tools on the page.
-RESULT_FILES = ["llm-shield-proxy.json", "presidio.json", "llm-guard.json"]
+RESULT_FILES = ["llm-shield-proxy.json", "llm-shield-proxy-name-model.json", "presidio.json", "llm-guard.json"]
 
 # Kinds of finding the corpus never labels. Left out of precision, see the module docstring.
 OUT_OF_SCOPE = frozenset({"DATE_TIME", "LOCATION", "NRP", "URL", "ORGANIZATION", "ORG", "LOC", "GPE", "DATE", "TIME"})
@@ -367,7 +367,39 @@ def run_llm_guard(records: Sequence[corpus.Record]) -> Dict[str, Any]:
     }
 
 
-RUNNERS = {"proxy": run_proxy, "presidio": run_presidio, "llm-guard": run_llm_guard}
+# The name model the Tier 3 tests pin (.github/workflows/ci.yml): a quantized multilingual
+# DistilBERT NER export. Named here so the page can say which model the row measured.
+NAME_MODEL = "Xenova/distilbert-base-multilingual-cased-ner-hrl (quantized ONNX, revision c2a4dbf)"
+
+
+def run_proxy_name_model(records: Sequence[corpus.Record]) -> Dict[str, Any]:
+    """This proxy with its Tier 3 name model on. SCORECARD_ONNX_MODEL is the model.onnx file,
+    with tokenizer.json beside it, as the Detection Scorecard workflow downloads them."""
+    model = os.environ.get("SCORECARD_ONNX_MODEL")
+    if not model or not Path(model).is_file():
+        raise SystemExit("Set SCORECARD_ONNX_MODEL to the model.onnx file (tokenizer.json beside it).")
+    # Read by the proxy's settings when the engine is imported, so set before run_proxy.
+    os.environ["ENABLE_TIER3_ONNX_NER"] = "true"
+    os.environ["ONNX_MODEL_PATH"] = model
+    result = run_proxy(records)
+    return {
+        **result,
+        "tool": "llm-shield-proxy-name-model",
+        "configuration": "Default settings with the Tier 3 name model on (ENABLE_TIER3_ONNX_NER=true, "
+        f"ONNX_MODEL_PATH set): {NAME_MODEL}. The model is not shipped with the proxy.",
+        "packages": _versions("onnxruntime", "tokenizers"),
+        "variants": [
+            {"id": "llm-shield-proxy-name-model", "name": "LLM-Shield-Proxy (name model on)", "min_score": 0.0}
+        ],
+    }
+
+
+RUNNERS = {
+    "proxy": run_proxy,
+    "proxy-name-model": run_proxy_name_model,
+    "presidio": run_presidio,
+    "llm-guard": run_llm_guard,
+}
 
 
 def build_result(raw: Dict[str, Any], records: Sequence[corpus.Record]) -> Dict[str, Any]:
@@ -574,7 +606,7 @@ def conclusions(results: List[Dict[str, Any]]) -> List[str]:
     proxy = by_id.get("llm-shield-proxy")
     if proxy is None:
         return []
-    others = {k: v for k, v in by_id.items() if k != "llm-shield-proxy"}
+    others = {k: v for k, v in by_id.items() if not k.startswith("llm-shield-proxy")}
     names = {v["id"]: v["name"] for r in results for v in r["variants"]}
     out = []
     behind = []
@@ -595,7 +627,7 @@ def conclusions(results: List[Dict[str, Any]]) -> List[str]:
         out.append("This proxy catches more of: " + ", ".join(ahead) + ".")
     clean = {v["id"]: v["metrics"]["negatives"] for r in results for v in r["variants"]}
     mine_clean = clean["llm-shield-proxy"]["with_a_finding"]
-    if all(mine_clean > c["with_a_finding"] for k, c in clean.items() if k != "llm-shield-proxy"):
+    if all(mine_clean > c["with_a_finding"] for k, c in clean.items() if not k.startswith("llm-shield-proxy")):
         out.append(
             f"This proxy flags something in more of the clean texts than any other tool here "
             f"({mine_clean} of {clean['llm-shield-proxy']['records']}), so it redacts more text that was not sensitive."
@@ -604,6 +636,14 @@ def conclusions(results: List[Dict[str, Any]]) -> List[str]:
         out.append(
             "This proxy finds no names by default, because no name model ships with it. "
             "See [Limitations](../limitations.md)."
+        )
+    named = by_id.get("llm-shield-proxy-name-model")
+    if named is not None:
+        named_clean = clean["llm-shield-proxy-name-model"]
+        out.append(
+            f"With the name model on, this proxy finds {_pct(named['recall.PERSON'])} of names and "
+            f"{_pct(named['recall.all'])} of all values, and flags something in "
+            f"{named_clean['with_a_finding']} of {named_clean['records']} clean texts."
         )
     return out
 
@@ -743,7 +783,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if args.command == "run":
         records = corpus.build()
         result = build_result(RUNNERS[args.tool](records), records)
-        if args.tool == "proxy" and _VERSION_UNCHECKED:
+        if args.tool.startswith("proxy") and _VERSION_UNCHECKED:
             print(
                 "git describe found no release tag, so this run cannot say whether the checkout is "
                 "a release or has unreleased changes. Fetch the tags (git fetch --tags) and run again.",
