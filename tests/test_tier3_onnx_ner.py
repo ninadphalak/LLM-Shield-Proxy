@@ -259,3 +259,8 @@ def test_a_name_at_a_window_edge_is_found_whole(onnx_engine):
     for words in range(480, 520, 3):
         text = "word " * (words - 6) + "and we met with Maria Garcia about it. " + _PROSE * 20
         assert ("PERSON", "Maria Garcia") in _entities(onnx_engine, text), words
+
+
+@pytest.mark.parametrize("text,name", [("cc Okonkwo", "Okonkwo"), ("cc Priya Raman.", "Priya Raman")])
+def test_no_piece_of_a_name_is_left_when_the_model_labels_part_of_it(onnx_engine, text, name):
+    assert _entities(onnx_engine, text) == [("PERSON", name)]

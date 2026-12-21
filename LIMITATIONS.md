@@ -21,8 +21,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
 - The local name model (`ONNX_MODEL_PATH`) reads a text up to `ONNX_MAX_WINDOWS_PER_TEXT` windows
   of 512 tokens. A request with a longer text is refused under `FAIL_CLOSED`. Under `FAIL_OPEN`,
-  names past that point are forwarded and a WARNING is logged. In a streamed reply, one piece of
-  text is read up to one window. Each window takes a model run, so a long text is slow to scan.
+  names past that point are forwarded and a WARNING is logged. Each window takes a model run, so
+  a long text is slow to scan. The limit is for each text, not for the request: many long texts in
+  one request are each read up to it. In a `/v1/mcp` batch the limit is met call by call: a call
+  over it refuses the batch, but calls before it, already redacted, may have been forwarded.
+- Name detection in replies (`ENABLE_RESPONSE_PII_REDACTION`) never refuses. In a streamed reply,
+  one piece of text is read up to one window of the local name model, and a longer piece logs a
+  WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
+  logged, under `FAIL_CLOSED` too.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.

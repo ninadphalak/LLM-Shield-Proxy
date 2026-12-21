@@ -1,7 +1,7 @@
 """Tier 3 name detection with the local ONNX model: a text in, the positions of its names out.
 
 The model labels tokens (word pieces). Label 0 means "not a name"; every other label counts
-as part of a name. A name is an unbroken run of labelled tokens.
+as part of a name. A name is an unbroken run of labelled tokens, widened to whole words.
 
 The model reads a fixed number of tokens at a time (512 for the BERT family). A longer text is
 read in windows of that size. Each window repeats the last OVERLAP_TOKENS tokens of the one
@@ -15,6 +15,8 @@ and the answer says that it was not read to its end.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any, List, Optional, Sequence, Tuple
 
 Offsets = Tuple[int, int]
@@ -26,6 +28,11 @@ OVERLAP_TOKENS = 64
 # A tokenizer holds the interpreter lock while it works (about 1.6 s per million characters),
 # so a long text is given to it in parts of this many characters.
 _PART_CHARS = 16_384
+
+_APOSTROPHES = "'\u2019"
+_WORD_JOINERS = _APOSTROPHES + "-\u2010\u2011"
+# Thai, Lao, Myanmar, Khmer, kana and Han: written without a space between words.
+_NO_SPACES = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|[\U00020000-\U0003ffff]")
 
 
 def window_size(session: Any, tokenizer: Any) -> int:
@@ -67,6 +74,40 @@ def names_in(labels: Sequence[Any], offsets: Sequence[Offsets], special: Optiona
     return names
 
 
+def _in_word(text: str, index: int) -> bool:
+    """Whether the character at `index` belongs to a word that a name can be a part of."""
+    character = text[index]
+    if character in _WORD_JOINERS:
+        # "O'Neil" and "Smith-Jones" are one word; a quote or a dash beside a name is not in it.
+        joined = 0 < index < len(text) - 1 and text[index - 1].isalnum() and text[index + 1].isalnum()
+        possessive = text[index + 1 : index + 2] in ("s", "S") and not text[index + 2 : index + 3].isalnum()
+        return joined and not (character in _APOSTROPHES and possessive)
+    if _NO_SPACES.match(character):
+        return False
+    return character.isalnum() or unicodedata.category(character)[0] == "M"
+
+
+def whole_words(text: str, names: Sequence[Offsets]) -> List[Offsets]:
+    """Each name widened to the whole word it starts and ends inside; `names` are in text order.
+
+    The model labels word pieces and can label only some of a word. Two names in one word
+    ("Ravi-Kumar") become one. "Kumar's" stays "Kumar", so it gets the stand-in "Kumar" has.
+    Scripts written without spaces are not widened: the next character is often another word.
+    """
+    widened: List[Offsets] = []
+    for start, end in names:
+        done = widened[-1][1] if widened else 0  # nothing before it is read again
+        if end <= done:
+            continue
+        start = max(start, done)
+        while start > done and _in_word(text, start - 1) and _in_word(text, start):
+            start -= 1
+        while end < len(text) and _in_word(text, end) and _in_word(text, end - 1):
+            end += 1
+        widened.append((start, end))
+    return widened
+
+
 def find_names(
     session: Any, tokenizer: Any, text: str, max_windows: int, window: int = MODEL_TOKENS
 ) -> Tuple[List[Offsets], bool]:
@@ -78,7 +119,8 @@ def find_names(
     encoded = tokenizer.encode(text[:cut])
     if cut == len(text) and len(encoded.ids) <= window:
         labels = _labels(session, encoded.ids, encoded.attention_mask)
-        return names_in(labels, encoded.offsets, getattr(encoded, "special_tokens_mask", None)), True
+        names = names_in(labels, encoded.offsets, getattr(encoded, "special_tokens_mask", None))
+        return whole_words(text, names), True
 
     if max_windows < 1:
         return [], False
@@ -116,7 +158,7 @@ def find_names(
         if first + room >= len(ids):
             break
         first += step
-    return names_in(named, offsets), read_to_the_end
+    return whole_words(text, names_in(named, offsets)), read_to_the_end
 
 
 def _content(encoded: Any) -> List[int]:

@@ -70,7 +70,10 @@ Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply 
 
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.
-* **Strict Fallback Policy:** If `ONNX_MODEL_PATH` is missing but Tier 3 is enabled, the proxy **does not** fall back to heuristics (which historically caused catastrophic false positives). It will simply log a warning and fail to redact contextual entities.
+* **A model that cannot be used stops the start.** With `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` set, the proxy loads the model and runs it once. If the file or its `tokenizer.json` is missing, the `ner` extra is not installed, or the model does not take `input_ids` and `attention_mask`, the proxy does not start and prints one line with the cause.
+* **A model that fails on a request.** Under `FAIL_CLOSED` the request is refused with `HTTP 503`, type `dlp_failure` (`/v1/guard/redact` answers `500`, type `redaction_error`), and nothing is forwarded. Under `FAIL_OPEN` it is forwarded with every other redaction but no name redactions, and a WARNING is logged. To stop the refusals, fix the model or set `ENABLE_TIER3_ONNX_NER=false`. Replies are never refused.
+* **No fallback:** The proxy does not guess names without a model. If `ENABLE_TIER3_ONNX_NER` is on and `ONNX_MODEL_PATH` is not set, it logs a warning and does not redact names, unless `NER_PLUGIN_URL` is set.
+* **Whole words:** When the model marks only part of a word, the whole word is replaced (`Smith-Jones`, `O'Neil`). A possessive `'s` is left in place.
 
 ## FAQ
 

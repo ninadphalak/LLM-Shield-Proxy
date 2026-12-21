@@ -24,7 +24,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.engines import onnx_names
-from llm_shield_proxy.engines.onnx_names import names_in
+from llm_shield_proxy.engines.onnx_names import names_in, whole_words
 from llm_shield_proxy.engines.pii_engine import NameScanLimitExceeded, PIIEngine, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
@@ -470,3 +470,38 @@ def test_a_model_is_tried_once_when_it_is_loaded(monkeypatch, tmp_path, fault):
     engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
     assert engine.name_redaction_active is (fault == "")
     assert bool(engine.name_model_problem) is (fault != "")
+
+
+# A name is widened to the whole word.
+
+
+@pytest.mark.parametrize(
+    "text,labelled,names",
+    [
+        ("cc Okonkwo.", ["Oko"], ["Okonkwo"]),
+        ("cc Okonkwo.", ["nkwo"], ["Okonkwo"]),
+        ("ask O'Neil now", ["Neil"], ["O'Neil"]),
+        ("ask Jo Smith-Jones now", ["Jo Smith"], ["Jo Smith-Jones"]),
+        ("ask Ravi-Kumar now", ["Ravi", "Kumar"], ["Ravi-Kumar"]),
+        ("ask Ann Lee, Bo Chen", ["Ann Lee", "Bo Chen"], ["Ann Lee", "Bo Chen"]),
+        # What stands beside a word is not in it.
+        ("Kumar's team", ["Kumar"], ["Kumar"]),
+        ("it is 'Ravi' - yes", ["Ravi"], ["Ravi"]),
+        ("(Ravi)--or", ["Ravi"], ["Ravi"]),
+        ("\u5f35\u5049\u5728\u5317\u4eac", ["\u5f35\u5049"], ["\u5f35\u5049"]),  # Chinese has no spaces
+        ("", [], []),
+    ],
+)
+def test_a_name_covers_the_whole_word(text, labelled, names):
+    spans = [(text.index(part), text.index(part) + len(part)) for part in labelled]
+    assert [text[start:end] for start, end in whole_words(text, spans)] == names
+
+
+def test_widening_reads_each_character_a_few_times_only(monkeypatch):
+    """One word of many joined names is read once, not once per name."""
+    reads = []
+    in_word = onnx_names._in_word
+    monkeypatch.setattr(onnx_names, "_in_word", lambda text, index: reads.append(index) or in_word(text, index))
+    text = "Ravi-" * 2000
+    assert whole_words(text, [(at, at + 3) for at in range(0, len(text), 5)]) == [(0, len(text) - 1)]
+    assert len(reads) <= 3 * len(text)
