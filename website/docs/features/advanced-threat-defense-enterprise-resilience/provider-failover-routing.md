@@ -33,6 +33,7 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Model Name Preservation:** The failover routing path sends the originally requested model name to the fallback provider. Operators must verify that the model name exists on the secondary provider and behaves as intended.
+* **Air-gapped mode:** With `AIR_GAPPED_MODE` on, failover happens only to a `FALLBACK_BASE_URL` on the egress gateway. See [Internal Egress Gateway Mode](/docs/features/air-gapped-egress).
 * **4xx Errors Excluded:** Client errors (e.g., `400 Bad Request`, `401 Unauthorized`) do not trigger a failover. Automatically replaying an invalid or unauthorized request could duplicate side effects or obscure the root cause.
 
 ## FAQ

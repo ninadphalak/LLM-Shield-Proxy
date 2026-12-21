@@ -53,7 +53,12 @@ from llm_shield_proxy.api.upstream_credential import (
 )
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core.config import request_policy_ctx, settings
-from llm_shield_proxy.core.startup_checks import StartupRefusal, StartupRefusalReporter, check_before_serving
+from llm_shield_proxy.core.startup_checks import (
+    StartupRefusal,
+    StartupRefusalReporter,
+    check_before_serving,
+    on_egress_gateway,
+)
 from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
@@ -191,6 +196,39 @@ async def _resolve_internal_hostname(hostname: str) -> Optional[str]:
         ip_candidate = str(sockaddr[0])
         return ip_candidate
     return None
+
+
+async def _egress_gateway_base(url: str) -> tuple[str, Optional[str], Optional[str]]:
+    """How AIR_GAPPED_MODE dials a URL on the egress gateway: (base URL, Host header, TLS name).
+
+    The base names the gateway's resolved address, so nothing resolves the name again. The
+    gateway may be on a private address.
+    """
+    parsed = urlparse(url)
+    if not parsed.hostname:
+        return url, None, None
+    resolved_ip = await _resolve_internal_hostname(parsed.hostname)
+    if not resolved_ip:
+        return url, parsed.netloc, None
+    ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
+    port_str = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{ip_str}{port_str}{parsed.path}", parsed.netloc, parsed.hostname
+
+
+def _client_destination_refused_response(header: str) -> JSONResponse:
+    """403 for a destination header in air-gapped mode: only the egress gateway is called."""
+    return JSONResponse(
+        status_code=403,
+        content={
+            "error": {
+                "message": (
+                    f"{header} is not available: with AIR_GAPPED_MODE on, every request goes "
+                    "through the egress gateway. Remove the header."
+                ),
+                "type": "security_error",
+            }
+        },
+    )
 
 
 class ConfigHandler(FileSystemEventHandler):
@@ -1783,17 +1821,10 @@ async def _proxy_catch_all_internal(
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
     sni_hostname: Optional[str] = None
 
-    if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
-        upstream_base = settings.EGRESS_GATEWAY_URL
-        parsed = urlparse(upstream_base)
-        if parsed.hostname:
-            target_host = parsed.netloc
-            resolved_ip = await _resolve_internal_hostname(parsed.hostname)
-            if resolved_ip:
-                sni_hostname = parsed.hostname
-                ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
-                port_str = f":{parsed.port}" if parsed.port else ""
-                upstream_base = f"{parsed.scheme}://{ip_str}{port_str}{parsed.path}"
+    # Set in air-gapped mode. Read once, here: every route of this request follows it.
+    egress_gateway_url = settings.EGRESS_GATEWAY_URL if settings.AIR_GAPPED_MODE else None
+    if egress_gateway_url:
+        upstream_base, target_host, sni_hostname = await _egress_gateway_base(egress_gateway_url)
     else:
         upstream_base = settings.UPSTREAM_BASE_URL
 
@@ -1806,6 +1837,8 @@ async def _proxy_catch_all_internal(
     # SSRF Protection on Dynamic Client Upstream Override
     if x_upstream_base_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE:
         if x_upstream_base_url.startswith(("http://", "https://")):
+            if egress_gateway_url:
+                return _client_destination_refused_response("X-Upstream-Base-Url")
             parsed = urlparse(x_upstream_base_url)
             hostname = parsed.hostname or ""
             target_host = parsed.netloc
@@ -2292,6 +2325,8 @@ async def _proxy_catch_all_internal(
             # With failover off the header can never be acted on, so it is not inspected
             # either: an inert header must not refuse an otherwise valid request.
             if x_shield_fallback_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and settings.ENABLE_RETRY_FAILOVER:
+                if egress_gateway_url:
+                    return _client_destination_refused_response("X-Shield-Fallback-Url")
                 parsed_fallback = urlparse(x_shield_fallback_url)
                 hostname = parsed_fallback.hostname or ""
                 # `.port` PARSES, and raises ValueError on a non-numeric or out-of-range
@@ -2371,8 +2406,24 @@ async def _proxy_catch_all_internal(
                             }
                         },
                     )
-            elif settings.FALLBACK_API_KEY:
+            elif settings.FALLBACK_API_KEY and (settings.FORWARD_CLIENT_AUTH or not egress_gateway_url):
                 fallback_key = settings.FALLBACK_API_KEY
+
+            async def failover_target() -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+                """(base URL, Host header, TLS name) of the failover call; None when there is none."""
+                if fallback_url_override:
+                    # IP-pinned; carries its original hostname for TLS SNI.
+                    return fallback_url_override, fallback_sni_hostname, fallback_sni_hostname
+                configured = settings.FALLBACK_BASE_URL
+                if not configured:
+                    return None
+                if not egress_gateway_url:
+                    # A plain FQDN with normal httpx hostname-based TLS.
+                    return configured, urlparse(configured).hostname, None
+                if on_egress_gateway(configured, egress_gateway_url):
+                    return await _egress_gateway_base(configured)
+                logger.warning("No failover: FALLBACK_BASE_URL is not on the egress gateway (AIR_GAPPED_MODE)")
+                return None
 
             max_retries = settings.MAX_RETRIES if settings.ENABLE_RETRY_FAILOVER else 0
 
@@ -2455,16 +2506,13 @@ async def _proxy_catch_all_internal(
                             continue
 
                         if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
-                            fallback_url = fallback_url_override or settings.FALLBACK_BASE_URL
-                            if fallback_url:
+                            failover = await failover_target()
+                            if failover:
+                                fallback_url, fallback_host_header, current_sni_hostname = failover
                                 is_fallback = True
                                 attempt = 0
                                 current_target_url = _upstream_target(fallback_url, path, raw_path)
-                                # A client-supplied fallback is IP-pinned and carries its original
-                                # hostname for TLS SNI; a configured fallback is a plain FQDN with
-                                # normal httpx hostname-based TLS.
-                                current_sni_hostname = fallback_sni_hostname
-                                fallback_host = fallback_sni_hostname or urlparse(fallback_url).hostname
+                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
                                 if fallback_key:
                                     _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
                                 elif proxy_key_in_use:
@@ -2472,8 +2520,8 @@ async def _proxy_catch_all_internal(
                                     # credential, never the first provider's key.
                                     for credential_header in _CREDENTIAL_HEADERS:
                                         current_headers.pop(credential_header, None)
-                                if fallback_host:
-                                    current_headers["host"] = fallback_host
+                                if fallback_host_header:
+                                    current_headers["host"] = fallback_host_header
                                 AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
                                 continue
 
@@ -2649,16 +2697,13 @@ async def _proxy_catch_all_internal(
                             continue
 
                         if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
-                            fallback_url = fallback_url_override or settings.FALLBACK_BASE_URL
-                            if fallback_url:
+                            failover = await failover_target()
+                            if failover:
+                                fallback_url, fallback_host_header, current_sni_hostname = failover
                                 is_fallback = True
                                 attempt = 0
                                 current_target_url = _upstream_target(fallback_url, path, raw_path)
-                                # A client-supplied fallback is IP-pinned and carries its original
-                                # hostname for TLS SNI; a configured fallback is a plain FQDN with
-                                # normal httpx hostname-based TLS.
-                                current_sni_hostname = fallback_sni_hostname
-                                fallback_host = fallback_sni_hostname or urlparse(fallback_url).hostname
+                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
                                 if fallback_key:
                                     _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
                                 elif proxy_key_in_use:
@@ -2666,8 +2711,8 @@ async def _proxy_catch_all_internal(
                                     # credential, never the first provider's key.
                                     for credential_header in _CREDENTIAL_HEADERS:
                                         current_headers.pop(credential_header, None)
-                                if fallback_host:
-                                    current_headers["host"] = fallback_host
+                                if fallback_host_header:
+                                    current_headers["host"] = fallback_host_header
                                 AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
                                 continue
 

@@ -7,7 +7,7 @@ fix, and exit status 2. The value itself is never printed: it may be a key.
 from __future__ import annotations
 
 import re
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
 from urllib.parse import urlparse
 
 EXIT_BAD_SETTING = 2
@@ -77,6 +77,20 @@ def _url_problem(name: str, value: str, schemes: Tuple[str, ...]) -> str:
     if parsed.scheme not in schemes or not (parsed.netloc or parsed.scheme == "unix"):
         return f"Setting {name} is not a usable URL. Fix: give a full URL starting with {allowed}."
     return ""
+
+
+def on_egress_gateway(url: str, gateway_url: str) -> bool:
+    """Whether `url` has the scheme, host and port of the egress gateway; its path may differ."""
+
+    def origin(value: str) -> Tuple[str, str, Optional[int]]:
+        parsed = urlparse(value)
+        port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
+        return parsed.scheme, (parsed.hostname or "").rstrip("."), port
+
+    try:
+        return bool(origin(url)[1]) and origin(url) == origin(gateway_url)
+    except ValueError:  # a malformed port
+        return False
 
 
 def url_setting_problems(settings: Any) -> List[str]:
@@ -511,6 +525,8 @@ def startup_summary(settings: Any, engine: Any) -> str:
     lines.append(f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}")
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
+        if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):
+            lines.append("  Failover: off (FALLBACK_BASE_URL is not on the egress gateway)")
     lines += [
         f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
         f"  Provider key set: {_provider_key_state(settings)}",

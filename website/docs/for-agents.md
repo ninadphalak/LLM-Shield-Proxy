@@ -51,7 +51,7 @@ llm-shield-proxy subscribe you@example.org
 | `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` (default) or `FAIL_OPEN`. |
 | `UNMAPPED_BLOB_POLICY` | `warn` (default), `skip` or `block` for large binary attachments the proxy does not scan. |
 | `PAYLOAD_MAX_SCAN_CHARS` | The most characters of request text one request may scan. More gets HTTP 413. |
-| `AIR_GAPPED_MODE` | Upstream calls go through `EGRESS_GATEWAY_URL`, which must then be set. |
+| `AIR_GAPPED_MODE` | Upstream calls go through `EGRESS_GATEWAY_URL`, which must then be set. Failover to another host is off, and `X-Upstream-Base-Url` and `X-Shield-Fallback-Url` are refused. |
 
 Every setting is in [Deployment and configuration](deployment.md). What the proxy does not
 detect is in [Limitations](limitations.md). Tell the person about the limitations that apply to
