@@ -6,7 +6,9 @@ Every event of a stream gets the reply rules, whatever its form:
 - NaN and Infinity, which some servers write for a log probability, are read, and sent as null;
 - an event that is not JSON, or not of a shape the proxy knows, has its stand-ins restored and,
   with response redaction on, its text scanned;
-- a failure while one event is handled concerns that event only. The next one is handled as usual.
+- an event nested deeper than orjson writes is an ordinary event;
+- a failure while an event is handled ends the stream under FAIL_CLOSED, and concerns that event only
+  under FAIL_OPEN.
 
 The upstream is a stub that answers with the stand-ins it received.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Callable, Dict, List
 
 import httpx
@@ -221,8 +224,12 @@ def test_the_last_event_is_kept_when_the_stream_ends_without_a_blank_line(httpx_
 # --- An event of an unexpected shape --------------------------------------------------------------
 
 
-def deep(tag: str) -> str:
-    return '{"note": "to %s from %s", "x": %s1%s}' % (tag, INVENTED, "[" * 300, "]" * 300)
+NEST = "[" * 300 + "1" + "]" * 300
+
+
+def deep(event: str) -> str:
+    """An object event with a field nested deeper than orjson writes."""
+    return event[:-1] + ', "x": ' + NEST + "}"
 
 
 ODD: Dict[str, Callable[[str], str]] = {
@@ -230,7 +237,8 @@ ODD: Dict[str, Callable[[str], str]] = {
     "token counts are text": lambda t: chunk(f"to {t} from {INVENTED} ")[:-1] + ', "usage": {"total_tokens": "9"}}',
     "a list": lambda t: json.dumps([{"note": f"to {t} from {INVENTED} "}]),
     "a string": lambda t: json.dumps(f"to {t} from {INVENTED} "),
-    "nested very deep": deep,
+    "nested very deep": lambda t: deep(chunk(f"to {t} from {INVENTED} ")),
+    "a list nested very deep": lambda t: f'[{NEST}, "to {t} from {INVENTED} "]',
 }
 
 
@@ -247,36 +255,123 @@ def test_an_event_of_an_unexpected_shape_is_restored_and_scanned(httpx_mock, mon
     text = ask(httpx_mock, frames)
 
     assert "shield_stream_aborted" not in text and text.endswith(DONE)
-    in_chunks = shape in ("tool_calls is a number", "token counts are text")
+    in_chunks = shape in ("tool_calls is a number", "token counts are text", "nested very deep")
     assert (said(text) if in_chunks else text).count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1
     assert f"then {EMAIL} and [EMAIL_REDACTED]" in said(text)
     assert INVENTED not in text and not STAND_IN.search(text.replace("[EMAIL_REDACTED]", ""))
 
 
-@pytest.mark.parametrize("error", [TypeError, KeyError, AttributeError, IndexError, ValueError])
-def test_a_shape_error_after_the_text_was_read_loses_and_repeats_nothing(httpx_mock, monkeypatch, caplog, error):
+def fail_writing(monkeypatch, error: type) -> None:
+    """The first write of the event marked "breaks" fails, after a window took its text."""
+    write, failed = streaming.event_json, []
+
+    def failing(event: Any) -> str:
+        if not failed and "breaks" in str(event):
+            failed.append(1)
+            raise error("private text")
+        return write(event)
+
+    monkeypatch.setattr(streaming, "event_json", failing)
+
+
+@pytest.mark.parametrize("error", [TypeError, KeyError, AttributeError, IndexError, ValueError, RecursionError, RuntimeError])
+def test_an_object_that_fails_ends_a_fail_closed_stream(httpx_mock, monkeypatch, caplog, redaction, error):
+    fail_writing(monkeypatch, error)
+
+    halves = [chunk(f"start {INVENTED[:9]}"), chunk(f"{INVENTED[9:]} middle ", note="breaks"), chunk("end")]
+
+    text = ask(httpx_mock, lambda tag: [frame(half) for half in halves] + [DONE])
+
+    assert "shield_stream_aborted" in text and text.endswith(DONE)
+    for piece in ("middle", "end", INVENTED[:9], INVENTED[9:]):
+        assert piece not in said(text[: text.index('data: {"error"')])
+    assert "private text" not in caplog.text and error.__name__ in caplog.text
+
+
+@pytest.mark.parametrize("error", [TypeError, KeyError, RuntimeError])
+def test_an_object_that_fails_is_sent_once_under_fail_open(httpx_mock, monkeypatch, caplog, error):
     """The event's own text comes out once, and the text held before it is still there."""
-    dumps, failed = streaming.json.dumps, []
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    fail_writing(monkeypatch, error)
 
-    class Json:
-        JSONDecodeError = streaming.json.JSONDecodeError
-        loads = staticmethod(streaming.json.loads)
+    text = ask(httpx_mock, lambda t: [frame(chunk("start [EMAIL")), frame(chunk(f" middle {t} ", note="breaks")), frame(chunk("end")), DONE])
 
-        @staticmethod
-        def dumps(value: Any) -> bytes:
-            if not failed and "middle" in str(value):
-                failed.append(1)
-                raise error("private text")
-            return dumps(value)
-
-    monkeypatch.setattr(streaming, "json", Json)
-
-    text = ask(httpx_mock, lambda t: [frame(chunk("start [EMAIL")), frame(chunk(f" middle {t} ")), frame(chunk("end")), DONE])
-
-    assert failed
     spoken = said(text)
     assert spoken.count("start ") == spoken.count("[EMAIL") == spoken.count(f"middle {EMAIL}") == spoken.count("end") == 1
     assert "private text" not in caplog.text and error.__name__ in caplog.text
+
+
+def test_a_list_event_is_written_again_from_what_was_read(httpx_mock, redaction):
+    """A client reads the last of two equal keys, a person the first; an escape hides an address."""
+    escaped = INVENTED.replace("@", chr(92) + "u0040")
+
+    def frames(tag: str) -> List[str]:
+        return [frame(f'[{{"a": "{INVENTED}", "a": "x"}}]'), frame(f'["{escaped}"]'), frame(f'[{NEST}, "{escaped} {tag}"]'), DONE]
+
+    text = ask(httpx_mock, frames)
+
+    assert INVENTED not in text and escaped not in text
+    assert [json.loads(data)[-1] for data in sse_events(text)[:-1]] == [
+        {"a": "x"}, "[EMAIL_REDACTED]", f"[EMAIL_REDACTED] {EMAIL}"]
+
+
+def test_the_second_part_of_a_value_cut_across_two_text_events_is_replaced(httpx_mock, redaction):
+    text = ask(httpx_mock, lambda tag: [frame(f"mail {INVENTED[:13]}"), frame(f"{INVENTED[13:]} ok"), DONE])
+
+    assert sse_events(text) == [f"mail {INVENTED[:13]}", "[EMAIL_REDACTED] ok", "[DONE]"]
+
+
+@pytest.mark.parametrize("event", ['["CANARY"]', "text CANARY"])
+def test_the_canary_in_an_event_that_is_not_an_object_ends_the_stream(httpx_mock, monkeypatch, event):
+    canary = "[SHIELD_TRIPWIRE_" + "event-test]"
+    monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
+    monkeypatch.setattr(settings, "CANARY_TOKEN", canary)
+    # "[" as a JSON escape, so the check on the raw bytes cannot see it.
+    hidden = event.replace("CANARY", canary.replace("[", chr(92) + "u005b"))
+
+    text = ask(httpx_mock, lambda tag: [frame(chunk("before ")), frame(hidden), frame(chunk("after")), DONE])
+
+    assert "TRIPWIRE" not in text and "after" not in text
+
+
+@pytest.mark.parametrize("event", ["TAGS", '["TAGS"]'])
+def test_an_event_that_restores_past_the_output_limit_ends_the_stream(httpx_mock, monkeypatch, event):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    monkeypatch.setattr(settings, "MAX_PAYLOAD_SIZE_BYTES", 1000)
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 8000)
+
+    text = ask(httpx_mock, lambda tag: [frame(event.replace("TAGS", f"{tag} " * 400)), frame(chunk("after")), DONE])
+
+    assert "shield_stream_aborted" in text and EMAIL not in text and "after" not in text
+
+
+@pytest.mark.parametrize("total", [12, 12.0])
+def test_token_counts_are_metered_whole_or_as_floats(httpx_mock, monkeypatch, total):
+    metered: List[Any] = []
+    monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", True)
+    monkeypatch.setattr("llm_shield_proxy.observability.audit.AuditLogger.log_finops_metered",
+                        lambda *args, **kwargs: metered.append(args[-1]))
+    usage = json.dumps({"id": "c1", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": total}})
+
+    ask(httpx_mock, lambda tag: [frame(usage), DONE])
+    for _ in range(100):
+        if metered:
+            break
+        time.sleep(0.02)
+
+    assert metered == [total]
+
+
+async def test_a_type_that_is_not_text_does_not_end_the_stream():
+    async def upstream() -> Any:
+        yield frame(json.dumps({"type": "message_start", "message": {"id": "m"}})).encode()
+        yield frame(json.dumps({"type": ["x"], "delta": {"text": "one "}})).encode()
+        yield frame(json.dumps({"type": "content_block_delta", "delta": {"text": "two"}})).encode()
+
+    for client_format in ("openai", "anthropic"):
+        stream = streaming.rehydrate_sse_stream(upstream(), streaming.Vault(synthetic=False), client_format=client_format)
+        text = b"".join([piece async for piece in stream]).decode()
+        assert "one " in text and "two" in text and "shield_stream_aborted" not in text
 
 
 # --- A failure concerns one event -----------------------------------------------------------------
@@ -392,11 +487,59 @@ def test_a_native_event_that_cannot_be_handled_concerns_that_event_only(httpx_mo
 
 
 def test_a_native_event_nested_very_deep_is_restored_and_scanned(httpx_mock, redaction):
-    odd = lambda t: gemini(f"to {t} from {INVENTED}").replace("0.5", "[" * 300 + "]" * 300)  # noqa: E731
+    text = ask(httpx_mock, lambda t: [frame(deep(gemini(f"to {t} from {INVENTED} "))), frame(gemini("bye"))], path=GEMINI_PATH)
 
-    text = ask(httpx_mock, lambda t: [frame(odd(t)), frame(gemini("bye"))], path=GEMINI_PATH)
+    assert text.count(f"to {EMAIL} from [EMAIL_REDACTED] bye") == 1 and INVENTED not in text
 
-    assert text.count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1 and "bye" in text and INVENTED not in text
+
+def test_a_native_list_event_is_restored_and_scanned(httpx_mock, redaction):
+    text = ask(httpx_mock, lambda t: [frame(f'[{{"a": "{INVENTED}", "a": "{t}"}}]')], path=GEMINI_PATH)
+
+    assert json.loads(sse_events(text)[0]) == [{"a": EMAIL}]
+
+
+# --- A value cut between an event nested very deep and its neighbour ------------------------------
+
+ANTHROPIC = {"type": "content_block_delta", "index": 0}
+RESPONSES = {"type": "response.output_text.delta", "item_id": "i", "output_index": 0, "content_index": 0}
+EVENTS: Dict[str, Callable[[str], str]] = {
+    "/v1/chat/completions": chunk,
+    "/v1/messages": lambda t: json.dumps({**ANTHROPIC, "delta": {"type": "text_delta", "text": t}}),
+    "/v1/responses": lambda t: json.dumps({**RESPONSES, "delta": t}),
+    GEMINI_PATH: gemini,
+    "/api/chat": lambda t: json.dumps({"message": {"role": "assistant", "content": t}, "done": False}),
+}
+
+
+def text_of(event: Any) -> str:
+    """The reply text of one event of any of the formats above."""
+    if "choices" in event:
+        return event["choices"][0]["delta"].get("content") or ""
+    if "candidates" in event:
+        return event["candidates"][0]["content"]["parts"][0]["text"]
+    if "message" in event:
+        return event["message"]["content"]
+    return event["delta"]["text"] if isinstance(event["delta"], dict) else event["delta"]
+
+
+@pytest.mark.parametrize("which", [(0,), (1,), (0, 1)], ids=["first", "second", "both"])
+@pytest.mark.parametrize("cut", ["value", "stand-in"])
+@pytest.mark.parametrize("redact", [True, False])
+@pytest.mark.parametrize("path", sorted(EVENTS))
+def test_a_value_cut_at_the_edge_of_a_deep_event_is_caught(httpx_mock, monkeypatch, path, redact, cut, which):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def frames(tag: str) -> List[str]:
+        whole, at = (INVENTED, 13) if cut == "value" else (tag, 5)
+        parts = [EVENTS[path](text) for text in (f"mail {whole[:at]}", f"{whole[at:]} ok ", "tail")]
+        parts = [deep(part) if n in which else part for n, part in enumerate(parts)]
+        return [part + "\n" if path == "/api/chat" else frame(part) for part in parts]
+
+    text = ask(httpx_mock, frames, path=path)
+
+    heard = "".join(text_of(json.loads(line.removeprefix("data: "))) for line in text.split("\n") if "{" in line)
+    expected = EMAIL if cut == "stand-in" else "[EMAIL_REDACTED]" if redact else INVENTED
+    assert heard == f"mail {expected} ok tail"
 
 
 @pytest.mark.parametrize("line", ["process fails", "nested very deep", "not JSON"])
@@ -406,10 +549,10 @@ def test_an_ollama_line_that_cannot_be_handled_concerns_that_line_only(httpx_moc
         fail_once(monkeypatch, native_formats.NativeRestorer, "process", "trouble")
 
     def lines(tag: str) -> List[str]:
-        odd = {"message": {"role": "assistant", "content": f"trouble {tag} {INVENTED}"}, "done": False}
+        odd = {"message": {"role": "assistant", "content": f"trouble {tag} {INVENTED} "}, "done": False}
         first = json.dumps(odd)
         if line == "nested very deep":
-            first = first[:-1] + ', "x": ' + "[" * 300 + "]" * 300 + "}"
+            first = deep(first)
         elif line == "not JSON":
             first = first[:-2]
         last = {"message": {"role": "assistant", "content": f"next {tag} {INVENTED}"}, "done": True}
@@ -418,7 +561,7 @@ def test_an_ollama_line_that_cannot_be_handled_concerns_that_line_only(httpx_moc
     text = ask(httpx_mock, lines, path="/api/chat")
 
     assert INVENTED not in text and text.count(f"trouble {EMAIL} [EMAIL_REDACTED]") == 1
-    assert f"next {EMAIL} [EMAIL_REDACTED]" in text
+    assert text.count(f"next {EMAIL} [EMAIL_REDACTED]") == 1
 
 
 async def test_anthropic_events_read_by_an_openai_client_get_the_same_rules(redaction):

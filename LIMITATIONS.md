@@ -265,12 +265,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
 - In a stream, the `data:` lines of one event are read as one event, on every route but the
-  native Gemini and Ollama ones, where each line is read by itself. An event that is not JSON,
-  or not of a shape the proxy knows, is restored whole: a stand-in cut across two such events
-  stays cut. With `ENABLE_RESPONSE_PII_REDACTION` on, it is scanned too. A value the model cuts
-  across two such events loses only its second part on the chat, Messages and Responses routes,
-  and is not found on the native routes. NaN and Infinity, which JSON does not have, are sent
-  as `null` when the event is rewritten.
+  native Gemini and Ollama ones, where each line is read by itself. An event that is not a JSON
+  object (plain text, cut JSON, a list, a string) is handled by itself: every stand-in that is
+  whole in it is restored, and with `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. A stand-in
+  cut between it and another event stays cut. A value the model cuts across two such events
+  loses only its second part when both are text, or when both are lists and the parts are in the
+  same field. It is not found when one part is in an ordinary event, or when two such lines of a
+  native stream are not JSON. JSON escapes in an event that is not valid JSON are not decoded for
+  the scan.
+- In a stream, an event that is a JSON object but cannot be handled ends the stream under
+  `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default. Under `FAIL_OPEN` it is scanned and restored by
+  itself and the stream goes on: a value cut between it and the event before or after it is not
+  caught, and text held from the event before it can arrive after it.
+- NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
 - Query strings are forwarded in part on the provider routes. With the default `QUERY_FORWARD=allowlist`, a

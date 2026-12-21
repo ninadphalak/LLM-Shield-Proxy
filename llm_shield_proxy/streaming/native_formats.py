@@ -39,7 +39,6 @@ from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canar
 from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
-    EVENT_SHAPE_ERRORS,
     MAX_STREAM_WINDOWS,
     NOT_JSON,
     CanaryTripped,
@@ -49,6 +48,7 @@ from llm_shield_proxy.streaming.streaming import (
     _redact_sibling_strings,
     _SiblingPathTails,
     drain_window,
+    event_json,
     parse_lenient,
     redact_model_originated_text,
     restore_unread_event,
@@ -428,8 +428,8 @@ async def rehydrate_native_stream(
 
     Bounds and failures as on the chat stream: a line longer than MAX_SSE_LINE_LENGTH, more
     than MAX_STREAM_WINDOWS channels or an output piece past its ceiling ends the stream with
-    one error event whatever SHIELD_FAILURE_MODE says. An event whose shape is not the format's
-    is scanned and restored whole. Another error ends the stream the same way under FAIL_CLOSED;
+    one error event whatever SHIELD_FAILURE_MODE says. An event that is not a JSON object is
+    scanned and restored whole. Another error ends the stream the same way under FAIL_CLOSED;
     under FAIL_OPEN that event is restored whole and the next one is handled as usual. The
     canary ends the stream with nothing more sent. A line that is not a JSON event (an SSE
     comment or field, a line that is not JSON) gets what 1.8.0 gave a reply it could not parse:
@@ -451,7 +451,7 @@ async def rehydrate_native_stream(
 
     def encoded(event: Any, eol: str, frame: bool) -> bytes:
         """One event as a line (`frame`: with the blank line that ends an SSE event)."""
-        piece = (prefix + json.dumps(event).decode("utf-8") + eol + (eol if frame and not ndjson else "")).encode()
+        piece = (prefix + event_json(event) + eol + (eol if frame and not ndjson else "")).encode()
         if len(piece) > max_piece:
             raise StreamCapacityExceeded("Rehydrated native stream output exceeded maximum safe length")
         return piece
@@ -479,6 +479,8 @@ async def rehydrate_native_stream(
                 return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
         if canary and "\\" in payload and json_holds_canary(event, canary):
             raise CanaryTripped("Canary token found in a decoded stream event")
+        if isinstance(event, (list, str)):
+            return [await handle_whole(line, end)]
         if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
             # A large event is restored in a worker thread, awaited so no later event overtakes it.
             frames, restored, changed = await asyncio.to_thread(restorer.process, event, redact)
@@ -489,7 +491,7 @@ async def rehydrate_native_stream(
         return out
 
     async def handle_whole(line: str, end: str) -> bytes:
-        """A line whose event could not be handled as its format says."""
+        """A line whose event is not an object, or could not be handled (FAIL_OPEN)."""
         stripped = line.strip()
         is_data = not ndjson and stripped.startswith("data:")
         data = stripped[5:].strip() if is_data else stripped
@@ -526,13 +528,12 @@ async def rehydrate_native_stream(
             state["pending"] = pending
             for at, line in enumerate(lines):
                 end = "" if last and at == len(lines) - 1 and not text.endswith("\n") else "\n"
-                held = restorer.held()
+                fail_open = settings.SHIELD_FAILURE_MODE == "FAIL_OPEN"
+                held = restorer.held() if fail_open else {}
                 try:
                     pieces = await handle(line, end)
-                except StreamCapacityExceeded:
-                    raise
-                except Exception as exc:  # noqa: BLE001  # as on the chat stream: never sent as received
-                    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" and not isinstance(exc, EVENT_SHAPE_ERRORS):
+                except Exception as exc:  # noqa: BLE001  # as on the chat stream
+                    if isinstance(exc, StreamCapacityExceeded) or not fail_open:
                         raise
                     logger.warning("A native stream event could not be handled (%s); restored whole", type(exc).__name__)
                     restorer.put_back(held)

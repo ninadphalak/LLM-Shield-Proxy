@@ -25,7 +25,7 @@ from typing import Any, Callable
 # Text fields of any citation type that can quote a value the proxy replaced.
 _TEXT_FIELDS = ("cited_text", "document_title", "title")
 # Citation types whose `source` echoes text from the request (not an address the provider chose).
-_SOURCE_ECHO_TYPES = frozenset({"search_result_location"})
+_SOURCE_ECHO_TYPES = ("search_result_location",)
 
 
 def restore_citation(citation: Any, restore: Callable[[str], str]) -> bool:
