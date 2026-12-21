@@ -2046,6 +2046,41 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return raw_spans
 
 
+# Numbers and addresses that only look like a detected type, recognised by the shape or the
+# text right next to them. Each rule is narrow on purpose: a value it leaves alone has to be
+# one that cannot be the type it looks like, or one the text itself says is something else.
+_PORT_AFTER = re.compile(r":\d{1,5}(?![0-9])")
+# Last labels of host names that are not on the public internet (RFC 6762, RFC 8375, and
+# common internal ones), so an address on them cannot be anyone's mailbox.
+_PRIVATE_HOST_SUFFIXES = frozenset({"internal", "local", "localhost", "localdomain", "lan", "home", "corp", "intranet", "svc"})
+
+
+def _lookalike(text: str, span: _Span) -> bool:
+    """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
+    start, end, entity_type, matched = span
+    if entity_type == "EMAIL":
+        # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
+        # on a private host name, so no mailbox. "smtp://alice@gmail.com:587" names a public
+        # domain and may be a real address, so it is still replaced.
+        host = matched.rpartition("@")[2].lower()
+        return (
+            text[max(0, start - 3) : start] == "://"
+            and _PORT_AFTER.match(text, end) is not None
+            and ("." not in host or host.rpartition(".")[2] in _PRIVATE_HOST_SUFFIXES)
+        )
+    return False
+
+
+def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans` without lookalikes: the user and private host of a URL with a port. Version and
+    build numbers that look like an IP address or a phone are not covered, since text that
+    looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
+    REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
+    if settings.REDACT_LOOKALIKES:
+        return raw_spans
+    return [span for span in raw_spans if not _lookalike(text, span)]
+
+
 # Types found by what stands next to the value (a label, "born on", a street word) rather
 # than by the value's own shape. The same value written again without that context is not
 # found by the rule, so it is found as a repeat of the value (_with_repeats).
@@ -3265,6 +3300,7 @@ class PIIEngine:
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
+            raw_spans = _without_lookalikes(text, raw_spans)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
         choices = None

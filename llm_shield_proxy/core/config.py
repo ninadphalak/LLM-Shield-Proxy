@@ -957,6 +957,15 @@ class Settings(BaseSettings):
             "Bare hex is replaced either way."
         ),
     )
+    REDACT_LOOKALIKES: bool = Field(
+        default=False,
+        description=(
+            "Values that only look like a detected type: the user and host of a URL with a "
+            "port on a private host name ('postgres://app@db.internal:5432'), which is not a "
+            "mailbox. False (default) sends them unchanged in request text. True replaces "
+            "them, as 1.12.0 did."
+        ),
+    )
     DETECT_IPV6_ADDRESSES: bool = Field(
         default=True,
         description=(
