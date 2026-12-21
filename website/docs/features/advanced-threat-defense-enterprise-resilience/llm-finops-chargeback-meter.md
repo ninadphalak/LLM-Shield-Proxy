@@ -40,13 +40,24 @@ labels are limited. No tokens are lost: past a limit they are counted under the 
 * The first 200 model names get their own series. Later ones are counted as `model="other"`.
 * A model name is cut to 128 characters. It may hold letters, digits and `. _ - : / @`, and needs
   at least one letter. Any other text, an email address, and text that starts with `sk-` is
-  counted as `model="other"`, whatever the limits are set to.
+  counted as `model="other"`, whatever the limits are set to. This includes real model ids with
+  another character in them, such as `command-r+` or an id with a `#`.
 * Keys in `VALID_VIRTUAL_KEYS` always keep their own series. Of the other keys (clients that
   bring a provider key of their own) the first 500 do, later ones are `virtual_key_id="other"`.
 * Once 10,000 pairs of key and model have a series, a new pair is counted as `model="other"`.
-  `METRICS_MAX_MODEL_LABELS=0` removes this limit too.
+  The metric then uses about 16 MB. `METRICS_MAX_MODEL_LABELS=0` removes this limit too.
 
 The limits hold for each process and start again when it restarts.
+
+The rule for the text cleans the label. It does not detect personal data. Text written only in
+the allowed characters still shows in `/metrics`: a name such as `jane-roe`, a number after a
+prefix (`SSN-123-45-6789`, `tel:4155550100`), or a key that starts with something other than `sk-`.
+
+### The model in the audit record and in telemetry
+The `FINOPS_USAGE_METERED` audit record and the opt-in usage count (`ANONYMOUS_USAGE_TRACKING`)
+write the model name by the same rule: cut to 128 characters, `other` for text that is not written
+like a model id, `unknown` when the reply names no model. The limits on the number of names do not
+apply there, so each model id is still recorded for chargeback.
 
 *Note: The FastAPI `/metrics` route can be secured using the `METRICS_BEARER_TOKEN` environment variable.*
 

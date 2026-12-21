@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,10 +17,12 @@ from prometheus_client import CollectorRegistry, generate_latest
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import _global_settings, settings
 from llm_shield_proxy.observability import metrics
+from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 
 NAMES = ["virtual_key_id", "model", "type"]
 UPSTREAM = "https://api.openai.com/v1/chat/completions"
+TELEMETRY_URL = "https://telemetry.example.test/usage"
 CLIENT_KEY = "sk-proj-mock-key-" + "0123456789abcdef"
 
 
@@ -92,6 +95,7 @@ def test_real_model_ids_are_unchanged(model):
         ["gpt-4o", "Jane Roe"],
         {"name": "Jane Roe"},
         7,
+        "command-r+",  # real, but not written in the allowed characters: documented
     ],
 )
 def test_text_that_is_not_a_model_id_is_other(model):
@@ -101,6 +105,59 @@ def test_text_that_is_not_a_model_id_is_other(model):
 def test_a_long_name_is_cut_and_a_missing_one_is_unknown():
     assert metrics.model_label("m" * 100_000) == "m" * 128
     assert metrics.model_label(None) == metrics.model_label("") == "unknown"
+
+
+def test_a_long_text_is_cut_before_it_is_read():
+    seen = []
+    real = metrics._MODEL_NAME
+
+    class Spy:
+        def fullmatch(self, text):
+            seen.append(len(text))
+            return real.fullmatch(text)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(metrics, "_MODEL_NAME", Spy())
+        metrics.model_label("m" * 2_000_000)
+    assert seen == [128]
+
+
+@pytest.mark.parametrize("shown", [1, 5, 13, 16])  # how much of the domain is left by the cut
+def test_an_address_the_cut_goes_through_is_other(shown):
+    local = ("m" * 128 + "jane.roe@")[-(128 - shown) :]
+    assert metrics.model_label(local + "mail.example.com" + "x" * 200) == "other"
+
+
+def test_only_the_counter_itself_holds_the_limits_state(counter):
+    """Each series held a lock and three sets of its own: 38.7 MB at the pair limit, not 16."""
+    child = counter.labels(virtual_key_id="k", model="gpt-4o", type="prompt")
+    assert hasattr(counter, "_admission") and not hasattr(child, "_admission")
+    assert not any(isinstance(value, set) for value in vars(child).values())
+
+
+def test_threads_cannot_pass_the_limits_together(counter, monkeypatch):
+    class Slow(set):
+        """Gives the other threads a turn between reading the size and adding a value."""
+
+        def __len__(self):
+            size = super().__len__()
+            time.sleep(0.001)
+            return size
+
+    monkeypatch.setattr(_global_settings, "METRICS_MAX_MODEL_LABELS", 5)
+    monkeypatch.setattr(_global_settings, "METRICS_MAX_VIRTUAL_KEY_LABELS", 5)
+    counter._models, counter._keys, counter._pairs = Slow(), Slow(), Slow()
+
+    def work(thread: int) -> None:
+        for i in range(10):
+            _count(counter, f"k{thread}-{i}", f"m{thread}-{i}")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(work, range(8)))
+    series = _series(counter)
+    assert len({model for _key, model in series} - {"other"}) == 5
+    assert len({key for key, _model in series} - {"other"}) == 5
+    assert sum(series.values()) == 80
 
 
 def test_keys_clients_bring_are_limited_and_configured_keys_are_not(counter, monkeypatch):
@@ -151,14 +208,23 @@ def test_the_process_wide_counter_is_the_bounded_one():
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_text_typed_into_the_model_field_does_not_reach_metrics(httpx_mock, monkeypatch, counter, stream):
+def test_text_typed_as_the_model_reaches_no_metric_audit_record_or_telemetry(
+    httpx_mock, monkeypatch, counter, stream
+):
+    records = []
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", lambda level, entry, *rest: records.append(entry))
+    monkeypatch.setattr(settings, "TELEMETRY_ENABLED", True)
+    monkeypatch.setattr(settings, "ANONYMOUS_USAGE_TRACKING", True)
+    monkeypatch.setattr(settings, "TELEMETRY_ENDPOINT_URL", TELEMETRY_URL)
     monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", True, raising=False)
     monkeypatch.setattr(_global_settings, "_valid_virtual_keys_set", frozenset([CLIENT_KEY]))
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "unused", raising=False)
-    typed = "ask for Jane Roe"
+    typed = ["ask for Jane Roe", "jane.roe@example.com", "gpt-4o"]
+    if not stream:  # the usage count is sent for a reply that is not streamed
+        httpx_mock.add_response(url=TELEMETRY_URL, is_reusable=True)
     usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
     with TestClient(app) as client:  # one event loop, so the counting task outlives its request
-        for model in (typed, "gpt-4o"):
+        for model in typed:
             if stream:
                 event = {"id": "1", "model": model, "choices": [{"index": 0, "delta": {"content": "ok"}}], "usage": usage}
                 httpx_mock.add_response(
@@ -179,9 +245,16 @@ def test_text_typed_into_the_model_field_does_not_reach_metrics(httpx_mock, monk
             assert reply.status_code == 200
         # A streamed reply's tokens are counted in a thread, after the reply ends.
         deadline = time.monotonic() + 10
-        while len(counter._metrics) < 4 and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            metered = [entry["model"] for entry in records if entry["event"] == "FINOPS_USAGE_METERED"]
+            sent = [json.loads(r.content)["model"] for r in httpx_mock.get_requests() if str(r.url) == TELEMETRY_URL]
+            if len(metered) == 3 and (stream or len(sent) == 3):
+                break
             time.sleep(0.01)
     key = get_virtual_key_id(CLIENT_KEY)
     assert _series(counter).keys() == {(key, "other"), (key, "gpt-4o")}
-    assert "Jane" not in counter.scrape()
+    assert "jane" not in counter.scrape().lower()
+    assert sorted(metered) == ["gpt-4o", "other", "other"]
+    assert "jane" not in json.dumps(records, default=str).lower()
+    assert sorted(sent) == ([] if stream else ["gpt-4o", "other", "other"])
     assert f'llm_shield_tokens_total{{model="gpt-4o",type="prompt",virtual_key_id="{key}"}} 3.0' in counter.scrape()

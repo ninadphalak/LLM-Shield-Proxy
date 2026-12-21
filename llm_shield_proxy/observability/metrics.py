@@ -11,21 +11,30 @@ OTHER_LABEL = "other"
 # The characters model ids are written with (gpt-4o, meta-llama/Llama-3, ft:gpt-4o:org::id,
 # claude@20240620). At least one letter, so a phone or card number is not a model name.
 _MODEL_NAME = re.compile(r"(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9._\-:/@]+")
-# What else those characters can spell: an email address, or a provider key.
+# What else those characters can spell: an email address, or a provider key. This is a rule
+# for a label, not a detector: other text in those characters passes.
 _NOT_A_MODEL_NAME = re.compile(r"[^/@]@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}|^sk-")
+# An address the cut went through: its end is gone, so it no longer has the shape above.
+_CUT_IN_AN_ADDRESS = re.compile(r"[^/@]@[A-Za-z0-9.\-]*$")
 _MODEL_NAME_LENGTH = 128
-# (key, model) pairs with a series of their own, two series each at about 650 bytes: 13 MB.
+# (key, model) pairs with a series of their own, two series each: 16 MB measured when full.
 _MAX_TOKEN_PAIRS = 10_000
 
 
 def model_label(model: Any) -> str:
-    """`model` as a label value: cut to 128 characters, or "other" when it is not written
-    like a model id. Providers and local servers can echo the model text a client typed."""
+    """`model` as it may be written to a metric, an audit record or telemetry: cut to 128
+    characters, or "other" when it is not written like a model id. Providers and local
+    servers can echo the model text a client typed."""
     if model is None or model == "":
         return "unknown"
-    if not isinstance(model, str) or not _MODEL_NAME.fullmatch(model) or _NOT_A_MODEL_NAME.search(model):
+    if not isinstance(model, str):
         return OTHER_LABEL
-    return model[:_MODEL_NAME_LENGTH]
+    name = model[:_MODEL_NAME_LENGTH]  # cut first: the checks never read a long text
+    if not _MODEL_NAME.fullmatch(name) or _NOT_A_MODEL_NAME.search(name):
+        return OTHER_LABEL
+    if len(model) > _MODEL_NAME_LENGTH and _CUT_IN_AN_ADDRESS.search(name):
+        return OTHER_LABEL
+    return name
 
 
 class _TokensCounter(Counter):
@@ -39,6 +48,8 @@ class _TokensCounter(Counter):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        if self._labelvalues:
+            return  # one series: prometheus_client makes each with this class too
         self._admission = threading.Lock()
         self._models: Set[str] = set()
         self._keys: Set[str] = set()
