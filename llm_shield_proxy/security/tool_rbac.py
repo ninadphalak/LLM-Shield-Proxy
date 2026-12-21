@@ -2,7 +2,7 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, AsyncGenerator, Dict, Optional, Set
+from typing import Any, AsyncGenerator, Dict, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -12,6 +12,7 @@ import redis.asyncio as redis
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+from llm_shield_proxy.security.role_lists import read_string_list
 
 
 class ToolAccessForbiddenException(Exception):
@@ -339,6 +340,16 @@ class StreamingToolParser:
         return extracted
 
 
+def role_tool_sets(policy: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """(allowed, blocked) tool names of a role. The fail-closed sentinel, which denies every
+    tool, when either key holds something other than a string or a list of strings."""
+    allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
+    blocked = read_string_list(policy.get("blocked_tools", []), "blocked_tools")
+    if allowed is None or blocked is None:
+        return {"_FAIL_CLOSED_"}, set()
+    return set(allowed), set(blocked)
+
+
 class RBACValidator:
     """
     Fail-Closed Execution validator that validates tool names dynamically across SSE streams or batch JSON-RPC.
@@ -362,8 +373,7 @@ class RBACValidator:
         Uses fail-closed deterministic tool rejection.
         """
         policy = await self.resolver.resolve_policy(virtual_key)
-        allowed = set(policy.get("allowed_tools", []))
-        blocked = set(policy.get("blocked_tools", []))
+        allowed, blocked = role_tool_sets(policy)
 
         parser = StreamingToolParser()
         try:

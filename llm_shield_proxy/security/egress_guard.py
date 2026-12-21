@@ -42,6 +42,8 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, List, Optional, Sequence, Union
 from urllib.parse import urlsplit, urlunsplit
 
+from llm_shield_proxy.security.role_lists import read_string_list, report_unusable
+
 logger = logging.getLogger(__name__)
 
 IPNetwork = Union["ipaddress.IPv4Network", "ipaddress.IPv6Network"]
@@ -128,7 +130,8 @@ def compile_policy(policy: Optional[dict]) -> CompiledEgressPolicy:
     Missing/absent keys fall back to safe defaults: DEFAULT_BLOCK mode (any host
     permitted unless its resolved IP lands in a denied CIDR) with just the baseline
     denylist -- i.e. a caller that supplies no egress policy still gets SSRF/metadata
-    protection for free.
+    protection for free. Raises `EgressPolicyViolationError` when `additional_denied_cidrs`
+    cannot be read.
     """
     policy = policy or {}
     # An absent key is not a misconfiguration: the documented default applies. A key
@@ -149,12 +152,24 @@ def compile_policy(policy: Optional[dict]) -> CompiledEgressPolicy:
             )
             mode = "ALLOWLIST_ONLY"
 
-    extra_cidrs = policy.get("additional_denied_cidrs") or []
-    networks = tuple(
-        ipaddress.ip_network(cidr, strict=False) for cidr in (*BASELINE_DENIED_CIDRS, *extra_cidrs)
+    # Null is the same as an absent key for both lists. An `additional_denied_cidrs` that
+    # cannot be read refuses the URL: which ranges it meant to deny is not known.
+    raw_cidrs = policy.get("additional_denied_cidrs")
+    extra_cidrs = read_string_list(raw_cidrs, "additional_denied_cidrs") if raw_cidrs is not None else []
+    if extra_cidrs is None:
+        raise EgressPolicyViolationError(url="", host="", reason="unusable_additional_denied_cidrs")
+    try:
+        extra_networks = [ipaddress.ip_network(cidr, strict=False) for cidr in extra_cidrs]
+    except ValueError:
+        report_unusable("additional_denied_cidrs", raw_cidrs, "a list of IP address ranges in CIDR form")
+        raise EgressPolicyViolationError(url="", host="", reason="unusable_additional_denied_cidrs") from None
+    raw_domains = policy.get("allowed_domains")
+    domains = read_string_list(raw_domains, "allowed_domains") if raw_domains is not None else []
+    return CompiledEgressPolicy(
+        mode=mode,
+        denied_networks=(*BASELINE_DENIED_NETWORKS, *extra_networks),
+        allowed_domains=tuple(domain.lower() for domain in domains or []),
     )
-    allowed_domains = tuple(str(d).lower() for d in (policy.get("allowed_domains") or []))
-    return CompiledEgressPolicy(mode=mode, denied_networks=networks, allowed_domains=allowed_domains)
 
 
 def _domain_allowed(host: str, allowed_domains: Sequence[str]) -> bool:

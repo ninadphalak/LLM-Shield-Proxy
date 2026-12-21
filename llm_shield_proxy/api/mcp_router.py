@@ -8,7 +8,8 @@ requests and JSON-RPC 2.0 batch arrays per spec.
 Callers authenticate exactly as on the guard API: the X-Shield-Virtual-Key (or Bearer)
 value must match VALID_VIRTUAL_KEYS, else the request is refused with HTTP 401 before
 the body is read. OVERRIDE_CLIENT_AUTH=true admits unmatched callers as "anonymous"
-(policy looked up as "anonymous", X-Shield-Upstream-URL ignored). The caller then passes
+(policy looked up as "anonymous", X-Shield-Upstream-URL ignored). With AIR_GAPPED_MODE on,
+an authenticated request with that header is refused with HTTP 403. The caller then passes
 the per-key policy layer the provider and guard routes run (`enforce_key_policy` in
 api/main.py): policies.yaml role, FAIL_CLOSED refusal of a key without one, agent identity,
 rate limit. The role's settings apply to the rest of the request.
@@ -17,6 +18,8 @@ Policy keys honoured here, beyond `allowed_tools` / `blocked_tools` and the egre
 documented in `security/egress_guard.py`:
 
     "allowed_resources": ["file:///docs/*", "https://kb.example.com/*"]
+
+One string is read as a list of one entry; see `security/role_lists.py` for other forms.
 
 `resources/read` is default-deny: the requested `uri` must match one of these
 `fnmatch` patterns (case-sensitive; `*` also matches `/`), compared against the URI
@@ -68,7 +71,8 @@ from llm_shield_proxy.security.egress_guard import (
     scan_arguments,
 )
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
-from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver
+from llm_shield_proxy.security.role_lists import read_string_list
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver, role_tool_sets
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +168,15 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
 
 def _warn_for_empty_allowlist(policy: Dict[str, Any], mode: str, *, phase: str) -> None:
     """Make an empty MCP allowlist visible without conflating its two supported semantics."""
-    if policy.get("allowed_tools"):
+    allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
+    if allowed is None or read_string_list(policy.get("blocked_tools", []), "blocked_tools") is None:
+        logger.warning(
+            "The MCP route is enabled and a tool list of the %s policy cannot be read. "
+            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings.",
+            phase,
+        )
+        return
+    if allowed:
         return
 
     if mode == "BLOCKLIST_ONLY":
@@ -245,13 +257,18 @@ def _authenticate_caller(
     return None, False
 
 
+def _names_upstream(x_shield_upstream_url: Optional[str], authenticated: bool) -> bool:
+    """Whether the caller chooses the MCP server: the header of an anonymous caller does not count."""
+    return authenticated and bool(x_shield_upstream_url and x_shield_upstream_url.strip())
+
+
 def _resolve_upstream_url(x_shield_upstream_url: Optional[str], *, authenticated: bool = True) -> Optional[str]:
     """Resolves upstream MCP target from X-Shield-Upstream-URL or UPSTREAM_MCP_BASE_URL env var.
 
     Only an authenticated caller may redirect the gateway with the header (the target is
     still egress-checked); an anonymous OVERRIDE_CLIENT_AUTH caller gets the operator's.
     """
-    if authenticated and x_shield_upstream_url and x_shield_upstream_url.strip():
+    if x_shield_upstream_url and _names_upstream(x_shield_upstream_url, authenticated):
         return x_shield_upstream_url.strip()
     return os.environ.get("UPSTREAM_MCP_BASE_URL")
 
@@ -338,10 +355,10 @@ def _is_resource_forbidden(uri: Any, policy: Dict[str, Any]) -> bool:
         return True  # an escape that is not UTF-8
     if normalized is None:
         return True
-    patterns = policy.get("allowed_resources") or []
-    if not isinstance(patterns, (list, tuple)):
-        return True
-    return not any(isinstance(p, str) and p and fnmatch.fnmatchcase(normalized, p) for p in patterns)
+    value = policy.get("allowed_resources")
+    # None after a value of another form too: no pattern then grants anything.
+    patterns = read_string_list(value, "allowed_resources") if value is not None else None
+    return not any(fnmatch.fnmatchcase(normalized, p) for p in patterns or [])
 
 
 def _check_depth(value: Any, depth: int = 0) -> None:
@@ -810,8 +827,7 @@ async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -
     from llm_shield_proxy.core.config import settings
 
     policy = await policy_resolver.resolve_policy(virtual_key)
-    allowed = set(policy.get("allowed_tools", []))
-    blocked = set(policy.get("blocked_tools", []))
+    allowed, blocked = role_tool_sets(policy)
     if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE == "DENY_ALL":
         allowed.add(FAIL_CLOSED_SENTINEL)
     return allowed, blocked, policy
@@ -846,6 +862,26 @@ async def mcp_gateway(
         return refused
     # One id for limits, profile and audit records, as on the provider routes.
     audit_id = request.state.virtual_key_id
+
+    # Refused before the body is read and before any lookup of the name.
+    if settings.AIR_GAPPED_MODE and _names_upstream(x_shield_upstream_url, authenticated):
+        AuditLogger.log_security_event(
+            event_type="mcp_egress_policy_violation",
+            severity="CRITICAL",
+            details={
+                "reason": "air_gapped_mode",
+                "method": "upstream_routing",
+                "blocked_url": _redact_url_for_audit(x_shield_upstream_url or ""),
+            },
+            virtual_key_id=audit_id,
+        )
+        return _jsonrpc_error_response(
+            None,
+            JSONRPC_EGRESS_FORBIDDEN,
+            "X-Shield-Upstream-URL is not available: with AIR_GAPPED_MODE on, /v1/mcp calls only "
+            "the MCP server in UPSTREAM_MCP_BASE_URL. Remove the header.",
+            status_code=403,
+        )
 
     try:
         raw_body = await _read_body_capped(request, settings.MAX_PAYLOAD_SIZE_BYTES)
