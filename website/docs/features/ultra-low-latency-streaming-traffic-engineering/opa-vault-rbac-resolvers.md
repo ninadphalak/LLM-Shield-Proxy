@@ -43,6 +43,7 @@ flowchart TD
 ## Implementation Details & Edge Cases
 * **Duplicate Refresh Control:** An in-flight lock prevents the proxy from launching multiple concurrent background refreshes for the same tenant key. 
 * **Fail-Closed Resilience:** If the background task encounters a network error, it logs an audit event and sets a short retry window. It does not crash the proxy.
+* **OPA answers:** The policy is the object under `result` in OPA's answer. An answer with no `result` (OPA leaves it out when the decision is undefined) or with a `result` that is not an object holds no policy. The key is then denied every tool, as when OPA cannot be reached, answers with an error status or sends JSON that does not parse. This holds with `SHIELD_FAILURE_MODE=FAIL_OPEN` too. The audit event `rbac_fetch_failure` names the cause, and the proxy asks OPA again after about 5 seconds. An empty object (`"result": {}`) is a policy with empty lists, and `MCP_EMPTY_ALLOWLIST_MODE` decides what it allows. To give keys without a rule a policy of their own, add a default to the Rego rule that `OPA_URL` points at, for example `default policy := {"allowed_tools": [], "blocked_tools": ["delete_all"]}`.
 
 ## FAQ
 
