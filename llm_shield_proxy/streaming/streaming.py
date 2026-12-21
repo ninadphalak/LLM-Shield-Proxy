@@ -1555,7 +1555,9 @@ async def rehydrate_sse_stream(
                                             "model": cached_model,
                                             "choices": [
                                                 {
-                                                    "index": data_obj.get("index", 0),
+                                                    # An OpenAI client has one choice. The Anthropic
+                                                    # index counts content blocks, not choices.
+                                                    "index": 0,
                                                     "delta": {"content": rehydrated_content},
                                                 }
                                             ],
@@ -1631,7 +1633,9 @@ async def rehydrate_sse_stream(
                                             "model": cached_model,
                                             "choices": [
                                                 {
-                                                    "index": data_obj.get("index", 0),
+                                                    # An OpenAI client has one choice. The Anthropic
+                                                    # index counts content blocks, not choices.
+                                                    "index": 0,
                                                     "delta": {"content": rehydrated_content},
                                                 }
                                             ],
