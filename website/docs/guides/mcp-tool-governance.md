@@ -197,7 +197,7 @@ The log gets one `ERROR` line that names the key and the type of its value, neve
 
 ### Authentication and `resources/read`
 
-`/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).
+`/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). With `AIR_GAPPED_MODE` on, a request with `X-Shield-Upstream-URL` is refused with HTTP 403 (`-32003`) before any DNS lookup or call; the gateway calls the server in `UPSTREAM_MCP_BASE_URL` directly, not through `EGRESS_GATEWAY_URL`. Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).
 
 After the key check, and still before the body is read, `/v1/mcp` runs the same per-key policy checks as the provider routes and the guard API:
 
@@ -321,7 +321,7 @@ The proxy dynamically filters `tools/list` responses based on the caller's allow
 
 ## 4. Client Configuration Recipes
 
-Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers.
+Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy.
 
 ### 4.1 Claude Desktop
 

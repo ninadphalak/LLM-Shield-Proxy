@@ -8,7 +8,8 @@ requests and JSON-RPC 2.0 batch arrays per spec.
 Callers authenticate exactly as on the guard API: the X-Shield-Virtual-Key (or Bearer)
 value must match VALID_VIRTUAL_KEYS, else the request is refused with HTTP 401 before
 the body is read. OVERRIDE_CLIENT_AUTH=true admits unmatched callers as "anonymous"
-(policy looked up as "anonymous", X-Shield-Upstream-URL ignored). The caller then passes
+(policy looked up as "anonymous", X-Shield-Upstream-URL ignored). With AIR_GAPPED_MODE on,
+a request with that header is refused with HTTP 403. The caller then passes
 the per-key policy layer the provider and guard routes run (`enforce_key_policy` in
 api/main.py): policies.yaml role, FAIL_CLOSED refusal of a key without one, agent identity,
 rate limit. The role's settings apply to the rest of the request.
@@ -248,13 +249,18 @@ def _authenticate_caller(
     return None, False
 
 
+def _names_upstream(x_shield_upstream_url: Optional[str], authenticated: bool) -> bool:
+    """Whether the caller chooses the MCP server: the header of an anonymous caller does not count."""
+    return authenticated and bool(x_shield_upstream_url and x_shield_upstream_url.strip())
+
+
 def _resolve_upstream_url(x_shield_upstream_url: Optional[str], *, authenticated: bool = True) -> Optional[str]:
     """Resolves upstream MCP target from X-Shield-Upstream-URL or UPSTREAM_MCP_BASE_URL env var.
 
     Only an authenticated caller may redirect the gateway with the header (the target is
     still egress-checked); an anonymous OVERRIDE_CLIENT_AUTH caller gets the operator's.
     """
-    if authenticated and x_shield_upstream_url and x_shield_upstream_url.strip():
+    if x_shield_upstream_url and _names_upstream(x_shield_upstream_url, authenticated):
         return x_shield_upstream_url.strip()
     return os.environ.get("UPSTREAM_MCP_BASE_URL")
 
@@ -848,6 +854,26 @@ async def mcp_gateway(
         return refused
     # One id for limits, profile and audit records, as on the provider routes.
     audit_id = request.state.virtual_key_id
+
+    # Refused before the body is read and before any lookup of the name.
+    if settings.AIR_GAPPED_MODE and _names_upstream(x_shield_upstream_url, authenticated):
+        AuditLogger.log_security_event(
+            event_type="mcp_egress_policy_violation",
+            severity="CRITICAL",
+            details={
+                "reason": "air_gapped_mode",
+                "method": "upstream_routing",
+                "blocked_url": _redact_url_for_audit(x_shield_upstream_url or ""),
+            },
+            virtual_key_id=audit_id,
+        )
+        return _jsonrpc_error_response(
+            None,
+            JSONRPC_EGRESS_FORBIDDEN,
+            "X-Shield-Upstream-URL is not available: with AIR_GAPPED_MODE on, /v1/mcp calls only "
+            "the MCP server in UPSTREAM_MCP_BASE_URL. Remove the header.",
+            status_code=403,
+        )
 
     try:
         raw_body = await _read_body_capped(request, settings.MAX_PAYLOAD_SIZE_BYTES)
