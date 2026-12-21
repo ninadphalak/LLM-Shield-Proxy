@@ -62,10 +62,14 @@ Every provider call on the proxy routes, retries included, goes to the egress ga
 | `UPSTREAM_BASE_URL` | Replaced by `EGRESS_GATEWAY_URL`. |
 | `FALLBACK_BASE_URL` with the scheme, host and port of `EGRESS_GATEWAY_URL` | Called through the gateway, at its own path (for example `http://egress-proxy.internal:8080/second-provider`). |
 | Any other `FALLBACK_BASE_URL` | Not called. The client gets the gateway's own error, the log has a warning, and the start-up summary says `Failover: off`. |
-| `X-Upstream-Base-Url` or `X-Shield-Fallback-Url`, where the client may use it (`ALLOW_CLIENT_UPSTREAM_OVERRIDE`) | Refused with `HTTP 403` before any call. |
+| `X-Upstream-Base-Url`, with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` on | Refused with `HTTP 403` before any call. |
+| `X-Shield-Fallback-Url`, with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` and `ENABLE_RETRY_FAILOVER` on | Refused with `HTTP 403` before any call on a `POST` with a JSON object body. Other requests never fail over and ignore the header. |
 
 To fail over to a second provider, let the gateway do it, or point `FALLBACK_BASE_URL` at a path
-on the gateway.
+on the gateway. A user and password in either URL (`http://user:password@egress-proxy.internal:8080`)
+are sent to the gateway as `Authorization: Basic`, in place of any other `Authorization` value.
+
+The MCP gateway route (`/v1/mcp`) calls the configured `UPSTREAM_MCP_BASE_URL` directly.
 
 ### 4. Streaming behavior
 

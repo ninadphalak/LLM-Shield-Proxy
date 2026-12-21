@@ -497,7 +497,8 @@ a URL gets the same answer in every process.
 The path and query of a base URL the client sends in `X-Upstream-Base-Url` or
 `X-Shield-Fallback-Url` (with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` on) follow the same policy, before
 any provider call. Each is scanned as a URL of its own, with the limits below; an error message
-starts with the header's name. Its query is never forwarded.
+starts with the header's name. Only the path is forwarded: the query, a fragment (`#part`) and a
+matrix parameter on the last segment (`;team=a`) are dropped.
 
 Under `redact` and `block`:
 

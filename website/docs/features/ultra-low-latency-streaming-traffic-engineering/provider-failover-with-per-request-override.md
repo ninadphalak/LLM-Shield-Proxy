@@ -33,7 +33,7 @@ flowchart TD
 
 ## Implementation Details & Edge Cases
 * **Target Approval:** Egress policies must explicitly allow the URLs provided in `X-Shield-Fallback-URL`. The proxy will reject unauthorized override attempts.
-* **Air-gapped mode:** With `AIR_GAPPED_MODE` on, a request with `X-Shield-Fallback-URL` is refused with `HTTP 403`, and `FALLBACK_BASE_URL` is used only when it is on the egress gateway. See [Internal Egress Gateway Mode](/docs/features/air-gapped-egress).
+* **Air-gapped mode:** With `AIR_GAPPED_MODE` on, a request that could use `X-Shield-Fallback-URL` is refused with `HTTP 403`, and `FALLBACK_BASE_URL` is used only when it is on the egress gateway. See [Internal Egress Gateway Mode](/docs/features/air-gapped-egress).
 * **Replay Risk:** LLM requests are not perfectly idempotent. While the proxy only retries on specific network/infrastructure errors, a failed attempt might have reached the provider and consumed quota before timing out.
 
 ## FAQ
