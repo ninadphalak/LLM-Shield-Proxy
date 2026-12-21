@@ -18,6 +18,8 @@ documented in `security/egress_guard.py`:
 
     "allowed_resources": ["file:///docs/*", "https://kb.example.com/*"]
 
+One string is read as a list of one entry; see `security/role_lists.py` for other forms.
+
 `resources/read` is default-deny: the requested `uri` must match one of these
 `fnmatch` patterns (case-sensitive; `*` also matches `/`), compared against the URI
 percent-decoded until stable. A URI with a `.` or `..` segment (in any encoding), an
@@ -68,7 +70,8 @@ from llm_shield_proxy.security.egress_guard import (
     scan_arguments,
 )
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
-from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver
+from llm_shield_proxy.security.role_lists import read_string_list
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver, role_tool_sets
 
 logger = logging.getLogger(__name__)
 
@@ -338,10 +341,10 @@ def _is_resource_forbidden(uri: Any, policy: Dict[str, Any]) -> bool:
         return True  # an escape that is not UTF-8
     if normalized is None:
         return True
-    patterns = policy.get("allowed_resources") or []
-    if not isinstance(patterns, (list, tuple)):
-        return True
-    return not any(isinstance(p, str) and p and fnmatch.fnmatchcase(normalized, p) for p in patterns)
+    value = policy.get("allowed_resources")
+    # None after a value of another form too: no pattern then grants anything.
+    patterns = read_string_list(value, "allowed_resources") if value is not None else None
+    return not any(p and fnmatch.fnmatchcase(normalized, p) for p in patterns or [])
 
 
 def _check_depth(value: Any, depth: int = 0) -> None:
@@ -810,8 +813,7 @@ async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -
     from llm_shield_proxy.core.config import settings
 
     policy = await policy_resolver.resolve_policy(virtual_key)
-    allowed = set(policy.get("allowed_tools", []))
-    blocked = set(policy.get("blocked_tools", []))
+    allowed, blocked = role_tool_sets(policy)
     if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE == "DENY_ALL":
         allowed.add(FAIL_CLOSED_SENTINEL)
     return allowed, blocked, policy

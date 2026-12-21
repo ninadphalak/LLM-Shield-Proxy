@@ -171,6 +171,30 @@ class YamlPolicyResolver(BasePolicyResolver):
 app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 ```
 
+### Accepted values for the list keys
+
+This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_domains` and `additional_denied_cidrs`, from every resolver (Redis, OPA, Vault or your own).
+
+| Value | Read as |
+| :--- | :--- |
+| A list of strings | Its entries. |
+| One string, `blocked_tools: shell_exec` | A list with that one entry. `"a,b"` is one entry named `a,b`, not two. |
+| An empty list or an empty string | An empty list. For `allowed_tools`, `MCP_EMPTY_ALLOWLIST_MODE` decides what that allows. |
+| Key absent | An empty list, as above. |
+| Key present with no value (`null`) | `allowed_tools`, `blocked_tools`: refused, see below. The other three keys: an empty list. |
+| Anything else: a number, `true` / `false`, a mapping, or a list with an entry that is not a string | Refused, see below. |
+
+A value that is refused is never read as an empty list. What the gateway does instead depends on the key:
+
+| Key | With a value that is refused |
+| :--- | :--- |
+| `allowed_tools`, `blocked_tools` | Every call of the role is refused (`-32003`), `tools/list` and `resources/read` included. |
+| `allowed_resources` | Every `resources/read` is refused. |
+| `allowed_domains` | No host is allowed under `egress_mode: ALLOWLIST_ONLY`. `DEFAULT_BLOCK` does not use this key. |
+| `additional_denied_cidrs` | Every call is refused. An entry that is not an IP address range has the same effect. |
+
+The log gets one `ERROR` line that names the key and the type of its value, never the value. Correct the role to serve the calls again.
+
 ### Authentication and `resources/read`
 
 `/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).

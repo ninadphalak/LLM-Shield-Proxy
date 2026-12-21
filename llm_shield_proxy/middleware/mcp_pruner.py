@@ -8,6 +8,7 @@ import redis.asyncio as redis
 
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.egress_guard import EgressPolicyViolationError, resolve_pinned_target
+from llm_shield_proxy.security.tool_rbac import role_tool_sets
 
 
 class MCPDiscoveryPrunerMiddleware:
@@ -151,8 +152,7 @@ class MCPDiscoveryPrunerMiddleware:
                 })
                 return await self._send_error(send, 403, error_payload, is_json=True)
 
-            allowed = set(policy.get("allowed_tools", []))
-            blocked = set(policy.get("blocked_tools", []))
+            allowed, blocked = role_tool_sets(policy)
 
             # An absent counter must read as a generation INCR can never return.
             # Redis INCR on a missing key yields 1, so defaulting the read to
