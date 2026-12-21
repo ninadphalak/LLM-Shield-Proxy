@@ -52,7 +52,12 @@ from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
-from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, pii_engine, scan_budget_error_message
+from llm_shield_proxy.engines.pii_engine import (
+    ScanBudgetExceeded,
+    pii_engine,
+    scan_budget_error_message,
+    scan_limit_setting,
+)
 from llm_shield_proxy.engines.vault import (
     Vault,
     VaultEntryLimitExceeded,
@@ -498,12 +503,15 @@ async def guard_redact(
             )
         redacted = scanned.body
     except ScanBudgetExceeded as budget_error:
+        setting = scan_limit_setting(budget_error.limit)
         _warn_rate_limited(
-            ("/v1/guard/redact", "PAYLOAD_MAX_SCAN_CHARS"),
-            "%s refused a request with 413: PAYLOAD_MAX_SCAN_CHARS is %d, the most text one request "
-            "may scan. Raise PAYLOAD_MAX_SCAN_CHARS to accept it.",
+            ("/v1/guard/redact", setting),
+            "%s refused a request with 413: %s is %d, the most text %s. Raise %s to accept it.",
             "/v1/guard/redact",
+            setting,
             budget_error.limit,
+            "one request may scan" if setting == "PAYLOAD_MAX_SCAN_CHARS" else "the name model reads at once",
+            setting,
         )
         return _error(413, scan_budget_error_message(budget_error.limit), "scan_budget_exceeded")
     except VaultEntryLimitExceeded as limit_error:

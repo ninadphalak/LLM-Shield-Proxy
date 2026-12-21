@@ -19,6 +19,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   `PAYLOAD_MAX_REDACT_STRING_LENGTH` outside a known media field, only the first and last 256
   characters are inspected; a value base64-encoded inside such a binary file is not found. Text is scanned in full whatever its length, up to
   `PAYLOAD_MAX_SCAN_CHARS` per request; past that the request is refused, not forwarded.
+- The local name model (`ONNX_MODEL_PATH`) reads a text up to `ONNX_MAX_WINDOWS_PER_TEXT` windows
+  of 512 tokens. A request with a longer text is refused under `FAIL_CLOSED`. Under `FAIL_OPEN`,
+  names past that point are forwarded and a WARNING is logged. In a streamed reply, one piece of
+  text is read up to one window. Each window takes a model run, so a long text is slow to scan.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.

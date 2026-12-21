@@ -8,6 +8,11 @@ cases on the real model.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
+import logging
+import random
 import re
 import types
 
@@ -16,8 +21,10 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import onnx_names
 from llm_shield_proxy.engines.onnx_names import names_in
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import NameScanLimitExceeded, pii_engine
+from llm_shield_proxy.engines.vault import Vault
 
 client = TestClient(app)
 KEY = "vk-name-model"
@@ -25,8 +32,8 @@ MODEL_TOKENS = 512
 
 
 class NameModel:
-    """Tokenizer and model in one. Each word or punctuation mark is one token; a capitalised word
-    is a name. `closing` adds [CLS] and [SEP], as BERT tokenizers do; `label_special` makes the
+    """Tokenizer and model in one. Each word or punctuation mark is one token. Two or more
+    capitalised words in a row are a name; one alone is not, so half a name is not found. `closing` adds [CLS] and [SEP], as BERT tokenizers do; `label_special` makes the
     model label those as names too, which a real model can."""
 
     CLS, SEP, WORD, NAME = 101, 102, 1, 2
@@ -34,8 +41,10 @@ class NameModel:
     def __init__(self, closing: bool = True, label_special: bool = False) -> None:
         self.closing, self.label_special = closing, label_special
         self.sizes: list = []
+        self.encoded: list = []
 
     def encode(self, text):
+        self.encoded.append(len(text))
         found = [(m.start(), m.end()) for m in re.finditer(r"\w+|[^\w\s]", text)]
         ids = [self.NAME if text[start].isupper() else self.WORD for start, _end in found]
         special = [0] * len(ids)
@@ -56,7 +65,11 @@ class NameModel:
         self.sizes.append(ids.shape[1])
         if ids.shape[1] > MODEL_TOKENS:
             raise RuntimeError("the model takes 512 tokens")
-        named = (ids == self.NAME) | (self.label_special & (ids > 100))
+        capital = ids == self.NAME
+        named = np.zeros_like(capital)
+        named[:, 1:] |= capital[:, 1:] & capital[:, :-1]
+        named[:, :-1] |= capital[:, 1:] & capital[:, :-1]
+        named |= self.label_special & (ids > 100)
         return [np.stack([~named, named], axis=2).astype(np.float32)]
 
 
@@ -68,7 +81,7 @@ def provider(monkeypatch, httpx_mock):
         "VALID_VIRTUAL_KEYS": KEY, "_valid_virtual_keys_set": frozenset({KEY}),
         "UPSTREAM_BASE_URL": "https://api.openai.com", "UPSTREAM_API_KEY": "sk-proxy-global-key",
         "SHIELD_FAILURE_MODE": "FAIL_CLOSED", "ENABLE_AGENT_BREAKER": False, "ENABLE_CANARY_TRIPWIRE": False,
-        "REDACTION_DISABLED_TYPES": "",
+        "REDACTION_DISABLED_TYPES": "", "ONNX_MAX_WINDOWS_PER_TEXT": 4,
     }.items():
         monkeypatch.setattr(settings, name, value)
     httpx_mock.add_response(
@@ -83,8 +96,6 @@ def provider(monkeypatch, httpx_mock):
             json={"model": "gpt-4o", "messages": [{"role": "user", "content": text}]},
         )
         sent = httpx_mock.get_requests()[before:]
-        import json
-
         return response.status_code, json.loads(sent[-1].content)["messages"][0]["content"] if sent else None, response
 
     return post
@@ -124,3 +135,211 @@ def test_added_tokens_end_a_name_and_are_never_part_of_one():
     assert names_in([1, 0, 0, 1, 1], offsets, special) == []
     assert names_in([0, 0, 1, 0, 0], offsets, special) == [(5, 9)]
     assert names_in([], []) == []
+
+
+# A text longer than the model's input. ROOM words fit one window with [CLS] and [SEP]; each
+# further window adds STEP words, so LONGEST words fit the four windows the fixture allows.
+
+ROOM = MODEL_TOKENS - 2
+STEP = ROOM - onnx_names.OVERLAP_TOKENS
+LONGEST = ROOM + 3 * STEP
+
+
+def _words(count: int, *names: tuple, stop: str = "") -> str:
+    """`count` words, with each (position, name) of `names` written over the words there."""
+    words = ["word"] * count
+    for position, name in names:
+        parts = name.split()
+        words[position : position + len(parts)] = parts
+    return " ".join(words) + stop
+
+
+def test_every_name_in_a_long_text_is_replaced_and_nothing_else_changes(monkeypatch, provider):
+    model = _use(monkeypatch)
+    text = _words(LONGEST, (0, "Ann Lee"), (700, "Ravi Kumar"), (1200, "Mei Chen"), (LONGEST - 2, "Omar Haddad"))
+
+    status, received, _reply = provider(text)
+
+    assert status == 200
+    tokens = re.findall(r"\[PERSON_\d+\]", received)
+    assert len(set(tokens)) == 4
+    for token, name in zip(tokens, ("Ann Lee", "Ravi Kumar", "Mei Chen", "Omar Haddad")):
+        received = received.replace(token, name)
+    assert received == text
+    assert model.sizes == [MODEL_TOKENS] * 4
+
+
+@pytest.mark.parametrize("how", HOW, ids=["closing token", "no closing token", "closing token labelled"])
+@pytest.mark.parametrize("stop", ["", "."])
+@pytest.mark.parametrize("words", [ROOM - 1, ROOM, ROOM + 1, ROOM + 2, ROOM + STEP, ROOM + STEP + 1, LONGEST - 1])
+def test_a_name_that_ends_a_window_is_replaced(monkeypatch, provider, how, stop, words):
+    _use(monkeypatch, **how)
+    status, received, _reply = provider(_words(words, (words - 2, "Ravi Kumar"), stop=stop))
+    assert (status, received) == (200, _words(words, (words - 2, "[PERSON_1]")).removesuffix(" word") + stop)
+
+
+def test_a_name_across_a_window_edge_is_one_name(monkeypatch):
+    pytest.importorskip("numpy")
+    _use(monkeypatch)
+    name = "Maria Ruiz"
+    for position in [*range(STEP - 8, STEP + 8), *range(ROOM - 8, ROOM + 8), *range(2 * STEP - 8, 2 * STEP + 8)]:
+        text = _words(1300, (position, name))
+        at = text.index(name)
+        assert pii_engine.detect_spans(text) == [(at, at + len(name), "PERSON", name)], position
+
+
+def test_a_long_text_is_given_to_the_tokenizer_in_parts(monkeypatch):
+    """The names found do not depend on where the parts are cut, and no part is long."""
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(settings, "ONNX_MAX_WINDOWS_PER_TEXT", 64)
+    text = _words(9000, *((position, "Ravi Kumar") for position in range(3, 8990, 7)))
+    found = []
+    for part in (1000, 16_384, len(text)):
+        monkeypatch.setattr(onnx_names, "_PART_CHARS", part)
+        model = _use(monkeypatch)
+        found.append(pii_engine.detect_spans(text))
+        assert max(model.encoded) <= part
+        assert max(model.sizes) <= MODEL_TOKENS
+    assert found[0] == found[1] == found[2]
+    assert len(found[0]) == text.count("Ravi Kumar")
+
+
+def test_a_text_that_fits_the_model_is_read_once_as_the_tokenizer_gave_it(monkeypatch, provider):
+    model = _use(monkeypatch)
+    assert provider(_words(ROOM, (5, "Ravi Kumar")))[0] == 200
+    assert model.sizes == [MODEL_TOKENS] and len(model.encoded) == 1
+
+
+# A text longer than the windows allowed.
+
+
+def _over_the_limit() -> str:
+    return _words(LONGEST + 1, (3, "Ravi Kumar"), (LONGEST - 1, "Omar Haddad"))
+
+
+def test_a_text_past_the_limit_is_refused_under_fail_closed(monkeypatch, provider, caplog):
+    caplog.set_level(logging.DEBUG)
+    _use(monkeypatch)
+
+    status, received, reply = provider(_over_the_limit())
+
+    assert (status, received) == (413, None)
+    error = reply.json()["error"]
+    assert error["type"] == "scan_budget_exceeded"
+    assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in error["message"] and "PAYLOAD_MAX_SCAN_CHARS" not in error["message"]
+    assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in caplog.text
+    for said in (reply.text, caplog.text):
+        assert "Ravi" not in said and "Haddad" not in said
+
+
+def test_a_text_past_the_limit_is_forwarded_with_a_warning_under_fail_open(monkeypatch, provider, caplog):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    model = _use(monkeypatch)
+
+    status, received, _reply = provider(_over_the_limit())
+
+    assert status == 200 and "Ravi" not in received
+    assert len(model.sizes) == 4
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING and "ONNX_MAX_WINDOWS_PER_TEXT" in r.getMessage()]
+    assert len(warned) == 1
+    assert "Ravi" not in caplog.text and "Haddad" not in caplog.text
+
+
+def test_the_guard_route_refuses_a_text_past_the_limit_and_names_the_setting(monkeypatch, caplog):
+    pytest.importorskip("numpy")
+    from llm_shield_proxy.api import guard_router
+
+    guard_router._limit_log_last.clear()
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "ONNX_MAX_WINDOWS_PER_TEXT", 4)
+    _use(monkeypatch)
+
+    response = client.post(
+        "/v1/guard/redact",
+        headers={"X-Session-ID": "name-model", "Authorization": "Bearer dev-key"},
+        json={"texts": ["short", _over_the_limit()]},
+    )
+
+    assert response.status_code == 413
+    assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in response.json()["error"]["message"]
+    [line] = [r.getMessage() for r in caplog.records if "refused a request with 413" in r.getMessage()]
+    assert "ONNX_MAX_WINDOWS_PER_TEXT is 4" in line and "PAYLOAD_MAX_SCAN_CHARS" not in line
+
+
+def test_the_limit_is_a_scan_limit_on_every_route(monkeypatch):
+    """Every request route answers ScanBudgetExceeded with 413 (test_scan_budget_holds_on_every_path.py)."""
+    pytest.importorskip("numpy")
+    from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
+
+    monkeypatch.setattr(settings, "ONNX_MAX_WINDOWS_PER_TEXT", 4)
+    _use(monkeypatch)
+    with pytest.raises(NameScanLimitExceeded) as raised:
+        pii_engine.redact_text(_over_the_limit(), Vault(synthetic=False))
+    assert isinstance(raised.value, ScanBudgetExceeded)
+    assert "ONNX_MAX_WINDOWS_PER_TEXT=4" in scan_budget_error_message(raised.value.limit)
+    assert "Ravi" not in str(raised.value)
+
+
+def test_a_text_past_the_limit_is_not_refused_when_names_are_not_replaced(monkeypatch, provider):
+    model = _use(monkeypatch)
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "PERSON")
+    text = _over_the_limit()
+    assert provider(text)[:2] == (200, text)
+    assert model.sizes == []
+
+
+def test_images_audio_and_files_past_the_limit_are_sent_as_before(monkeypatch, httpx_mock, provider):
+    """The name model reads text. An encoded image, sound or PDF is not text, whatever its size."""
+    model = _use(monkeypatch)
+    data = base64.b64encode(random.Random(7).randbytes(60_000)).decode()
+    content = [
+        {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}},
+        {"type": "file", "file": {"filename": "plan.pdf", "file_data": f"data:application/pdf;base64,{data}"}},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+    ]
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": content}]}
+    response = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"}, json=body)
+    assert response.status_code == 200
+    assert json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"] == content
+    assert sum(model.sizes) < MODEL_TOKENS  # short fields such as the file name
+
+
+def test_a_check_of_encoded_data_reads_only_what_fits_one_window(monkeypatch, caplog):
+    pytest.importorskip("numpy")
+    model = _use(monkeypatch)
+    assert pii_engine.detect_spans(_words(ROOM + 1, (3, "Ravi Kumar")), formats_of_1_8=True) == []
+    assert model.sizes == [] and not caplog.records
+    assert [s[3] for s in pii_engine.detect_spans("ask Ravi Kumar", formats_of_1_8=True)] == ["Ravi Kumar"]
+
+
+def test_a_reply_scanned_on_the_event_loop_gets_one_window(monkeypatch, caplog):
+    pytest.importorskip("numpy")
+    model = _use(monkeypatch)
+    text = _words(ROOM + 1, (3, "Ravi Kumar"))
+
+    async def scan():
+        return pii_engine.detect_spans(text, metered=False)
+
+    assert [span[3] for span in asyncio.run(scan())] == ["Ravi Kumar"]
+    assert model.sizes == [MODEL_TOKENS]
+    assert "event loop" in caplog.text and "Ravi" not in caplog.text
+
+
+def test_the_tokenizer_file_cannot_cut_a_text_short():
+    """A truncation length in tokenizer.json, or a fixed model input, sets the window instead."""
+
+    class Tokenizer:
+        truncation = {"max_length": 128}
+
+        def no_truncation(self):
+            self.truncation = None
+
+    def session(*shape):
+        return types.SimpleNamespace(get_inputs=lambda: [types.SimpleNamespace(shape=list(shape))])
+
+    tokenizer = Tokenizer()
+    assert onnx_names.window_size(session("batch", "sequence"), tokenizer) == 128
+    assert tokenizer.truncation is None
+    assert onnx_names.window_size(session("batch", "sequence"), tokenizer) == MODEL_TOKENS
+    assert onnx_names.window_size(session(1, 256), tokenizer) == 256

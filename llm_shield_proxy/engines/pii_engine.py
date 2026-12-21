@@ -2667,6 +2667,24 @@ class ScanBudgetExceeded(ValueError):
         super().__init__(f"Request text exceeds the scan budget of {limit} characters")
 
 
+class _NameWindows(int):
+    """A limit that is ONNX_MAX_WINDOWS_PER_TEXT, for the refusals that name the setting."""
+
+    setting = "ONNX_MAX_WINDOWS_PER_TEXT"
+
+
+class NameScanLimitExceeded(ScanBudgetExceeded):
+    """A request text is longer than the name model reads in ONNX_MAX_WINDOWS_PER_TEXT windows.
+
+    Raised under FAIL_CLOSED only: the request is refused on every route the way
+    ScanBudgetExceeded refuses it, and the refusal names this setting.
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(_NameWindows(limit))
+        self.args = (f"A request text needs more than {limit} windows of the name model",)
+
+
 class _ScanBudget:
     """Characters one request may still pass through the detectors.
 
@@ -2733,8 +2751,23 @@ def check_scan_budget(characters: int) -> None:
         raise ScanBudgetExceeded(budget.limit)
 
 
+# English prose in the window the CI model reads: 446 new tokens at about 4.5 characters each.
+_CHARS_PER_NAME_WINDOW = 2_000
+
+
+def scan_limit_setting(limit: int) -> str:
+    """The setting behind the `limit` of a ScanBudgetExceeded."""
+    return getattr(limit, "setting", "PAYLOAD_MAX_SCAN_CHARS")
+
+
 def scan_budget_error_message(limit: int) -> str:
     """The client-facing text of a scan_budget_exceeded refusal, the same on every path."""
+    if scan_limit_setting(limit) == _NameWindows.setting:
+        return (
+            f"One text in the request is longer than the name model reads (ONNX_MAX_WINDOWS_PER_TEXT={limit}, "
+            f"about {limit * _CHARS_PER_NAME_WINDOW} characters of English). Send it in shorter messages, or raise "
+            "ONNX_MAX_WINDOWS_PER_TEXT for this key."
+        )
     return (
         f"The request carries more text than the proxy scans for one request "
         f"(PAYLOAD_MAX_SCAN_CHARS={limit}). Send less text per request, or "
@@ -2838,6 +2871,7 @@ class PIIEngine:
         )
         self._onnx_session: Optional[Any] = None
         self._tokenizer: Optional[Any] = None
+        self._name_window: int = onnx_names.MODEL_TOKENS
         self._compiled_profiles: Dict[str, CompiledProfile] = {}
         self._tenant_mappings: Dict[str, str] = {}
         self._global_strict_profile: CompiledProfile = CompiledProfile(name="global_strict")
@@ -2870,6 +2904,7 @@ class PIIEngine:
             tokenizer_path = os.path.join(model_dir, "tokenizer.json")
             if os.path.exists(tokenizer_path):
                 self._tokenizer = Tokenizer.from_file(tokenizer_path)
+                self._name_window = onnx_names.window_size(self._onnx_session, self._tokenizer)
             else:
                 logger.warning("ONNX tokenizer.json not found in model directory. Tier 3 will fallback to regex.")
                 self._tokenizer = None
@@ -3277,27 +3312,33 @@ class PIIEngine:
         # Model-backed only. With no session loaded this block does nothing and no PERSON
         # span is produced; see the comment block above TIER3_NER_ENTITIES for why there
         # is no regex fallback, and describe_ner_coverage() for how the gap is surfaced.
-        if self.enable_tier3 and self._onnx_session and self._tokenizer and not tier1_only:
+        # A text longer than the model's input is read in overlapping windows (onnx_names.py).
+        names_wanted = (
+            self.enable_tier3
+            and self._onnx_session
+            and self._tokenizer
+            and not tier1_only
+            and "PERSON" in active_profile.tier3_ner_entities
+        )
+        choices = None
+        if operator_choices and not (tier1_only or formats_of_1_8):
+            choices = redaction_choices.current(
+                settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
+            )
+        if names_wanted and not (choices is not None and "PERSON" in choices.disabled):
+            # A reply scanned on the event loop gets one window: more would hold up every other
+            # request. Identifiers and encoded data are read only when they fit one window.
+            on_loop = not metered and ner_plugin.on_event_loop()
+            max_windows = int(settings.ONNX_MAX_WINDOWS_PER_TEXT)
+            if on_loop or formats_of_1_8:
+                max_windows = 0 if formats_of_1_8 else 1
+            read_to_the_end = True
             with tracer.start_as_current_span("onnx_tier"):
                 try:
-                    import numpy as np  # type: ignore
-
-                    encoded = self._tokenizer.encode(text)
-                    input_ids = np.array([encoded.ids], dtype=np.int64)
-                    attention_mask = np.array([encoded.attention_mask], dtype=np.int64)
-
-                    ort_inputs = {
-                        self._onnx_session.get_inputs()[0].name: input_ids,
-                        self._onnx_session.get_inputs()[1].name: attention_mask,
-                    }
-                    logits = self._onnx_session.run(None, ort_inputs)[0]
-                    predictions = np.argmax(logits, axis=2)[0]
-
-                    names = onnx_names.names_in(
-                        predictions, encoded.offsets, getattr(encoded, "special_tokens_mask", None)
+                    names, read_to_the_end = onnx_names.find_names(
+                        self._onnx_session, self._tokenizer, text, max_windows, self._name_window
                     )
-                    if "PERSON" in active_profile.tier3_ner_entities:
-                        raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
+                    raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
                     # There is nothing to fall back to, and that is the point. A failed
                     # inference means name redaction did not happen for this request; say
@@ -3309,6 +3350,17 @@ class PIIEngine:
                         type(exc).__name__,
                     )
                     scan_cache.scan_incomplete()  # never repeat this result from the cache
+            if not read_to_the_end and not formats_of_1_8:
+                if metered and settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                    raise NameScanLimitExceeded(max_windows)
+                logger.warning(
+                    "Names were looked for only in the first %d windows of a text of %d characters%s; "
+                    "names past them are not replaced",
+                    max_windows,
+                    len(text),
+                    " (a reply scanned on the event loop)" if on_loop else " (ONNX_MAX_WINDOWS_PER_TEXT)",
+                )
+                scan_cache.scan_incomplete()  # never repeat this result from the cache
 
         # Tier 3 through the operator's own name-detection service (NER_PLUGIN_URL). It runs
         # alongside the ONNX model when both are set; the overlap rule below merges them.
@@ -3357,11 +3409,6 @@ class PIIEngine:
             raw_spans = _without_lookalikes(text, raw_spans)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
-        choices = None
-        if operator_choices and not (tier1_only or formats_of_1_8):
-            choices = redaction_choices.current(
-                settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
-            )
         if choices is None:
             return _resolve_overlaps(text, raw_spans, formats_of_1_8)
         # The operator's choices, in this one place. A type turned off leaves before the overlap

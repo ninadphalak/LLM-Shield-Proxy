@@ -234,3 +234,28 @@ def test_a_name_that_ends_the_text_is_found(onnx_engine, fallback_engine, stop):
 
     assert _entities(fallback_engine, text) == []
     assert _entities(onnx_engine, text) == [("PERSON", "Maria Garcia")]
+
+
+_PROSE = "The quarterly plan lists the open items for the team and the next steps for each one. "
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+@pytest.mark.parametrize("before", [20, 5, 40])
+def test_names_in_a_text_longer_than_the_model_input_are_found(onnx_engine, fallback_engine, caplog, before, stop):
+    """The model reads 512 tokens at a time; a name anywhere in a long text is still found, whole."""
+    text = "Please call Maria Garcia. " + _PROSE * before + "Please call Janet Wilson. " + _PROSE * 40
+    text += f"The report was written by Angela Merkel{stop}"
+    assert len(onnx_engine._tokenizer.encode(text).ids) > 800
+
+    assert _entities(fallback_engine, text) == []
+    assert _entities(onnx_engine, text) == [
+        ("PERSON", "Maria Garcia"), ("PERSON", "Janet Wilson"), ("PERSON", "Angela Merkel")
+    ]
+    assert "inference failed" not in caplog.text
+
+
+def test_a_name_at_a_window_edge_is_found_whole(onnx_engine):
+    """One name moved a token at a time past the end of the first window (512 tokens)."""
+    for words in range(480, 520, 3):
+        text = "word " * (words - 6) + "and we met with Maria Garcia about it. " + _PROSE * 20
+        assert ("PERSON", "Maria Garcia") in _entities(onnx_engine, text), words

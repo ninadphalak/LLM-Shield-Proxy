@@ -28,6 +28,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `ENABLE_TIER3_ONNX_NER` | Enables the optional ONNX entity model. Defaults to `false`. | [View in deployment.md](/docs/deployment) |
 | `ONNX_MODEL_PATH` | Path to a custom quantized Hugging Face ONNX model and tokenizer. | [View in deployment.md](/docs/deployment) |
+| `ONNX_MAX_WINDOWS_PER_TEXT` | The longest text the model reads, in windows of 512 tokens. Defaults to `64`, about 128,000 characters of English. See [long texts](#long-texts). | [View in deployment.md](/docs/deployment) |
 
 ## Turn on the model CI tests
 
@@ -52,6 +53,21 @@ On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Stop if either 
 
 On the [detection scorecard](../detection-scorecard.md), this model finds every labeled name and raises the share of all values caught from 88.8% to 97.9%. About one name finding in five is wrong, mostly capitalised team and system names such as `Payroll`, and each text takes far longer than with the default patterns (the scorecard gives the time it measured). Measure it on your own traffic before you rely on it.
 
+## Long texts
+
+The model reads 512 tokens at a time, about 2,300 characters of English. A longer text is read in windows of that size. Each window repeats the last 64 tokens of the one before, so a name at the edge of one window is whole in the next.
+
+Each window takes time. On one 16-thread laptop, with other work running, a full window took about 0.23 s and a text of 20,000 characters (10 windows) about 2.4 s. The time grows with the length of the text. The model runs on a worker thread, so other requests go on meanwhile.
+
+`ONNX_MAX_WINDOWS_PER_TEXT` (default `64`) bounds this for each text in a request: one message, one tool result, one system prompt. On that laptop, 64 windows take about 15 s. When a text needs more:
+
+- Under `SHIELD_FAILURE_MODE=FAIL_CLOSED` (the default) the request is refused with `HTTP 413`, type `scan_budget_exceeded`. The message names the setting, and nothing is forwarded.
+- Under `FAIL_OPEN` the names in the windows that were read are replaced, the rest of the text is forwarded without name redaction, and a WARNING is logged.
+
+Raise the setting to accept longer texts, or lower it to bound the time one text can take. It can be set per virtual key. A key whose policy turns names off is not affected.
+
+Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply is scanned on the event loop, so one piece of it gets one window; a longer piece logs a WARNING.
+
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.
 * **Strict Fallback Policy:** If `ONNX_MODEL_PATH` is missing but Tier 3 is enabled, the proxy **does not** fall back to heuristics (which historically caused catastrophic false positives). It will simply log a warning and fail to redact contextual entities.
@@ -68,4 +84,4 @@ A: Yes, adding a neural network introduces model and hardware-dependent inferenc
 Tier 3 provides semantic understanding, allowing the proxy to differentiate between a person's name and a brand name based on sentence structure. Operators must carefully select, quantize, and validate the model to balance accuracy and performance.
 
 ## Related Tests
-Tests: [`tests/test_pii_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_pii_engine.py).
+Tests: [`tests/test_tier3_onnx_ner.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_tier3_onnx_ner.py) (the real model) and [`tests/test_name_model_reads_the_whole_text.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_name_model_reads_the_whole_text.py).

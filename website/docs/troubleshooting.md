@@ -27,7 +27,7 @@ user only the status code. The Shield's log says more. See also
 
 | What you see | What it means | What to do |
 |---|---|---|
-| The gateway reports `413` | One call was over `GUARD_MAX_TEXTS_PER_REQUEST` (4096), `GUARD_MAX_TOTAL_TEXT_CHARS` (8,000,000), `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS` or `VAULT_MAX_ENTRIES_PER_SESSION`. The Shield logs a WARNING line naming the setting and its value, at most one a minute for each route and setting. | Raise that setting and restart. |
+| The gateway reports `413` | One call was over `GUARD_MAX_TEXTS_PER_REQUEST` (4096), `GUARD_MAX_TOTAL_TEXT_CHARS` (8,000,000), `MAX_PAYLOAD_SIZE_BYTES`, `PAYLOAD_MAX_SCAN_CHARS`, `ONNX_MAX_WINDOWS_PER_TEXT` (one text too long for the local name model) or `VAULT_MAX_ENTRIES_PER_SESSION`. The Shield logs a WARNING line naming the setting and its value, at most one a minute for each route and setting. | Raise that setting and restart. |
 | The gateway reports `404` for every call | The gateway's base URL ends in `/v1`, so it calls `/v1/v1/guard/...`. Before 1.9.0 the Shield answered `500`, or passed the call to the provider when a provider key was set. | Use the Shield's root URL, without `/v1`. |
 | Replies sometimes hold made-up values | The restore reached a process without the stored values: another worker or replica, a restart, or eviction. `llm_shield_guard_restore_without_vault_total` counts it. | Set `REDIS_URL`. |
 | A streamed reply stops part-way with `429` | `ENABLE_RATE_LIMITING=true` and the stream calls passed their own bucket. | Raise `GUARD_STREAM_RATE_LIMIT_RPM` and `GUARD_STREAM_RATE_LIMIT_BURST`. |
