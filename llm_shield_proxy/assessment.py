@@ -93,6 +93,10 @@ def run_assessment(
     tier2 = settings.ENABLE_TIER2_ENTROPY if enable_tier2 is None else enable_tier2
     tier3 = settings.ENABLE_TIER3_ONNX_NER if enable_tier3 is None else enable_tier3
     engine = PIIEngine(enable_tier2=tier2, enable_tier3=tier3)
+    # What actually ran, not what was asked for: --enable-tier3 with no model file loads
+    # nothing, and a configured name service receives every record's text.
+    onnx_model_loaded = bool(tier3 and engine._onnx_session is not None and engine._tokenizer is not None)
+    name_service_used = bool(tier3 and engine._ner_plugin is not None)
     records = load_assessment_records(source)
     entity_counts: Counter[str] = Counter()
     records_with_findings = 0
@@ -129,7 +133,8 @@ def run_assessment(
         "configuration": {
             "tier1_regex": True,
             "tier2_entropy": tier2,
-            "tier3_onnx_ner": tier3,
+            "tier3_onnx_ner": onnx_model_loaded,
+            "tier3_name_service": name_service_used,
             "entropy_threshold": settings.SHANNON_ENTROPY_THRESHOLD,
         },
         "findings": {
@@ -146,7 +151,7 @@ def run_assessment(
         "privacy": {
             "raw_records_persisted": False,
             "redacted_records_persisted": False,
-            "network_calls_performed": False,
+            "network_calls_performed": name_service_used,
         },
     }
 
@@ -177,6 +182,11 @@ def run_assessment(
 def render_assessment_html(report: dict[str, Any]) -> str:
     """Render a dependency-free aggregate HTML report."""
     findings = report["findings"]
+    network_note = (
+        "the configured name-detection service received each record's text"
+        if report["privacy"]["network_calls_performed"]
+        else "assessment performs no network calls"
+    )
     rows = "".join(
         f"<tr><td>{html.escape(entity)}</td><td>{count}</td></tr>"
         for entity, count in findings["entity_counts"].items()
@@ -189,7 +199,7 @@ def render_assessment_html(report: dict[str, Any]) -> str:
 <p>Input fingerprint: <code>{html.escape(report['source']['sha256'])}</code></p>
 <ul><li>Records: {report['source']['records']}</li><li>Records with findings: {findings['records_with_findings']}</li><li>Total findings: {findings['total']}</li></ul>
 <h2>Findings by entity type</h2><table><thead><tr><th>Entity</th><th>Count</th></tr></thead><tbody>{rows}</tbody></table>
-<h2>Privacy statement</h2><p>This report contains aggregate metadata only. Source and transformed records are not included, and assessment performs no network calls.</p>
+<h2>Privacy statement</h2><p>This report contains aggregate metadata only. Source and transformed records are not included, and {network_note}.</p>
 </body></html>"""
 
 
