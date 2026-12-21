@@ -520,21 +520,20 @@ async def _process_single_call(
     item: Any,
     allowed: set,
     blocked: set,
-    virtual_key: str,
+    audit_id: str,
     upstream: Optional[PinnedTarget],
     http_client: httpx.AsyncClient,
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
-    entity_budget_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
     Returns the JSON-RPC response object, or None if `item` is a notification
     (no `id` member) — per spec, notifications never receive a response. With
     `client_receive`, a client that disconnects while the MCP server is answering stops
-    the call with `upstream_io.ClientGone`. `entity_budget_id` names the caller's
-    entity-weighted budget, the id the other routes use.
+    the call with `upstream_io.ClientGone`. `audit_id` is the caller's id on
+    every route (a key's fingerprint, or "anonymous"), never the credential itself.
     """
     has_id = isinstance(item, dict) and "id" in item
     req_id = item.get("id") if isinstance(item, dict) else None
@@ -549,9 +548,6 @@ async def _process_single_call(
 
     if method not in SUPPORTED_METHODS:
         return _jsonrpc_error(req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}") if has_id else None
-
-    # Audit records carry only the key fingerprint, never the credential itself.
-    audit_id = get_virtual_key_id(virtual_key)
 
     # Fail-Closed Gate: tool authorization is checked BEFORE the scan, any upstream routing
     # or attacker-controlled DNS resolution, on the tool name alone.
@@ -735,7 +731,7 @@ async def _process_single_call(
             else None
         )
 
-    if not await _within_entity_limit(entity_budget_id or audit_id, scanned.entities, method):
+    if not await _within_entity_limit(audit_id, scanned.entities, method):
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
 
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
@@ -843,12 +839,13 @@ async def mcp_gateway(
     virtual_key, authenticated = _authenticate_caller(x_shield_virtual_key, authorization)
     if virtual_key is None:
         return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
-    audit_id = get_virtual_key_id(virtual_key)
 
     # Also before the body is read, as on the provider routes.
     refused = await _enforce_key_policy(request, virtual_key, authenticated)
     if refused is not None:
         return refused
+    # One id for limits, profile and audit records, as on the provider routes.
+    audit_id = request.state.virtual_key_id
 
     try:
         raw_body = await _read_body_capped(request, settings.MAX_PAYLOAD_SIZE_BYTES)
@@ -932,8 +929,8 @@ async def mcp_gateway(
         try:
             for item in req_data:
                 resp = await _process_single_call(
-                    item, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive, entity_budget_id=request.state.virtual_key_id,
+                    item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+                    client_receive=request.receive,
                 )
                 if resp is not None:
                     responses.append(resp)
@@ -951,8 +948,8 @@ async def mcp_gateway(
 
     try:
         resp = await _process_single_call(
-            req_data, allowed, blocked, virtual_key, upstream, http_client, egress_policy, scan_keys,
-            client_receive=request.receive, entity_budget_id=request.state.virtual_key_id,
+            req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+            client_receive=request.receive,
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)

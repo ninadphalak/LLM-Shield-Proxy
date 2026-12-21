@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security import identity
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
@@ -265,3 +266,40 @@ def test_an_override_caller_has_one_name_for_both_limits(upstream, monkeypatch):
     assert "result" in _post([call], key=None).json()[0]
     assert list(rate_limiter._in_memory_buckets) == ["anonymous"]
     assert list(blast_radius_limiter._in_memory_buckets) == ["anonymous"]
+
+
+def test_an_override_caller_is_anonymous_in_records_and_profile_lookup(httpx_mock, monkeypatch):
+    chat_url = "https://api.openai.com/v1/chat/completions"
+    httpx_mock.add_response(url=chat_url, json={"choices": []})
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "ENABLE_BLAST_RADIUS_LIMITS", True)
+    monkeypatch.setattr(settings, "BLAST_RADIUS_BURST_CAPACITY", 1)
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", UPSTREAM_URL)
+    records, profiles = [], []
+    get_profile = pii_engine.get_profile
+    monkeypatch.setattr(AuditLogger, "log_security_event", lambda **kw: records.append(kw))
+    monkeypatch.setattr(pii_engine, "get_profile", lambda key_id: profiles.append(key_id) or get_profile(key_id))
+
+    chat = client.post("/v1/chat/completions", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert chat.status_code == 200
+    chat_profiles = set(profiles)
+    profiles.clear()
+
+    forbidden = _call()
+    forbidden["params"]["name"] = "not_granted"
+    assert _post(forbidden, key=None).json()["error"]["code"] == -32003
+    assert "error" in _post(_call({"to": ["ann@corp-one.com", "bob@corp-two.com"]}), key=None).json()
+    assert [(r["event_type"], r["virtual_key_id"]) for r in records] == [
+        ("mcp_tool_forbidden", "anonymous"),
+        ("BLAST_RADIUS_EXCEEDED", "anonymous"),
+    ]
+    assert set(profiles) == chat_profiles == {"anonymous"}
+
+
+def test_a_configured_key_keeps_its_fingerprint_in_records(monkeypatch):
+    records = []
+    monkeypatch.setattr(AuditLogger, "log_security_event", lambda **kw: records.append(kw))
+    forbidden = _call()
+    forbidden["params"]["name"] = "not_granted"
+    _post(forbidden)
+    assert [r["virtual_key_id"] for r in records] == [get_virtual_key_id(KEY)]
