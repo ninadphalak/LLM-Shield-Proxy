@@ -1,0 +1,60 @@
+name: Branch CI
+
+# The full CI (ci.yml) for a pushed claude/* branch that has no open pull request into main.
+#
+# ci.yml runs on pull requests into main and on pushes to main. Agent sessions push claude/*
+# branches and often open the pull request later, or never, so their commits went untested
+# until then. This runs the same jobs on such a push.
+#
+# Once a pull request into main is open, its own run covers every push, so this skips and the
+# runners are not used twice. The check names here carry a "ci / " prefix, so a skipped or
+# failed branch run can never stand in for a required check on a pull request.
+on:
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Is a pull request into main open
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Look for an open pull request from this branch
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base=main -f head="$OWNER:$BRANCH" --jq length)
+          if [ "$open" = "0" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "No open pull request into main: running the full CI on this push."
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "A pull request into main is open: its own CI run covers this push."
+          fi
+
+  ci:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/ci.yml
+    # The most any ci.yml job asks for. benchmark-action asks for the attestation scopes,
+    # and a called job cannot ask for more than its caller grants; it attests on main only.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
