@@ -215,8 +215,108 @@ def test_every_key_and_token_the_proxy_reads_is_kept_from_the_agent():
     assert plan.proxy_env["GEMINI_API_KEY"] == "g"
 
 
+# What the proxy reads that is a credential, holds one, or is the path of one.
+_CREDENTIALS_AND_THEIR_PATHS = {
+    "REDIS_URL": "redis://:vault-password@127.0.0.1:6399/0",
+    "VALID_VIRTUAL_KEYS": "sk-old",
+    "SHIELD_ENCRYPTION_KEY": KEY,
+    "UPSTREAM_API_KEY": PROVIDER_KEY,
+    "FALLBACK_API_KEY": "f",
+    "AUDIT_SIGNING_PRIVATE_KEY": "a",
+    "AUDIT_SIGNING_KEY_FILE": "/keys/audit.pem",
+    "AUDIT_DURABLE_PATH": "/audit/log.jsonl",
+    "VAULT_ADDR": "https://vault.example",
+    "VAULT_TOKEN": "v",
+    "VAULT_ROLE_ID": "r",
+    "VAULT_SECRET_ID": "s",
+    "VAULT_SECRET_PATH": "secret/data/x",
+    "OPA_URL": "https://user:pw@opa.example",
+    "EGRESS_GATEWAY_URL": "https://user:pw@egress.example",
+    "FALLBACK_BASE_URL": "https://fallback.example",
+    "NER_PLUGIN_URL": "http://user:pw@127.0.0.1:9",
+    "TELEMETRY_ENDPOINT_URL": "https://user:pw@otel.example",
+    "UPSTREAM_MCP_BASE_URL": "https://user:pw@mcp.example",
+    "TLS_KEY_FILE": "/keys/tls.pem",
+    "SSL_CLIENT_KEY_PATH": "/keys/client.pem",
+    "OUTBOUND_CLIENT_KEY": "/keys/out.pem",
+    "POLICIES_FILE_PATH": "/etc/policies.yaml",
+}
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_the_agent_gets_no_proxy_setting_and_the_proxy_keeps_them(agent):
+    environ = _environ(**_CREDENTIALS_AND_THEIR_PATHS)
+    plan = build_plan(agent, [], environ, port=1234, encryption_key=KEY)
+
+    assert not set(_CREDENTIALS_AND_THEIR_PATHS) & set(plan.agent_env)
+    replaced = {"VALID_VIRTUAL_KEYS": plan.client_key}
+    for name, value in _CREDENTIALS_AND_THEIR_PATHS.items():
+        assert plan.proxy_env[name] == replaced.get(name, value), name
+
+
+def test_a_new_proxy_setting_is_kept_from_the_agent_without_a_change_here():
+    from llm_shield_proxy.core.config import Settings
+
+    everything = {name: "x" for name in Settings.model_fields}
+    plan = build_plan("codex", [], _environ(**everything), port=1, encryption_key=KEY)
+    left = set(everything) & set(plan.agent_env)
+    assert left == {"HOST", "PORT", "WORKERS", "LOG_LEVEL", "AWS_REGION"}
+
+
+def test_a_setting_written_in_lower_case_is_kept_from_the_agent():
+    """The proxy reads its settings in any letter case."""
+    environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY, redis_url="redis://:pw@127.0.0.1/0")
+    plan = build_plan("claude", [], environ, port=1, encryption_key=KEY)
+    assert "redis_url" not in plan.agent_env
+    assert plan.proxy_env["redis_url"] == "redis://:pw@127.0.0.1/0"
+
+
+def test_the_agent_keeps_the_rest_of_the_environment():
+    mine = {"GITHUB_TOKEN": "g", "DATABASE_URL": "postgres://db", "EDITOR": "vi", "AWS_PROFILE": "dev",
+            "AWS_SECRET_ACCESS_KEY": "a", "HTTPS_PROXY": "http://corp:3128", "LOG_LEVEL": "debug", "PORT": "3000"}
+    plan = build_plan("claude", [], _environ(ANTHROPIC_API_KEY=PROVIDER_KEY, **mine), port=1, encryption_key=KEY)
+    assert {name: plan.agent_env.get(name) for name in mine} == mine
+
+
+def test_aws_keys_the_proxy_signs_with_are_kept_from_the_agent():
+    keys = {"AWS_ACCESS_KEY_ID": "i", "AWS_SECRET_ACCESS_KEY": "s", "AWS_SESSION_TOKEN": "t"}
+    environ = _environ(UPSTREAM_API_KEY=PROVIDER_KEY, BEDROCK_AUTH="sigv4", **keys)
+    plan = build_plan("claude", [], environ, port=1, encryption_key=KEY)
+    assert not set(keys) & set(plan.agent_env)
+    assert {name: plan.proxy_env[name] for name in keys} == keys
+
+
+def test_the_program_the_command_starts_sees_no_proxy_setting(tmp_path, monkeypatch):
+    """The whole command, with a stand-in agent that writes down the names in its environment."""
+    script = tmp_path / "names.py"
+    script.write_text("import json, os\njson.dump(sorted(os.environ), open(os.environ['REPORT'], 'w'))\n")
+    if os.name == "nt":
+        program = tmp_path / "stand-in.cmd"
+        program.write_text(f'@"{sys.executable}" "{script}"\n')
+    else:
+        program = tmp_path / "stand-in"
+        program.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}'\n")
+        program.chmod(0o755)
+    for name in PROXY_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    given = {name: _CREDENTIALS_AND_THEIR_PATHS[name] for name in ("REDIS_URL", "UPSTREAM_API_KEY", "OPA_URL")}
+    for name, value in {**given, "SHIELD_ENCRYPTION_KEY": secrets.token_hex(32), "PROJECT_SETTING": "1"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("REPORT", str(tmp_path / "names.json"))
+
+    code = coding_agent.agent_main(
+        ["--agent-command", str(program), "--proxy-log", str(tmp_path / "proxy.log"), "--quiet", "codex"]
+    )
+
+    assert code == 0, (tmp_path / "proxy.log").read_text()
+    names = json.loads((tmp_path / "names.json").read_text())
+    assert CODEX_KEY_VARIABLE in names and "PROJECT_SETTING" in names
+    assert not {*given, "SHIELD_ENCRYPTION_KEY"} & set(names)
+
+
 def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("REDIS_URL", _CREDENTIALS_AND_THEIR_PATHS["REDIS_URL"])
     monkeypatch.delenv("SHIELD_ENCRYPTION_KEY", raising=False)
     key_file = tmp_path / "key"
 
@@ -226,6 +326,9 @@ def test_dry_run_prints_the_plan_and_no_secret(tmp_path, monkeypatch, capsys):
     assert "Codex CLI" in out and "exec hi" in out
     assert out.split("forwarding to ", 1)[1].split()[0] == "https://api.openai.com"
     assert PROVIDER_KEY not in out
+    removed = next(line for line in out.splitlines() if line.startswith("Removed from the agent's environment"))
+    assert "OPENAI_API_KEY" in removed and "REDIS_URL" in removed
+    assert "vault-password" not in out
     assert not key_file.exists()
 
 
