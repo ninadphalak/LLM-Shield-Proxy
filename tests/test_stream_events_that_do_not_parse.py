@@ -7,7 +7,7 @@ Every event of a stream gets the reply rules, whatever its form:
 - an event that is not JSON, or not of a shape the proxy knows, has its stand-ins restored and,
   with response redaction on, its text scanned;
 - an event nested deeper than orjson writes is an ordinary event;
-- a failure while an event is handled ends the stream under FAIL_CLOSED, and concerns that event only
+- JSON that is not an object, or a failure while an event is handled, ends the stream under FAIL_CLOSED, and concerns that event only
   under FAIL_OPEN.
 
 The upstream is a stub that answers with the stand-ins it received.
@@ -235,11 +235,28 @@ def deep(event: str) -> str:
 ODD: Dict[str, Callable[[str], str]] = {
     "tool_calls is a number": lambda t: chunk(f"to {t} from {INVENTED} ", tool_calls=5),
     "token counts are text": lambda t: chunk(f"to {t} from {INVENTED} ")[:-1] + ', "usage": {"total_tokens": "9"}}',
+    "nested very deep": lambda t: deep(chunk(f"to {t} from {INVENTED} ")),
+}
+NOT_OBJECTS: Dict[str, Callable[[str], str]] = {
     "a list": lambda t: json.dumps([{"note": f"to {t} from {INVENTED} "}]),
     "a string": lambda t: json.dumps(f"to {t} from {INVENTED} "),
-    "nested very deep": lambda t: deep(chunk(f"to {t} from {INVENTED} ")),
     "a list nested very deep": lambda t: f'[{NEST}, "to {t} from {INVENTED} "]',
+    "a list over two lines": lambda t: f'["to {t} from {INVENTED} ",\ndata: 1]',
 }
+
+
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+@pytest.mark.parametrize("shape", sorted(NOT_OBJECTS))
+def test_json_that_is_not_an_object_ends_a_fail_closed_stream(httpx_mock, monkeypatch, redaction, shape, mode):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+
+    text = ask(httpx_mock, lambda t: [frame(chunk("before ")), frame(NOT_OBJECTS[shape](t)), frame(chunk(f"then {t}")), DONE])
+
+    assert INVENTED not in text and text.endswith(DONE)
+    if mode == "FAIL_CLOSED":
+        assert "shield_stream_aborted" in text and EMAIL not in text and "then" not in text
+    else:
+        assert f"to {EMAIL} from [EMAIL_REDACTED]" in text and f"then {EMAIL}" in said(text)
 
 
 @pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
@@ -255,8 +272,7 @@ def test_an_event_of_an_unexpected_shape_is_restored_and_scanned(httpx_mock, mon
     text = ask(httpx_mock, frames)
 
     assert "shield_stream_aborted" not in text and text.endswith(DONE)
-    in_chunks = shape in ("tool_calls is a number", "token counts are text", "nested very deep")
-    assert (said(text) if in_chunks else text).count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1
+    assert said(text).count(f"to {EMAIL} from [EMAIL_REDACTED]") == 1
     assert f"then {EMAIL} and [EMAIL_REDACTED]" in said(text)
     assert INVENTED not in text and not STAND_IN.search(text.replace("[EMAIL_REDACTED]", ""))
 
@@ -301,8 +317,9 @@ def test_an_object_that_fails_is_sent_once_under_fail_open(httpx_mock, monkeypat
     assert "private text" not in caplog.text and error.__name__ in caplog.text
 
 
-def test_a_list_event_is_written_again_from_what_was_read(httpx_mock, redaction):
+def test_a_list_event_is_written_again_from_what_was_read(httpx_mock, monkeypatch, redaction):
     """A client reads the last of two equal keys, a person the first; an escape hides an address."""
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
     escaped = INVENTED.replace("@", chr(92) + "u0040")
 
     def frames(tag: str) -> List[str]:
@@ -323,6 +340,7 @@ def test_the_second_part_of_a_value_cut_across_two_text_events_is_replaced(httpx
 
 @pytest.mark.parametrize("event", ['["CANARY"]', "text CANARY"])
 def test_the_canary_in_an_event_that_is_not_an_object_ends_the_stream(httpx_mock, monkeypatch, event):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")  # FAIL_CLOSED ends it at a list anyway
     canary = "[SHIELD_TRIPWIRE_" + "event-test]"
     monkeypatch.setattr(settings, "ENABLE_CANARY_TRIPWIRE", True)
     monkeypatch.setattr(settings, "CANARY_TOKEN", canary)

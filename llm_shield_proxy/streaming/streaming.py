@@ -43,7 +43,7 @@ class CanaryTripped(StreamCapacityExceeded):
 
 
 class _UnreadEvent(Exception):
-    """A stream event that is not a JSON object. No window took its text: it is handled whole."""
+    """A stream event that is not JSON, or a bare number, true, false or null: handled as text."""
 
 
 def event_json(event: Any) -> str:
@@ -1451,10 +1451,9 @@ async def rehydrate_sse_stream(
         async def _restore_failed_event(exc: Exception, data: str, received: str) -> str:
             """The lines to send for an event the branches below could not handle.
 
-            An event that is not an object gave no window any text: it is handled whole. An
-            object whose handling failed ends the stream under FAIL_CLOSED. Its text may be in
-            a window, and sent on its own it could complete, unseen, a value that began or
-            ends in another event. FAIL_OPEN accepts that and sends it whole.
+            Text that is not JSON is handled whole. JSON that could not be handled ends the
+            stream under FAIL_CLOSED: sent on its own it could complete, unseen, a value that
+            began or ends in another event. FAIL_OPEN accepts that and sends it whole.
             """
             if not isinstance(exc, _UnreadEvent):
                 if isinstance(exc, StreamCapacityExceeded) or settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
@@ -1605,7 +1604,8 @@ async def rehydrate_sse_stream(
                                         held_event.start(line)
                                         continue
                                 if not isinstance(data_obj, dict):
-                                    raise _UnreadEvent
+                                    # A list or a string is no event of any format: a failed one.
+                                    raise TypeError if isinstance(data_obj, (list, str)) else _UnreadEvent
 
                                 if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
                                     # Written with escapes in a field no window reads (a tool name, an id):
