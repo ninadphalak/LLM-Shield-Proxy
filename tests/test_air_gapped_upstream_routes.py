@@ -11,6 +11,7 @@ reaches them. With AIR_GAPPED_MODE off, each route works as before.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import threading
@@ -25,6 +26,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import startup_summary
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.observability.audit import AuditLogger
 
 client = TestClient(app)
 
@@ -200,6 +202,7 @@ def test_retries_stay_on_the_gateway(air_gapped, stubs, monkeypatch):
     [
         ("http://gateway.internal:8080/second/v1", True),
         ("HTTP://Gateway.Internal.:8080", True),
+        ("http://user:pw@gateway.internal:8080/second", True),
         ("http://gateway.internal", False),
         ("https://gateway.internal:8080", False),
         ("http://gateway.internal.example:8080", False),
@@ -212,6 +215,65 @@ def test_startup_summary_says_when_failover_is_off(monkeypatch, url, on_gateway)
     monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", "http://gateway.internal:8080")
     monkeypatch.setattr(settings, "FALLBACK_BASE_URL", url)
     assert ("Failover: off" in startup_summary(settings, pii_engine)) is not on_gateway
+
+
+@pytest.mark.parametrize(
+    ("gateway", "fallback"),
+    [
+        ("https://gateway.internal", "https://gateway.internal:443/second/v1"),
+        ("https://gateway.internal:443", "https://gateway.internal/second/v1"),
+        ("http://gateway.internal", "http://gateway.internal:80/second/v1"),
+    ],
+)
+@both_replies
+def test_a_failover_call_checks_the_gateways_name(air_gapped, monkeypatch, httpx_mock, gateway, fallback, stream):
+    """The default port counts as the same gateway, and TLS is checked against its host name."""
+
+    async def resolve(hostname):
+        assert hostname == "gateway.internal"
+        return "10.0.0.5"
+
+    monkeypatch.setattr(main, "_resolve_internal_hostname", resolve)
+    monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", gateway)
+    monkeypatch.setattr(settings, "FALLBACK_BASE_URL", fallback)
+    httpx_mock.add_response(status_code=503)
+    httpx_mock.add_response(content=SSE) if stream else httpx_mock.add_response(json=REPLY)
+
+    assert _chat(stream).status_code == 200
+    first, second = httpx_mock.get_requests()
+    assert first.url.host == second.url.host == "10.0.0.5"
+    assert second.url.path == "/second/v1/chat/completions"
+    assert first.extensions["sni_hostname"] == second.extensions["sni_hostname"] == "gateway.internal"
+    assert second.headers["host"] == fallback.split("/")[2]
+
+
+@pytest.mark.parametrize("resolves", [True, False], ids=["resolved", "unresolved"])
+@both_replies
+def test_a_user_in_the_gateway_url_is_sent_as_basic_authorization(
+    air_gapped, stubs, monkeypatch, caplog, stream, resolves
+):
+    """As for any provider URL: the Host header names the host and port only."""
+
+    async def resolve(hostname):
+        return "127.0.0.1" if resolves else None
+
+    monkeypatch.setattr(main, "_resolve_internal_hostname", resolve)
+    where = f"127.0.0.1:{stubs.gateway.port}"
+    monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", f"http://proxyuser:proxypw@{where}")
+    monkeypatch.setattr(settings, "FALLBACK_BASE_URL", f"http://seconduser:secondpw@{where}/second/v1")
+    monkeypatch.setattr(settings, "MAX_RETRIES", 1)
+    stubs.gateway.statuses = [503, 503, 200]
+
+    with caplog.at_level(logging.DEBUG):
+        assert _chat(stream).status_code == 200
+        summary = startup_summary(settings, pii_engine)
+
+    first, second = (f"Basic {base64.b64encode(u).decode()}" for u in (b"proxyuser:proxypw", b"seconduser:secondpw"))
+    assert [r.headers["authorization"] for r in stubs.gateway.seen] == [first, first, second]
+    assert {r.headers["host"] for r in stubs.gateway.seen} == {where}
+    AuditLogger._log_queue.join()
+    for secret in ("proxyuser", "proxypw", "seconduser", "secondpw", first[6:], second[6:]):
+        assert secret not in caplog.text and secret not in summary
 
 
 # A destination the client picks.

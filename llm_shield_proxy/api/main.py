@@ -203,17 +203,19 @@ async def _egress_gateway_base(url: str) -> tuple[str, Optional[str], Optional[s
     """How AIR_GAPPED_MODE dials a URL on the egress gateway: (base URL, Host header, TLS name).
 
     The base names the gateway's resolved address, so nothing resolves the name again. The
-    gateway may be on a private address.
+    gateway may be on a private address. A user and password in the URL stay in the base, for
+    httpx to send as Basic authorization, and out of the Host header.
     """
     parsed = urlparse(url)
     if not parsed.hostname:
         return url, None, None
+    user, at, host = parsed.netloc.rpartition("@")
     resolved_ip = await _resolve_internal_hostname(parsed.hostname)
     if not resolved_ip:
-        return url, parsed.netloc, None
+        return url, host, None
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{ip_str}{port_str}{parsed.path}", parsed.netloc, parsed.hostname
+    return f"{parsed.scheme}://{user}{at}{ip_str}{port_str}{parsed.path}", host, parsed.hostname
 
 
 def _parse_client_base_url(value: str) -> Optional[ParseResult]:
@@ -226,7 +228,8 @@ def _parse_client_base_url(value: str) -> Optional[ParseResult]:
             ipaddress.IPv6Address(parsed.hostname or "")
     except ValueError:
         return None
-    return parsed
+    # The host goes into the Host header, which takes ASCII only (an IDN in its punycode form).
+    return parsed if parsed.netloc.isascii() else None
 
 
 def _refused_destination(status_code: int, message: str, error_type: str = "security_error") -> JSONResponse:

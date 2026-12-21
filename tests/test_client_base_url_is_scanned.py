@@ -9,6 +9,7 @@ HTTP in; the provider is pytest-httpx. No network is used.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from urllib.parse import quote
 
@@ -19,7 +20,9 @@ from llm_shield_proxy.api import main
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import url_scan
+from llm_shield_proxy.engines.pii_engine import CompiledProfile, pii_engine
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 
 client = TestClient(app, raise_server_exceptions=False)
 RESOLVE = main._resolve_and_validate_hostname
@@ -209,7 +212,7 @@ def test_a_base_url_with_a_user_is_refused(httpx_mock, caplog, lookups, header, 
     assert httpx_mock.get_requests() == []
 
 
-MALFORMED = ["https://[jane]/v1", "https://[::1/v1", "https://provider.example:jane/v1", "https://[v1.jane]/v1"]
+MALFORMED = ["https://[jane]/v1", "https://[::1/v1", "https://provider.example:jane/v1", "https://[v1.jane]/v1", "https://jan\xe4jane.example/v1".encode("latin-1")]
 
 
 @each_header
@@ -238,3 +241,46 @@ def test_an_ipv6_address_is_still_accepted(httpx_mock):
     _provider(httpx_mock, OVERRIDE, f"{PINNED}/v1/chat/completions")
     assert _send(OVERRIDE, "https://[2606:4700::1111]:443/v1").status_code == 200
     assert httpx_mock.get_requests()[0].headers["host"] == "[2606:4700::1111]:443"
+
+
+@each_header
+def test_the_detection_profile_of_the_key_is_used(httpx_mock, monkeypatch, header):
+    """A type one key's profile adds is found for that key, and not for another key."""
+    own = CompiledProfile(
+        name="own", tier1_patterns=[("TEAM_CODE", re.compile(r"team-[a-z]{4}"))], tier3_ner_entities=set()
+    )
+    real = pii_engine.get_profile
+    this_key = get_virtual_key_id("sk-proj-mock-key")
+    monkeypatch.setattr(pii_engine, "get_profile", lambda key_id: own if key_id == this_key else real(key_id))
+    _provider(httpx_mock, header, f"{PINNED}/REDACTED_TEAM_CODE/v1/chat/completions")
+    assert _send(header, f"{HOST}/team-blue/v1").status_code == 200
+
+    this_key = "another key"
+    _provider(httpx_mock, header, f"{PINNED}/team-blue/v1/chat/completions")
+    assert _send(header, f"{HOST}/team-blue/v1").status_code == 200
+
+
+@each_header
+def test_the_role_of_the_key_is_used_for_the_profile(httpx_mock, monkeypatch, header):
+    """A role that turns names off turns them off in this scan too."""
+    monkeypatch.setattr(settings, "_flattened_policies", {"default_role": {"ENABLE_TIER3_ONNX_NER": False}})
+    monkeypatch.setattr(settings, "_policies_loaded", True, raising=False)
+    profiles: list = []
+    real = url_scan.identifier_entities
+
+    def spy(text, profile, **kwargs):
+        if text == "tenant-a":
+            profiles.append(profile)
+        return real(text, profile, **kwargs)
+
+    monkeypatch.setattr(url_scan, "identifier_entities", spy)
+    _provider(httpx_mock, header, f"{PINNED}/tenant-a/v1/chat/completions")
+    assert _send(header, f"{HOST}/tenant-a/v1").status_code == 200
+    assert [profile.tier3_ner_entities for profile in profiles] == [set()]
+
+
+@each_header
+@pytest.mark.parametrize("tail", ["#part", ";team=a", "?a=b"])
+def test_only_the_path_of_the_base_url_is_sent(httpx_mock, header, tail):
+    _provider(httpx_mock, header, f"{PINNED}/team/v1/chat/completions")
+    assert _send(header, f"{HOST}/team/v1{tail}").status_code == 200
