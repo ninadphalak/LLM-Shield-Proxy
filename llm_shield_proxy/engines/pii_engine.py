@@ -2045,6 +2045,45 @@ def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return raw_spans
 
 
+# Numbers and addresses that only look like a detected type, recognised by the shape or the
+# text right next to them. Each rule is narrow on purpose: a value it leaves alone has to be
+# one that cannot be the type it looks like, or one the text itself says is something else.
+_VERSION_BEFORE = re.compile(r"(?i)(?:^|[^A-Za-z0-9_])(?:version|release|build|firmware)[ \t]+$")
+_PORT_AFTER = re.compile(r":\d{1,5}(?![0-9])")
+
+
+def _lookalike(text: str, span: _Span) -> bool:
+    """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
+    start, end, entity_type, matched = span
+    if entity_type == "IP_ADDRESS":
+        # "version 4.2.1.0": a version number with four parts. Only an IPv4 shape, and only
+        # with the word right before it.
+        return "." in matched and ":" not in matched and _VERSION_BEFORE.search(text, max(0, start - 24), start) is not None
+    if entity_type == "EMAIL":
+        # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
+        # not a mailbox.
+        return text[max(0, start - 3) : start] == "://" and _PORT_AFTER.match(text, end) is not None
+    if entity_type == "PHONE":
+        # "10.0.19045.3803": five digits or more, a separator and four. No phone number is
+        # written with a group of five or more before its last four, unless it has a "+" or an
+        # area code in brackets, which this leaves alone.
+        if "+" in matched or "(" in matched:
+            return False
+        groups = [group for group in re.split(r"[^0-9]+", matched) if group]
+        return len(groups) == 2 and len(groups[0]) >= 5 and len(groups[1]) == 4
+    return False
+
+
+def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans` without lookalikes: an IPv4 shape right after "version", the user and
+    host of a URL with a port, and a "phone" with a group of five digits or more before its
+    last four.
+    REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
+    if settings.REDACT_LOOKALIKES:
+        return raw_spans
+    return [span for span in raw_spans if not _lookalike(text, span)]
+
+
 # Types found by what stands next to the value (a label, "born on", a street word) rather
 # than by the value's own shape. The same value written again without that context is not
 # found by the rule, so it is found as a repeat of the value (_with_repeats).
@@ -3264,6 +3303,7 @@ class PIIEngine:
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
+            raw_spans = _without_lookalikes(text, raw_spans)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
         choices = None

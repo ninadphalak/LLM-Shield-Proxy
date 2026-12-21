@@ -1,0 +1,79 @@
+"""Values that only look like a detected type, checked at the HTTP boundary.
+
+The detection scorecard's clean texts showed which ordinary text the proxy rewrote. These
+rules cover three of them: a version number read as an IP address, a database URL's user read
+as an email, and a build number read as a phone.
+Each rule here has a test that the lookalike reaches the provider unchanged and a test that
+the real value of the same shape is still replaced.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def placeholders(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", False)
+
+
+def _forwarded(text: str, httpx_mock) -> str:
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    response = client.post(
+        "/v1/chat/completions",
+        headers=BYOK,
+        json={"model": "gpt-4o", "messages": [{"role": "user", "content": text}]},
+    )
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
+
+
+# --- Lookalikes reach the provider unchanged ---------------------------------------------------
+
+LOOKALIKES = [
+    "Upgrade from version 4.2.1.0 to 4.3.0.",
+    "The firmware 10.20.30.40 build is stable.",
+    "DATABASE_URL=postgres://app@db.internal:5432/orders",
+    "The build number is 10.0.19045.3803.",
+]
+
+
+@pytest.mark.parametrize("text", LOOKALIKES)
+def test_a_lookalike_reaches_the_provider_unchanged(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
+
+
+# --- The real values of the same shapes are still replaced -------------------------------------
+
+STILL_REPLACED = {
+    "an IP address after another word": ("Connect to 10.20.30.40 now.", "10.20.30.40"),
+    "an IP address after 'server'": ("server 4.2.1.0 is down", "4.2.1.0"),
+    "an email in a URL with no port": ("see https://alice.smith@example.com/x", "alice.smith@example.com"),
+    "an email": ("mail alice.smith@example.com today", "alice.smith@example.com"),
+    "a phone": ("call 415-555-0134 now", "415-555-0134"),
+    "a phone with a country code": ("call +1 415 555 0134 now", "+1 415 555 0134"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(STILL_REPLACED))
+def test_the_real_value_of_the_same_shape_is_still_replaced(name, httpx_mock):
+    text, value = STILL_REPLACED[name]
+    assert value not in _forwarded(text, httpx_mock)
+
+
+def test_redact_lookalikes_replaces_them_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
+    for text in LOOKALIKES:
+        assert _forwarded(text, httpx_mock) != text, text

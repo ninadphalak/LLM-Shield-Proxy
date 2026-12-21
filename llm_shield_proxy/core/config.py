@@ -957,6 +957,16 @@ class Settings(BaseSettings):
             "Bare hex is replaced either way."
         ),
     )
+    REDACT_LOOKALIKES: bool = Field(
+        default=False,
+        description=(
+            "Values that only look like a detected type, recognised by their shape or the text "
+            "next to them: an IPv4 shape right after 'version', 'release', 'build' or 'firmware', "
+            "the user and host of a URL with a port ('postgres://app@db:5432'), and a 'phone' "
+            "with a group of five digits or more before its last four ('19045.3803'). False "
+            "(default) sends them unchanged in request text. True replaces them, as 1.12.0 did."
+        ),
+    )
     DETECT_IPV6_ADDRESSES: bool = Field(
         default=True,
         description=(
