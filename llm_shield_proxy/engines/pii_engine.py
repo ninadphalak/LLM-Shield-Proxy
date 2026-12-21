@@ -291,6 +291,10 @@ _PHONE_1_8 = r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH_1_8 + r"?(?:\d{3
 # An extension is part of the number: "x204", "ext. 204", "extension 204".
 _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 
+# Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person, so they are not
+# an IP_ADDRESS in any mode. A longer dotted number that starts like one is not one of them.
+_NOT_A_LOCAL_ADDRESS = r"(?=\d)(?!(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)(?!\.?\d))"
+
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
@@ -323,6 +327,7 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         "IP_ADDRESS",
         re.compile(
             _ASCII_LEFT_BOUNDARY
+            + _NOT_A_LOCAL_ADDRESS
             + r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
             + _ASCII_RIGHT_BOUNDARY
         ),
@@ -762,10 +767,11 @@ def _is_ipv6_address(value: str) -> bool:
     if not settings.DETECT_IPV6_ADDRESSES:
         return False
     try:
-        ipaddress.IPv6Address(value)
+        mapped = ipaddress.IPv6Address(value).ipv4_mapped
     except ValueError:
         return False
-    return True
+    # "::ffff:127.0.0.1", as Node.js logs a local client, is left alone as "127.0.0.1" is.
+    return mapped is None or re.match(_NOT_A_LOCAL_ADDRESS, str(mapped)) is not None
 
 
 # A password a person chose is short and low in entropy, so the entropy check never finds it.
