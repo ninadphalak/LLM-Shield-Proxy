@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-shield-proxy"
 version = "1.12.0"
-description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
+description = "Self-hosted proxy that keeps personal data and secrets out of LLM requests and restores them in the reply, streamed or not."
 readme = "README.md"
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
 # two equal. 1.6.8 claimed 3.9: on 3.9 the Settings class failed to import (a `|` union
@@ -172,6 +172,8 @@ dev = [
 Homepage = "https://github.com/ninadphalak/LLM-Shield-Proxy"
 Repository = "https://github.com/ninadphalak/LLM-Shield-Proxy"
 "Bug Tracker" = "https://github.com/ninadphalak/LLM-Shield-Proxy/issues"
+Documentation = "https://llmshieldproxy.com/docs/proxy"
+Changelog = "https://github.com/ninadphalak/LLM-Shield-Proxy/releases"
 
 [project.scripts]
 # Dispatches operator subcommands (and --help) before importing the ASGI server,
