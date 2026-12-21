@@ -143,7 +143,7 @@ MAX_HELD_FIELD_BYTES = 16 * 1024
 # The container for that hold; a module name so a test can observe it.
 _new_field_hold = list
 # What one held `data:` line counts for beside its characters, so an event of many empty
-# lines is bounded too. The sum is held to MAX_SSE_LINE_LENGTH, as one line is.
+# lines is bounded too.
 _HELD_DATA_LINE_COST = 64
 
 # How many distinct sibling JSON paths one stream may keep a cross-event tail for.
@@ -614,6 +614,76 @@ def _event_data_line(line: str) -> str:
     return data[1:] if data.startswith(" ") else data
 
 
+class _HeldEvent:
+    """The `data:` lines, as received, of an event whose first line is not JSON by itself.
+
+    Held until the blank line that ends the event, then read as one event. An event may hold
+    as much as one line may (MAX_SSE_LINE_LENGTH).
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.lines: List[str] = []
+        self._size = 0
+        self._limit = limit
+
+    def start(self, line: str) -> None:
+        self.lines.append(line)
+        self._size = len(line) + _HELD_DATA_LINE_COST
+
+    def add(self, line: str) -> None:
+        self.lines.append(line)
+        self._size += len(line) + _HELD_DATA_LINE_COST
+        if self._size > self._limit:
+            raise StreamCapacityExceeded("SSE event data exceeded maximum safe length")
+
+    def take(self) -> Tuple[str, str]:
+        """The lines as received, and their data joined as the SSE standard says."""
+        received = "\n".join(self.lines)
+        data = "\n".join([_event_data_line(line) for line in self.lines])
+        self.lines.clear()
+        return received, data
+
+
+async def _parse_joined(data: str, large: int) -> Any:
+    """A held event as JSON; past `large` characters the slow parser runs in a worker thread."""
+    try:
+        return json.loads(data)
+    except json.JSONDecodeError:
+        node = await asyncio.to_thread(parse_lenient, data) if len(data) > large else parse_lenient(data)
+    if node is NOT_JSON:
+        raise _UnreadEvent
+    return node
+
+
+class _UpstreamPieces:
+    """The upstream's pieces, then the blank line that a last, held event is missing."""
+
+    def __init__(self, source: AsyncIterator[bytes], held_event: _HeldEvent) -> None:
+        self._source = source.__aiter__()
+        self._held_event = held_event
+        self._ended = False
+        self.again = False  # True: lines already read are waiting to be handled
+        self.mid_line = False  # True: the last piece did not end its line
+
+    def __aiter__(self) -> "_UpstreamPieces":
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self.again:
+            self.again = False
+            return b""
+        if not self._ended:
+            try:
+                piece = await self._source.__anext__()
+                self.mid_line = not piece.endswith(b"\n") if piece else self.mid_line
+                return piece
+            except StopAsyncIteration:
+                self._ended = True
+                if self._held_event.lines and not self.mid_line:
+                    return b"\n"
+        raise StopAsyncIteration
+
+
 class _EventBudget:
     """The output one event may restore to. Past it the stream ends (StreamCapacityExceeded)."""
 
@@ -674,9 +744,36 @@ def restore_unread_event(
         text = tails.scan("", redact_model_originated_text(text, vault), vault)
     # Text that opens a JSON object or array gets the values escaped for a JSON string.
     as_json = data.lstrip()[:1] in ("{", "[") and hasattr(vault, "token_to_original")
-    text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault) if as_json else vault, text)
+    try:
+        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault) if as_json else vault, text)
+    except StreamCapacityExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            raise
+        # FAIL_OPEN: this event goes out scanned, with its stand-ins.
+        logger.error("A stream event could not be restored (FAIL_OPEN): %s", type(exc).__name__)
     # A value may hold line breaks of its own. Each becomes a line of the same event.
     return data if text == data else _LINE_BREAK.sub("\n", text)
+
+
+def drain_window(window: "SSERehydrationBuffer") -> str:
+    """The text a window still holds, at the end of its channel.
+
+    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins.
+    """
+    try:
+        return window.process_delta_text("", is_final=True)
+    except StreamCapacityExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if is_output_limit(exc):
+            raise StreamCapacityExceeded("Rehydrated text exceeded maximum safe length") from None
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            raise
+        logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
+        text, window.content_buffer = window.content_buffer, ""
+        return text
 
 
 class _BoundedOutputCoalescer:
@@ -1051,7 +1148,7 @@ async def rehydrate_sse_stream(
         def _flush_window(key: _WindowKey) -> str:
             """Drains one window, or returns empty if it was never opened."""
             window = buffers.get(key)
-            return window.process_delta_text("", is_final=True) if window is not None else ""
+            return drain_window(window) if window is not None else ""
 
         def _tool_windows_of(choice_index: int) -> tuple:
             """This choice's tool-call windows, in tool-call index order."""
@@ -1326,17 +1423,14 @@ async def rehydrate_sse_stream(
         # True once `data: [DONE]` has gone out. An Anthropic stream sends none; an OpenAI
         # client routed to Anthropic gets one at the end.
         done_sent = False
-        failed_open = False
         # The field lines of the event being read (`event:`, `id:`, `retry:`), held until
         # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
         # is written first, with its own header, so each header stays with its own data.
         # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
-        # The `data:` lines, as received, of an event whose first one is not JSON by itself.
-        # Held until the blank line that ends the event, then read as one event.
-        held_data: List[str] = []
-        held_data_size = 0
+        held_event = _HeldEvent(max_line_length)
+        upstream_pieces = _UpstreamPieces(raw_stream, held_event)
         stream_has_event_headers = False
         # True after a usage chunk the client did not ask for was dropped: the blank line
         # that ends its event goes with it.
@@ -1355,17 +1449,23 @@ async def rehydrate_sse_stream(
         canary_len = len(canary_token) if canary_token else 0
         responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails)
 
-        async def _parse_joined(data: str) -> Any:
-            """A held event as JSON, or NOT_JSON."""
-            try:
-                return json.loads(data)
-            except json.JSONDecodeError:
-                if len(data) > RESPONSES_INLINE_EVENT_CHARS:
-                    return await asyncio.to_thread(parse_lenient, data)
-                return parse_lenient(data)
+        async def _restore_failed_event(exc: Exception, data: str, received: str) -> str:
+            """The lines to send for an event the branches below could not handle.
 
-        async def _unread_event_lines(data: str, received: str) -> str:
-            """The lines to send for an event that took no branch below; `received` if unchanged."""
+            Never the event as received: it is scanned and restored whole. Raises when the
+            stream must end instead: a limit, or a failure of the proxy under FAIL_CLOSED.
+            """
+            if isinstance(exc, StreamCapacityExceeded):
+                raise exc
+            if is_output_limit(exc):
+                raise StreamCapacityExceeded("Rehydrated event exceeded maximum safe length") from None
+            if not isinstance(exc, _UnreadEvent):
+                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" and not isinstance(exc, EVENT_SHAPE_ERRORS):
+                    raise exc
+                # Type name only: the message can quote the event.
+                logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
+                for window_key, held_text in held_before.items():
+                    buffers[window_key].content_buffer = held_text
             args = (data, vault, sibling_tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
             if len(data) > RESPONSES_INLINE_EVENT_CHARS:
                 # As for a large Responses event: off the event loop, and awaited, so in order.
@@ -1376,26 +1476,6 @@ async def rehydrate_sse_stream(
                 return received
             return "\n".join(f"data: {piece}" for piece in restored.split("\n"))
 
-        class _Pieces:
-            """The upstream's pieces, then the blank line a last held event is missing."""
-
-            def __init__(self) -> None:
-                self._source = raw_stream.__aiter__()
-                self._ended = False
-
-            def __aiter__(self) -> "_Pieces":
-                return self
-
-            async def __anext__(self) -> bytes:
-                if not self._ended:
-                    try:
-                        return await self._source.__anext__()
-                    except StopAsyncIteration:
-                        self._ended = True
-                        if held_data and not line_accumulator:
-                            return b"\n"
-                raise StopAsyncIteration
-
         def _responses_tails() -> Iterator[bytes]:
             """Held Responses API text, as delta events, for a stream that ends early."""
             for event_name, frame in responses_events.flush_all():
@@ -1403,16 +1483,12 @@ async def rehydrate_sse_stream(
                 yield (header + frame + "\n\n").encode("utf-8")
 
         try:
-            async for chunk in _Pieces():
+            async for chunk in upstream_pieces:
                 from llm_shield_proxy.api.main import app_state
                 if app_state.is_draining:
                     import logging
                     logging.getLogger("llm_shield").warning("Pod is draining. Aborting stalled stream to emit WORM receipt.")
                     break
-
-                if failed_open:
-                    yield chunk
-                    continue
 
                 # Lines produced from THIS upstream chunk, emitted in bounded writes.
                 outgoing = _BoundedOutputCoalescer(max_line_length)
@@ -1499,21 +1575,14 @@ async def rehydrate_sse_stream(
                         sse_payload = stripped[5:].lstrip() if stripped.startswith("data:") else None
                         # True for a held event that is now complete.
                         joined_event = False
-                        if held_data:
-                            if not stripped or sse_payload == "[DONE]":
-                                # The held event is handled now, and this line is read again after it.
-                                line_offset = line_start
-                                joined_event = True
-                                line = "\n".join(held_data)
-                                sse_payload = "\n".join([_event_data_line(held_line) for held_line in held_data])
-                                held_data.clear()
-                                held_data_size = 0
-                            else:
-                                held_data.append(line)
-                                held_data_size += len(line) + _HELD_DATA_LINE_COST
-                                if held_data_size > max_line_length:
-                                    raise StreamCapacityExceeded("SSE event data exceeded maximum safe length")
+                        if held_event.lines:
+                            if stripped and sse_payload != "[DONE]":
+                                held_event.add(line)
                                 continue
+                            # The held event is handled now, and this line is read again after it.
+                            line_offset = line_start
+                            joined_event = True
+                            line, sse_payload = held_event.take()
                         if sse_payload is not None:
                             drop_blank_line = False
                         if sse_payload is not None and sse_payload != "[DONE]":
@@ -1528,16 +1597,13 @@ async def rehydrate_sse_stream(
                                 drained_paths: List[Tuple[int, Tuple[Any, ...]]] = []
                                 json_str = sse_payload
                                 if joined_event:
-                                    data_obj = await _parse_joined(json_str)
-                                    if data_obj is NOT_JSON:
-                                        raise _UnreadEvent
+                                    data_obj = await _parse_joined(json_str, RESPONSES_INLINE_EVENT_CHARS)
                                 else:
                                     try:
                                         data_obj = json.loads(json_str)
                                     except json.JSONDecodeError:
                                         # Not JSON by itself: the event may go on in more lines.
-                                        held_data.append(line)
-                                        held_data_size = len(line) + _HELD_DATA_LINE_COST
+                                        held_event.start(line)
                                         continue
                                 if not isinstance(data_obj, dict):
                                     raise _UnreadEvent
@@ -1584,7 +1650,7 @@ async def rehydrate_sse_stream(
                                             from llm_shield_proxy.observability.audit import AuditLogger
                                             AuditLogger.log_finops_metered(sess_id, vk_id, mdl, p_tok, c_tok, t_tok)
 
-                                        if isinstance(total_tokens, (int, float)) and total_tokens > 0:
+                                        if isinstance(total_tokens, int) and total_tokens > 0:
                                             # Reference retained via app_state.background_tasks so
                                             # this can't be garbage-collected mid-flight.
                                             app_state.spawn_background_task(
@@ -1965,19 +2031,8 @@ async def rehydrate_sse_stream(
                                                 _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {json.dumps(swept).decode('utf-8')}"
-                            except StreamCapacityExceeded:
-                                raise
-                            except Exception as exc:  # noqa: BLE001  # the event is never sent as received
-                                if is_output_limit(exc):
-                                    raise StreamCapacityExceeded("Rehydrated event exceeded maximum safe length") from None
-                                if not isinstance(exc, _UnreadEvent):
-                                    if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" and not isinstance(exc, EVENT_SHAPE_ERRORS):
-                                        raise
-                                    # Type name only: the message can quote the event.
-                                    logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
-                                    for window_key, held_text in held_before.items():
-                                        buffers[window_key].content_buffer = held_text
-                                line = await _unread_event_lines(sse_payload, received)
+                            except Exception as exc:  # noqa: BLE001
+                                line = await _restore_failed_event(exc, sse_payload, received)
 
                             for pre_piece in pre_pieces:
                                 for ready in _queue_output(pre_piece):
@@ -2122,19 +2177,18 @@ async def rehydrate_sse_stream(
                         logging.getLogger(__name__).error(
                             "Streaming rehydration failed (FAIL_OPEN): %s", type(e).__name__
                         )
-                        failed_open = True
-                        # Fields already read from the accumulator go out ahead of it.
-                        held = _take_held_fields()
-                        if held or line_accumulator:
-                            yield (held + line_accumulator).encode("utf-8")
-                        line_accumulator = ""
+                        # Only the event that failed is given up, with its field lines and its
+                        # blank line. Lines already read after it are handled next.
+                        _take_held_fields()
+                        drop_blank_line = True
+                        upstream_pieces.again = "\n" in line_accumulator
                         continue
 
         except (GeneratorExit, asyncio.CancelledError):
             client_disconnected = True
             raise
         finally:
-            if not client_disconnected and not failed_open and not stream_aborted:
+            if not client_disconnected and not stream_aborted:
                 trailing_text = decoder.decode(b"", final=True)
                 if trailing_text:
                     line_accumulator += trailing_text
@@ -2181,16 +2235,16 @@ async def rehydrate_sse_stream(
                     # The OpenAI stream's end, after everything held and the watermark.
                     yield b"data: [DONE]\n\n"
 
-                if line_accumulator or held_data:
+                if line_accumulator or held_event.lines:
                     # An upstream that stops mid-line leaves a fragment here, and one that
                     # stops inside an event the lines held for it.
                     logger.warning(
                         "Upstream stream ended mid-line; dropped %d unterminated bytes "
                         "rather than forwarding them unscanned",
-                        len(line_accumulator.encode("utf-8")) + sum(len(held.encode("utf-8")) for held in held_data),
+                        len(line_accumulator.encode("utf-8")) + sum(len(held.encode("utf-8")) for held in held_event.lines),
                     )
                     line_accumulator = ""
-                    held_data.clear()
+                    held_event.lines.clear()
 
     # One span for the whole stream, replacing one span per delta.
     flush_span = tracer.start_span("buffer_flush")

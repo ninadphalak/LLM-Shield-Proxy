@@ -264,6 +264,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   `output_text`. In a stream, values in other output items, such as the queries of a web or
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
+- In a stream, the `data:` lines of one event are read as one event, on every route but the
+  native Gemini and Ollama ones, where each line is read by itself. An event that is not JSON,
+  or not of a shape the proxy knows, is restored whole: a stand-in cut across two such events
+  stays cut. With `ENABLE_RESPONSE_PII_REDACTION` on, it is scanned too. A value the model cuts
+  across two such events loses only its second part on the chat, Messages and Responses routes,
+  and is not found on the native routes. NaN and Infinity, which JSON does not have, are sent
+  as `null` when the event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
 - Query strings are forwarded in part on the provider routes. With the default `QUERY_FORWARD=allowlist`, a

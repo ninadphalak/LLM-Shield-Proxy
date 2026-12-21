@@ -48,6 +48,7 @@ from llm_shield_proxy.streaming.streaming import (
     _BoundedOutputCoalescer,
     _redact_sibling_strings,
     _SiblingPathTails,
+    drain_window,
     parse_lenient,
     redact_model_originated_text,
     restore_unread_event,
@@ -277,7 +278,7 @@ class NativeRestorer:
         try:
             out = "".join(window.process_delta_text(text[i : i + step]) for i in range(0, len(text), step))
             if final:
-                out += window.process_delta_text("", is_final=True)
+                out += drain_window(window)
                 del self._windows[key]
         except ValueError as exc:
             if "maximum safe length" in str(exc):
@@ -427,11 +428,13 @@ async def rehydrate_native_stream(
 
     Bounds and failures as on the chat stream: a line longer than MAX_SSE_LINE_LENGTH, more
     than MAX_STREAM_WINDOWS channels or an output piece past its ceiling ends the stream with
-    one error event whatever SHIELD_FAILURE_MODE says; another error ends it the same way under
-    FAIL_CLOSED and passes the rest through under FAIL_OPEN; the canary ends it with nothing
-    more sent. A line that is not a JSON event (an SSE comment or field, a line that is not
-    JSON) gets what 1.8.0 gave a reply it could not parse: scanned with response redaction on,
-    and every whole stand-in in it restored. The last line is handled even without a newline.
+    one error event whatever SHIELD_FAILURE_MODE says. An event whose shape is not the format's
+    is scanned and restored whole. Another error ends the stream the same way under FAIL_CLOSED;
+    under FAIL_OPEN that event is restored whole and the next one is handled as usual. The
+    canary ends the stream with nothing more sent. A line that is not a JSON event (an SSE
+    comment or field, a line that is not JSON) gets what 1.8.0 gave a reply it could not parse:
+    scanned with response redaction on, and every whole stand-in in it restored. The last line
+    is handled even without a newline.
     Work on a line or an event longer than 64 KiB runs in a worker thread, in order.
     """
     from llm_shield_proxy.api.main import app_state
@@ -497,16 +500,15 @@ async def rehydrate_native_stream(
             line = head + restored.replace("\n", "\n" + head if is_data else " ") + rest
         return (line + end).encode("utf-8")
 
-    state: Dict[str, Any] = {"pending": "", "canary_tail": "", "ended": False, "passing": False, "open": False}
+    state: Dict[str, Any] = {"pending": "", "canary_tail": "", "ended": False, "open": False}
 
     async def step(text: str, last: bool) -> AsyncGenerator[bytes, None]:
         """Lines completed by `text` (with `last`, the rest too), restored, in bounded writes.
 
-        Sets state["ended"] when the stream must stop, state["passing"] under FAIL_OPEN.
+        Sets state["ended"] when the stream must stop.
         """
         outgoing = _BoundedOutputCoalescer(max_line)
         lines: List[str] = []
-        at = 0
         try:
             tail = state["canary_tail"]
             if canary and (canary in text or canary in tail + text[: len(canary) - 1]):
@@ -553,19 +555,12 @@ async def rehydrate_native_stream(
                 )
                 state["ended"] = True
                 return
-            bound = isinstance(exc, StreamCapacityExceeded)
+            # A limit, or under FAIL_CLOSED a failure of the proxy (see the loop above).
             logger.error("Native stream restore failed (%s): %s",
-                         "capacity" if bound else settings.SHIELD_FAILURE_MODE, type(exc).__name__)
-            if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" or bound:
-                state["ended"] = True
-                yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
-                return
-            # FAIL_OPEN, as on the chat stream: the lines after the failing one go out as sent.
-            state["passing"] = True
-            rest = "".join(line + "\n" for line in lines[at + 1:]) + state["pending"]
-            state["pending"] = ""
-            if rest:
-                yield rest.encode("utf-8")
+                         "capacity" if isinstance(exc, StreamCapacityExceeded) else settings.SHIELD_FAILURE_MODE,
+                         type(exc).__name__)
+            state["ended"] = True
+            yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
 
     async def inner() -> AsyncGenerator[bytes, None]:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -575,28 +570,24 @@ async def rehydrate_native_stream(
                 if app_state.is_draining:
                     logger.warning("Pod is draining. Ending the stream.")
                     break
-                if state["passing"]:
-                    yield chunk
-                    continue
                 async for piece in step(decoder.decode(chunk, final=False), False):
                     yield piece
                 if state["ended"]:
                     return
             complete = True
-            if not state["passing"]:
-                async for piece in step(decoder.decode(b"", final=True), True):
-                    yield piece
-                if not state["ended"] and not state["passing"]:
-                    frames = restorer.finish()
-                    if frames and state["open"]:
-                        yield b"\n"
-                    for frame in frames:
-                        yield encoded(frame, "\n", True)
+            async for piece in step(decoder.decode(b"", final=True), True):
+                yield piece
+            if not state["ended"]:
+                frames = restorer.finish()
+                if frames and state["open"]:
+                    yield b"\n"
+                for frame in frames:
+                    yield encoded(frame, "\n", True)
         except (GeneratorExit, asyncio.CancelledError):
             state["ended"] = True
             raise
         finally:
-            if not complete and not state["ended"] and not state["passing"]:
+            if not complete and not state["ended"]:
                 # The provider failed: held text goes out before the error event that follows.
                 for frame in restorer.finish():
                     yield encoded(frame, "\n", True)
