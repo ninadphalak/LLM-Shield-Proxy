@@ -4,8 +4,9 @@ Configures OTel Tracing using BatchSpanProcessor on a background thread to preve
 event loop starvation and caps memory usage to strictly adhere to the < 60 MB RSS limit.
 """
 
+import inspect
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -44,6 +45,22 @@ class ErrorTypeTracer:
                 span.set_attribute("error.type", error_type)
                 span.set_status(trace.Status(trace.StatusCode.ERROR, error_type))
                 raise
+
+
+def framework_telemetry_off(app_class: type) -> Dict[str, Any]:
+    """The arguments that turn off the telemetry built into FastAPI, {} where it has none.
+
+    Newer FastAPI releases record every request once a provider is configured: spans with
+    the raw path and query, and log records with exception messages. `auto_configure` is
+    given as well because FASTAPI_OTEL_AUTO_CONFIGURE sets it when it is left out. The base
+    classes are searched too: an instrumentation package can put a subclass that only
+    takes **kwargs in place of FastAPI.
+    """
+    inits = (vars(base).get("__init__") for base in app_class.__mro__ if base is not object)
+    if not any("telemetry" in inspect.signature(init).parameters for init in inits if init):
+        return {}
+    signals = ("tracing", "metrics", "logs", "operation_spans", "auto_configure")
+    return {"telemetry": dict.fromkeys(signals, False)}
 
 
 def _init_tracing() -> trace.Tracer:
