@@ -2135,12 +2135,25 @@ def _lookalike(text: str, span: _Span) -> bool:
 
 
 _DIGIT_GROUP = re.compile(r"[0-9]+")
+# Most stray digits read as glued to a card. More would read a card into more timestamps and codes.
+_MAX_STRAY_DIGITS = 4
+
+
+def _card_at_an_end(run: str) -> bool:
+    """Whether `run`, at most 19 digits, starts or ends with a card and has a few digits more."""
+    for stray in range(1, min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS) + 1):
+        for digits in (run[stray:], run[:-stray]):
+            if _is_payment_iin(digits) and _luhn_ok(digits):
+                return True
+    return False
 
 
 def _card_inside(span: _Span) -> Optional[_Span]:
     """The card number that starts after the first digit group of a card-shaped `span`, or None.
 
-    "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole.
+    "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
+    card with stray digits glued to it ("14111111111111111") is returned with them: a stand-in
+    right after a digit could not be told from a longer number.
     """
     start, _end, entity_type, matched = span
     if entity_type != "CREDIT_CARD":
@@ -2152,6 +2165,9 @@ def _card_inside(span: _Span) -> Optional[_Span]:
             digits = "".join(_DIGIT_GROUP.findall(card))
             if _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS and _is_payment_iin(digits) and _luhn_ok(digits):
                 return start + groups[first][0], start + groups[last][1], entity_type, card
+    for first_digit, after in groups:
+        if _card_at_an_end(matched[first_digit:after]):
+            return start + first_digit, start + after, entity_type, matched[first_digit:after]
     return None
 
 

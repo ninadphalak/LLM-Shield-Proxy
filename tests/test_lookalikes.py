@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -120,6 +122,51 @@ def test_a_card_after_stray_digits_is_replaced(stray, joint, card, httpx_mock):
 
 def test_only_the_card_is_replaced(httpx_mock):
     assert _forwarded("qty 1 4111111111111111 ok", httpx_mock) == "qty 1 [CREDIT_CARD_1] ok"
+
+
+# (text, what the provider gets). The stray digits are glued to the card, so the whole run is
+# one stand-in; a group of its own before the run stays.
+GLUED = [
+    ("ref 14111111111111111 ok", "ref [CREDIT_CARD_1] ok"),
+    ("ref 9994111111111111111 ok", "ref [CREDIT_CARD_1] ok"),
+    ("ref 1112378282246310005 ok", "ref [CREDIT_CARD_1] ok"),
+    ("ref 0005555555555554444, ok", "ref [CREDIT_CARD_1], ok"),
+    ("127.0.0.14111111111111111", "127.0.0.[CREDIT_CARD_1]"),
+    ("127.0.0.1 14111111111111111", "127.0.0.1 [CREDIT_CARD_1]"),
+    ("0.0.0.0-14111111111111111", "0.0.0.0-[CREDIT_CARD_1]"),
+    ("qty 1-14111111111111111 ok", "qty 1-[CREDIT_CARD_1] ok"),
+    ("qty 1 41111111111111112 ok", "qty 1 [CREDIT_CARD_1] ok"),
+    ("qty 12-4111111111111111 5 ok", "qty 12-[CREDIT_CARD_1] ok"),
+]
+
+
+@pytest.mark.parametrize("text, sent", GLUED)
+def test_a_card_glued_to_stray_digits_is_replaced(text, sent, httpx_mock):
+    assert _forwarded(text, httpx_mock) == sent
+
+
+@pytest.mark.parametrize("synthetic", [False, True])
+@pytest.mark.parametrize("text", [text for text, _sent in GLUED])
+def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "test-secret-not-a-real-one")
+    vault = Vault()
+    sent = pii_engine.redact_text(text, vault)
+    assert sent != text and "1111111111111" not in sent
+    assert vault.rehydrate(sent) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ref 14111111111111112 ok",  # no Luhn check digit
+        "ref 19111111111111110 ok",  # no issuer prefix
+        "ref 1234500000000000003 ok",  # the card shape would start after the fifth digit
+        "at 1734800000123456788 ns",
+    ],
+)
+def test_a_run_with_no_card_at_either_end_is_sent_unchanged(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
 
 
 def test_redact_lookalikes_replaces_them_as_before(httpx_mock, monkeypatch):
