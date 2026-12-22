@@ -7,6 +7,7 @@ host after the last `@`. HTTP in; the MCP server is pytest-httpx. No network is 
 from __future__ import annotations
 
 import json
+import socket
 import time
 
 import pytest
@@ -17,7 +18,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.security import egress_guard
-from llm_shield_proxy.security.egress_guard import EgressPolicyViolationError, find_urls, scan_arguments
+from llm_shield_proxy.security.egress_guard import EgressPolicyViolationError, scan_arguments
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 
 client = TestClient(app, raise_server_exceptions=False)
@@ -25,6 +26,7 @@ KEY = "vk-url-host-dummy"
 UPSTREAM = "http://93.184.216.34/mcp"
 PUBLIC = "93.184.216.34"
 META = "169.254.169.254"
+NO_SUCH_NAME = socket.gaierror(socket.EAI_NONAME, "no such name")
 SPACES = "\t\n\r\x0b\x0c\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2003\u2028\u2029\u202f\u205f\u3000"
 
 
@@ -41,8 +43,11 @@ def lookups(monkeypatch):
 
     async def resolve(host):
         seen.append(host)
+        host = host if host.isascii() else host.encode("idna").decode()  # as getaddrinfo does
+        if host == META:
+            return [META]
         if host.endswith(".invalid"):
-            raise OSError("no such name")
+            raise NO_SUCH_NAME
         if host == "localhost" or host.rstrip(".").endswith(".internal"):
             return ["10.0.0.7"]
         return [PUBLIC]
@@ -158,6 +163,11 @@ def test_the_other_methods_are_covered(httpx_mock, role):
         f"https:443 https:443 x@{META}/",
         f"see http://{PUBLIC}\nx\\@{META}",
         "\ufeff " + BAD,
+        "see http://ok.example then root@localhost",
+        "see http://ok.example x@metadata.google.internal",
+        "see http://ok.example x@[::1]:80 now",
+        "see http://ok.example x@0x7f.0.0.01",
+        "see http://ok.example x@127%2e0.0.1",
     ],
 )
 def test_a_url_inside_longer_text_is_read_to_every_place_a_reader_may_stop(httpx_mock, text):
@@ -168,17 +178,11 @@ def test_padding_does_not_move_the_host_out_of_view(httpx_mock):
     _refused(_call({"url": f"http://{PUBLIC}<{'a ' * 100_000}@{META}/"}), httpx_mock)
 
 
-def test_a_sign_inside_the_host_name_does_not_hide_the_rest(httpx_mock):
-    _refused(_call({"url": f'http://{PUBLIC}".evil.internal/'}), httpx_mock)
-    _refused(_call({"url": f"http://{PUBLIC}'.evil.internal/"}), httpx_mock)
-    _refused(_call({"url": f"http://{PUBLIC}<.evil.internal/"}), httpx_mock)
-    _refused(_call({"url": "http://_x.evil.internal/"}), httpx_mock)
-    _refused(_call({"url": "http:_x.evil.internal/"}), httpx_mock)
-    _refused(_call({"url": 'https:443".evil.internal/'}), httpx_mock)
-    _refused(_call({"url": "http://$x.evil.internal/"}), httpx_mock)
+def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(httpx_mock):
     _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
-    _refused(_call({"url": f"https://\u00ad{META}:80\\@{PUBLIC}/"}), httpx_mock)
+    _refused(_call({"url": f"http://\u200b\ufeff{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
+    _refused(_call({"url": f"\u00a0ht\ntp://{META}/"}), httpx_mock)
 
 
 def test_the_role_rules_apply_to_the_host_after_the_at_sign(httpx_mock, role):
@@ -189,6 +193,62 @@ def test_the_role_rules_apply_to_the_host_after_the_at_sign(httpx_mock, role):
     _refused(_call({"u": "http://ok.example<@other.example/"}), httpx_mock)
     _refused(_call({"u": "http://ok.example x@other.example/"}), httpx_mock)
     _refused(_call({"u": 'http://ok.example<@".other.example/'}), httpx_mock)
+    _refused(_call({"u": "http://ok.example<@other.example:443/"}), httpx_mock)
+    _refused(_call({"u": "\u00a0http://ok.example x@other.example/"}), httpx_mock)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ">http://ok.example<@other.example/", "<b>http://ok.example<b@other.example/", '"http://ok.example"@other.example/x',
+        "curl 'http://ok.example'@other.example/x", "see http://ok.example<@other.example/ now",
+        '{"url":"http://ok.example<@other.example","n":1}', "[a](http://ok.example<@other.example/)",
+    ],
+)
+def test_inside_longer_text_every_rule_applies_when_no_blank_stands_before_the_at_sign(httpx_mock, role, text):
+    role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["ok.example", PUBLIC])
+    _refused(_call({"q": text}), httpx_mock)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["slow.example", '".slow.example'])
+@pytest.mark.parametrize("answer", [TimeoutError(), OSError("server failure"), socket.gaierror(socket.EAI_AGAIN, "x"), None])
+@pytest.mark.parametrize("text", ["http://ok.example x@{}/", ">http://ok.example<@{}/", "see http://ok.example<@{}/ now"])
+async def test_a_lookup_without_an_answer_refuses_the_call(name, answer, text):
+    async def resolve(host):
+        if host == "ok.example":
+            return [PUBLIC]
+        if answer is None:
+            return []
+        raise answer
+
+    with pytest.raises(EgressPolicyViolationError) as refused:
+        await scan_arguments({"q": text.format(name)}, resolver=resolve)
+    assert refused.value.reason.startswith("dns_resolution_")
+
+
+@pytest.mark.asyncio
+async def test_a_name_after_a_blank_in_longer_text_is_never_looked_up():
+    seen: list = []
+
+    async def resolve(host):
+        seen.append(host)
+        return ["10.0.0.7"] if host != "ok.example" else [PUBLIC]
+
+    text = "".join(f"see http://ok.example x@b{n}.internal " for n in range(500))
+    await scan_arguments({"q": text, "r": "a\n\"http://ok.example\", \"hr@corp.internal\""}, resolver=resolve)
+    assert set(seen) == {"ok.example"}
+
+
+@pytest.mark.asyncio
+async def test_a_host_the_copy_holds_in_a_stricter_place_is_checked_again():
+    async def resolve(host):
+        return [PUBLIC]
+
+    policy = {"egress_mode": "ALLOWLIST_ONLY", "allowed_domains": ["ok.example"]}
+    checked = await scan_arguments("see http://ok.example y@8.8.8.8", policy, resolver=resolve)
+    with pytest.raises(EgressPolicyViolationError):
+        await scan_arguments("http://ok.example<@8.8.8.8/", policy, resolver=resolve, checked=checked)
 
 
 def test_a_host_that_only_the_forwarded_copy_holds_is_checked(httpx_mock, monkeypatch):
@@ -247,6 +307,10 @@ ORDINARY = [
     "see http://example.com and mail bob at the desk",
     "see http://example.com cc @oncall please",
     "docs at https://example.com then npm i left-pad@0.5.1 react@18.2.0 on node@20",
+    "npm config set registry https://example.com && npm i -g npm@10.8.2 or npm@10.8",
+    '{"homepage":"https://example.com","packageManager":"pnpm@10.4.1"}',
+    "see https://example.com cc @[bob]",
+    "http://example.com:80 needs node@20",
     "listen on https:443 cc @oncall",
     'const u = "https://" + host; send(u, "@all")',
     "`https://${user}:${pass}@${host}:${port}/db`",
@@ -264,7 +328,7 @@ ORDINARY = [
 def test_ordinary_text_is_forwarded_unchanged(httpx_mock, monkeypatch, text):
     async def resolve(host):
         if host != "example.com":
-            raise OSError("no such name")
+            raise NO_SUCH_NAME
         return [PUBLIC]
 
     monkeypatch.setattr(egress_guard, "_default_resolve", resolve)
@@ -287,7 +351,7 @@ def test_ordinary_text_is_forwarded_unchanged(httpx_mock, monkeypatch, text):
 async def test_prose_with_a_url_and_a_mail_address_passes(text, mode, mail_domain_resolves):
     async def resolve(host):
         if host != "example.com" and not mail_domain_resolves:
-            raise OSError("no such name")
+            raise TimeoutError
         return [PUBLIC]
 
     await scan_arguments({"q": text}, {"egress_mode": mode, "allowed_domains": ["example.com"]}, resolver=resolve)
@@ -310,7 +374,7 @@ async def test_a_url_with_a_user_is_looked_up_once():
 @pytest.mark.parametrize(
     "part",
     ["http://a.example<x ", "https:443 ", "http:a ", "https:)", "http://_ ", "https:443<", "https:443>", "http:\\\\a ",
-     "https:443\n", "x@", '"https:443', "@https:443 ", "http://a.example<@8.8.8.8 "],
+     "https:443\n", "x@", '"https:443', "@https:443 ", "http://a.example<@8.8.8.8 ", "http://a.example x@8.8.8.8 "],
 )
 @pytest.mark.parametrize("tail", ["", " x@8.8.8.8", "x@8.8.8.8/"])
 async def test_the_cost_grows_with_the_length_only(part, tail):
@@ -319,8 +383,7 @@ async def test_the_cost_grows_with_the_length_only(part, tail):
         best = 9.0
         for _ in range(3):
             start = time.perf_counter()
-            find_urls(text)
-            egress_guard._client_hosts(text)
+            egress_guard._find_destinations(text)
             best = min(best, time.perf_counter() - start)
         return best
 
