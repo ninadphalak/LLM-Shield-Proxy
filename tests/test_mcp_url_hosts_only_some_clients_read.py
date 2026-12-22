@@ -249,7 +249,7 @@ async def test_a_template_is_not_looked_up(text):
 
 @pytest.mark.asyncio
 async def test_prose_between_two_braces_is_no_list_of_hosts():
-    await scan_arguments("https://{ and then" + ", some more words" * 200 + " }", None, resolver=_resolve)
+    await scan_arguments("https://{ and then" + "".join(f", word {i}" for i in range(200)) + " }", None, resolver=_resolve)
 
 
 def test_a_mapped_name_is_composed():
