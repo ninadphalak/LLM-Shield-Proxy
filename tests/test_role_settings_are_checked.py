@@ -135,6 +135,7 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         ("SHIELD_FAILURE_MODE: fail_closed", "Input should be 'FAIL_CLOSED' or 'FAIL_OPEN'"),
         ("UNMAPPED_BLOB_POLICY: Block", "Input should be 'skip', 'warn' or 'block'"),
         ("DOCUMENT_SCAN: Block", "Input should be 'off', 'redact' or 'block'"),
+        ("DOCUMENT_SCAN: off", "Input should be 'off', 'redact' or 'block' (YAML reads off, on, yes and no as true or false: put the word in quotes)"),
         ("REQUEST_HEADER_PII_POLICY: BLOCK", "Input should be 'redact', 'block' or 'pass'"),
         ("REQUEST_PATH_PII_POLICY: BLOCK", "Input should be 'redact', 'block' or 'pass'"),
         ("REQUEST_HEADER_FORWARD: allow_list", "Input should be 'scan' or 'allowlist'"),

@@ -52,7 +52,8 @@ these keys: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes
 stops the start, and so does one name written twice in different cases. Put notes in YAML comments.
 
 A setting in a role takes the values the global setting takes: `MCP_EMPTY_ALLOWLIST_MODE: deny_all`
-is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. A setting
+is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. YAML reads
+`off` without quotes as `false`, so write `DOCUMENT_SCAN: "off"`. A setting
 with nothing after the colon is refused, unless it is one that can be unset, such as
 `UPSTREAM_API_KEY`. To use the global value, leave the line out.
 

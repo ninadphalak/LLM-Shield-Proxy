@@ -156,6 +156,8 @@ def _checked_role(role: Dict[Any, Any]) -> Tuple[Dict[str, Any], List[str]]:
             setting = _CHECKED_ROLE_KEYS.get(name, name)
             if setting in messages:
                 reason = "it has no value" if settings_in[setting] is None else messages[setting]
+                if isinstance(settings_in[setting], bool):
+                    reason += " (YAML reads off, on, yes and no as true or false: put the word in quotes)"
                 problems.append(f"{name} is not valid: {reason}")
         return checked, problems
     for name in checked:
