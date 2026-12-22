@@ -112,14 +112,16 @@ def _known_name(written: Any) -> str:
     return lower if lower in ROLE_KEYS else ""
 
 
-def _unknown_name(position: int, written: Any) -> str:
+def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     import difflib
 
     from llm_shield_proxy.core.config import _SUGGESTION_CUTOFF
 
-    names = sorted({*_role_settings()[0], *(key.upper() for key in ROLE_KEYS)})
-    close = difflib.get_close_matches(str(written).upper(), names, n=1, cutoff=_SUGGESTION_CUTOFF)
-    hint = f" (did you mean {_known_name(close[0])}?)" if close else ""
+    hint = ""
+    if suggest:
+        names = sorted({*_role_settings()[0], *(key.upper() for key in ROLE_KEYS)})
+        close = difflib.get_close_matches(str(written).upper(), names, n=1, cutoff=_SUGGESTION_CUTOFF)
+        hint = f" (did you mean {_known_name(close[0])}?)" if close else ""
     return f"name {position} in the role is not a setting or a key that a role can hold{hint}"
 
 
@@ -170,9 +172,9 @@ def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]
     return problems
 
 
-def _checked_role(role: Dict[Any, Any]) -> Tuple[Dict[str, Any], List[str]]:
+def _checked_role(role: Dict[Any, Any], *, shown: int) -> Tuple[Dict[str, Any], List[str]]:
     """The role as its readers look it up, with the values the global settings would hold, and
-    what is wrong with it."""
+    what is wrong with it. Only the first `shown` problems get the search for a close name."""
     from pydantic import ValidationError
 
     checked: Dict[str, Any] = {}
@@ -181,7 +183,7 @@ def _checked_role(role: Dict[Any, Any]) -> Tuple[Dict[str, Any], List[str]]:
     for position, (written, value) in enumerate(role.items(), 1):
         name = _known_name(written)
         if not name:
-            problems.append(_unknown_name(position, written))
+            problems.append(_unknown_name(position, written, suggest=len(problems) < shown))
         elif name.upper() in seen:
             problems.append(f"{name} is set twice, in different spellings")
         else:
@@ -241,7 +243,7 @@ def read_policies(path: str, *, fail_closed: bool) -> PolicyFile:
         if role and not isinstance(role, dict):
             raise PolicyFileError(f"entry {position} under 'roles' is not a mapping of settings")
         if role:
-            roles[role_name], problems = _checked_role(role)
+            roles[role_name], problems = _checked_role(role, shown=_MAX_SHOWN_ENTRIES - len(wrong))
             wrong += [f"entry {position} under 'roles': {problem}" for problem in problems]
     if wrong:
         raise PolicyFileError(_found(wrong))

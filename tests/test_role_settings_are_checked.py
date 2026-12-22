@@ -10,6 +10,7 @@ No message carries text of the file.
 
 from __future__ import annotations
 
+import difflib
 import re
 import sys
 import textwrap
@@ -201,6 +202,16 @@ def test_a_number_in_a_roles_allow_list_is_kept(policies, monkeypatch, httpx_moc
     client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {KEY_ONE}"}, json=body)
     sent = httpx_mock.get_requests()[-1].content.decode()
     assert "4155552671" in sent and "4155552672" not in sent
+
+
+def test_a_close_name_is_looked_for_in_the_shown_problems_only(policies, monkeypatch):  # noqa: F811
+    looked = []
+    search = difflib.get_close_matches
+    monkeypatch.setattr(difflib, "get_close_matches", lambda *a, **k: looked.append(a[0]) or search(*a, **k))
+    roles = "".join(f"  r{n}: {{RATE_LIMIT_RPMS: 1, blocked_tool: x}}\n" for n in range(20))
+    policies.write_text(f"roles:\n{roles}", encoding="utf-8")
+    text = _refusal()
+    assert len(looked) == 5 and text.count("did you mean") == 5 and "; and 35 more" in text
 
 
 def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
