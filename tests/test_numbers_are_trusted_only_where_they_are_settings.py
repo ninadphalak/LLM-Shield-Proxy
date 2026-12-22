@@ -199,3 +199,25 @@ def test_a_json_rpc_tool_call(httpx_mock, vk, form):
 def test_settings_and_schemas_are_forwarded_as_sent(httpx_mock, vk, monkeypatch, name, deep):
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
     assert json.loads(_sent(httpx_mock, vk, ORDINARY[name])) == ORDINARY[name]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_message(), "parameters": {"card": CARD}},
+        {"instances": [{"prompt": "hi"}], "parameters": {"order": {"seed": CARD}}},
+        _message(function_call={"name": "f", "arguments": {"tools": {"parameters": {"card": CARD}}}}),
+        {**_message(), "metadata": {"tools": [{"parameters": {"card": CARD}}]}},
+        {**_message(), "generationConfig": {"labels": {"seed": CARD}}},
+    ],
+    ids=["parameters", "data in parameters", "tools in an argument", "tools in metadata", "data in a settings object"],
+)
+def test_a_name_is_not_enough(httpx_mock, vk, body):
+    assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+
+
+def test_schema_bounds_in_a_json_rpc_body_are_forwarded_as_sent(httpx_mock, vk):
+    bounds = {"type": "integer", "maximum": CARD, "default": CARD}
+    tools = [{"name": "f", "inputSchema": {"type": "object", "properties": {"code": bounds}}}]
+    body = {"jsonrpc": "2.0", "id": 1, "method": "sampling/createMessage", "params": {"tools": tools}}
+    assert json.loads(_sent(httpx_mock, vk, body))["params"]["tools"] == tools
