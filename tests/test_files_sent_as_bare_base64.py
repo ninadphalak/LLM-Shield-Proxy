@@ -337,6 +337,8 @@ def test_a_part_of_another_kind_holds_no_file(httpx_mock, vk):
         _user({"type": "text", "text": "hi", "file": {"file_data": secret, "note": "x"}}),
         {"input": [{"type": "mcp_call", "id": "m", "result": secret}]},
         {"input": "hi", "images": [secret]},
+        {"model": "l", "messages": [{"role": "user", "content": "hi"}], "images": [secret]},
+        _user({"type": "image_generation_call", "result": secret}),
     ):
         assert secret not in _post(httpx_mock, vk, body)[1], body
 
