@@ -54,7 +54,15 @@ def build_compliance_report_parser() -> argparse.ArgumentParser:
         "--pubkey-file",
         default=None,
         help="PEM file with the proxy's published Ed25519 audit public key (GET /api/v1/audit/pubkey), "
-        "used to verify audit receipt signatures.",
+        "used to verify audit receipt signatures. Without it the audit log is not verified and the exit code is 1.",
+    )
+    parser.add_argument(
+        "--allow-unsigned",
+        action="store_true",
+        help=(
+            "Exit 0 when the audit log's hash chain is continuous but no --pubkey-file is given to check "
+            "its signatures. The pack still says the log is not verified."
+        ),
     )
     return parser
 
@@ -63,7 +71,13 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_compliance_report_parser()
     args = parser.parse_args(argv)
 
-    from llm_shield_proxy.compliance.report import generate_compliance_pack
+    from llm_shield_proxy.compliance.report import (
+        CHAIN_CONTINUITY_ONLY,
+        CHAIN_NOT_CHECKED,
+        CHAIN_VERIFIED,
+        describe_audit_chain,
+        generate_compliance_pack,
+    )
 
     result = generate_compliance_pack(
         framework=args.framework,
@@ -79,7 +93,7 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Compliance pack written to {result['out_path']}")
     print(f"  Framework:        {args.framework.upper()}")
     print(f"  Audit events:     {audit_summary['total_events']}")
-    print(f"  Chain valid:      {audit_summary['chain_valid']}")
+    print(f"  Audit chain:      {describe_audit_chain(audit_summary)}")
     print(f"  OSCAL results:    {oscal_summary['result_count']}")
     print(f"  Integrity files:  {len(result['checksums'])}")
 
@@ -94,7 +108,18 @@ def compliance_report_main(argv: Optional[Sequence[str]] = None) -> int:
         for error in missing:
             print(f"  Error:            {error}", file=sys.stderr)
         return 1
-    return 1 if audit_summary["chain_valid"] is False else 0
+    status = audit_summary["chain_status"]
+    if status in (CHAIN_VERIFIED, CHAIN_NOT_CHECKED):
+        return 0
+    if status == CHAIN_CONTINUITY_ONLY and not audit_summary["signature_checked"]:
+        if args.allow_unsigned:
+            return 0
+        print(
+            "FAILED: the audit log's hash chain is continuous, but its signatures were not verified. "
+            "Supply --pubkey-file, or --allow-unsigned to accept continuity only.",
+            file=sys.stderr,
+        )
+    return 1
 
 
 def build_assess_parser() -> argparse.ArgumentParser:
@@ -185,7 +210,7 @@ def build_audit_verify_parser() -> argparse.ArgumentParser:
 
 def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_audit_verify_parser().parse_args(argv)
-    from llm_shield_proxy.compliance.report import verify_worm_log
+    from llm_shield_proxy.compliance.report import describe_audit_chain, set_audit_chain_status, verify_worm_log
 
     try:
         pubkey = Path(args.pubkey_file).read_text(encoding="utf-8") if args.pubkey_file else None
@@ -193,6 +218,8 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"Audit verification failed: {exc}", file=sys.stderr)
         return 2
+    continuous = result["chain_valid"] is True
+    set_audit_chain_status(result)
 
     if args.json_out:
         import json
@@ -202,7 +229,7 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
         destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     print(f"Audit events:       {result['total_events']}")
-    print(f"Chain valid:        {result['chain_valid']}")
+    print(f"Audit chain:        {describe_audit_chain(result)}")
     print(f"Authenticity:       {'verified' if result['authenticity_verified'] else 'NOT VERIFIED'}")
     print(f"Integrity issues:   {len(result['chain_breaks'])}")
     print(f"Unsigned events:    {result['unsigned_events']}")
@@ -229,13 +256,13 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr,
         )
     print(
-        "NOTE: records deleted from the END of a chain leave a valid shorter chain. "
+        "NOTE: records deleted from the END of a chain leave a shorter chain that is still continuous. "
         "Compare the terminal sequence and hash above against an independently held "
         "anchor to detect truncation.",
         file=sys.stderr,
     )
 
-    if result["chain_valid"] is not True:
+    if not continuous:
         return 1
     # Exit 0 is what automation reads. It must mean the log was verified against a
     # key, not merely that it is self-consistent.

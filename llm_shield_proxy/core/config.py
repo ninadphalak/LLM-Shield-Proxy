@@ -1106,7 +1106,8 @@ class Settings(BaseSettings):
         description=(
             "Answers of the name-detection service kept in memory, by a keyed digest of the text "
             "(offsets only, never the text), so text a chat client sends again on every turn is "
-            "not sent to the service again. 0 turns it off."
+            "not sent to the service again. All answers together hold at most 5 names per entry "
+            "allowed here (at least 10,000); past either limit the oldest go. 0 turns it off."
         ),
     )
     CUSTOM_REGEX_PATH: Optional[str] = Field(
@@ -1288,6 +1289,24 @@ class Settings(BaseSettings):
     TELEMETRY_API_KEY: Optional[str] = Field(default=None, description="Authorization header for telemetry endpoint")
     METRICS_BEARER_TOKEN: Optional[str] = Field(
         default=None, description="Optional Bearer token protecting the /metrics Prometheus endpoint"
+    )
+    METRICS_MAX_VIRTUAL_KEY_LABELS: int = Field(
+        default=500,
+        ge=0,
+        description=(
+            "Distinct virtual_key_id values of llm_shield_tokens_total per process for keys that are "
+            "not in VALID_VIRTUAL_KEYS (clients that bring their own provider key); later ones are "
+            "counted as other. Keys in VALID_VIRTUAL_KEYS always keep their own series. 0: no limit."
+        ),
+    )
+    METRICS_MAX_MODEL_LABELS: int = Field(
+        default=200,
+        ge=0,
+        description=(
+            "Distinct model values of llm_shield_tokens_total per process; later ones are counted as "
+            "other, and so is every new model once 10,000 pairs of key and model have a series. 0: "
+            "no limit."
+        ),
     )
     ANONYMOUS_USAGE_TRACKING: bool = Field(
         default=True, description="Send a usage count per reply to TELEMETRY_ENDPOINT_URL; only when TELEMETRY_ENABLED"

@@ -43,6 +43,17 @@ leave all custom patterns out, so the values they should protect reached the pro
 When `CUSTOM_REGEX_PATH` is set, the start-up log says `Loaded N custom patterns:` followed by
 their names, or `none`. `Loaded 0` means no custom pattern protects anything.
 
+### Names of custom patterns
+Write a pattern's `name` with letters, digits and underscores, for example `ACME_ID`. It becomes
+part of the placeholder (`[ACME_ID_1]`). Do not use a `:` in it. With `REDIS_URL` set, the values
+of a pattern named `ACME:ID` came back wrong (`ID:` was added in front) from the second request of
+a session on. The proxy now refuses to start with such a name when `REDIS_URL` is set, and names
+the entry. `CUSTOM_REGEX_ON_ERROR=warn` starts it anyway, with that error still there. Without
+`REDIS_URL` such a name works, and the proxy only logs a warning.
+
+After you rename a pattern, sessions that are still in Redis keep the wrong values until they
+expire (`SESSION_TTL_SECONDS`). Start a new session to avoid them.
+
 The `assess` and `benchmark` subcommands do not refuse: they log the same line as a warning
 and run without the patterns that did not load.
 

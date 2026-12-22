@@ -171,9 +171,34 @@ class YamlPolicyResolver(BasePolicyResolver):
 app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 ```
 
+### Accepted values for the list keys
+
+This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_domains` and `additional_denied_cidrs`, from every resolver (Redis, OPA, Vault or your own).
+
+| Value | Read as |
+| :--- | :--- |
+| A list of strings | Its entries, without the white space around them. |
+| One string, `blocked_tools: shell_exec` | A list with that one entry, without the white space around it. |
+| One string with a comma or white space inside, `blocked_tools: "shell_exec, export"` | Refused, see below: write a list. In `allowed_resources` it is one pattern, because a URI pattern may hold a comma. |
+| An empty list or an empty string | An empty list. For `allowed_tools`, `MCP_EMPTY_ALLOWLIST_MODE` decides what that allows. |
+| Key absent | An empty list, as above. |
+| Key present with no value (`null`) | `allowed_tools`, `blocked_tools`: refused, see below. The other three keys: an empty list. |
+| Anything else: a number, `true` / `false`, a mapping, or a list with an entry that is empty or not a string | Refused, see below. |
+
+A value that is refused is never read as an empty list. What the gateway does instead depends on the key:
+
+| Key | With a value that is refused |
+| :--- | :--- |
+| `allowed_tools`, `blocked_tools` | Every call of the role is refused (`-32003`), `tools/list` and `resources/read` included. |
+| `allowed_resources` | Every `resources/read` is refused. |
+| `allowed_domains` | No host is allowed under `egress_mode: ALLOWLIST_ONLY`. `DEFAULT_BLOCK` does not use this key. |
+| `additional_denied_cidrs` | Every call is refused. An entry that is not an IP address range has the same effect. |
+
+The log gets an `ERROR` line that names the key and the type of its value, never the value and not the role. Each process writes it once for each key and value, so two roles with the same mistake share one line. The audit record of a refused call names the caller. Correct the role to serve the calls again.
+
 ### Authentication and `resources/read`
 
-`/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).
+`/v1/mcp` authenticates callers like the guard API: the `X-Shield-Virtual-Key` (or `Authorization: Bearer`) value must be one of `VALID_VIRTUAL_KEYS`, otherwise the gateway answers HTTP 401 (JSON-RPC error `-32001`) before reading the body. With `OVERRIDE_CLIENT_AUTH=true` an unmatched caller is admitted as `anonymous`, and `X-Shield-Upstream-URL` is ignored for it (only `UPSTREAM_MCP_BASE_URL` is used). With `AIR_GAPPED_MODE` on, a request with a valid virtual key and `X-Shield-Upstream-URL` is refused with HTTP 403 (`-32003`) before the body is read and before any DNS lookup or call; for an `anonymous` caller the header is still ignored. The gateway calls the server in `UPSTREAM_MCP_BASE_URL` directly, not through `EGRESS_GATEWAY_URL`. Bodies are capped at `MAX_PAYLOAD_SIZE_BYTES` (HTTP 413).
 
 After the key check, and still before the body is read, `/v1/mcp` runs the same per-key policy checks as the provider routes and the guard API:
 
@@ -297,7 +322,7 @@ The proxy dynamically filters `tools/list` responses based on the caller's allow
 
 ## 4. Client Configuration Recipes
 
-Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers.
+Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy.
 
 ### 4.1 Claude Desktop
 

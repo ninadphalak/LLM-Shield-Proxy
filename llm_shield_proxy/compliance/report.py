@@ -444,8 +444,56 @@ def summarize_redaction_coverage() -> Dict[str, Any]:
 
         return pii_engine.describe_ner_coverage()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not read PII engine NER coverage for the report: %s", exc)
-        return {"name_redaction_active": None, "error": str(exc)}
+        logger.warning("Could not read PII engine NER coverage for the report: %s", type(exc).__name__)
+        return {"name_redaction_active": None, "error": type(exc).__name__}
+
+
+# What was established about an audit chain, worst case last. Continuity (every hash follows
+# from the record before it) says nothing about who wrote the records: the hash has no key.
+CHAIN_VERIFIED = "verified"
+CHAIN_CONTINUITY_ONLY = "continuity_only"
+CHAIN_BROKEN = "broken"
+CHAIN_NOT_CHECKED = "not_checked"
+
+
+def audit_chain_status(audit_summary: Dict[str, Any]) -> str:
+    """One of the CHAIN_ values for a `verify_worm_log` summary."""
+    if audit_summary["chain_valid"] is None:
+        return CHAIN_NOT_CHECKED
+    if audit_summary["authenticity_verified"]:
+        return CHAIN_VERIFIED
+    if audit_summary["chain_valid"]:
+        return CHAIN_CONTINUITY_ONLY
+    # A key was given and no record at all is signed: there is nothing to check it against.
+    nothing_signed = audit_summary["unsigned_events"] == audit_summary["total_events"] > 0
+    if nothing_signed and all(item["reason"] == "unsigned_record" for item in audit_summary["chain_breaks"]):
+        return CHAIN_CONTINUITY_ONLY
+    return CHAIN_BROKEN
+
+
+def set_audit_chain_status(audit_summary: Dict[str, Any]) -> None:
+    """Add `chain_status` to a summary a command writes out, where `chain_valid: true` means
+    that the signatures were checked too."""
+    audit_summary["chain_status"] = audit_chain_status(audit_summary)
+    if audit_summary["chain_valid"] and audit_summary["chain_status"] != CHAIN_VERIFIED:
+        audit_summary["chain_valid"] = None
+
+
+def describe_audit_chain(audit_summary: Dict[str, Any]) -> str:
+    """The chain's status in words, for the command's output and SUMMARY.md."""
+    status = audit_summary["chain_status"]
+    if status == CHAIN_VERIFIED:
+        return "VALID (hash chain and Ed25519 signatures verified with the supplied public key)"
+    if status == CHAIN_BROKEN:
+        return "TAMPER / DISCONTINUITY DETECTED"
+    if status == CHAIN_NOT_CHECKED:
+        return "NOT VERIFIED (audit log not found)" if audit_summary.get("error") else "N/A (no audit log provided)"
+    why = (
+        "the records are not signed"
+        if audit_summary["unsigned_events"] == audit_summary["total_events"]
+        else "no public key was supplied to check the signatures"
+    )
+    return f"NOT VERIFIED: continuity only ({why}, so this does not show who wrote the records)"
 
 
 def _render_markdown_summary(
@@ -457,13 +505,6 @@ def _render_markdown_summary(
     redaction_coverage: Optional[Dict[str, Any]] = None,
 ) -> str:
     meta = _FRAMEWORK_NARRATIVES[framework]
-    chain_status = audit_summary["chain_valid"]
-    chain_label = (
-        ("NOT VERIFIED (audit log not found)" if audit_summary.get("error") else "N/A (no audit log provided)")
-        if chain_status is None
-        else ("VALID" if chain_status else "TAMPER / DISCONTINUITY DETECTED")
-    )
-
     lines = [
         f"# {meta['title']}",
         "",
@@ -475,11 +516,16 @@ def _render_markdown_summary(
         "",
         meta["narrative"],
         "",
+        *(
+            ["**The signatures of the audit log in this pack were not verified.** See the status below.", ""]
+            if audit_summary["chain_status"] == CHAIN_CONTINUITY_ONLY
+            else []
+        ),
         "## Hash-Chained Audit Evidence",
         "",
         f"- Source: `{audit_summary.get('source_path') or 'not provided'}`",
         f"- Total events: {audit_summary['total_events']}",
-        f"- Hash-chain integrity: **{chain_label}**",
+        f"- Audit chain: **{describe_audit_chain(audit_summary)}**",
         (
             f"- Ed25519 signature verification: "
             f"{'performed' if audit_summary['signature_checked'] else 'not performed (no --pubkey-file supplied)'}"
@@ -578,6 +624,7 @@ def generate_compliance_pack(
     pubkey_pem = Path(pubkey_file_path).read_text(encoding="utf-8") if pubkey_file_path else None
 
     audit_summary = verify_worm_log(audit_log_path, pubkey_pem)
+    set_audit_chain_status(audit_summary)
     oscal_summary = summarize_oscal(oscal_file_path)
     redaction_coverage = summarize_redaction_coverage()
 

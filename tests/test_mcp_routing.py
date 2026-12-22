@@ -585,6 +585,56 @@ def test_tool_argument_url_secret_is_redacted_in_audit(httpx_mock, monkeypatch):
     assert details["blocked_url"] == "http://evil.example.com"
 
 
+_PLANTED = "jane-planted-4471"
+
+
+@pytest.mark.parametrize(
+    ("upstream", "argument", "answer", "reason"),
+    [
+        (f"http://mcp.example.com:{_PLANTED}/mcp", "hello", ["93.184.216.34"], "invalid_port"),
+        (f"http://[{_PLANTED}]/mcp", "hello", ["93.184.216.34"], None),
+        ("http://mcp.example.com/mcp", "hello", [_PLANTED], "invalid_pinned_ip"),
+        (UPSTREAM_URL, "http://docs.example.com/a", OSError(f"no answer for {_PLANTED}"),
+         "dns_resolution_failed: OSError"),
+        (UPSTREAM_URL, f"http://docs.example.com:{_PLANTED}/a", OSError(_PLANTED), "dns_resolution_failed: OSError"),
+        (UPSTREAM_URL, f"http://[{_PLANTED}]/a", ["93.184.216.34"], None),
+    ],
+)
+def test_an_egress_refusal_quotes_no_part_of_the_address(
+    httpx_mock, monkeypatch, caplog, upstream, argument, answer, reason
+):
+    """The refusal's reason is a fixed word, plus an error's type name for a failed lookup."""
+    _override_policy({"allowed_tools": ["search_docs"], "blocked_tools": []})
+
+    async def _resolve(_host):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("llm_shield_proxy.security.egress_guard._default_resolve", _resolve)
+    records = []
+    monkeypatch.setattr(
+        "llm_shield_proxy.observability.audit.AuditLogger._enqueue_log", lambda _severity, entry: records.append(entry)
+    )
+    caplog.set_level(logging.DEBUG, logger="llm_shield_proxy")
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": "test-key", "X-Shield-Upstream-URL": upstream},
+        json={"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+              "params": {"name": "search_docs", "arguments": {"q": argument}}},
+    )
+
+    assert httpx_mock.get_requests() == [], "the refused call was forwarded"
+    ours = [r for r in caplog.records if r.name.startswith("llm_shield_proxy")]
+    logged = "\n".join(f"{logging.Formatter().format(r)} {r.args!r}" for r in ours)
+    for text, where in ((json.dumps(records, default=str), "an audit record"), (logged, "a log line"),
+                        (response.text, "the response")):
+        assert _PLANTED not in text, where
+    if reason is not None:
+        assert [r["details"]["reason"] for r in records if "reason" in r.get("details", {})] == [reason], records
+
+
 def test_redact_url_for_audit_drops_identifier_bearing_paths():
     """C3: a PII-bearing path must not reach the signed chain either."""
     from llm_shield_proxy.api.mcp_router import _redact_url_for_audit

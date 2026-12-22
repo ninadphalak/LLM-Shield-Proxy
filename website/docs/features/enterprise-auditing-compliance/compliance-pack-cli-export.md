@@ -3,7 +3,7 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The **Compliance-Pack CLI Export** tool generates a `.zip` file containing an OSCAL assessment-results artifact, a verified audit-log summary, a SHA-256 manifest, and a Markdown narrative. This organizes evidence for an auditor, but it does not independently certify compliance or prove that all required controls are implemented.
+The **Compliance-Pack CLI Export** tool generates a `.zip` file containing an OSCAL assessment-results artifact, an audit-log summary that says whether the log was verified, a SHA-256 manifest, and a Markdown narrative. This organizes evidence for an auditor, but it does not independently certify compliance or prove that all required controls are implemented.
 
 ## How It Works
 The command (`llm-shield-proxy compliance-report --framework=[hipaa|soc2|nist] --out=pack.zip`) orchestrates several steps:
@@ -33,12 +33,25 @@ flowchart TD
 | `--out` | Output `.zip` path (default `./compliance_pack.zip`). |
 | `--audit-log` | Path to a signed hash-chain JSONL file. Omit to skip audit evidence. |
 | `--oscal-file` | Path to a persisted OSCAL JSON/JSONL artifact. Omit to generate a shell. |
-| `--pubkey-file` | PEM file with the Ed25519 public key, used to verify signatures. |
+| `--pubkey-file` | PEM file with the Ed25519 public key, used to verify signatures. Without it an audit log is not verified. |
+| `--allow-unsigned` | Exit `0` for a continuous audit log whose signatures were not checked because no `--pubkey-file` was given. The pack still says the log is not verified. |
 
 ## Implementation Details & Edge Cases
 * **Missing Evidence is Permitted:** Omitting the log or OSCAL files will produce an empty or `chain_valid: null` report. This tests the pipeline but does not constitute complete evidence.
-* **Non-Zero Exit on Tamper:** The CLI returns exit code `1` if the hash chain or signatures fail validation, or if the file given to `--audit-log` or `--oscal-file` does not exist, allowing it to gate CI/CD pipelines or cron jobs.
-* **Opt-In Signature Verification:** If `--pubkey-file` is omitted, the CLI only verifies the unkeyed hash chain.
+* **Non-Zero Exit Unless Verified:** With an `--audit-log`, the CLI returns exit code `0` only when the log is verified (see [Audit chain status](#audit-chain-status)), or when `--allow-unsigned` accepts continuity only. It returns `1` if the hash chain or signatures fail validation, if no key was given to check them, or if the file given to `--audit-log` or `--oscal-file` does not exist, allowing it to gate CI/CD pipelines or cron jobs.
+
+## Audit chain status
+
+The command prints one of these, and writes it to `SUMMARY.md` and to `chain_status` in `audit_summary.json`:
+
+| `chain_status` | What it means | `chain_valid` | Exit code |
+| :--- | :--- | :--- | :--- |
+| `verified` | The hash chain is continuous and every signature was checked with the `--pubkey-file` key. Printed as `VALID`. | `true` | `0` |
+| `continuity_only` | The hash chain is continuous, but no `--pubkey-file` was given or the records are not signed. The hash has no key, so this does not show who wrote the records. Printed as `NOT VERIFIED`. | `null` (`false` when a key was given and the records are not signed) | `1`; `0` with `--allow-unsigned` and no `--pubkey-file` |
+| `broken` | A record was changed, removed or has a signature that does not check. The reasons are in `audit_chain_breaks.json`. | `false` | `1` |
+| `not_checked` | No `--audit-log` was given (exit `0`), or the file does not exist (exit `1`). | `null` | `0` or `1` |
+
+Get the public key from `GET /api/v1/audit/pubkey` while the proxy that wrote the log runs. Set `AUDIT_SIGNING_PRIVATE_KEY` or `AUDIT_SIGNING_KEY_FILE` so the key stays the same after a restart.
 
 ## FAQ
 
