@@ -108,13 +108,42 @@ _SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number"
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
 ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
 
-# Numeric request settings whose value is never an identifier, wherever they appear. A
-# random `seed` is routinely 9+ digits and would otherwise read as a phone number.
+# Numeric request settings whose value is not an identifier: a random `seed` can pass every check
+# of a card number. Trusted where a setting lives (the SETTINGS place below) and nowhere else.
 NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     {
         "seed", "max_tokens", "max_completion_tokens", "max_output_tokens", "budget_tokens",
         "n", "top_k", "top_logprobs", "dimensions", "created", "logprobs",
     }
+)
+
+# What the place of an object in a request says about its numbers (_child_place). DATA: the caller's
+# or a tool's data, so every number is checked. SETTINGS: the request body, or a settings object in
+# it: a number under NUMERIC_SETTING_KEYS is left as sent. SCHEMA: a tool definition or a response
+# schema: a number below a schema keyword or container (NO_NUMBER_SCAN_KEYS) is left as sent.
+DATA, SETTINGS, SCHEMA = range(3)
+
+# Fields of a body or of a settings object that hold settings: Gemini, Bedrock (Converse, Titan,
+# Nova), Ollama, Vertex, Anthropic, OpenAI Responses and Realtime, OpenRouter. `requests`, `request` and
+# `params` hold the bodies of a batch.
+SETTINGS_OBJECT_KEYS: frozenset[str] = frozenset(
+    {
+        "generationConfig", "generation_config", "thinkingConfig", "inferenceConfig", "additionalModelRequestFields",
+        "textGenerationConfig", "imageGenerationConfig", "options", "parameters", "thinking", "reasoning", "text",
+        "session", "requests", "request", "params",
+    }
+)
+
+# Fields of a body or of a settings object that hold tool definitions or a response schema. A
+# schema container (SCHEMA_CONTAINER_KEYS) does too when its value is a schema.
+SCHEMA_PLACE_KEYS: frozenset[str] = frozenset(
+    {
+        "tools", "functions", "toolConfig", "tool_config", "response_format", "format", "output_config",
+        "outputConfig", "output_format", "guided_json",
+    }
+)
+_SCHEMA_KEYWORDS: frozenset[str] = frozenset(
+    {"properties", "items", "enum", "$ref", "$defs", "anyOf", "oneOf", "allOf", "schema"}
 )
 
 # `logit_bias` maps token ids to weights. It is left as sent only when it is such a map (see
@@ -673,9 +702,6 @@ _request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = conte
     "pii_request_explicit_keys", default=None
 )
 
-_PATH_SEGMENT = re.compile(r"[^.\[\]]+")
-
-
 @dataclass(frozen=True)
 class _Settings:
     """The settings a READ_SETTINGS row read."""
@@ -690,9 +716,22 @@ def _read_settings() -> _Settings:
     )
 
 
-def _path_scans_numbers(json_path: str) -> bool:
-    """False when any key along a walk label is a schema keyword or schema container."""
-    return not any(segment in NO_NUMBER_SCAN_KEYS for segment in _PATH_SEGMENT.findall(json_path))
+def _child_place(place: int, key: Any, value: Any) -> int:
+    """The place of `value`, the field `key` of an object at `place`."""
+    if place != SETTINGS:
+        return place
+    if key in SCHEMA_PLACE_KEYS:
+        return SCHEMA
+    if key in SCHEMA_CONTAINER_KEYS and isinstance(value, dict):
+        kind = value.get("type")
+        if (isinstance(kind, str) and kind.lower() in _SCHEMA_TYPES) or not _SCHEMA_KEYWORDS.isdisjoint(value):
+            return SCHEMA
+    return SETTINGS if key in SETTINGS_OBJECT_KEYS else DATA
+
+
+def _scans_numbers(place: int, key: Any) -> bool:
+    """False for a schema keyword or container of a schema (`place`: that of the key's value)."""
+    return place != SCHEMA or key not in NO_NUMBER_SCAN_KEYS
 
 
 def _is_numeric_setting(key: Any, value: Any) -> bool:
@@ -942,11 +981,13 @@ class RequestWalk:
                 continue
             if _is_numeric_setting(key, value):
                 continue
+            place = _child_place(SETTINGS, key, value)
             node[key] = self._tree(
                 value, vault, profile, protected, ceiling, depth + 1, max_depth, key,
                 restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
-                scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
+                scan_numbers=_scans_numbers(place, key),
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
+                place=place,
                 file_text=_file_field(node, key, None) if key in FILE_BYTES_KEYS else None,
             )
         if deep:
@@ -1237,8 +1278,7 @@ class RequestWalk:
     ) -> Any:
         """A value of unknown type: where a row expected another type, or no row applies.
 
-        Strings are text, numbers are checked (except token ids on a `prompt` or `input` label
-        and numbers below a schema keyword), list items are walked one level deeper, and an
+        Strings are text, numbers are checked (except token ids on a `prompt` or `input` label), list items are walked one level deeper, and an
         object gets the other-fields rule with nothing handled.
         """
         if depth > max_depth:
@@ -1246,7 +1286,7 @@ class RequestWalk:
         if value is None or isinstance(value, bool):
             return value
         if isinstance(value, (int, float)):
-            if TOKEN_ID_PATH.fullmatch(json_path) or not _path_scans_numbers(json_path):
+            if TOKEN_ID_PATH.fullmatch(json_path):
                 return value
             return self.engine._redact_number(value, vault, profile, restorable)
         if isinstance(value, str):
@@ -1260,10 +1300,7 @@ class RequestWalk:
             ]
         if isinstance(value, dict):
             node = value.copy()
-            self._others(
-                node, frozenset(), frozenset(), vault, profile, depth, max_depth, json_path, restorable,
-                scan_numbers=_path_scans_numbers(json_path),
-            )
+            self._others(node, frozenset(), frozenset(), vault, profile, depth, max_depth, json_path, restorable)
             return node
         return value
 
@@ -1278,7 +1315,6 @@ class RequestWalk:
         max_depth: int,
         json_path: str,
         restorable: bool = True,
-        scan_numbers: bool = True,
     ) -> None:
         """Every field of `node` (in place) no row of its shape handled.
 
@@ -1287,7 +1323,9 @@ class RequestWalk:
         Read by the structured detectors only (the reference scan): a string under a built-in
         structural key, under a handled key in `references`, under OPAQUE_FIELD_KEYS, and the
         fields of a media payload. Text under REPLAYED_TEXT_KEYS is scanned whole; anything else
-        past the blob ceiling gets the unmapped-blob treatment. Then the keys are scanned.
+        past the blob ceiling gets the unmapped-blob treatment. Every number is checked, except the
+        schema bounds in the `tools` of a known shape (tool definitions a Responses item or a
+        message replays). Then the keys are scanned.
         """
         engine = self.engine
         explicit = _explicit_keys()
@@ -1300,8 +1338,6 @@ class RequestWalk:
             if _skips_whole_value(key, value, protected):
                 if _is_named_structure(key, value, explicit):
                     node[key] = engine._redact_reference_field(key, value, vault, profile, restorable)
-                continue
-            if _is_numeric_setting(key, value):
                 continue
             if key in handled:
                 if key in TEXT_VALUED_KEYS and isinstance(value, (dict, list)):
@@ -1327,7 +1363,7 @@ class RequestWalk:
                 restorable=restorable,
                 text_keys=REPLAYED_TEXT_KEYS,
                 reference_keys=NESTED_REFERENCE_KEYS,
-                scan_numbers=scan_numbers and key not in NO_NUMBER_SCAN_KEYS,
+                place=SCHEMA if key == "tools" and handled else DATA,
                 label=key,
                 file_text=_file_field(node, key, None) if key in FILE_BYTES_KEYS else None,
             )
@@ -1355,6 +1391,7 @@ class RequestWalk:
         scan_numbers: bool = True,
         label: Optional[str] = None,
         file_text: Optional[bool] = None,
+        place: int = DATA,
     ) -> Any:
         """Every string beneath `node`, skipping structure and opaque blobs.
 
@@ -1369,7 +1406,7 @@ class RequestWalk:
         (SCHEMA_VALUE_KEYWORDS) no key is a keyword. A string directly under a key in
         `text_keys` is scanned in full, past the blob ceiling too; one directly under a key in
         `reference_keys` gets the reference scan. `scan_numbers` False leaves every number in
-        the subtree unchanged. `label` is the key `node` is the value of: a string under a key
+        the subtree unchanged; otherwise `place` says which are trusted. `label` is the key `node` is the value of: a string under a key
         that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
         string here is a file in base64 (_file_field), and whether it is said to be text.
         """
@@ -1393,6 +1430,7 @@ class RequestWalk:
 
         if isinstance(node, dict):
             redacted: Dict[str, Any] = {}
+            settings_here = place == SETTINGS and not keys_are_names
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
                 if structural or (key in reference_keys and isinstance(value, str)):
@@ -1401,8 +1439,8 @@ class RequestWalk:
                         if not structural or _is_named_structure(key, value)
                         else value
                     )
-                elif not keys_are_names and (
-                    _is_numeric_setting(key, value) or (key in TOKEN_WEIGHT_KEYS and _is_token_weights(value))
+                elif (settings_here and _is_numeric_setting(key, value)) or (
+                    not keys_are_names and key in TOKEN_WEIGHT_KEYS and _is_token_weights(value)
                 ):
                     new_value = value
                 elif (
@@ -1426,6 +1464,7 @@ class RequestWalk:
                     }
                 else:
                     schema_data = not keys_are_names and key in SCHEMA_VALUE_KEYWORDS
+                    child_place = _child_place(place, key, value)
                     new_value = self._tree(
                         value,
                         vault,
@@ -1440,7 +1479,8 @@ class RequestWalk:
                         restorable=restorable and (keys_are_names or key not in one_way_keys),
                         text_keys=text_keys,
                         reference_keys=reference_keys,
-                        scan_numbers=scan_numbers and (keys_are_names or key not in NO_NUMBER_SCAN_KEYS),
+                        scan_numbers=scan_numbers and (keys_are_names or _scans_numbers(child_place, key)),
+                        place=child_place,
                         label=None if keys_are_names else key,
                         file_text=None if keys_are_names or key not in FILE_BYTES_KEYS
                         else _file_field(node, key, label),
@@ -1461,6 +1501,7 @@ class RequestWalk:
                     f"{json_path}[{index}]",
                     one_way_keys=one_way_keys, restorable=restorable, text_keys=text_keys,
                     reference_keys=reference_keys, scan_numbers=scan_numbers, label=label, file_text=file_text,
+                    place=place,
                 )
                 for index, item in enumerate(node)
             ]
