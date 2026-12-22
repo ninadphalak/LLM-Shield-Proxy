@@ -73,8 +73,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   - a card with digits glued to both ends, or with more than four digits glued to one end;
   - a card whose own groups are not joined by one space or one hyphen: a space and a hyphen
     together, two spaces, an en dash or another dash, a dot, a comma, a slash, a colon, a tab, a
-    line break or a no-break space. A card after a date, in groups joined by a dash other than the
-    hyphen, can be sent whole.
+    line break or a no-break space. A card after a date, in groups joined by one dash other than
+    the hyphen, is replaced whole or in part: its last groups can be sent.
 
   `REDACT_LOOKALIKES=true` replaces what 1.12.0 replaced. For a card with its groups joined
   in one of these other ways, that can be a part of the card or nothing.
