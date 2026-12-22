@@ -319,6 +319,7 @@ class NativeRestorer:
         self._budget = self._max_output_bytes
         self._redact = redact
         if not isinstance(event, dict):
+            self.forget_sent()
             swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails) if redact else event
             return [], swept, swept != event
         if self._fmt == OLLAMA:
@@ -330,6 +331,7 @@ class NativeRestorer:
             # Not this format's shape (an error, or another API's reply on this path): scanned,
             # every whole stand-in restored, as 1.8.0 did; held text first.
             frames = [self._frame(k, t) for k in [k for k in closing if k in self._windows] if (t := self._feed(k, "", True))]
+            self.forget_sent()
             swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails) if redact else event
             try:
                 restored = self._walk(swept)
@@ -377,18 +379,24 @@ class NativeRestorer:
             logger.warning("A native reply event was not fully restored (%s); sent as scanned", type(exc).__name__)
         return frames, event, self._changed
 
+    def forget_sent(self) -> None:
+        """See `SSERehydrationBuffer.forget_sent`: for every open window."""
+        for window in self._windows.values():
+            window.forget_sent()
+
     def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, str]]:
-        """Every open window and its text, for `put_back`."""
-        return {key: (window, window.content_buffer) for key, window in self._windows.items()}
+        """Every open window and what it holds, for `put_back`."""
+        return {key: (window, window.held) for key, window in self._windows.items()}
 
     def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, str]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
         self._windows = {key: window for key, (window, _text) in held.items()}
         for window, text in held.values():
-            window.content_buffer = text
+            window.held = text
 
     def unread(self, data: str, redact: bool) -> str:
         """An event `process` could not take, scanned and restored whole."""
+        self.forget_sent()
         return restore_unread_event(data, self._vault, self._tails, self._max_output_bytes, self._canary, redact)
 
     def plain_line(self, text: str, redact: bool) -> str:
@@ -480,6 +488,8 @@ async def rehydrate_native_stream(
         payload = (stripped or None) if ndjson else (stripped[5:].lstrip() if stripped.startswith("data:") else None)
         if payload is None:
             # A blank line, an SSE comment or another field.
+            if stripped[:1] in ("{", "["):  # an event without its field name
+                restorer.forget_sent()
             return [((await plain(line)) if stripped else line).encode("utf-8") + end.encode()]
         try:
             event = json.loads(payload)
@@ -488,6 +498,8 @@ async def rehydrate_native_stream(
             large = len(payload) > RESPONSES_INLINE_EVENT_CHARS
             event = await asyncio.to_thread(parse_lenient, payload) if large else parse_lenient(payload)
             if event is NOT_JSON:
+                if payload:
+                    restorer.forget_sent()
                 return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
         if canary and "\\" in payload and json_holds_canary(event, canary):
             raise CanaryTripped("Canary token found in a decoded stream event")
