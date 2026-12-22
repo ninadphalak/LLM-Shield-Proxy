@@ -99,6 +99,9 @@ MAX_WALK_DEPTH = 20
 _INVISIBLE = r"\u00ad\u034f\u200b-\u200f\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0100-\U000e01ef"
 _HOST_START = rf"(?:[^\W_]|[\[%@:]|[{_INVISIBLE}]+[^\W_])"
 _URL_FINDER = re.compile(rf"https?:(?=[\\/]*{_HOST_START})[^\s\"'<>]+", re.IGNORECASE)
+# A Markdown link whose text is a URL, and a URL without a path that ends with the bracket.
+_LINK_TARGET = re.compile(r"\]\((?=https?:)", re.IGNORECASE)
+_BRACKET_AFTER_HOST = re.compile(r"(https?://[^/?#\\()\[\]]+)[)\]][()\].,;:!?*_]*", re.IGNORECASE)
 # The same matches, and a scheme that no host follows; group 1 ends where the host may start.
 _URL_START = re.compile(rf"(https?:[\\/]*)(?:{_HOST_START}[^\s\"'<>]*)?", re.IGNORECASE)
 # `https:443`, `https:8443.` in prose: a bare scheme-colon-digits token. WHATWG reads the
@@ -296,10 +299,13 @@ def extract_host(url: str) -> str:
     if not _CANONICAL_PREFIX.match(url):
         if re.match(r"https?:", url, re.IGNORECASE):
             raise EgressPolicyViolationError(url=url, host="", reason="non_canonical_url_form")
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+    except ValueError:
+        raise EgressPolicyViolationError(url=url, host="", reason="malformed_url") from None
     if parsed.scheme.lower() not in ("http", "https"):
         raise EgressPolicyViolationError(url=url, host="", reason="unsupported_scheme")
-    host = parsed.hostname
     if not host:
         raise EgressPolicyViolationError(url=url, host="", reason="missing_host")
     return host
@@ -626,10 +632,13 @@ def _find_destinations(value: Any, max_depth: int = MAX_WALK_DEPTH) -> Tuple[Lis
             # its backslash. WHATWG treats `\` as `/` in http(s) URLs, so the host is the
             # same either way; any other backslash is still refused by extract_host.
             v = v.replace("\\/", "/")
+            if "](" in v:
+                v = _LINK_TARGET.sub("]( ", v)  # two URLs, not one
             for match in _URL_FINDER.findall(v):
                 if _is_prose_port(match):
                     continue
-                _add(match)
+                bracket = _BRACKET_AFTER_HOST.fullmatch(match)
+                _add(bracket.group(1) if bracket else match)
             if "@" in v:
                 hosts.update(dict.fromkeys(_client_hosts(v)))
             # A whole value that WHATWG would read as one URL once tab/LF/CR are deleted

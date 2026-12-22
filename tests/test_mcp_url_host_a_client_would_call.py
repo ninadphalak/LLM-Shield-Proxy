@@ -406,3 +406,48 @@ def test_the_loose_ipv4_reader():
 async def test_an_unusable_policy_is_refused_for_such_a_host():
     with pytest.raises(EgressPolicyViolationError):
         await scan_arguments({"u": "http://_@8.8.8.8/"}, {"additional_denied_cidrs": "nonsense"})
+
+
+# --- Markdown links ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("[https://a.example](https://b.example)", ["a.example", "b.example"]),
+        ("[https://a.example/x](https://b.example/x).", ["a.example", "b.example"]),
+        ("**[docs](https://a.example)**, [HTTPS://b.example:8443](HTTPS://b.example:8443)", ["a.example", "b.example"]),
+        ("see [https://a.example] or (https://b.example).", ["a.example", "b.example"]),
+    ],
+)
+def test_an_ordinary_markdown_link_is_forwarded(httpx_mock, lookups, text, names):
+    assert _forwarded(httpx_mock, {"q": text}) == {"q": text}
+    assert sorted(set(lookups)) == names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"[https://ok.example](http://{META}/x)", f"[http://{META}](https://ok.example)", f"[x](http://{META})",
+        f"[https://ok.example/a](http://{META}/b)", f"[http://{PUBLIC}](http://{PUBLIC}<@{META}/)",
+        f"[http://{PUBLIC}](http:@{META}/)", f"http://{PUBLIC}](http://x@{META}/", "(http://[::1])",
+        f"(http://{PUBLIC}).evil.internal/", f"(http://{PUBLIC})@{META}/",
+    ],
+)
+def test_both_urls_of_a_markdown_link_are_checked(httpx_mock, text):
+    async def resolve(host):
+        return ["10.0.0.7"] if host.endswith("internal") else [PUBLIC]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(egress_guard, "_default_resolve", resolve)
+        _refused(_call({"q": text}), httpx_mock)
+
+
+@pytest.mark.parametrize("url", ["http://[x", "http://[x]/", "http://a]b/", "http://a\uff0fb.example/"])
+def test_a_url_that_cannot_be_read_is_an_ordinary_refusal(httpx_mock, url):
+    response = _call({"q": url})
+    assert response.status_code == 200
+    _refused(response, httpx_mock)
+    if url.isascii():  # a header value
+        response = _send({"name": "fetch", "arguments": {}}, upstream=url)
+        assert response.json()["error"]["code"] == -32003
