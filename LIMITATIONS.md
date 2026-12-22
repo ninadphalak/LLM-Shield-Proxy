@@ -324,6 +324,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
   cut across two such lines stays cut, and a value cut across two loses at most its second part.
   `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
+  such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
+  that repeats the whole answer in every event has it scanned whole each time, which costs time that
+  grows with the answer.
 - NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
