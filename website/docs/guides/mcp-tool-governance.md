@@ -185,7 +185,7 @@ This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_d
 | Key present with no value (`null`) | `allowed_tools`, `blocked_tools`: refused, see below. The other three keys: an empty list. |
 | Anything else: a number, `true` / `false`, a mapping, or a list with an entry that is empty or not a string | Refused, see below. |
 
-An OPA `result` that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA answers](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
+An OPA `result`, or a policy stored in Vault or Redis, that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA, Vault and Redis policies](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
 
 A value that is refused is never read as an empty list. What the gateway does instead depends on the key:
 
