@@ -2134,6 +2134,27 @@ def _lookalike(text: str, span: _Span) -> bool:
     return False
 
 
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+
+
+def _card_inside(span: _Span) -> Optional[_Span]:
+    """The card number that starts after the first digit group of a card-shaped `span`, or None.
+
+    "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole.
+    """
+    start, _end, entity_type, matched = span
+    if entity_type != "CREDIT_CARD":
+        return None
+    groups = [group.span() for group in _DIGIT_GROUP.finditer(matched)]
+    for first in range(1, len(groups)):
+        for last in range(len(groups) - 1, first - 1, -1):
+            card = matched[groups[first][0] : groups[last][1]]
+            digits = "".join(_DIGIT_GROUP.findall(card))
+            if _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS and _is_payment_iin(digits) and _luhn_ok(digits):
+                return start + groups[first][0], start + groups[last][1], entity_type, card
+    return None
+
+
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without lookalikes: the user and private host of a URL with a port. Version and
     build numbers that look like an IP address or a phone are not covered, since text that
@@ -2150,7 +2171,12 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
             for other in raw_spans
         )
 
-    return [span for span in raw_spans if not (_lookalike(text, span) and not overlapped(span))]
+    kept = []
+    for span in raw_spans:
+        found = _card_inside(span) if _lookalike(text, span) and not overlapped(span) else span
+        if found is not None:
+            kept.append(found)
+    return kept
 
 
 # Types found by what stands next to the value (a label, "born on", a street word) rather
