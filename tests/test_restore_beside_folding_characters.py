@@ -27,7 +27,7 @@ client = TestClient(app, raise_server_exceptions=False)
 EMAIL = "maria.lindqvist@example.org"
 # Built at run time: a key-shaped literal is not written into the repository.
 KEY = {"Authorization": "Bearer " + "sk-" + "proj-" + "folding-test"}
-SIGNS = ["\u2122", "\u2121", "\u2116", "\u337f", "\u2026"]  # ™ ℡ № ㍿ …
+SIGNS = ["\u2122", "\u2121", "\u2116", "\u337f", "\u2026", "\u2474", "\u00bd"]  # ™ ℡ № ㍿ … ⑴ ½
 LETTERS = ["\ufb01", "\u2469", "\u0149"]  # ﬁ ⑩ ŉ
 
 
@@ -120,5 +120,6 @@ def test_no_character_beside_a_stand_in_stops_the_restore(token):
             assert "".join(got) + buffer.process_delta_text("", is_final=True) == want, ascii(char)
             if token not in ("Maya", "[P_1]"):
                 continue
-            word = char.isalnum() and not 0x3040 <= ord(char) <= 0x30FF
+            folded = unicodedata.normalize("NFKC", char)
+            word = folded.isalnum() and char.isalnum() and not 0x3040 <= ord(char) <= 0x30FF
             assert (token not in want) == (token == "[P_1]" or not word), ascii(char)

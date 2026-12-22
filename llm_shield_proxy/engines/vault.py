@@ -793,10 +793,12 @@ class Vault:
         if not c:
             return False
         folded = unicodedata.normalize("NFKC", c)
-        # Some characters fold to several ("\u2116" to "No"): the character itself then decides.
+        if not (folded.isalnum() or folded == "_"):
+            return False
         if len(folded) == 1:
             c = folded
-        if not (c.isalnum() or c == "_"):
+        elif not c.isalnum():
+            # It folds to several letters or digits ("\u2116" to "No") but is none itself.
             return False
 
         val = ord(c)
