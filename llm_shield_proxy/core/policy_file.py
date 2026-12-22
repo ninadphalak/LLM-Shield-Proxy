@@ -85,18 +85,23 @@ def _is_defined(role_name: Any, roles: Dict[Any, Any]) -> bool:
         return False
 
 
+# In a role this setting has always taken a list too, and is documented so. Its reader reads both.
+_LIST_IN_A_ROLE = {"QUERY_FORWARD_ALLOW": str | list[str]}
+
+
 @functools.lru_cache(maxsize=1)
 def _role_settings() -> Tuple[Dict[str, Any], Any]:
-    """The type and default of every setting, and a validator for a mapping of some of them, with the types,
+    """The type of every setting, and a validator for a mapping of some of them, with the types,
     choices and bounds of Settings and none of its sources."""
     from pydantic import TypeAdapter
     from typing_extensions import TypedDict
 
     from llm_shield_proxy.core.config import Settings
 
-    types: Dict[str, Any] = {name: (field.annotation, field.default) for name, field in Settings.model_fields.items()}
+    types: Dict[str, Any] = {name: field.annotation for name, field in Settings.model_fields.items()}
+    types.update(_LIST_IN_A_ROLE)
     checked = {
-        name: Annotated[(field.annotation, *field.metadata)] if field.metadata else field.annotation
+        name: Annotated[(types[name], *field.metadata)] if field.metadata else types[name]
         for name, field in Settings.model_fields.items()
     }
     return types, TypeAdapter(TypedDict("RoleSettings", checked, total=False))  # type: ignore[operator]
@@ -139,28 +144,21 @@ def _as_text(value: Any) -> Any:
         return value
 
 
-def _comma_separated(setting: str) -> bool:
-    """A text setting that is empty by default holds a comma-separated list."""
-    return _role_settings()[0][setting] == (str, "")
-
-
 def _takes_a_list(setting: str) -> bool:
-    kind = _role_settings()[0][setting][0]
-    return _comma_separated(setting) or kind == list[str] or list[str] in getattr(kind, "__args__", ())
+    kind = _role_settings()[0][setting]
+    return kind == list[str] or list[str] in getattr(kind, "__args__", ())
 
 
 def _as_the_setting_takes_it(setting: str, value: Any) -> Any:
-    kind = _role_settings()[0][setting][0]
+    kind = _role_settings()[0][setting]
     if isinstance(value, list) and _takes_a_list(setting):
-        value = [_as_text(entry) for entry in value]
-        joined = _comma_separated(setting) and all(isinstance(entry, str) for entry in value)
-        return ",".join(value) if joined else value
+        return [_as_text(entry) for entry in value]
     if kind == list[str] and isinstance(value, str):
         return [value] if value else []
-    if kind not in (str, Optional[str]) or _comma_separated(setting) or isinstance(value, datetime.datetime):
+    if kind not in (str, Optional[str]) or isinstance(value, datetime.datetime):
         # A date gives back the text of the file. A date with a time may not, so it is refused.
         return value
-    return _as_text(value)
+    return "" if value == [] else _as_text(value)  # the readers take an empty list as no text
 
 
 def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]:
