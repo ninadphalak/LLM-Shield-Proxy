@@ -99,9 +99,12 @@ Every other refusal is made inside a worker: what a custom patterns file, a name
 certificate file contains, `REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, a name service
 outside your network, Vault, the ext_proc listener and the FIPS self-test. The worker prints its line,
 but the command can then exit with status 0 or start the worker again. These cases start the workers
-again without end: an audit file named with `{instance_id}` that cannot be continued, a placeholder
-the proxy does not know, a last audit record whose `sequence` is not a number, and an inbound TLS
-key with a password whose certificate is missing. Plain
+again without end: an audit file named with `{instance_id}` that cannot be continued, an audit folder
+named with a placeholder that cannot be made (`logs/{instance_id}/audit.jsonl`), a placeholder the
+proxy does not know or that is not closed (`{pid`), a last audit record whose `sequence` is not a
+number, and an inbound TLS key with a password whose certificate is missing. A damaged audit file
+without a placeholder in its path, whose last line is JSON but not an object, stops the command with
+a traceback and exit status 1. Plain
 `uvicorn llm_shield_proxy.api.main:app --workers 2` can exit with status 0 or restart its workers
 after any refusal. Where a process supervisor reads the exit status, check `/readyz` as well, or run
 one worker per container. `--reload` makes the same check first and exits with status 2.
