@@ -34,10 +34,18 @@ reports may add narrower constraints; none should imply a broader assurance than
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
 - The variable names of a Responses `prompt` object are sent as written; their values are scanned.
-- A number in a tool call's input below a field named like a schema container (`parameters`,
-  `schema`) is not scanned.
-- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, Bedrock Converse `toolConfig` and Cohere v1
-  `tool_results` are not scanned.
+- UTF-16 text without a byte order mark, sent as a base64 file, is not recognised as text, so a value
+  in it is not found, whatever its file name.
+- `UNMAPPED_BLOB_POLICY=block` does not refuse every long file: one whose sampled bytes are mostly
+  printable, as in many PDFs, is not a blob and goes out when no value is found at its start or end.
+- An integer card number is not replaced in some places, also in a tool call's input, a tool result or
+  `metadata`: under a key named like a numeric setting (`seed`, `top_k`), under a structural key (`index`,
+  `type`) outside an Anthropic `tool_use` input, and below a field named like a schema keyword or container
+  (`parameters`, `schema`, `enum`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list
+  of numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or of
+  a document source.
+- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
+  in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
