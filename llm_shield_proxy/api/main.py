@@ -80,7 +80,7 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_sse_active_streams,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
-from llm_shield_proxy.observability.tracing import propagator, tracer
+from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
@@ -729,6 +729,8 @@ app = FastAPI(
     description="Streaming privacy transformation proxy for OpenAI-compatible traffic",
     version=APP_VERSION,
     lifespan=lifespan,
+    # The proxy has its own spans; the framework's would hold the raw path and query.
+    **framework_telemetry_off(FastAPI),
 )
 # A start-up refusal is reported as one line instead of a traceback.
 app.add_middleware(StartupRefusalReporter)
