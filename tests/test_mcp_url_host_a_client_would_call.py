@@ -169,7 +169,7 @@ def test_the_other_methods_are_covered(httpx_mock, role):
         "see http://ok.example x@0x7f.0.0.01",
         "see http://ok.example x@127%2e0.0.1",
         "see http://ok.example x@%31%32%37.0.0.1",
-        "see http://ok.example x@169.254.169.2\u00ad54",
+        "see http://ok.example x@1\u00ad27.0.0.1",
         f'"http://ok.example"\nx\\@{META}',
     ],
 )
