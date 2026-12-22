@@ -20,7 +20,8 @@ from typing import Annotated, Any, Dict, List, NamedTuple, Tuple
 _MAX_SHOWN_ENTRIES = 5
 
 # What a role may hold besides settings: these are read from the role itself, in lower case.
-# allowed_entities and blocked_entities are in the published examples and nothing reads them.
+# Nothing reads allowed_entities and blocked_entities, which older examples showed, or
+# description, which is a note.
 ROLE_KEYS = frozenset(
     {
         "additional_denied_cidrs",
@@ -34,6 +35,7 @@ ROLE_KEYS = frozenset(
         "allowed_tools",
         "blocked_entities",
         "blocked_tools",
+        "description",
         "egress_mode",
         "enforced_masking_mode",
         "payload_skip_keys",

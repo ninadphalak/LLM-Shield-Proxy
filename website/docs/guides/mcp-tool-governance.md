@@ -107,8 +107,6 @@ roles:
       - delete_customer_record
       - export_database
       - shell_exec
-    allowed_entities: ["EMAIL", "PHONE_NUMBER"]
-    blocked_entities: ["SSN", "CREDIT_CARD", "BANK_ACCOUNT"]
     SHIELD_DEFAULT_MASKING_MODE: STRUCTURAL_TAG
     ENABLE_TIER3_ONNX_NER: true
     RATE_LIMIT_RPM: 120
@@ -121,7 +119,6 @@ roles:
     blocked_tools:
       - shell_exec
       - modify_billing_account
-    allowed_entities: ["EMAIL", "PHONE_NUMBER", "SSN"]
     SHIELD_DEFAULT_MASKING_MODE: SYNTHETIC
     ENABLE_BLAST_RADIUS_LIMITS: true
     RATE_LIMIT_RPM: 300
@@ -131,7 +128,6 @@ roles:
     blocked_tools:
       - shell_exec
       - drop_database_table
-    allowed_entities: ["*"]
     SHIELD_DEFAULT_MASKING_MODE: SCRUB
     ENABLE_CANARY_TRIPWIRE: true
     RATE_LIMIT_RPM: 60

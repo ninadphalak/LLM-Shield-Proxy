@@ -27,7 +27,7 @@ flowchart LR
 | `policies.yaml` | The YAML file defining roles and their associated entity scopes. | [View in POLICIES.md](/docs/policies) |
 
 ## Implementation Details & Edge Cases
-* **Unknown Key Behavior:** If `FAIL_CLOSED` is enabled, any request with an unknown `virtual_key_id` is rejected outright. If the resolved role does not explicitly list `allowed_entities`, the proxy defaults to redacting *every* entity it can detect.
+* **Unknown Key Behavior:** If `FAIL_CLOSED` is enabled, any request with an unknown `virtual_key_id` is rejected outright. A role turns a type off with `REDACTION_DISABLED_TYPES`. A role without that line uses the global setting, which is empty by default, so the proxy redacts *every* entity it can detect.
 * **Role Inheritance:** `policies.yaml` supports hierarchical inheritance. A `role_global_admin` can inherit base scopes while appending additional permissions, avoiding redundant YAML configuration.
 
 ## FAQ

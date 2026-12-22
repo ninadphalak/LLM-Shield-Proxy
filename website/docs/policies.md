@@ -48,8 +48,9 @@ A role can hold any setting listed in [Deployment](deployment.md), in upper or l
 these keys: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes`,
 `upstream_api_key`, `agent_identity_enforcer`, `allowed_issuers`, `allowed_audiences`,
 `allowed_tools`, `blocked_tools`, `allowed_resources`, `egress_mode`, `allowed_domains`,
-`additional_denied_cidrs`, `allowed_entities`, `blocked_entities` and `role_name`. Any other name
-stops the start, and so does one name written twice in different cases. Put notes in YAML comments.
+`additional_denied_cidrs`, `allowed_entities`, `blocked_entities`, `role_name` and `description`. Any
+other name stops the start, and so does one name written twice in different cases. `description`
+holds a note and has no effect.
 `allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
 use `REDACTION_DISABLED_TYPES`.
 
@@ -57,7 +58,8 @@ A setting in a role takes the values the global setting takes: `MCP_EMPTY_ALLOWL
 is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. YAML reads
 `off` without quotes as `false`, so write `DOCUMENT_SCAN: "off"`. A setting
 with nothing after the colon is refused, unless it is one that can be unset, such as
-`UPSTREAM_API_KEY`. To use the global value, leave the line out.
+`UPSTREAM_API_KEY`. To use the global value, leave the line out. In a list of texts, a number or a
+date without quotes is read as its text.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.

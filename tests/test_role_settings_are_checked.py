@@ -120,7 +120,7 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         "allowed_domains": ["x.test"], "additional_denied_cidrs": ["10.50.0.0/16"], "allowed_entities": ["*"],
         "blocked_entities": ["SSN"], "payload_skip_keys": ["blob"], "enforced_masking_mode": "SCRUB",
         "allowed_masking_modes": ["SCRUB"], "agent_identity_enforcer": "strict", "allowed_issuers": "https://i.test",
-        "allowed_audiences": ["https://a.test"], "upstream_api_key": "k", "role_name": "r",
+        "allowed_audiences": ["https://a.test"], "upstream_api_key": "k", "role_name": "r", "description": "Finance team",
     }  # fmt: skip
     assert _load(policies, yaml.safe_dump(role)) == role
     assert _load(policies, "PAYLOAD_SKIP_KEYS: [blob]") == {"payload_skip_keys": ["blob"]}
