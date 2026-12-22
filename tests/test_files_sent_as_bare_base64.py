@@ -231,3 +231,14 @@ def test_a_file_that_says_it_is_text_is_scanned_in_an_unknown_character_set(http
     text = "Größe und Maße der Tür: überprüfen. äöüÄÖÜß " * 20 + EMAIL
     received = _received(httpx_mock, vk, shape, text.encode("cp1252"), "notes.txt").decode("cp1252")
     assert EMAIL not in received and received.startswith("Größe und Maße")
+
+
+@pytest.mark.parametrize("field", ["result", "data"])
+def test_random_base64_in_a_field_that_holds_no_file_is_still_replaced(httpx_mock, vk, field):
+    secret = base64.b64encode(_binary("random", 200)).decode()
+    for body in (
+        {"input": [{"type": "mcp_call", "id": "m", "note": {field: secret}}]},
+        {"messages": [{"role": "user", "content": "hi", "note": {field: secret}}]},
+    ):
+        _status, sent = _post(httpx_mock, vk, body)
+        assert secret not in sent
