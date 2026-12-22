@@ -2969,7 +2969,8 @@ async def _read_one_reply(source: AsyncIterator[bytes], request: Request) -> Tup
         pieces.append(piece)
         total += len(piece)
         if not is_json:
-            start = b"".join(pieces).lstrip(b"\xef\xbb\xbf \t\r\n")[:1]
+            # Only the new piece: all before it was white space or a byte order mark.
+            start = piece.lstrip(b"\xef\xbb\xbf \t\r\n")[:1]
             is_json = start in (b"{", b"[")
             if start and not is_json or total > settings.MAX_SSE_LINE_LENGTH and not start:
                 break

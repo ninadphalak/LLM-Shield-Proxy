@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from typing import Any, Callable, Dict, List
 
 import httpx
@@ -19,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pytest_httpx import IteratorStream
 
-from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.main import _read_one_reply, app
 from llm_shield_proxy.core.config import settings
 
 client = TestClient(app)
@@ -200,3 +201,36 @@ def test_an_event_that_repeats_a_key_is_written_from_what_was_scanned(httpx_mock
 def test_an_event_that_repeats_a_key_is_sent_as_received_with_no_scan(httpx_mock):
     raw = 'data: {"note": "a", "note": "b"}\n\n'
     assert ask(httpx_mock, "/v1/chat/completions", lambda _: raw).text == raw
+
+
+def test_the_form_of_a_reply_is_read_from_each_piece_once():
+    """20,000 pieces of white space before a JSON body are each looked at once, and joined once."""
+    seen = {"joins": 0, "bytes": 0}
+
+    async def source():
+        for _ in range(20_000):
+            yield b" "
+        yield b'{"a": 1}'
+
+    class Connected:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    def count(_frame: Any, event: str, called: Any) -> None:
+        owner = getattr(called, "__self__", None)
+        if event == "c_call" and isinstance(owner, bytes):
+            seen["joins"] += called.__name__ == "join"
+            seen["bytes"] += len(owner)
+
+    earlier = sys.getprofile()
+    reader = _read_one_reply(source(), Connected())  # type: ignore[arg-type]
+    sys.setprofile(count)
+    try:
+        reader.send(None)
+    except StopIteration as done:
+        result = done.value
+    finally:
+        sys.setprofile(earlier)
+
+    assert result == (True, b" " * 20_000 + b'{"a": 1}')
+    assert seen["joins"] == 1 and 20_008 <= seen["bytes"] <= 2 * 20_008
