@@ -39,11 +39,14 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request
 from llm_shield_proxy.engines import document_scan
 from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
+    BLOB_BOUNDARY_SCAN_CHARS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
     NO_NUMBER_SCAN_KEYS,
     SCHEMA_CONTAINER_KEYS,
     CompiledProfile,
+    UnmappedBlobError,
     _file_text,
+    _file_text_span_counts,
     _is_base64_data_uri,
     _is_blob,
     _is_media_field,
@@ -1529,11 +1532,29 @@ class RequestWalk:
     ) -> str:
         """The bytes of a Converse media block: a file goes out as sent, encoded text is scanned
         as text (`declared_text`: the document's `format` is a text format).
-        UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
+        UNMAPPED_BLOB_POLICY=block refuses some files here (_refuse_blocked_file)."""
+        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded):
+            known_file = _file_text(encoded.replace("\r", "").replace("\n", "")) is not None
+            self._refuse_blocked_file(encoded, profile, ceiling, json_path, edges=known_file or not declared_text)
+        return self.engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
+
+    def _refuse_blocked_file(
+        self, encoded: str, profile: Optional[CompiledProfile], ceiling: int, json_path: str, edges: bool = True
+    ) -> None:
+        """UNMAPPED_BLOB_POLICY=block for a binary file: refused past the blob ceiling and, with `edges`,
+        when its start or end holds a value, by the check _handle_unmapped_blob makes under `warn`."""
         engine = self.engine
-        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded) and _is_blob(encoded, ceiling):
-            return engine._handle_unmapped_blob(encoded, json_path, profile)
-        return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
+        if not _is_blob(encoded, ceiling):
+            if not edges:
+                return
+            body = encoded.replace("\r", "").replace("\n", "")
+            text = _file_text(body)
+            tail = max(0, len(body) - BLOB_BOUNDARY_SCAN_CHARS) // 4 * 4
+            probe = text if text is not None else f"{body[:BLOB_BOUNDARY_SCAN_CHARS]}\n{body[tail:]}"
+            spans = engine.detect_spans(probe, profile, tier1_only=True, formats_of_1_8=True)
+            if not any(text is None or _file_text_span_counts(span, probe) for span in spans):
+                return
+        raise UnmappedBlobError(json_path or "<root>", len(encoded))
 
     def _file_bytes(
         self,
@@ -1548,13 +1569,14 @@ class RequestWalk:
         """A file as bare base64 in a field no media shape claims (_file_field). Text is decoded and
         scanned, whatever the script. A binary file goes out as sent after the check a `data:` URI of
         the same bytes gets in the same field (_handle_unmapped_blob: the readable text at its edges,
-        the audit record). UNMAPPED_BLOB_POLICY=block refuses one past the blob ceiling."""
+        the audit record). UNMAPPED_BLOB_POLICY=block refuses it instead (_refuse_blocked_file)."""
         engine = self.engine
         compact = encoded.replace("\r", "").replace("\n", "")
         known_file = _file_text(compact) is not None
         if not known_file and (declared_text or not is_binary(encoded)):
             return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
-        if settings.UNMAPPED_BLOB_POLICY == "block" and not _is_blob(encoded, ceiling):
+        if settings.UNMAPPED_BLOB_POLICY == "block":
+            self._refuse_blocked_file(encoded, profile, ceiling, json_path)
             return encoded
         # The edges of a known file are read from its bytes only behind a data: prefix.
         checked = f"data:application/octet-stream;base64,{compact}" if known_file else encoded

@@ -12,12 +12,14 @@ import json
 import random
 import zipfile
 from typing import Any, Callable, Dict, Tuple
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.observability.audit import AuditLogger
 
 OPENAI = "https://api.openai.com"
 EMAIL = "marta.kowalczyk@example.org"
@@ -221,6 +223,23 @@ def test_an_input_file_with_a_value_in_its_readable_edges_is_replaced(httpx_mock
         for name in ("a.pdf", "notes.txt"):  # a wrong name does not skip the check
             status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](value, name))
             assert status == 200 and "[UNMAPPED_BLOB_PII_REDACTED]" in sent and encoded not in sent
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("kind", ["pdf", "random"])
+@pytest.mark.parametrize(
+    "shape", [name for name in SHAPES if name.startswith(("responses", "input_file", "ollama", "converse"))]
+    + ["chat file with another field", "gemini inlineData with displayName"]
+)
+def test_the_block_policy_refuses_a_small_file_with_a_value_in_its_edges(httpx_mock, vk, monkeypatch, shape, kind, wrapped):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    data = HEADS[kind] + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", 3_000)
+    encoded = (base64.encodebytes if wrapped else base64.b64encode)(data).decode()
+    with patch.object(AuditLogger, "log_unmapped_blob") as audit:
+        status, answer = _post(httpx_mock, vk, SHAPES[shape](encoded, "a.pdf"))
+    assert status == 413 and json.loads(answer)["error"]["type"] == "unmapped_blob"
+    assert EMAIL not in answer and httpx_mock.get_requests() == []
+    assert audit.call_count == 1 and audit.call_args.kwargs["size_bytes"] == len(encoded)
 
 
 def test_text_that_is_not_base64_is_scanned_as_it_stands(httpx_mock, vk):
