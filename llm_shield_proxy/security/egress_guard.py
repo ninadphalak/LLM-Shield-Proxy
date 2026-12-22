@@ -95,9 +95,10 @@ MAX_WALK_DEPTH = 20
 # `extract_host` then rejects every non-canonical form, so they fail closed. Something
 # that can start an authority must follow the separators (a letter or digit in any
 # script, `[`, a percent escape, or userinfo's `@` / `:`), so prose such as `https:)`
-# is not a URL. Clients drop an invisible character, so one may stand before the host.
+# is not a URL. After a slash any other character may start a host too: `_x.example` is a
+# name that resolvers and clients take (see `_check_url`).
 _INVISIBLE = r"\u00ad\u034f\u200b-\u200f\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0100-\U000e01ef"
-_HOST_START = rf"(?:[^\W_]|[\[%@:]|[{_INVISIBLE}]+[^\W_])"
+_HOST_START = r"(?:[^\W_]|[\[%@:]|(?<=[\\/])[^\s\"'<>\\/?#])"
 _URL_FINDER = re.compile(rf"https?:(?=[\\/]*{_HOST_START})[^\s\"'<>]+", re.IGNORECASE)
 # A Markdown link whose text is a URL, and a URL without a path that ends with the bracket.
 _LINK_TARGET = re.compile(r"\]\((?=https?:)", re.IGNORECASE)
@@ -581,6 +582,8 @@ async def _check_client_host(
     up and not held against the allowlist: the "host" is usually the end of an e-mail address.
     The refusal does not quote a name, which may be a person's.
     """
+    if not any(c.isalnum() for c in host):
+        return  # `https://...`, `(https://)`: no name
     literal = _literal_ip(host) or _loose_ipv4(host)
     if literal is None and host.startswith("[") and host.endswith("]"):
         return  # not an address, so no client calls it
@@ -595,12 +598,24 @@ async def _check_client_host(
     try:
         await _check_host("", str(literal) if literal is not None else host, compiled, resolver, timeout)
     except EgressPolicyViolationError as exc:
-        if _no_such_name(exc.__cause__) and not _PLAIN_HOST.fullmatch(host):
-            return  # `https://$USER:$PASS@$HOST.example`: a template, not a name
+        if _no_such_name(exc.__cause__) and not (host[0].isalnum() and _PLAIN_HOST.fullmatch(host)):
+            return  # `https://$HOST.example`, `http://-flag`: a template, not a name
         raise EgressPolicyViolationError(
             url="", host=str(literal) if literal is not None else "", reason=exc.reason,
             matched_ip=exc.matched_ip, matched_rule=exc.matched_rule,
         ) from None
+
+
+async def _check_url(
+    url: str, policy: Optional[dict], resolver: Optional[AsyncResolver], timeout: float
+) -> None:
+    """`evaluate_url` for a URL found in text. A host that starts with a sign is often a template,
+    so there "no such name" does not refuse the call; every other rule holds."""
+    host = extract_host(url)
+    if host[0].isalnum() or ":" in host:
+        await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
+    else:
+        await _check_client_host(_as_client_reads(host), True, compile_policy(policy), resolver, timeout)
 
 
 def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
@@ -677,7 +692,7 @@ async def scan_arguments(
     urls, hosts = _find_destinations(arguments)
     for url in urls:
         if url not in checked:
-            await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
+            await _check_url(url, policy, resolver, timeout)
     compiled = compile_policy(policy) if hosts else None
     for host, certain in hosts:
         if compiled and (host, certain) not in checked:

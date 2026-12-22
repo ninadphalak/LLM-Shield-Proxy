@@ -323,7 +323,11 @@ ORDINARY = [
     "http://<host>:<port>/",
     "the scheme is https:) @all",
     '"http://example.com".length',
-    "http://example.com's home page",
+    "see http://example.com's home page",
+    "curl http://-flag https://$HOST/path https://$(hostname)/x https://{host}:{port}/",
+    "it starts with https://... or (https://) or https://\u2026",
+    "http://<host>.example.com/",
+    "http://example.com/it's",
     '{"url":"http://example.com","tag":"@team"}',
     "<a href='http://example.com'>@team</a>",
 ]
@@ -411,6 +415,36 @@ def test_the_loose_ipv4_reader():
 async def test_an_unusable_policy_is_refused_for_such_a_host():
     with pytest.raises(EgressPolicyViolationError):
         await scan_arguments({"u": "http://_@8.8.8.8/"}, {"additional_denied_cidrs": "nonsense"})
+
+
+# --- a host that starts with a sign ------------------------------------------------------
+
+
+@pytest.mark.parametrize("sign", [*"_-~!$&()*+,;=.`{|}^", "\u00ad", "\u200b", "\u2026", "\u20ac", "\u00e9"])
+def test_a_host_that_starts_with_a_sign_is_checked(httpx_mock, monkeypatch, role, sign):
+    url = f"http://{sign}x.evil.internal/"
+    _refused(_call({"q": f"see {url} now"}), httpx_mock)
+    _refused(_call({url: 1}), httpx_mock)
+    role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["ok.example", PUBLIC])
+    _refused(_call({"q": f"see http://{sign}x.other.example/ now"}), httpx_mock)
+
+    async def slow(host):
+        raise TimeoutError
+
+    del role["egress_mode"]
+    monkeypatch.setattr(egress_guard, "_default_resolve", slow)
+    _refused(_call({"q": f"see {url} now"}), httpx_mock)
+
+
+def test_a_host_that_starts_with_a_sign_follows_the_allowlist(httpx_mock, role):
+    role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["*.ok.example", PUBLIC])
+    text = "see http://_x.ok.example/a and http://*.ok.example"
+    assert _forwarded(httpx_mock, {"q": text}) == {"q": text}
+
+
+@pytest.mark.parametrize("url", ["http://$[x/", "http://_x\\y/", "http:/_x.ok.example/", "http://_@/"])
+def test_a_host_that_starts_with_a_sign_and_cannot_be_read_is_refused(httpx_mock, url):
+    _refused(_call({"q": f"see {url}"}), httpx_mock)
 
 
 # --- Markdown links ----------------------------------------------------------------------
