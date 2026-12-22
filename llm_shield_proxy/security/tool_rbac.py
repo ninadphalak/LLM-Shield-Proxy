@@ -143,13 +143,30 @@ class _NoPolicyInAnswer(ValueError):
         self.reason = reason
 
 
+# Every key of a resolved policy that the proxy reads. A new `policy.get(...)` on it belongs here.
+_TOOL_KEYS = ("allowed_tools", "blocked_tools")
+_OTHER_POLICY_KEYS = ("allowed_resources", "egress_mode", "allowed_domains", "additional_denied_cidrs", "role_name")
+
+
+def _holds_a_policy_key(result: dict) -> bool:
+    # Null in a tool list is a mistake that `role_tool_sets` denies and logs; in the other keys it means absent.
+    return any(key in result for key in _TOOL_KEYS) or any(result.get(key) is not None for key in _OTHER_POLICY_KEYS)
+
+
 def _policy_from_opa_answer(answer: Any) -> dict:
-    """The policy object in OPA's answer. OPA leaves ``result`` out when the decision is undefined."""
+    """The policy object in OPA's answer. OPA leaves ``result`` out when the decision is undefined.
+
+    ``{}`` is a policy with empty lists. An object with keys, none of which the proxy reads (a
+    misspelled key, another rule's result), is not a policy.
+    """
     if not isinstance(answer, dict) or "result" not in answer:
         raise _NoPolicyInAnswer("OPA answered without a result")
     policy = answer["result"]
     if not isinstance(policy, dict):
         raise _NoPolicyInAnswer("OPA result is not a policy object")
+    if policy and not _holds_a_policy_key(policy):
+        known = ", ".join(_TOOL_KEYS + _OTHER_POLICY_KEYS)
+        raise _NoPolicyInAnswer(f"OPA result has a value for none of the policy keys: {known}")
     return policy
 
 
