@@ -58,8 +58,9 @@ A setting in a role takes the values the global setting takes: `MCP_EMPTY_ALLOWL
 is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. YAML reads
 `off` without quotes as `false`, so write `DOCUMENT_SCAN: "off"`. A setting
 with nothing after the colon is refused, unless it is one that can be unset, such as
-`UPSTREAM_API_KEY`. To use the global value, leave the line out. In a list of texts, a number or a
-date without quotes is read as its text. A setting that takes a comma-separated text, such as
+`UPSTREAM_API_KEY`. To use the global value, leave the line out. A number or a date without
+quotes is read as its text where the setting takes one text or a list of texts. Put it in quotes when
+YAML would change it: `1.10` becomes `1.1` and `0123` becomes `83`. A setting that takes a comma-separated text, such as
 `QUERY_FORWARD_ALLOW`, also takes a list.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in

@@ -157,7 +157,10 @@ def _as_the_setting_takes_it(setting: str, value: Any) -> Any:
         return ",".join(value) if joined else value
     if kind == list[str] and isinstance(value, str):
         return [value] if value else []
-    return _as_text(value) if kind == Optional[str] else value
+    if kind not in (str, Optional[str]) or _comma_separated(setting) or isinstance(value, datetime.datetime):
+        # A date gives back the text of the file. A date with a time may not, so it is refused.
+        return value
+    return _as_text(value)
 
 
 def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]:

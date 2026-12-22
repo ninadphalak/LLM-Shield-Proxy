@@ -158,6 +158,12 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         ("shield_default_masking_mode: ''", NOT_A_MODE),
         ("REQUEST_HEADER_SCAN_EXEMPT: 7", "Input should be a valid string"),
         ("agent_identity_enforcer: STRICT", "Input should be 'off', 'lenient' or 'strict'"),
+        ("ANTHROPIC_API_VERSION: 2023-06-01 10:00:00", "Input should be a valid string"),
+        ("ANTHROPIC_API_VERSION: 2023-06-01T10:00:00Z", "Input should be a valid string"),
+        ("UPSTREAM_API_KEY: 2023-06-01T10:00:00+02:00", "Input should be a valid string"),
+        ("ANTHROPIC_API_VERSION: [2023-06-01]", "Input should be a valid string"),
+        ("ANTHROPIC_API_VERSION: {a: 1}", "Input should be a valid string"),
+        ("ANTHROPIC_API_VERSION: true", "Input should be a valid string (YAML reads off, on, yes and no as true or false: put the word in quotes)"),
         ("upstream_api_key: [12345]", "Input should be a valid string"),
         ("upstream_api_key: 0x" + "f" * 6000, "Input should be a valid string"),
     ],
@@ -191,6 +197,8 @@ def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reas
         ("REQUEST_HEADER_SCAN_EXEMPT: [x-a, x-b]", "x-a,x-b"),
         ("UPSTREAM_API_KEY: 12345", "12345"),
         ("OPENAI_API_KEY: 12345", "12345"),
+        ("ANTHROPIC_API_VERSION: 2023-06-01", "2023-06-01"),
+        ("AWS_REGION: 7", "7"),
         ("SHIELD_DEFAULT_MASKING_MODE: scrub", "scrub"),
         ("UPSTREAM_API_KEY:", None),
         ("AGENT_IDENTITY_ENFORCER: 0", 0),  # as written: its reader takes 0 as strict
@@ -206,6 +214,17 @@ def test_every_setting_is_accepted_in_a_role_with_its_default(policies):  # noqa
     held = _load(policies, yaml.safe_dump(defaults))
     assert held.pop("allowed_issuers") == defaults.pop("ALLOWED_ISSUERS")  # read under this name only
     assert held == defaults
+
+
+@pytest.mark.parametrize("written, sent", [("2023-06-01", "2023-06-01"), ("7", "7")])
+def test_an_unquoted_date_or_number_reaches_anthropic_as_written(policies, monkeypatch, httpx_mock, written, sent):  # noqa: F811
+    _load(policies, f"ANTHROPIC_API_VERSION: {written}")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.anthropic.com")
+    httpx_mock.add_response(method="POST", url="https://api.anthropic.com/v1/messages", json={"content": []})
+    body = {"model": "claude-x", "max_tokens": 5, "messages": [{"role": "user", "content": "hello"}]}
+    response = client.post("/v1/messages", headers={"Authorization": f"Bearer {KEY_ONE}"}, json=body)
+    assert response.status_code == 200, response.text
+    assert httpx_mock.get_requests()[-1].headers["anthropic-version"] == sent
 
 
 def test_a_number_in_a_roles_allow_list_is_kept(policies, monkeypatch, httpx_mock):  # noqa: F811
