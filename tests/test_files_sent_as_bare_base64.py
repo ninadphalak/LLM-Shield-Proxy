@@ -1,0 +1,223 @@
+"""A file a request carries as base64 with no `data:` prefix is read as a file, in every shape.
+
+Text is decoded and scanned in any script and stays valid base64. A binary file arrives byte for
+byte. The shapes are the fields of the routed providers that hold a file this way.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import random
+import zipfile
+from typing import Any, Callable, Dict, Tuple
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+OPENAI = "https://api.openai.com"
+EMAIL = "marta.kowalczyk@example.org"
+SSN = "123-45-6789"
+client = TestClient(app)
+
+
+def _user(block: Dict[str, Any]) -> Dict[str, Any]:
+    return {"model": "m", "messages": [{"role": "user", "content": [block]}]}
+
+
+def _input_file(data: str, name: str) -> Dict[str, Any]:
+    return {"type": "input_file", "filename": name, "file_data": data}
+
+
+def _parts(part: Dict[str, Any]) -> Dict[str, Any]:
+    return {"contents": [{"role": "user", "parts": [part]}]}
+
+
+def _mime(name: str) -> str:
+    return "text/plain" if name.endswith(".txt") else "application/octet-stream"
+
+
+def _converse(data: str, name: str) -> Dict[str, Any]:
+    return {"document": {"name": "a", "format": "txt" if name.endswith(".txt") else "pdf", "source": {"bytes": data}}}
+
+
+def _anthropic(data: str, name: str) -> Dict[str, Any]:
+    return {"type": "document", "source": {"type": "base64", "media_type": _mime(name), "data": data}}
+
+
+# name: a request that carries the base64 in a file of the given name.
+SHAPES: Dict[str, Callable[[str, str], Dict[str, Any]]] = {
+    "responses input_file": lambda d, n: {"input": [{"role": "user", "content": [_input_file(d, n)]}]},
+    "responses input_file item": lambda d, n: {"input": [_input_file(d, n)]},
+    "responses tool output": lambda d, n: {
+        "input": [{"type": "function_call_output", "call_id": "c", "output": [_input_file(d, n)]}]},
+    "responses prompt variable": lambda d, n: {"prompt": {"id": "pmpt_1", "variables": {"doc": _input_file(d, n)}}},
+    "input_file in a chat message": lambda d, n: _user(_input_file(d, n)),
+    "chat file": lambda d, n: _user({"type": "file", "file": {"filename": n, "file_data": d}}),
+    "chat file with another field": lambda d, n: _user(
+        {"type": "file", "file": {"filename": n, "file_data": d, "format": _mime(n)}}),
+    "anthropic document": lambda d, n: _user(_anthropic(d, n)),
+    "anthropic tool result": lambda d, n: _user(
+        {"type": "tool_result", "tool_use_id": "t", "content": [_anthropic(d, n)]}),
+    "gemini inlineData": lambda d, n: _parts({"inlineData": {"mimeType": _mime(n), "data": d}}),
+    "gemini inline_data": lambda d, n: _parts({"inline_data": {"mime_type": _mime(n), "data": d}}),
+    "gemini inlineData with displayName": lambda d, n: _parts(
+        {"inlineData": {"mimeType": _mime(n), "data": d, "displayName": "notes"}}),
+    "gemini function response": lambda d, n: _parts(
+        {"functionResponse": {"name": "f", "parts": [{"inlineData": {"mimeType": _mime(n), "data": d}}]}}),
+    "converse document": lambda d, n: _user(_converse(d, n)),
+    "converse tool result": lambda d, n: _user({"toolResult": {"toolUseId": "t", "content": [_converse(d, n)]}}),
+    "ollama chat images": lambda d, n: {"messages": [{"role": "user", "content": "hi", "images": [d]}]},
+    "ollama generate images": lambda d, n: {"prompt": "hi", "images": [d]},
+    "responses generated image": lambda d, n: {"input": [{"type": "image_generation_call", "id": "ig_1", "result": d}]},
+}
+
+TEXTS = {
+    "russian": "Пожалуйста, проверьте план доставки на северный склад. ",
+    "japanese": "北の倉庫への配送計画を確認してください。よろしくお願いします。",
+    "arabic": "يرجى مراجعة خطة الشحن إلى المستودع الشمالي. ",
+    "hindi": "कृपया उत्तरी गोदाम के लिए शिपिंग योजना की समीक्षा करें। ",
+    "english": "Please review the shipping plan for the northern depot. ",
+}
+CODECS = {
+    "utf-8": lambda text: text.encode("utf-8"),
+    "utf-16-le": lambda text: b"\xff\xfe" + text.encode("utf-16-le"),
+    "utf-16-be": lambda text: b"\xfe\xff" + text.encode("utf-16-be"),
+}
+HEADS = {
+    "png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+    "pdf": b"%PDF-1.4\n1 0 obj\n<</Type /Catalog>>\nendobj\n",
+    "zip": b"PK\x03\x04\x14\x00\x00\x00\x08\x00",
+    "random": b"\x9c\x01\xfe",
+}
+SIZES = {"200 bytes": 200, "3 KB": 3_000, "1 MB": 1_000_000}
+
+
+def _binary(kind: str, size: int) -> bytes:
+    head = HEADS[kind]
+    return head + random.Random(f"{kind}{size}").randbytes(size - len(head))
+
+
+@pytest.fixture(autouse=True)
+def vk(monkeypatch):
+    key = "vk-bare-base64"
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    for name, value in (
+        ("VALID_VIRTUAL_KEYS", key), ("UPSTREAM_BASE_URL", OPENAI), ("UPSTREAM_API_KEY", "sk-proxy-global-key"),
+        ("OPENAI_API_KEY", None), ("SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG"),
+        ("SHIELD_FAILURE_MODE", "FAIL_CLOSED"), ("ENABLE_DEEP_PAYLOAD_REDACTION", True),
+        ("PAYLOAD_PROTECTED_KEYS", ""), ("REFERENCE_FIELD_SCAN", "structured"), ("UNMAPPED_BLOB_POLICY", "warn"),
+        ("DOCUMENT_SCAN", "off"), ("ENABLE_FINOPS_METERING", False), ("ENABLE_RETRY_FAILOVER", False),
+        ("ENABLE_BLAST_RADIUS_LIMITS", False), ("ENABLE_CANARY_TRIPWIRE", False), ("ENABLE_WATERMARKING", False),
+        ("ENABLE_AGENT_BREAKER", False),
+    ):
+        monkeypatch.setattr(settings, name, value)
+    return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+
+def _post(httpx_mock, vk, body: Any) -> Tuple[int, str]:
+    """(status, the body the stub provider received)."""
+    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_optional=True)
+    response = client.post("/v1/chat/completions", headers=vk, content=json.dumps(body))
+    requests = httpx_mock.get_requests()
+    return response.status_code, requests[-1].content.decode() if requests else response.text
+
+
+def _longest(body: Any) -> str:
+    """The longest string of a body: the file, in every shape above."""
+    if isinstance(body, str):
+        return body
+    items = body.values() if isinstance(body, dict) else body if isinstance(body, list) else ()
+    return max((_longest(item) for item in items), key=len, default="")
+
+
+def _received(httpx_mock, vk, shape: str, data: bytes, name: str) -> bytes:
+    status, sent = _post(httpx_mock, vk, SHAPES[shape](base64.b64encode(data).decode(), name))
+    assert status == 200, sent
+    return base64.b64decode(_longest(json.loads(sent)), validate=True)
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "notes"])
+@pytest.mark.parametrize("codec", CODECS)
+@pytest.mark.parametrize("script", TEXTS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_values_in_a_text_file_are_replaced(httpx_mock, vk, shape, script, codec, name):
+    for repeats in (2, 400):  # below and past the blob ceiling
+        text = f"{TEXTS[script] * repeats}{EMAIL} {SSN}\n{TEXTS[script] * repeats}"
+        received = _received(httpx_mock, vk, shape, CODECS[codec](text), name).decode(
+            "utf-8" if codec == "utf-8" else "utf-16")
+        assert EMAIL not in received and SSN not in received, repeats
+        assert "[EMAIL_1]" in received and received.startswith(TEXTS[script])
+
+
+@pytest.mark.parametrize("codec", CODECS)
+@pytest.mark.parametrize("script", TEXTS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_text_file_with_nothing_to_replace_arrives_as_sent(httpx_mock, vk, shape, script, codec):
+    for repeats in (2, 400):
+        data = CODECS[codec](TEXTS[script] * repeats)
+        assert _received(httpx_mock, vk, shape, data, "notes") == data
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("kind", HEADS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_binary_file_arrives_byte_for_byte(httpx_mock, vk, shape, kind, size):
+    data = _binary(kind, SIZES[size])
+    assert _received(httpx_mock, vk, shape, data, "a.bin") == data
+
+
+def _word_file(text: str) -> bytes:
+    out = io.BytesIO()
+    space = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{space}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>',
+        )
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("mode", ["redact", "block"])
+def test_document_scan_reads_an_input_file_like_the_other_shapes(httpx_mock, vk, monkeypatch, mode):
+    pytest.importorskip("pypdf")
+    monkeypatch.setattr(settings, "DOCUMENT_SCAN", mode)
+    clean, personal = _word_file("Plan for the northern depot"), _word_file(f"Write to {EMAIL} today")
+    for shape in ("responses input_file", "chat file", "anthropic document", "gemini inlineData", "converse document"):
+        assert _received(httpx_mock, vk, shape, clean, "a.docx") == clean
+        before = len(httpx_mock.get_requests())
+        status, sent = _post(httpx_mock, vk, SHAPES[shape](base64.b64encode(personal).decode(), "a.docx"))
+        if mode == "block":
+            assert status == 400 and len(httpx_mock.get_requests()) == before
+        else:
+            assert status == 200 and "[EMAIL_1]" in sent and EMAIL not in sent
+
+
+@pytest.mark.parametrize("shape", [name for name in SHAPES if "input_file" in name])
+def test_a_large_binary_input_file_is_still_refused_under_the_block_policy(httpx_mock, vk, monkeypatch, shape):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    small, large = _binary("png", 3_000), _binary("png", 50_000)
+    assert _received(httpx_mock, vk, shape, small, "a.png") == small
+    before = len(httpx_mock.get_requests())
+    status, _sent = _post(httpx_mock, vk, SHAPES[shape](base64.b64encode(large).decode(), "a.png"))
+    assert status == 413 and len(httpx_mock.get_requests()) == before
+
+
+@pytest.mark.parametrize("size", [3_000, 50_000])
+def test_an_input_file_with_a_value_in_its_readable_edges_is_replaced(httpx_mock, vk, size):
+    """As in a `data:` URI in the same field: the whole file gives way to the marker."""
+    data = HEADS["pdf"] + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", size)
+    encoded = base64.b64encode(data).decode()
+    for value in (encoded, f"data:application/pdf;base64,{encoded}"):
+        status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](value, "a.pdf"))
+        assert status == 200 and "[UNMAPPED_BLOB_PII_REDACTED]" in sent and encoded not in sent
+
+
+def test_text_that_is_not_base64_is_scanned_as_it_stands(httpx_mock, vk):
+    _status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](f"Write to {EMAIL}, please", "notes.txt"))
+    assert "Write to [EMAIL_1], please" in sent
