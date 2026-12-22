@@ -58,6 +58,12 @@ The names are checked, the values are not. Write a value exactly as [Deployment]
 it, in the same case: the start does not stop for `UNMAPPED_BLOB_POLICY: Block`. Write true and false
 settings without quotes, because `"false"` in quotes counts as on.
 
+For a value that is not one of their words, or no value, five settings take the closed option:
+`MCP_EMPTY_ALLOWLIST_MODE` (as `DENY_ALL`), `DOCUMENT_SCAN`, `REQUEST_HEADER_PII_POLICY` and
+`REQUEST_PATH_PII_POLICY` (as `block`), and `REQUEST_HEADER_FORWARD` (as `allowlist`).
+`SHIELD_FAILURE_MODE` in a role is used as written. Write exactly `FAIL_CLOSED` or `FAIL_OPEN`: different
+parts of the proxy read any other value differently, so it must not be used.
+
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
 

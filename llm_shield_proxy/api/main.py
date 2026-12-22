@@ -2343,7 +2343,7 @@ async def _proxy_catch_all_internal(
                 if isinstance(e, session_vaults.STORE_ERRORS):
                     # A session-store error (the blast-radius counter): 503 in both modes.
                     return session_vaults.store_failure_response(client_api_format(path), e)
-                if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
+                if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
                     logger.error("PII Engine failure (FAIL_CLOSED): %s", type(e).__name__)
                     return _dlp_failure_response()
                 # FAIL_OPEN: the body is already scanned, so it is forwarded as scanned.

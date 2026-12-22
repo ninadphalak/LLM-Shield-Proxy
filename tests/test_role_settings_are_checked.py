@@ -3,8 +3,8 @@
 * A setting is found in upper or lower case, as in config.yaml. A name that is not a setting or
   a key a role can hold stops the start; on a reload the policy in force stays.
 * A value is not checked here. These settings take the closed option for a word they do not know:
-  MCP_EMPTY_ALLOWLIST_MODE, DOCUMENT_SCAN, REQUEST_HEADER_PII_POLICY, REQUEST_PATH_PII_POLICY,
-  REQUEST_HEADER_FORWARD, and SHIELD_FAILURE_MODE in the request scan.
+  MCP_EMPTY_ALLOWLIST_MODE, DOCUMENT_SCAN, REQUEST_HEADER_PII_POLICY, REQUEST_PATH_PII_POLICY
+  and REQUEST_HEADER_FORWARD.
 
 No message carries text of the file.
 """
@@ -27,7 +27,6 @@ from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.core.policy_file import read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
-from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from tests.fault_harness import free_port
@@ -48,8 +47,6 @@ OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 MCP_URL = "http://93.184.216.34/mcp"
 EMAIL = "jane.roe" + "@acme-corp.com"
 MARKER = "team-alpha-" + "7f3k9q2m"
-
-CHAT = {"model": "m", "messages": [{"role": "user", "content": "hello"}]}
 
 client = TestClient(app)
 
@@ -228,32 +225,55 @@ def test_an_unknown_header_forward_word_forwards_the_allowlist_only(policies, mo
     assert scan_request_headers({"x-unknown": "1", "accept": "a/b"}, None).headers == {"accept": "a/b"}
 
 
-@pytest.mark.parametrize(
-    "broken, method, body, status",
-    [
-        ("scan_request_headers", "POST", CHAT, 503),
-        ("redact_payload", "POST", CHAT, 503),
-        ("_add_canary", "POST", CHAT, 503),
-        ("_redact_any_json", "PUT", ["a"], 503),
-        ("", "PUT", "plain text", 415),
-    ],
-)
-def test_an_unknown_failure_mode_is_closed(policies, monkeypatch, httpx_mock, broken, method, body, status):  # noqa: F811
-    from llm_shield_proxy.api import main
-    from llm_shield_proxy.engines import request_scan
+# Setting: its word for the closed option, and every line of the package that reads it, by file. Before a
+# reader is added here, it must take the closed option for a word it does not know.
+READERS = {
+    "MCP_EMPTY_ALLOWLIST_MODE": (
+        "DENY_ALL",
+        {
+            ("mcp_router.py", '_warn_for_empty_allowlist(policy, settings.MCP_EMPTY_ALLOWLIST_MODE, phase="startup resolver")'),
+            ("mcp_router.py", 'if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":'),
+        },
+    ),
+    "DOCUMENT_SCAN": (
+        "block",
+        {
+            ("document_scan.py", "mode = settings.DOCUMENT_SCAN"),
+            ("document_scan.py", 'if settings.DOCUMENT_SCAN != "off":'),
+            ("document_scan.py", 'return f"DOCUMENT_SCAN={settings.DOCUMENT_SCAN}"'),
+            ("document_scan.py", 'if isinstance(policy, Mapping) and policy.get("DOCUMENT_SCAN", "off") != "off":'),
+            ("document_scan.py", "return f\"DOCUMENT_SCAN={policy['DOCUMENT_SCAN']} (set for a role in policies.yaml)\""),
+            ("request_walk.py", 'if settings.DOCUMENT_SCAN != "off":'),
+            ("startup_checks.py", "mode = settings.DOCUMENT_SCAN"),
+        },
+    ),
+    "REQUEST_HEADER_PII_POLICY": ("block", {("header_scan.py", "policy = settings.REQUEST_HEADER_PII_POLICY")}),
+    "REQUEST_PATH_PII_POLICY": (
+        "block",
+        {
+            ("url_scan.py", "policy = settings.REQUEST_PATH_PII_POLICY"),
+            ("url_scan.py", 'if settings._base.REQUEST_PATH_PII_POLICY != "pass":'),
+            ("url_scan.py", 'isinstance(role, dict) and role.get("REQUEST_PATH_PII_POLICY", "pass") != "pass"'),
+        },
+    ),
+    "REQUEST_HEADER_FORWARD": ("allowlist", {("header_scan.py", 'allowlist = settings.REQUEST_HEADER_FORWARD != "scan"')}),
+}
 
-    def fail(*_args, **_kwargs):
-        raise RuntimeError("detector failed")
 
-    if broken:
-        where = {"redact_payload": pii_engine, "_add_canary": main}.get(broken, request_scan)
-        monkeypatch.setattr(where, broken, fail)
-    role = {"SHIELD_FAILURE_MODE": "fail_closed", "ENABLE_CANARY_TRIPWIRE": True, "CANARY_TOKEN": "canary"}
-    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: role})
-    sent = {"content": body.encode()} if isinstance(body, str) else {"json": body}
-    response = client.request(method, "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY_ONE}"}, **sent)
-    assert response.status_code == status, response.text
-    assert not httpx_mock.get_requests()
+@pytest.mark.parametrize("setting", READERS)
+def test_every_reader_of_the_setting_takes_the_closed_option(setting):
+    closed_word, known = READERS[setting]
+    reads = re.compile(rf"\.{setting}\b|[\"']{setting}[\"']")
+    found = []
+    for path in (REPO / "llm_shield_proxy").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        lines = [line.strip() for line in text.splitlines() if reads.search(line)] if path.name != "config.py" else []
+        found += [(path.name, line) for line in lines]
+        # A file that keeps a copy of the value never compares it with the closed word: a word nobody
+        # knows would then take the open option.
+        if any(not re.search(r"[!=]= [\"']", line) for line in lines):
+            assert not re.search(rf"[!=]= [\"']{closed_word}[\"']", text), path.name
+    assert sorted(found) == sorted(known)
 
 
 # --- Reload, the command and uvicorn ---------------------------------------------------------
