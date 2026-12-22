@@ -40,13 +40,19 @@ from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
+    NOT_JSON,
     CanaryTripped,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
     _BoundedOutputCoalescer,
     _redact_sibling_strings,
     _SiblingPathTails,
+    drain_window,
+    event_json,
+    one_line,
+    parse_lenient,
     redact_model_originated_text,
+    restore_unread_event,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,7 +279,7 @@ class NativeRestorer:
         try:
             out = "".join(window.process_delta_text(text[i : i + step]) for i in range(0, len(text), step))
             if final:
-                out += window.process_delta_text("", is_final=True)
+                out += drain_window(window)
                 del self._windows[key]
         except ValueError as exc:
             if "maximum safe length" in str(exc):
@@ -363,10 +369,25 @@ class NativeRestorer:
             logger.warning("A native reply event was not fully restored (%s); sent as scanned", type(exc).__name__)
         return frames, event, self._changed
 
+    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, str]]:
+        """Every open window and its text, for `put_back`."""
+        return {key: (window, window.content_buffer) for key, window in self._windows.items()}
+
+    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, str]]) -> None:
+        """The windows as they were before an event that failed: that event is restored whole."""
+        self._windows = {key: window for key, (window, _text) in held.items()}
+        for window, text in held.values():
+            window.content_buffer = text
+
+    def unread(self, data: str, redact: bool) -> str:
+        """An event `process` could not take, scanned and restored whole."""
+        return restore_unread_event(data, self._vault, self._tails, self._max_output_bytes, self._canary, redact)
+
     def plain_line(self, text: str, redact: bool) -> str:
         """A line that is not a JSON event: scanned (with response redaction), whole stand-ins restored."""
         self._budget = self._max_output_bytes
-        return self._whole(redact_model_originated_text(text, self._vault) if redact else text)
+        out = self._whole(redact_model_originated_text(text, self._vault) if redact else text)
+        return text if out == text else one_line(out.rstrip("\r")) + ("\r" if text.endswith("\r") else "")
 
     def finish(self, into_last: bool = False) -> List[Dict[str, Any]]:
         """Closes every open window: its held text as extra events, or onto its last text."""
@@ -409,11 +430,13 @@ async def rehydrate_native_stream(
 
     Bounds and failures as on the chat stream: a line longer than MAX_SSE_LINE_LENGTH, more
     than MAX_STREAM_WINDOWS channels or an output piece past its ceiling ends the stream with
-    one error event whatever SHIELD_FAILURE_MODE says; another error ends it the same way under
-    FAIL_CLOSED and passes the rest through under FAIL_OPEN; the canary ends it with nothing
-    more sent. A line that is not a JSON event (an SSE comment or field, a line that is not
-    JSON) gets what 1.8.0 gave a reply it could not parse: scanned with response redaction on,
-    and every whole stand-in in it restored. The last line is handled even without a newline.
+    one error event whatever SHIELD_FAILURE_MODE says. An event that is not a JSON object is
+    scanned and restored whole. Another error ends the stream the same way under FAIL_CLOSED;
+    under FAIL_OPEN that event is restored whole and the next one is handled as usual. The
+    canary ends the stream with nothing more sent. A line that is not a JSON event (an SSE
+    comment or field, a line that is not JSON) gets what 1.8.0 gave a reply it could not parse:
+    scanned with response redaction on, and every whole stand-in in it restored. The last line
+    is handled even without a newline.
     Work on a line or an event longer than 64 KiB runs in a worker thread, in order.
     """
     from llm_shield_proxy.api.main import app_state
@@ -430,7 +453,7 @@ async def rehydrate_native_stream(
 
     def encoded(event: Any, eol: str, frame: bool) -> bytes:
         """One event as a line (`frame`: with the blank line that ends an SSE event)."""
-        piece = (prefix + json.dumps(event).decode("utf-8") + eol + (eol if frame and not ndjson else "")).encode()
+        piece = (prefix + event_json(event) + eol + (eol if frame and not ndjson else "")).encode()
         if len(piece) > max_piece:
             raise StreamCapacityExceeded("Rehydrated native stream output exceeded maximum safe length")
         return piece
@@ -451,9 +474,15 @@ async def rehydrate_native_stream(
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
-            return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
+            # NaN and the like are read as on the chat stream.
+            large = len(payload) > RESPONSES_INLINE_EVENT_CHARS
+            event = await asyncio.to_thread(parse_lenient, payload) if large else parse_lenient(payload)
+            if event is NOT_JSON:
+                return [((await plain(line)) + end).encode("utf-8")]  # the whole line, as sent
         if canary and "\\" in payload and json_holds_canary(event, canary):
             raise CanaryTripped("Canary token found in a decoded stream event")
+        if isinstance(event, (list, str)):
+            return [await handle_whole(line, end)]
         if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
             # A large event is restored in a worker thread, awaited so no later event overtakes it.
             frames, restored, changed = await asyncio.to_thread(restorer.process, event, redact)
@@ -463,16 +492,22 @@ async def rehydrate_native_stream(
         out.append(encoded(restored, eol, False) if changed else (line + end).encode("utf-8"))
         return out
 
-    state: Dict[str, Any] = {"pending": "", "canary_tail": "", "ended": False, "passing": False, "open": False}
+    async def handle_whole(line: str, end: str) -> bytes:
+        """A line whose event is not an object, or could not be handled (FAIL_OPEN)."""
+        stripped = line.strip()
+        data = stripped[5:].strip() if not ndjson and stripped.startswith("data:") else stripped
+        head, _, rest = line.rpartition(data)
+        return (head + await asyncio.to_thread(restorer.unread, data, redact) + rest + end).encode("utf-8")
+
+    state: Dict[str, Any] = {"pending": "", "canary_tail": "", "ended": False, "open": False}
 
     async def step(text: str, last: bool) -> AsyncGenerator[bytes, None]:
         """Lines completed by `text` (with `last`, the rest too), restored, in bounded writes.
 
-        Sets state["ended"] when the stream must stop, state["passing"] under FAIL_OPEN.
+        Sets state["ended"] when the stream must stop.
         """
         outgoing = _BoundedOutputCoalescer(max_line)
         lines: List[str] = []
-        at = 0
         try:
             tail = state["canary_tail"]
             if canary and (canary in text or canary in tail + text[: len(canary) - 1]):
@@ -490,7 +525,17 @@ async def rehydrate_native_stream(
             state["pending"] = pending
             for at, line in enumerate(lines):
                 end = "" if last and at == len(lines) - 1 and not text.endswith("\n") else "\n"
-                for piece in await handle(line, end):
+                fail_open = settings.SHIELD_FAILURE_MODE == "FAIL_OPEN"
+                held = restorer.held() if fail_open else {}
+                try:
+                    pieces = await handle(line, end)
+                except Exception as exc:  # noqa: BLE001  # as on the chat stream
+                    if isinstance(exc, StreamCapacityExceeded) or not fail_open:
+                        raise
+                    logger.warning("A native stream event could not be handled (%s); restored whole", type(exc).__name__)
+                    restorer.put_back(held)
+                    pieces = [await handle_whole(line, end)]
+                for piece in pieces:
                     # A later frame must start on a line of its own.
                     state["open"] = not piece.endswith(b"\n")
                     for ready in outgoing.push(piece):
@@ -508,19 +553,12 @@ async def rehydrate_native_stream(
                 )
                 state["ended"] = True
                 return
-            bound = isinstance(exc, StreamCapacityExceeded)
+            # A limit, or under FAIL_CLOSED a failure of the proxy (see the loop above).
             logger.error("Native stream restore failed (%s): %s",
-                         "capacity" if bound else settings.SHIELD_FAILURE_MODE, type(exc).__name__)
-            if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED" or bound:
-                state["ended"] = True
-                yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
-                return
-            # FAIL_OPEN, as on the chat stream: the lines after the failing one go out as sent.
-            state["passing"] = True
-            rest = "".join(line + "\n" for line in lines[at + 1:]) + state["pending"]
-            state["pending"] = ""
-            if rest:
-                yield rest.encode("utf-8")
+                         "capacity" if isinstance(exc, StreamCapacityExceeded) else settings.SHIELD_FAILURE_MODE,
+                         type(exc).__name__)
+            state["ended"] = True
+            yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
 
     async def inner() -> AsyncGenerator[bytes, None]:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -530,28 +568,24 @@ async def rehydrate_native_stream(
                 if app_state.is_draining:
                     logger.warning("Pod is draining. Ending the stream.")
                     break
-                if state["passing"]:
-                    yield chunk
-                    continue
                 async for piece in step(decoder.decode(chunk, final=False), False):
                     yield piece
                 if state["ended"]:
                     return
             complete = True
-            if not state["passing"]:
-                async for piece in step(decoder.decode(b"", final=True), True):
-                    yield piece
-                if not state["ended"] and not state["passing"]:
-                    frames = restorer.finish()
-                    if frames and state["open"]:
-                        yield b"\n"
-                    for frame in frames:
-                        yield encoded(frame, "\n", True)
+            async for piece in step(decoder.decode(b"", final=True), True):
+                yield piece
+            if not state["ended"]:
+                frames = restorer.finish()
+                if frames and state["open"]:
+                    yield b"\n"
+                for frame in frames:
+                    yield encoded(frame, "\n", True)
         except (GeneratorExit, asyncio.CancelledError):
             state["ended"] = True
             raise
         finally:
-            if not complete and not state["ended"] and not state["passing"]:
+            if not complete and not state["ended"]:
                 # The provider failed: held text goes out before the error event that follows.
                 for frame in restorer.finish():
                     yield encoded(frame, "\n", True)

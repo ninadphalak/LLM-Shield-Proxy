@@ -45,10 +45,10 @@ flowchart LR
 A: No, the proxy emits standard OpenAI-style SSE framing. However, custom protocols, client library quirks, or malformed events require integration testing.
 
 **Q: What happens if the upstream provider sends malformed SSE JSON?**
-A: The buffer will fail and propagate the parsing error. It is not designed to repair invalid JSON syntax.
+A: Each `data:` line is read on its own, and NaN or Infinity is read as `null`. A line that still is not JSON is not repaired. Its placeholders are restored, its text is scanned when `ENABLE_RESPONSE_PII_REDACTION` is on, and it is sent on at once as one line. An event written over several `data:` lines is handled that way line by line.
 
 ## Practical Effect
 This feature safely rehydrates masked PII on streaming responses without waiting for the entire generation to finish. It preserves incremental streaming delivery while ensuring split tokens do not bypass redaction rules.
 
 ## Related Tests
-Tests: [`tests/test_streaming.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_streaming.py).
+Tests: [`tests/test_streaming.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_streaming.py), [`tests/test_stream_events_that_do_not_parse.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stream_events_that_do_not_parse.py).

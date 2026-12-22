@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import json as stdlib_json
 import logging
+import math
+import re
 from collections import Counter
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
 
@@ -20,7 +23,12 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
 from llm_shield_proxy.observability.tracing import tracer
-from llm_shield_proxy.security.canary import canary_hold_length, json_holds_canary, text_holds_canary
+from llm_shield_proxy.security.canary import (
+    body_holds_canary,
+    canary_hold_length,
+    json_holds_canary,
+    text_holds_canary,
+)
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 
@@ -32,6 +40,24 @@ class StreamCapacityExceeded(ValueError):
 
 class CanaryTripped(StreamCapacityExceeded):
     """The canary token appeared in the decoded reply text. Never forgiven by FAIL_OPEN."""
+
+
+class _UnreadEvent(Exception):
+    """A stream event that is not JSON, or a bare number, true, false or null: handled as text."""
+
+
+def event_json(event: Any) -> str:
+    """An event as JSON text. orjson reads deeper nesting than it writes (254 levels), so a
+    deeper event is written by Python's own encoder and stays an ordinary event."""
+    try:
+        return json.dumps(event).decode("utf-8")
+    except TypeError:
+        return stdlib_json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+
+
+def is_output_limit(exc: Exception) -> bool:
+    """True for the plain ValueError `Vault.rehydrate` raises past its output limit."""
+    return isinstance(exc, ValueError) and "maximum safe length" in str(exc)
 
 
 # Event keys whose values are structural.
@@ -165,7 +191,8 @@ def _list_entry_identity(item: Any, position: int) -> str:
 
 def _tool_argument_fragments(delta: Any) -> Iterator[tuple]:
     """Yields `(tool-call index, function object)` for each argument fragment in a delta."""
-    for entry in (delta.get("tool_calls") if isinstance(delta, dict) else None) or ():
+    entries = delta.get("tool_calls") if isinstance(delta, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
         if not isinstance(entry, dict):
             continue
         function = entry.get("function")
@@ -558,6 +585,150 @@ def _redact_sibling_strings(
     return node
 
 
+# What parse_lenient returns for text that is not JSON (None is a JSON value).
+NOT_JSON: Any = object()
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def one_line(text: str) -> str:
+    """Restored text for a line of a stream: a value's own line breaks must not start a new line."""
+    return _LINE_BREAK.sub(" ", text)
+
+
+def _finite_or_none(number: str) -> Optional[float]:
+    value = float(number)
+    return value if math.isfinite(value) else None
+
+
+def parse_lenient(text: str) -> Any:
+    """JSON as common clients read it: what orjson refuses but Python's own parser takes.
+
+    NaN, Infinity and numbers past the float range become null, and half a surrogate pair
+    becomes U+FFFD, so the event can be written back as valid JSON. NOT_JSON when it is not.
+    """
+    try:
+        loose = stdlib_json.loads(text, parse_constant=lambda _name: None, parse_float=_finite_or_none)
+        clean = stdlib_json.dumps(loose, ensure_ascii=False)
+        return json.loads(clean.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
+    except (ValueError, RecursionError):
+        return NOT_JSON
+
+
+async def _parse_loose(data: str, large: int) -> Any:
+    """Data orjson refused; past `large` characters the slow parser runs in a worker thread."""
+    node = await asyncio.to_thread(parse_lenient, data) if len(data) > large else parse_lenient(data)
+    if node is NOT_JSON:
+        raise _UnreadEvent
+    return node
+
+
+class _UpstreamPieces:
+    """The upstream's pieces, with an empty one in between when `again` is set: lines already
+    read are waiting to be handled."""
+
+    def __init__(self, source: AsyncIterator[bytes]) -> None:
+        self._source = source.__aiter__()
+        self.again = False
+
+    def __aiter__(self) -> "_UpstreamPieces":
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self.again:
+            self.again = False
+            return b""
+        return await self._source.__anext__()
+
+
+class _EventBudget:
+    """The output one event may restore to. Past it the stream ends (StreamCapacityExceeded)."""
+
+    def __init__(self, limit: int) -> None:
+        self.remaining = limit
+
+    def rehydrate(self, vault: Any, text: str) -> str:
+        limit = max(self.remaining, 0)
+        try:
+            if getattr(type(vault), "rehydrate", None) is Vault.rehydrate:
+                out = vault.rehydrate(text, max_output_bytes=limit)
+            else:
+                out = vault.rehydrate(text)
+        except ValueError as exc:
+            if is_output_limit(exc):
+                raise StreamCapacityExceeded("Rehydrated event exceeded maximum safe length") from exc
+            raise
+        if out != text:
+            self.remaining -= len(out.encode("utf-8"))
+            if self.remaining < 0:
+                raise StreamCapacityExceeded("Rehydrated event exceeded maximum safe length")
+        return out
+
+
+def restore_unread_event(
+    data: str, vault: Any, tails: _SiblingPathTails, max_output_bytes: int, canary: Optional[str], redact: bool
+) -> str:
+    """The data of an event no reader of its format could take, scanned and restored whole.
+
+    `data` is the data of one line, and so is the result. An event that is JSON is scanned (with `redact`) and restored in every
+    string, and always written again from what was read, never sent as received. An event that
+    is not JSON is scanned and restored as text. It has no window, so a stand-in must be whole
+    inside it; `tails` catches the second part of a value the model cuts across two such events.
+    """
+    if canary and body_holds_canary(data, canary):
+        raise CanaryTripped("Canary token found in a stream event")
+    try:
+        node = json.loads(data)
+    except json.JSONDecodeError:
+        node = parse_lenient(data)
+    text, is_json = data, isinstance(node, (dict, list, str))
+    if is_json:
+        # Imported here: that module builds on this one.
+        from llm_shield_proxy.streaming.reply_restore import restore_reply
+
+        try:
+            if redact:
+                node = _redact_sibling_strings(node, SSERehydrationBuffer(vault), skip_content=False, tails=tails)
+            return event_json(restore_reply(node, vault, _EventBudget(max_output_bytes)))
+        except StreamCapacityExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001  # nested too deep to walk: its text is handled below
+            logger.warning("A stream event could not be restored by field (%s); restored as text", type(exc).__name__)
+        text = event_json(node)
+    if redact:
+        text = tails.scan("", redact_model_originated_text(text, vault), vault)
+    # Text that opens a JSON object or array gets the values escaped for a JSON string.
+    as_json = (is_json or data.lstrip()[:1] in ("{", "[")) and hasattr(vault, "token_to_original")
+    try:
+        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault) if as_json else vault, text)
+    except StreamCapacityExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            raise
+        # FAIL_OPEN: this event goes out scanned, with its stand-ins.
+        logger.error("A stream event could not be restored (FAIL_OPEN): %s", type(exc).__name__)
+    return text if text == data else one_line(text)
+
+
+def drain_window(window: "SSERehydrationBuffer") -> str:
+    """The text a window still holds, at the end of its channel.
+
+    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins.
+    """
+    try:
+        return window.process_delta_text("", is_final=True)
+    except StreamCapacityExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if is_output_limit(exc):
+            raise StreamCapacityExceeded("Rehydrated text exceeded maximum safe length") from None
+        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+            raise
+        logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
+        text, window.content_buffer = window.content_buffer, ""
+        return text
+
+
 class _BoundedOutputCoalescer:
     """Aggregate small output pieces without making write boundaries a memory risk."""
 
@@ -904,6 +1075,10 @@ async def rehydrate_sse_stream(
                 json_vault = _JsonStringVaultView(vault)
             return json_vault
 
+        # FAIL_OPEN only: what each window held before the event being handled. An event that
+        # fails is then sent whole, so its text is taken out of the windows again.
+        held_before: Dict[_WindowKey, str] = {}
+
         def _buffer_for(key: _WindowKey) -> SSERehydrationBuffer:
             """The retention window for one channel, created on first sight."""
             existing = buffers.get(key)
@@ -924,7 +1099,7 @@ async def rehydrate_sse_stream(
         def _flush_window(key: _WindowKey) -> str:
             """Drains one window, or returns empty if it was never opened."""
             window = buffers.get(key)
-            return window.process_delta_text("", is_final=True) if window is not None else ""
+            return drain_window(window) if window is not None else ""
 
         def _tool_windows_of(choice_index: int) -> tuple:
             """This choice's tool-call windows, in tool-call index order."""
@@ -1197,13 +1372,13 @@ async def rehydrate_sse_stream(
         # True once `data: [DONE]` has gone out. An Anthropic stream sends none; an OpenAI
         # client routed to Anthropic gets one at the end.
         done_sent = False
-        failed_open = False
         # The field lines of the event being read (`event:`, `id:`, `retry:`), held until
         # its `data:` line. A frame the proxy inserts before that event (a held-back tail)
         # is written first, with its own header, so each header stays with its own data.
         # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
+        upstream_pieces = _UpstreamPieces(raw_stream)
         stream_has_event_headers = False
         # True after a usage chunk the client did not ask for was dropped: the blank line
         # that ends its event goes with it.
@@ -1222,6 +1397,32 @@ async def rehydrate_sse_stream(
         canary_len = len(canary_token) if canary_token else 0
         responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails)
 
+        async def _restore_failed_event(exc: Exception, data: str, received: str) -> str:
+            """The line to send for an event the branches below could not handle.
+
+            Text that is not JSON is handled whole. JSON that could not be handled ends the
+            stream under FAIL_CLOSED: sent on its own it could complete, unseen, a value that
+            began or ends in another event. FAIL_OPEN accepts that and sends it whole.
+            """
+            if not isinstance(exc, _UnreadEvent):
+                if isinstance(exc, StreamCapacityExceeded) or settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+                    raise exc
+                # Type name only: the message can quote the event.
+                logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
+                for window_key, window in buffers.items():
+                    window.content_buffer = held_before.get(window_key, "")
+            args = (data, vault, sibling_tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
+            if len(data) > RESPONSES_INLINE_EVENT_CHARS:
+                # As for a large Responses event: off the event loop, and awaited, so in order.
+                restored = await asyncio.to_thread(restore_unread_event, *args)
+            else:
+                restored = restore_unread_event(*args)
+            if restored == data:
+                return received
+            # The data is the end of the line but for white space.
+            head, _, rest = received.rpartition(data)
+            return head + restored + rest
+
         def _responses_tails() -> Iterator[bytes]:
             """Held Responses API text, as delta events, for a stream that ends early."""
             for event_name, frame in responses_events.flush_all():
@@ -1229,16 +1430,12 @@ async def rehydrate_sse_stream(
                 yield (header + frame + "\n\n").encode("utf-8")
 
         try:
-            async for chunk in raw_stream:
+            async for chunk in upstream_pieces:
                 from llm_shield_proxy.api.main import app_state
                 if app_state.is_draining:
                     import logging
                     logging.getLogger("llm_shield").warning("Pod is draining. Aborting stalled stream to emit WORM receipt.")
                     break
-
-                if failed_open:
-                    yield chunk
-                    continue
 
                 # Lines produced from THIS upstream chunk, emitted in bounded writes.
                 outgoing = _BoundedOutputCoalescer(max_line_length)
@@ -1326,6 +1523,10 @@ async def rehydrate_sse_stream(
                             drop_blank_line = False
                         if sse_payload is not None and sse_payload != "[DONE]":
                             drop_event = False
+                            received = line
+                            if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
+                                held_before.clear()
+                                held_before.update((key, window.content_buffer) for key, window in buffers.items())
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
@@ -1333,7 +1534,14 @@ async def rehydrate_sse_stream(
                                 # choice took from its windows: restored text, not the model's.
                                 drained_paths: List[Tuple[int, Tuple[Any, ...]]] = []
                                 json_str = sse_payload
-                                data_obj = json.loads(json_str)
+                                try:
+                                    data_obj = json.loads(json_str)
+                                except json.JSONDecodeError:
+                                    data_obj = await _parse_loose(json_str, RESPONSES_INLINE_EVENT_CHARS)
+                                if not isinstance(data_obj, dict):
+                                    # A list or a string is no event of any format: a failed one.
+                                    raise TypeError if isinstance(data_obj, (list, str)) else _UnreadEvent
+
                                 if canary_token and "\\" in json_str and json_holds_canary(data_obj, canary_token):
                                     # Written with escapes in a field no window reads (a tool name, an id):
                                     # the raw-bytes check above cannot see it, the client will.
@@ -1363,7 +1571,7 @@ async def rehydrate_sse_stream(
                                         v_id = getattr(vault, "virtual_key_id", "default-tenant")
                                         s_id = getattr(vault, "session_id", None)
 
-                                        def _record_sse_metrics(vk_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, sess_id: Optional[str]) -> None:
+                                        def _record_sse_metrics(vk_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: Any, sess_id: Optional[str]) -> None:
                                             try:
                                                 from llm_shield_proxy.observability.metrics import (
                                                     llm_shield_tokens_total,
@@ -1376,7 +1584,7 @@ async def rehydrate_sse_stream(
                                             from llm_shield_proxy.observability.audit import AuditLogger
                                             AuditLogger.log_finops_metered(sess_id, vk_id, mdl, p_tok, c_tok, t_tok)
 
-                                        if total_tokens > 0:
+                                        if isinstance(total_tokens, (int, float)) and total_tokens > 0:
                                             # Reference retained via app_state.background_tasks so
                                             # this can't be garbage-collected mid-flight.
                                             app_state.spawn_background_task(
@@ -1404,7 +1612,7 @@ async def rehydrate_sse_stream(
                                         )
                                     pre_lines.extend(frames)
                                     if restored_event is not None:
-                                        line = f"data: {json.dumps(restored_event).decode('utf-8')}"
+                                        line = f"data: {event_json(restored_event)}"
                                 elif choices and isinstance(choices, list):
                                     if hide_added_usage and "usage" in data_obj and data_obj["usage"] is None:
                                         # Only there because the proxy asked for usage.
@@ -1526,7 +1734,7 @@ async def rehydrate_sse_stream(
                                             )
                                             for c_pos, field_path, text in windowed_reasoning:
                                                 _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
-                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        line = f"data: {event_json(data_obj)}"
                                 elif data_obj.get("type") in ("message_delta", "message_stop") and native_anthropic:
                                     # A block the upstream never stopped still gets its held text,
                                     # and the watermark is a text block of its own, before the end.
@@ -1541,7 +1749,7 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         delta["text"] = _buffer_for((0, None)).process_delta_text(delta["text"])
-                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        line = f"data: {event_json(data_obj)}"
                                     elif "text" in delta and isinstance(delta["text"], str):
                                         scanned_line = True
                                         raw_content = delta["text"]
@@ -1572,7 +1780,7 @@ async def rehydrate_sse_stream(
                                         )
                                         if native_anthropic:
                                             delta["partial_json"] = restored
-                                            line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                            line = f"data: {event_json(data_obj)}"
                                         else:
                                             translated_line = True
                                             line = _tool_call_line(tool_ordinal, restored)
@@ -1586,7 +1794,7 @@ async def rehydrate_sse_stream(
                                             delta["thinking"]
                                         )
                                         if native_anthropic:
-                                            line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                            line = f"data: {event_json(data_obj)}"
                                         else:
                                             # An OpenAI client reads thinking as reasoning_content.
                                             translated_line = True
@@ -1608,7 +1816,7 @@ async def rehydrate_sse_stream(
                                         )
                                         if citation_changed or citation_event != data_obj:
                                             # Unchanged events keep the provider's bytes.
-                                            line = f"data: {json.dumps(citation_event).decode('utf-8')}"
+                                            line = f"data: {event_json(citation_event)}"
                                     else:
                                         pass  # Skip deltas carrying neither text nor tool input
                                 # 3. Anthropic Content Block Start / Generic text delta
@@ -1619,7 +1827,7 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         cb["text"] = _buffer_for((0, None)).process_delta_text(cb["text"])
-                                        line = f"data: {json.dumps(data_obj).decode('utf-8')}"
+                                        line = f"data: {event_json(data_obj)}"
                                     elif "text" in cb and isinstance(cb["text"], str):
                                         scanned_line = True
                                         raw_content = cb["text"]
@@ -1683,7 +1891,8 @@ async def rehydrate_sse_stream(
                                 if (
                                     not native_anthropic
                                     and is_anthropic_stream
-                                    and data_obj.get("type") in _ANTHROPIC_EVENT_TYPES
+                                    and isinstance(data_obj.get("type"), str)
+                                    and data_obj["type"] in _ANTHROPIC_EVENT_TYPES
                                 ):
                                     # An OpenAI client routed to Anthropic reads OpenAI chunks
                                     # only: no `event:` header, and no Anthropic-shaped event.
@@ -1756,9 +1965,13 @@ async def rehydrate_sse_stream(
                                             for target in (data_obj, swept):
                                                 _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
-                                            line = f"data: {json.dumps(swept).decode('utf-8')}"
-                            except (json.JSONDecodeError, TypeError, KeyError):
-                                pass
+                                            line = f"data: {event_json(swept)}"
+                            except Exception as exc:  # noqa: BLE001
+                                line = await _restore_failed_event(exc, sse_payload, received)
+                                # Held text this event had released is back in its window, but
+                                # for Responses text: those windows are closed, so it goes out.
+                                pre_lines = [pre for pre in pre_lines if (pre[0] or "").startswith("response.")]
+                                pre_pieces.clear()
 
                             for pre_piece in pre_pieces:
                                 for ready in _queue_output(pre_piece):
@@ -1903,19 +2116,18 @@ async def rehydrate_sse_stream(
                         logging.getLogger(__name__).error(
                             "Streaming rehydration failed (FAIL_OPEN): %s", type(e).__name__
                         )
-                        failed_open = True
-                        # Fields already read from the accumulator go out ahead of it.
-                        held = _take_held_fields()
-                        if held or line_accumulator:
-                            yield (held + line_accumulator).encode("utf-8")
-                        line_accumulator = ""
+                        # Only the event that failed is given up, with its field lines and its
+                        # blank line. Lines already read after it are handled next.
+                        _take_held_fields()
+                        drop_blank_line = True
+                        upstream_pieces.again = "\n" in line_accumulator
                         continue
 
         except (GeneratorExit, asyncio.CancelledError):
             client_disconnected = True
             raise
         finally:
-            if not client_disconnected and not failed_open and not stream_aborted:
+            if not client_disconnected and not stream_aborted:
                 trailing_text = decoder.decode(b"", final=True)
                 if trailing_text:
                     line_accumulator += trailing_text

@@ -28,6 +28,7 @@ from llm_shield_proxy.streaming.streaming import (
     _JsonStringVaultView,
     _redact_sibling_strings,
     _SiblingPathTails,
+    drain_window,
 )
 
 logger = logging.getLogger(__name__)
@@ -196,7 +197,7 @@ class ResponsesStreamRestorer:
         frames: List[Tuple[str, str]] = []
         for key in [k for k in self._windows if match(k)]:
             window, identity = self._windows.pop(key)
-            tail = window.process_delta_text("", is_final=True)
+            tail = drain_window(window)
             if tail:
                 frame = {**identity, "delta": tail}
                 frames.append((identity["type"], f"data: {json.dumps(frame).decode('utf-8')}"))
