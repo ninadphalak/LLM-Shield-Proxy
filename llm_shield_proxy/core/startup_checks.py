@@ -300,15 +300,15 @@ def _check_outbound_tls(settings: Any) -> None:
 
     mtls = settings.ENABLE_MTLS
     ca = None if settings.INSECURE_SKIP_VERIFY else settings.CA_BUNDLE_FILE or (mtls and settings.SSL_CA_BUNDLE_PATH)
-    pair = (settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY)
-    if not all(pair) and mtls:
-        pair = (settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH)
+    cert, key = settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY
+    if mtls and not (cert and key):
+        cert, key = settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH
     try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         if ca and not os.path.isdir(ca):
             context.load_verify_locations(ca)
-        if all(pair):
-            _load_pair(context, *pair)
+        if cert and key:
+            _load_pair(context, cert, key)
     except (OSError, ValueError) as exc:
         raise StartupRefusal(
             f"The TLS files for calls to the provider cannot be used ({type(exc).__name__}). Fix "
@@ -353,7 +353,8 @@ def _check_custom_patterns_file(settings: Any) -> None:
 
     from llm_shield_proxy.core.config_schema import CustomRegexConfig
 
-    path, problem, colons = settings.CUSTOM_REGEX_PATH, "", []
+    path, problem = settings.CUSTOM_REGEX_PATH, ""
+    colons: List[str] = []
     sections = CustomRegexConfig.model_fields
     try:
         import re2  # type: ignore
@@ -381,7 +382,7 @@ def _check_custom_patterns_file(settings: Any) -> None:
         mark = getattr(exc, "problem_mark", None)
         problem = "not valid YAML" + (f" (line {mark.line + 1})" if mark else "")
     except ValidationError as exc:
-        place = exc.errors(include_input=False)[0]["loc"]
+        place: List[Any] = [*exc.errors(include_input=False)[0]["loc"], ""]
         where = f"{place[0]} entry {place[1] + 1}" if len(place) > 1 and isinstance(place[1], int) else str(place[0])
         problem = f"{where} does not have the form the documentation shows"
     except (OSError, ValueError) as exc:
