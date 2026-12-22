@@ -405,6 +405,19 @@ def json_escape_ends_at(text: str, end: int) -> bool:
     return False
 
 
+def text_before_next(text: str) -> str:
+    """The end of `text` that decides how a stand-in right after it is read.
+
+    That is the longest JSON escape, and one backslash more when the run of backslashes
+    there would otherwise change between odd and even.
+    """
+    start = max(0, len(text) - 6)
+    run = start
+    while run > 0 and text[run - 1] == "\\":
+        run -= 1
+    return text[start - (start - run) % 2 :]
+
+
 # The longest run of backslashes a stream holds back at the end of its text (see below).
 MAX_HELD_BACKSLASHES = 64
 
@@ -500,6 +513,10 @@ class Vault:
         self._indexed_map: Optional[Dict[str, str]] = None
         self._indexed_size: int = -1
         self._sorted_tokens: list[str] = []
+        # The first character of every restorable token, and a pattern that finds the next one
+        # in a text. Kept with the index above.
+        self._first_characters: set[str] = set()
+        self._next_start: Optional[re.Pattern[str]] = None
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -617,9 +634,15 @@ class Vault:
             # Keep the index current instead of rebuilding it on the next delta.
             for k in range(1, len(token)):
                 self._token_prefixes.add(token[:k])
+            if token[:1] not in self._first_characters:
+                self._index_first_characters({*self._first_characters, token[:1]})
             position = bisect.bisect_right(self._sorted_tokens, -len(token), key=lambda t: -len(t))
             self._sorted_tokens.insert(position, token)
             self._indexed_size = len(tokens)
+
+    def _index_first_characters(self, characters: set[str]) -> None:
+        self._first_characters = characters
+        self._next_start = re.compile(f"[{re.escape(''.join(characters))}]") if any(characters) else None
 
     def _token_index(self) -> set[str]:
         """The proper-prefix set over token_to_original, rebuilt only when that changed."""
@@ -630,6 +653,7 @@ class Vault:
                 for k in range(1, len(token)):
                     prefixes.add(token[:k])
             self._token_prefixes = prefixes
+            self._index_first_characters({token[:1] for token in list(tokens)})
             self._sorted_tokens = sorted(tokens, key=len, reverse=True)
             self._indexed_map = tokens
             self._indexed_size = len(tokens)
@@ -768,8 +792,13 @@ class Vault:
         """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
         if not c:
             return False
-        c = unicodedata.normalize("NFKC", c)
-        if not (c.isalnum() or c == "_"):
+        folded = unicodedata.normalize("NFKC", c)
+        if not (folded.isalnum() or folded == "_"):
+            return False
+        if len(folded) == 1:
+            c = folded
+        elif not c.isalnum():
+            # It folds to several letters or digits ("\u2116" to "No") but is none itself.
             return False
 
         val = ord(c)
@@ -809,20 +838,17 @@ class Vault:
         retention_length: int = 0,
         max_output_bytes: Optional[int] = None,
     ) -> str:
-        """Replaces all registered tokens in the text with original raw PII.
+        """Replaces every stand-in in `text` with the value it stands for.
 
-        Respects retention boundary: any token occurrences whose replacement would
-        cross or touch the trailing `retention_length` characters are deferred
-        to prevent partial-token or prefix-free leakage across stream chunks.
-        Applies word-boundary isolation to prevent sub-word corruptions (e.g. 'May' in 'Maybe').
-
-        Time Complexity: O(N * M) where N is text length and M is the number of
-        distinct tokens in the vault; each token is one linear pass.
-        Space Complexity: O(N) string allocation.
+        `text` is read once, from left to right (see `restore_prefix`). A restored value is
+        never read again, so a value that contains or equals another stand-in comes back
+        as it was sent.
 
         Args:
             text: Input string containing redacted tokens or synthetic words.
             retention_length: Number of trailing characters at buffer boundary to protect.
+                The text from the first stand-in that reaches into them is returned as it
+                came.
             max_output_bytes: Optional fail-closed UTF-8 byte ceiling. The limit is
                 checked before each replacement allocation so repeated short tokens
                 cannot amplify into an unbounded result.
@@ -832,133 +858,148 @@ class Vault:
         """
         if not text or not self.token_to_original:
             return text
+        restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes)
+        result = restored + text[consumed:]
+        if retention_length == 0:
+            result = self.block_image_exfiltration(result)
+        return result
 
-        # The byte accounting is a streaming-only safety boundary. Keep the
-        # uncapped Vault API on its prior hot path. A Unicode code point occupies
-        # at most four UTF-8 bytes, so ordinary small deltas need only cheap length
-        # arithmetic; exact encoding is deferred until an expansion approaches the
-        # ceiling. That keeps safety accounting off the normal per-token CPU path.
+    def restore_prefix(
+        self,
+        text: str,
+        retention_length: int = 0,
+        max_output_bytes: Optional[int] = None,
+        preceding: str = "",
+    ) -> Tuple[str, int]:
+        """Restores the start of `text` and says how much of it was read.
+
+        Returns `(restored, consumed)`: `restored` is `text[:consumed]` with each stand-in
+        replaced by its value, and `text[consumed:]` is left for the caller as it came.
+
+        The text is read once, from left to right. At each position the longest stand-in
+        that starts there and passes the word-boundary check is replaced, and reading goes
+        on after it in `text`. What a replacement writes is never read again. The boundary
+        check reads the characters of `text` around the stand-in, and those of `preceding`,
+        the text a stream already sent before `text` (see `text_before_next`).
+
+        A stand-in that would end inside the trailing `retention_length` characters stops
+        the read where it starts, so a stream never emits part of a stand-in; without one,
+        the read stops where those characters begin.
+
+        The cost is the length of `text` times at most the length of the longest stand-in,
+        whatever the number of stand-ins the vault holds.
+        """
+        length = len(text)
+        stop = length - retention_length if retention_length > 0 else length
+        if not text or not self.token_to_original:
+            stop = max(stop, 0)
+            return text[:stop], stop
+        skipped = len(preceding)
+
+        # The byte accounting is a streaming-only safety boundary. A Unicode code point
+        # occupies at most four UTF-8 bytes, so ordinary small deltas need only cheap length
+        # arithmetic; exact encoding is deferred until an expansion approaches the ceiling.
         result_bytes: Optional[int] = None
         if max_output_bytes is not None:
-            if len(text) > max_output_bytes:
+            if length > max_output_bytes:
                 raise ValueError("Rehydrated output exceeded maximum safe length")
-            if len(text) * 4 > max_output_bytes:
-                result_bytes = len(text.encode("utf-8"))
+            if length * 4 > max_output_bytes:
+                result_bytes = len(text.encode("utf-8", "surrogatepass"))
                 if result_bytes > max_output_bytes:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
 
-        # Tokens by length, longest first, to prevent partial token prefix collisions.
-        # Sorted once per change of the vault, not once per call (once per stream delta).
         with self._lock:
-            self._token_index()
-            # A copy: another request in this session may add a token while this runs.
-            sorted_tokens = list(self._sorted_tokens)
-        result = text
-        escape_last_chars = _JSON_ESCAPE_LAST_CHARS  # a local: read once per glued match
+            prefixes = self._token_index()
+            longest = self.max_token_length
+            next_start = self._next_start
+        tokens = self.token_to_original
+        escape_last_chars = _JSON_ESCAPE_LAST_CHARS
+        boundary_safe = self._is_boundary_safe_chars
 
-        # One left-to-right pass per token, spliced with a piece list: O(len(text)) per
-        # token rather than a full-string rebuild per occurrence (which was quadratic
-        # in the number of occurrences).
-        for token in sorted_tokens:
-            original = self.token_to_original[token]
-            if token not in result:
-                continue
-            token_len = len(token)
-            token_bytes: Optional[int] = None
-            original_bytes: Optional[int] = None
-            src = result
-            src_len = len(src)
-            pieces: list[str] = []
-            last = 0  # src index up to which pieces cover the output
-            cur_len = src_len  # length of the output so far plus the unspliced tail
-            # The character the output holds just before `last` when the previous
-            # replacement ended exactly there (the boundary check reads the output).
-            prev_out_char: Optional[str] = None
-            pos = 0
-            while pos < src_len:
-                idx = src.find(token, pos)
-                if idx == -1:
-                    break
+        # Only places that hold the first character of a stand-in are looked at.
+        starts = (match.start() + skipped for match in next_start.finditer(text)) if next_start else ()
 
-                end_idx = idx + token_len
-
-                # Verify word boundary to avoid substring collisions
-                if idx > 0 and idx == last and prev_out_char is not None:
-                    before = prev_out_char
-                else:
-                    before = src[idx - 1] if idx > 0 else ""
-                if not self._is_boundary_safe_chars(before, src[end_idx] if end_idx < src_len else "", token):
-                    # A JSON escape ends in a letter or a hex digit, but it is no word: the
-                    # placeholder after "\n" is restored. Checked only here, so text that
-                    # passes the plain check does no more work than before. Right after a
-                    # value restored in this pass, the output's text is before the
-                    # placeholder, not `src`: no escape is read there.
-                    if (
-                        before not in escape_last_chars
-                        or (idx == last and prev_out_char is not None)
-                        or not json_escape_ends_at(src, idx)
-                        or not self._is_boundary_safe_chars("", src[end_idx] if end_idx < src_len else "", token)
+        out_len = length  # length of the output if the read stopped here
+        text = preceding + text
+        length += skipped
+        stop += skipped
+        pieces: list[str] = []
+        last = skipped  # text[skipped:last] is covered by pieces
+        for pos in starts:
+            if pos < last:
+                continue  # inside the stand-in just replaced
+            if pos >= stop:
+                break
+            before = text[pos - 1] if pos > 0 else ""
+            match_end = 0
+            end = pos + 1
+            limit = min(length, pos + longest)
+            while end <= limit:
+                candidate = text[pos:end]
+                if candidate in tokens:
+                    after = text[end] if end < length else ""
+                    if boundary_safe(before, after, candidate) or (
+                        # A JSON escape ends in a letter or a hex digit, but it is no word:
+                        # the stand-in after "\n" is restored.
+                        before in escape_last_chars
+                        and json_escape_ends_at(text, pos)
+                        and boundary_safe("", after, candidate)
                     ):
-                        pos = idx + 1
-                        continue
-
-                # Check if token crosses into the trailing retention window
-                if retention_length > 0 and end_idx > src_len - retention_length:
-                    # Defer replacement of this and subsequent overlapping matches
+                        match_end = end
+                if candidate not in prefixes:
                     break
+                end += 1
+            if not match_end:
+                continue
+            if retention_length > 0 and match_end > stop:
+                # Reaches into the held end: leave it, and all after it, for later.
+                stop = pos
+                break
 
-                projected_bytes: Optional[int] = None
-                if max_output_bytes is not None:
-                    projected_characters = cur_len - token_len + len(original)
-                    if projected_characters > max_output_bytes:
-                        raise ValueError("Rehydrated output exceeded maximum safe length")
-                    if result_bytes is not None or projected_characters * 4 > max_output_bytes:
-                        if result_bytes is None:
-                            result_bytes = len("".join(pieces).encode("utf-8")) + len(
-                                src[last:].encode("utf-8")
-                            )
-                        if token_bytes is None:
-                            token_bytes = len(token.encode("utf-8"))
-                            original_bytes = len(original.encode("utf-8"))
-                        assert original_bytes is not None
-                        projected_bytes = result_bytes - token_bytes + original_bytes
-                    if projected_bytes is not None and projected_bytes > max_output_bytes:
-                        raise ValueError("Rehydrated output exceeded maximum safe length")
-                pieces.append(src[last:idx])
-                pieces.append(original)
-                if original:
-                    prev_out_char = original[-1]
-                elif idx > last:
-                    prev_out_char = src[idx - 1]
-                elif idx == 0:
-                    prev_out_char = ""
-                last = end_idx
-                cur_len = cur_len - token_len + len(original)
-                if projected_bytes is not None:
-                    result_bytes = projected_bytes
-                pos = end_idx
-            if pieces:
-                pieces.append(src[last:])
-                result = "".join(pieces)
-
-        # Neutralize Markdown Image Exfiltration payloads
-        if retention_length == 0 and "![" in result:
-            originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
-            result = re.sub(
-                r"!\[(.*?)\]\((https?://[^\s)]+)\)",
-                lambda m: (
-                    f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
-                    if (
-                        "?" in m.group(2)
-                        or "leak" in m.group(2).lower()
-                        or any(orig in m.group(2) for orig in originals_ge_4)
+            token = text[pos:match_end]
+            original = tokens[token]
+            if max_output_bytes is not None:
+                projected_characters = out_len - len(token) + len(original)
+                if projected_characters > max_output_bytes:
+                    raise ValueError("Rehydrated output exceeded maximum safe length")
+                if result_bytes is not None or projected_characters * 4 > max_output_bytes:
+                    if result_bytes is None:
+                        result_bytes = len("".join(pieces).encode("utf-8", "surrogatepass")) + len(
+                            text[last:].encode("utf-8", "surrogatepass")
+                        )
+                    projected_bytes = (
+                        result_bytes - len(token.encode("utf-8", "surrogatepass")) + len(original.encode("utf-8", "surrogatepass"))
                     )
-                    else m.group(0)
-                ),
-                result,
-            )
+                    if projected_bytes > max_output_bytes:
+                        raise ValueError("Rehydrated output exceeded maximum safe length")
+                    result_bytes = projected_bytes
+            pieces.append(text[last:pos])
+            pieces.append(original)
+            out_len = out_len - len(token) + len(original)
+            last = match_end
 
-        return result
+        end = max(stop, last)
+        pieces.append(text[last:end])
+        return "".join(pieces), end - skipped
+
+    def block_image_exfiltration(self, result: str) -> str:
+        """Replaces the address of a Markdown image that could carry a value out."""
+        if "![" not in result:
+            return result
+        originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
+        return re.sub(
+            r"!\[(.*?)\]\((https?://[^\s)]+)\)",
+            lambda m: (
+                f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
+                if (
+                    "?" in m.group(2)
+                    or "leak" in m.group(2).lower()
+                    or any(orig in m.group(2) for orig in originals_ge_4)
+                )
+                else m.group(0)
+            ),
+            result,
+        )
 
 
 # Capacity bucket shared by every fingerprint not derived from a configured key.
