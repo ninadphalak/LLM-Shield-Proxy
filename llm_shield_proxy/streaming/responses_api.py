@@ -207,6 +207,11 @@ class ResponsesStreamRestorer:
                 frames.append((identity["type"], f"data: {json.dumps(frame).decode('utf-8')}"))
         return frames
 
+    def forget_sent(self) -> None:
+        """See `SSERehydrationBuffer.forget_sent`: for every open window."""
+        for window, _identity in self._windows.values():
+            window.forget_sent()
+
     def flush_all(self) -> List[Tuple[str, str]]:
         """Every window still open, for a stream that ends without closing its channels."""
         return self._flush(lambda key: True)
@@ -247,7 +252,12 @@ class ResponsesStreamRestorer:
         restore, restore_json = self._restorer(self._vault), self._restorer(self._json_vault)
         output_index = _index(event, "output_index")
 
-        if channel is not None and suffix == "done":
+        if channel is not None and suffix == "delta" and event.get("delta"):
+            # Not text, so not read by its window, but it reached the client on that channel.
+            past = self._windows.get((output_index, prefix, _index(event, channel[0])))
+            if past is not None:
+                past[0].forget_sent()
+        elif channel is not None and suffix == "done":
             sub_key, field, is_json = channel
             key = (output_index, prefix, _index(event, sub_key))
             frames = self._flush(lambda k: k == key)
