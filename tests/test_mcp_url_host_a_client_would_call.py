@@ -168,6 +168,9 @@ def test_the_other_methods_are_covered(httpx_mock, role):
         "see http://ok.example x@[::1]:80 now",
         "see http://ok.example x@0x7f.0.0.01",
         "see http://ok.example x@127%2e0.0.1",
+        "see http://ok.example x@%31%32%37.0.0.1",
+        "see http://ok.example x@169.254.169.2\u00ad54",
+        f'"http://ok.example"\nx\\@{META}',
     ],
 )
 def test_a_url_inside_longer_text_is_read_to_every_place_a_reader_may_stop(httpx_mock, text):
@@ -188,6 +191,7 @@ def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(
 def test_the_role_rules_apply_to_the_host_after_the_at_sign(httpx_mock, role):
     role["additional_denied_cidrs"] = ["93.184.0.0/16"]
     _refused(_send({"name": "fetch", "arguments": {"u": "http://8.8.8.8<@93.184.216.34/"}}, upstream="http://8.8.4.4/mcp"), httpx_mock)
+    _refused(_send({"name": "fetch", "arguments": {"u": "see http://8.8.8.8 x@93.184.216.34"}}, upstream="http://8.8.4.4/mcp"), httpx_mock)
     del role["additional_denied_cidrs"]
     role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["ok.example", PUBLIC])
     _refused(_call({"u": "http://ok.example<@other.example/"}), httpx_mock)
@@ -314,6 +318,7 @@ ORDINARY = [
     "listen on https:443 cc @oncall",
     'const u = "https://" + host; send(u, "@all")',
     "`https://${user}:${pass}@${host}:${port}/db`",
+    "https://${USER}:${PASS}@${HOST}.example.org/db",
     "https://*.example.com/ and https://${HOST}.example.com/",
     "http://<host>:<port>/",
     "the scheme is https:) @all",
