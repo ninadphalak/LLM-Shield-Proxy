@@ -175,6 +175,8 @@ STRADDLED = [
     ("2026-12-21 3782 822463 10005 49.90 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
     ("2026-12-21 3782 822463 10005", "2026-12-21 [CREDIT_CARD_1]"),
     ("2200353491736325 12/28 ok", "[CREDIT_CARD_1]/28 ok"),  # Mir, with digits only after it
+    # "491979 08691 2026-12" passes the card checks by chance, and starts inside the card.
+    ("28 123 83776 491979 08691 2026-12 ok", "28 [CREDIT_CARD_1] ok"),
     ("2026-12-21-3782-822463-10005 ok", "2026-12-21-[CREDIT_CARD_1] ok"),
     ("2026-12-21 13782 822463 10005 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
     ("2026-12-21 3782-822463-100051 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
