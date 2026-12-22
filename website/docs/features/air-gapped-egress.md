@@ -61,7 +61,8 @@ This holds for failover too: with `FORWARD_CLIENT_AUTH=False` a failover call ca
 
 ### 3. Failover and client-chosen destinations
 
-Every provider call on the proxy routes, retries included, goes to the egress gateway:
+Every provider call on the proxy routes, retries included, goes to the egress gateway. The last
+row is about `/v1/mcp`, which calls an MCP server and not a provider:
 
 | Route | With `AIR_GAPPED_MODE=true` |
 | :--- | :--- |
@@ -70,12 +71,11 @@ Every provider call on the proxy routes, retries included, goes to the egress ga
 | Any other `FALLBACK_BASE_URL` | Not called. The client gets the gateway's own error, the log has a warning, and the start-up summary says `Failover: off`. |
 | `X-Upstream-Base-Url`, with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` on | Refused with `HTTP 403` before any call. |
 | `X-Shield-Fallback-Url`, with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` and `ENABLE_RETRY_FAILOVER` on | Refused with `HTTP 403` before any call on a `POST` with a JSON object body. Other requests never fail over and ignore the header. |
+| `X-Shield-Upstream-URL` on `/v1/mcp`, from a caller with a valid virtual key | Refused with `HTTP 403` before any DNS lookup or call. For an anonymous caller (`OVERRIDE_CLIENT_AUTH=true`) the header is ignored. The MCP server in `UPSTREAM_MCP_BASE_URL` is called directly, not through the gateway. |
 
 To fail over to a second provider, let the gateway do it, or point `FALLBACK_BASE_URL` at a path
 on the gateway. A user and password in either URL (`http://user:password@egress-proxy.internal:8080`)
 are sent to the gateway as `Authorization: Basic`, in place of any other `Authorization` value.
-
-The MCP gateway route (`/v1/mcp`) calls the configured `UPSTREAM_MCP_BASE_URL` directly.
 
 ### 4. Streaming behavior
 
@@ -99,4 +99,4 @@ certificate chain used in production.
 
 
 ## Related Tests
-Tests: [`tests/test_air_gapped_egress.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_air_gapped_egress.py), [`tests/test_air_gapped_upstream_routes.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_air_gapped_upstream_routes.py).
+Tests: [`tests/test_air_gapped_egress.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_air_gapped_egress.py), [`tests/test_air_gapped_upstream_routes.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_air_gapped_upstream_routes.py), [`tests/test_mcp_air_gapped_upstream.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_air_gapped_upstream.py).
