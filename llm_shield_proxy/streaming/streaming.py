@@ -917,15 +917,21 @@ class SSERehydrationBuffer:
         restored text says whether it is open: a stand-in may hold the ")" that ends an address.
         """
 
-        def restore(hold: int) -> Tuple[str, int]:
-            return self.vault.restore_prefix(
-                self.content_buffer,
+        def restore(hold: int, start: int = 0) -> Tuple[str, int]:
+            restored, consumed = self.vault.restore_prefix(
+                self.content_buffer[start:],
                 retention_length=hold,
                 max_output_bytes=self.max_output_bytes,
-                preceding=self._sent_end,
+                preceding=text_before_next(self._sent_end + self.content_buffer[:start]) if start else self._sent_end,
             )
+            return restored, start + consumed
 
-        restored, consumed = restore(retention_length)
+        # Only the new text is read when the buffer is an open image that it cannot end.
+        known = 0 if is_final else self._held_for_image
+        restored, consumed = restore(retention_length, known)
+        still_open = known > 0 and "\n" not in restored and ")" not in restored
+        if known and not still_open:
+            restored, consumed = restore(retention_length)
         ready = consumed
         if self.vault.token_to_original:
             # The "!" of an image may have been sent already.
@@ -934,9 +940,11 @@ class SSERehydrationBuffer:
                 read = mark + self.content_buffer
                 end = consumed + len(mark)
                 start = read.find("![", max(0, end - MAX_HELD_IMAGE), end)
-                if start >= 0 and _image_still_open(mark + restored):
+                if start >= 0 and (still_open or _image_still_open(mark + restored)):
                     start = max(0, start - len(mark))
                     restored, consumed = restore(len(self.content_buffer) - start) if start else ("", 0)
+                elif still_open:
+                    restored, consumed = restore(retention_length)
             if "![" in mark + restored and any(address[1] for address in _IMAGE_ADDRESS.finditer(restored)):
                 restored = self.vault.block_image_exfiltration(mark + restored)[len(mark) :]
             self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
@@ -1064,7 +1072,7 @@ class SSERehydrationBuffer:
             if self.canary and text_holds_canary(self.content_buffer, self.canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
 
-            # Enforce maximum safety length on the buffer
+            # Enforce maximum safety length on the buffer.
             if len(self.content_buffer) > 64 * 1024:
                 raise StreamCapacityExceeded("SSE buffer exceeded maximum safety threshold (backpressure protection)")
 

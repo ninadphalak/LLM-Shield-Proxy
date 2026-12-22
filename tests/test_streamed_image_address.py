@@ -120,6 +120,20 @@ def test_held_text_is_scanned_once_and_whole(monkeypatch):
     assert sum(map(len, read)) <= len(reply)
 
 
+def test_held_text_is_not_restored_again_on_every_chunk(monkeypatch):
+    vault, read = _vault(), []
+    restore = vault.restore_prefix
+
+    def counted(text: str, retention_length: int = 0, **rest):
+        read.append(max(0, len(text) - retention_length))
+        return restore(text, retention_length=retention_length, **rest)
+
+    monkeypatch.setattr(vault, "restore_prefix", counted)
+    text = "![" * 3000
+    assert "".join(_pieces(vault, [text[i : i + 4] for i in range(0, len(text), 4)])) == text
+    assert sum(read) < 5 * len(text)
+
+
 @pytest.mark.parametrize("count", [3, 300])
 def test_an_address_is_blocked_only_for_a_value_of_four_characters_or_more(count):
     vault = Vault(synthetic=False)
