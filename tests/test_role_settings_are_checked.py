@@ -1,0 +1,238 @@
+"""The settings inside a role of the policies file.
+
+* A setting is found in upper or lower case, as in config.yaml. A name that is not a setting or
+  a key a role can hold stops the start; on a reload the policy in force stays.
+* A value is accepted only if the global setting accepts it, and is used in the same form.
+* What reads a role takes the closed option for a value it does not know.
+
+No message carries text of the file.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import Settings, settings
+from llm_shield_proxy.core.policy_file import read_policies
+from llm_shield_proxy.core.startup_checks import check_before_serving
+from tests.fault_harness import free_port
+from tests.test_first_hour_startup import (  # noqa: F401
+    _chat,
+    _lines_naming,
+    _refused,
+    _serving,
+    _start,
+    _stop,
+    app_dir,
+    stub,
+)
+from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refusal, _status, policies  # noqa: F401
+
+REPO = Path(__file__).resolve().parent.parent
+OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+EMAIL = "jane.roe" + "@acme-corp.com"
+MARKER = "team-alpha-" + "7f3k9q2m"
+
+client = TestClient(app)
+
+
+def _file(role: str, name: str = "r") -> str:
+    return f"roles:\n  big: {{}}\n  {name}:\n{textwrap.indent(role, '    ')}\nvirtual_keys:\n  {KEY_ONE}: {name}\n  {KEY_TWO}: big\n"
+
+
+def _load(path: Path, role: str) -> dict:
+    path.write_text(_file(role), encoding="utf-8")
+    check_before_serving(settings)
+    return dict(settings._flattened_policies[KEY_ONE])
+
+
+def _sent_to_provider(httpx_mock, monkeypatch) -> str:
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {KEY_ONE}"},
+        json={"model": "gpt-4o", "messages": [{"role": "user", "content": f"mail {EMAIL} please"}]},
+    )
+    assert response.status_code == 200, response.text
+    return httpx_mock.get_requests()[-1].content.decode()
+
+
+# --- Names -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["REDACTION_DISABLED_TYPES", "redaction_disabled_types", "Redaction_Disabled_Types"])
+def test_a_setting_in_a_role_applies_in_either_case(policies, monkeypatch, httpx_mock, name):  # noqa: F811
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "EMAIL")
+    _load(policies, f"{name}: []")
+    assert EMAIL not in _sent_to_provider(httpx_mock, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "role, reason",
+    [
+        ("REDACTION_DISABLED_TYPE: []", "name 1 in the role is not a setting or a key that a role can hold (did you mean REDACTION_DISABLED_TYPES?)"),
+        ("RATE_LIMIT_RPM: 5\nblocked_tool: [x]", "name 2 in the role is not a setting or a key that a role can hold (did you mean blocked_tools?)"),
+        (f"{MARKER}: 1", "name 1 in the role is not a setting or a key that a role can hold"),
+        ("7: 1", "name 1 in the role is not a setting"),
+        ("rate_limit_rpm: 5\nRATE_LIMIT_RPM: 6", "RATE_LIMIT_RPM is set twice, in different spellings"),
+        ("upstream_api_key: a\nUPSTREAM_API_KEY: b", "UPSTREAM_API_KEY is set twice"),
+        ("Allowed_Tools: [a]\nallowed_tools: [b]", "allowed_tools is set twice"),
+    ],
+)
+def test_an_unknown_or_repeated_name_stops_the_start(policies, role, reason):  # noqa: F811
+    policies.write_text(_file(role), encoding="utf-8")
+    text = _refusal()
+    assert f"{policies} was not applied: entry 2 under 'roles': {reason}" in text
+    assert text.endswith("Fix the file.")
+    assert MARKER not in text
+
+
+def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa: F811
+    role = {
+        "allowed_tools": ["a"], "blocked_tools": "b", "allowed_resources": ["file:///*"], "egress_mode": "ALLOWLIST_ONLY",
+        "allowed_domains": ["x.test"], "additional_denied_cidrs": ["10.50.0.0/16"], "allowed_entities": ["*"],
+        "blocked_entities": ["SSN"], "payload_skip_keys": ["blob"], "enforced_masking_mode": "SCRUB",
+        "allowed_masking_modes": ["SCRUB"], "agent_identity_enforcer": "strict", "allowed_issuers": "https://i.test",
+        "allowed_audiences": ["https://a.test"], "upstream_api_key": "k", "role_name": "r",
+    }  # fmt: skip
+    assert _load(policies, yaml.safe_dump(role)) == role
+    assert _load(policies, "PAYLOAD_SKIP_KEYS: [blob]") == {"payload_skip_keys": ["blob"]}
+
+
+# --- Values ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line, reason",
+    [
+        ("MCP_EMPTY_ALLOWLIST_MODE: deny_all", "Input should be 'DENY_ALL' or 'BLOCKLIST_ONLY'"),
+        ("MCP_EMPTY_ALLOWLIST_MODE: 'DENY_ALL '", "Input should be 'DENY_ALL' or 'BLOCKLIST_ONLY'"),
+        ("mcp_empty_allowlist_mode: Deny_All", "Input should be 'DENY_ALL' or 'BLOCKLIST_ONLY'"),
+        ("MCP_EMPTY_ALLOWLIST_MODE:", "it has no value"),
+        ("SHIELD_FAILURE_MODE: fail_closed", "Input should be 'FAIL_CLOSED' or 'FAIL_OPEN'"),
+        ("UNMAPPED_BLOB_POLICY: Block", "Input should be 'skip', 'warn' or 'block'"),
+        ("DOCUMENT_SCAN: Block", "Input should be 'off', 'redact' or 'block'"),
+        ("REQUEST_HEADER_PII_POLICY: BLOCK", "Input should be 'redact', 'block' or 'pass'"),
+        ("REQUEST_PATH_PII_POLICY: BLOCK", "Input should be 'redact', 'block' or 'pass'"),
+        ("REQUEST_HEADER_FORWARD: allow_list", "Input should be 'scan' or 'allowlist'"),
+        (f"ALLOW_CLIENT_UPSTREAM_OVERRIDE: {MARKER}", "Input should be a valid boolean, unable to interpret input"),
+        ("ALLOW_CLIENT_UPSTREAM_OVERRIDE:", "it has no value"),
+        ("RATE_LIMIT_RPM: 10 per minute", "Input should be a valid integer, unable to parse string as an integer"),
+        ("PAYLOAD_MAX_SCAN_CHARS: 0", "the value is not valid"),
+        ("REDACTION_DISABLED_TYPES: 7", "Input should be a valid string"),
+        ("REDACTION_DISABLED_TYPES:", "it has no value"),
+        ("QUERY_FORWARD_ALLOW: [7]", "Input should be a valid string"),
+        ("REQUEST_HEADER_SCAN_EXEMPT: [x-a]", "Input should be a valid string"),
+        ("agent_identity_enforcer: STRICT", "Input should be 'off', 'lenient' or 'strict'"),
+        ("upstream_api_key: 12345", "Input should be a valid string"),
+    ],
+)
+def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reason):  # noqa: F811
+    policies.write_text(_file(line), encoding="utf-8")
+    text = _refusal()
+    name = line.split(":")[0]
+    shown = name if name.islower() and name in ("agent_identity_enforcer", "upstream_api_key") else name.upper()
+    assert f"entry 2 under 'roles': {shown} is not valid: {reason}. Fix the file." in text
+    assert MARKER not in text and "12345" not in text
+
+
+@pytest.mark.parametrize(
+    "line, value",
+    [
+        ("ALLOW_CLIENT_UPSTREAM_OVERRIDE: 'false'", False),
+        ("ENABLE_RATE_LIMITING: 'yes'", True),
+        ("rate_limit_rpm: '60'", 60),
+        ("REDACTION_ALLOW_VALUES: a@b.test, c@d.test", "a@b.test, c@d.test"),
+        ("REDACTION_ALLOW_VALUES: [a@b.test]", ["a@b.test"]),
+        ("QUERY_FORWARD_ALLOW: [filter, orderBy]", "filter,orderBy"),
+        ("ALLOWED_AUDIENCES: https://a.test", ["https://a.test"]),
+        ("UPSTREAM_API_KEY:", None),
+        ("AGENT_IDENTITY_ENFORCER: 0", 0),  # as written: its reader takes 0 as strict
+    ],
+)
+def test_an_accepted_value_is_held_as_the_global_setting_holds_it(policies, line, value):  # noqa: F811
+    held = _load(policies, line)[line.split(":")[0].upper()]
+    assert held == value and type(held) is type(value)
+
+
+def test_every_setting_is_accepted_in_a_role_with_its_default(policies):  # noqa: F811
+    defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
+    assert _load(policies, yaml.safe_dump(defaults)) == defaults
+
+
+def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
+    policies.write_text("roles:\n" + "".join(f"  r{n}: {{{MARKER}{n}: 1}}\n" for n in range(7)), encoding="utf-8")
+    text = _refusal()
+    assert text.count("under 'roles'") == 5 and "; and 2 more" in text and MARKER not in text
+
+
+# --- Reload, the command and uvicorn ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["MAX_PAYLOAD_SIZE_BYTE: 20", "MCP_EMPTY_ALLOWLIST_MODE: deny_all"])
+async def test_a_reload_with_a_wrong_role_keeps_the_policy_in_force(policies, caplog, bad):  # noqa: F811
+    _load(policies, "max_payload_size_bytes: 20")
+    before = settings._flattened_policies
+    policies.write_text(_file(bad), encoding="utf-8")
+    for _ in range(3):
+        settings.reload_policies()
+    [error] = _errors(caplog)
+    assert "entry 2 under 'roles'" in error and "The policy in force was not changed." in error
+    assert settings._flattened_policies is before and await _status(KEY_ONE) == 413
+
+
+@pytest.mark.parametrize("how", ["command", "two workers", "uvicorn"])
+def test_a_wrong_role_is_refused_however_the_proxy_is_started(app_dir, how):  # noqa: F811
+    path = app_dir / "policies.yaml"
+    path.write_text(_file(f"{MARKER}: 1\nmcp_empty_allowlist_mode: deny_all"), encoding="utf-8")
+    argv = None
+    if how == "uvicorn":
+        argv = [sys.executable, "-m", "uvicorn", "llm_shield_proxy.api.main:app", "--port", str(free_port())]
+    code, output = _refused(app_dir, argv, VALID_VIRTUAL_KEYS=KEY_ONE, WORKERS="2" if how == "two workers" else "1")
+    assert code != 0 if how == "uvicorn" else code == 2, output[-3000:]
+    assert "Traceback" not in output and "Started parent process" not in output, output[-3000:]
+    assert MARKER not in output and KEY_ONE not in output
+    [line] = _lines_naming(output, str(path), "was not applied")
+    assert "name 1 in the role is not a setting" in line and "MCP_EMPTY_ALLOWLIST_MODE is not valid" in line
+
+
+def test_a_lower_case_role_is_in_force_from_the_first_request(app_dir, stub):  # noqa: F811
+    (app_dir / "policies.yaml").write_text(_file("max_payload_size_bytes: '20'"), encoding="utf-8")
+    port = free_port()
+    proc = _start(
+        app_dir, port, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="stub-key", VALID_VIRTUAL_KEYS=f"{KEY_ONE},{KEY_TWO}"
+    )
+    try:
+        assert _serving(proc, port)
+        assert [_chat(port, key) for key in (KEY_ONE, KEY_TWO)] == [413, 200]
+    finally:
+        _stop(proc)
+
+
+# --- The published examples ------------------------------------------------------------------
+
+
+def _published() -> list:
+    found = []
+    for path in sorted((REPO / "website" / "docs").rglob("*.md")):
+        for block in re.findall(r"^[ \t]*```ya?ml[^\n]*\n(.*?)^[ \t]*```", path.read_text(encoding="utf-8"), re.M | re.S):
+            if re.search(r"^\s*roles:", block, re.M):
+                found.append(pytest.param(textwrap.dedent(block), id=f"{path.stem}-{len(found)}"))
+    return found
+
+
+@pytest.mark.parametrize("text", _published())
+def test_every_published_policies_example_loads(tmp_path, text):
+    path = tmp_path / "policies.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert not read_policies(str(path), fail_closed=True).empty
