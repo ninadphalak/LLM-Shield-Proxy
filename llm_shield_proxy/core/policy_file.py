@@ -200,6 +200,12 @@ def _checked_role(role: Dict[Any, Any], *, shown: int) -> Tuple[Dict[str, Any], 
         accepted = validator.validate_python(values)
     except ValidationError as exc:
         refused = _value_problems(values, exc.errors(include_input=False))
+    if "SHIELD_DEFAULT_MASKING_MODE" in values and "SHIELD_DEFAULT_MASKING_MODE" not in refused:
+        # The setting is plain text, and its reader takes SYNTHETIC for a word it does not know.
+        from llm_shield_proxy.engines.masking import MaskingMode
+
+        if str(values["SHIELD_DEFAULT_MASKING_MODE"]).upper() not in MaskingMode.__members__:
+            refused["SHIELD_DEFAULT_MASKING_MODE"] = f"it is not one of {', '.join(MaskingMode.__members__)}"
     problems += [f"{name} is not valid: {refused[s]}" for name, s in setting_of.items() if s in refused]
     for name in checked:
         # The enforcer's own reader takes 0 and "false" as strict, so they are left as written.
