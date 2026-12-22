@@ -2156,7 +2156,13 @@ def _is_issued_card(digits: str) -> bool:
     return usual and _is_payment_iin(digits) and _luhn_ok(digits)
 
 
-def _card_inside(span: _Span) -> Optional[_Span]:
+# The digits that go on after a card shape, as the shape writes them. A card that starts in the
+# shape ends at most 18 digits after it, and has at most four stray digits after that.
+_DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH_1_8 + r"?[0-9]){1,23}")
+_NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
+
+
+def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     """The card number that starts after the first digit group of a card-shaped `span`, or None.
 
     "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
@@ -2164,35 +2170,51 @@ def _card_inside(span: _Span) -> Optional[_Span]:
     "13782 822463 10005") is returned with them: a stand-in right after a digit could not be told
     from a longer number.
 
-    A card has 13 digits or more and a shape at most 19, so a card starts at one of the first
-    seven digits, however many groups there are.
+    The shape takes at most 19 digits, so digits before a card can make it end inside the card
+    ("2026-12-21 3782 822463 10005"). Such a card is looked for when the shape holds none.
     """
-    start, _end, entity_type, matched = span
+    start, end, entity_type, _matched = span
     if entity_type != "CREDIT_CARD":
         return None
-    groups = [group.span() for group in _DIGIT_GROUP.finditer(matched)]
-    digits = "".join(matched[first:end] for first, end in groups)
-    # For each digit: its group, and how many digits of that group are before and after it.
-    places = [(group, at - first, end - at - 1) for group, (first, end) in enumerate(groups) for at in range(first, end)]
-    found = None
-    for card_start in range(len(digits) - _CARD_MIN_DIGITS + 1):
-        first, stray_before, _after = places[card_start]
+    found = _card_among(text, start, end, start)
+    if found is None:
+        after = _DIGITS_AFTER.match(text, end)
+        found = _card_among(text, start, after.end(), end) if after is not None else None
+    return None if found is None else (*found, entity_type, text[found[0] : found[1]])
+
+
+def _card_among(text: str, start: int, end: int, past: int) -> Optional[Tuple[int, int]]:
+    """Where the digit groups of text[start:end] hold a card, with the digits glued to it. The
+    card ends after `past`; it starts before it, unless that is `start`.
+
+    A card has 13 to 19 digits, so only a few pieces are read, however many groups there are.
+    """
+    groups = [group.span() for group in _DIGIT_GROUP.finditer(text, start, end)]
+    # For each digit: its group, its position, and how many digits of the group come after it.
+    places = [(group, at, last - at - 1) for group, (first, last) in enumerate(groups) for at in range(first, last)]
+    digits = "".join(text[first:last] for first, last in groups)
+    before = sum(at < past for _group, at, _after in places)
+    whole = _NOT_IN_A_WORD.match(text, end) is not None
+    best = None
+    for card_start in range(min(before or len(digits), len(digits) - _CARD_MIN_DIGITS + 1)):
+        first, at, _after = places[card_start]
+        stray_before = at - groups[first][0]
         if stray_before > _MAX_STRAY_DIGITS or not _is_payment_iin(digits[card_start:]):
             continue
-        for card_end in range(card_start + _CARD_MIN_DIGITS, len(digits) + 1):
-            last, _before, stray_after = places[card_end - 1]
+        shortest = max(card_start + _CARD_MIN_DIGITS, before + 1)
+        for card_end in range(shortest, min(card_start + _CARD_MAX_DIGITS, len(digits)) + 1):
+            last, _at, stray_after = places[card_end - 1]
             if stray_after > _MAX_STRAY_DIGITS or (stray_before and stray_after):
+                continue
+            if last == len(groups) - 1 and not whole:
                 continue
             card = digits[card_start:card_end]
             glued = bool(stray_before or stray_after)
             if _is_issued_card(card) if glued else first > 0 and _luhn_ok(card):
                 # Whole groups before glued digits, then the earliest and the longest.
                 order = (glued, first, -last)
-                found = order if found is None else min(found, order)
-    if found is None:
-        return None
-    first_digit, after = groups[found[1]][0], groups[-found[2]][1]
-    return start + first_digit, start + after, entity_type, matched[first_digit:after]
+                best = order if best is None else min(best, order)
+    return None if best is None else (groups[best[1]][0], groups[-best[2]][1])
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
@@ -2229,7 +2251,7 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
 
     kept = []
     for span, lookalike in zip(raw_spans, lookalikes):
-        found = _card_inside(span) if lookalike and not overlapped(span) else span
+        found = _card_inside(text, span) if lookalike and not overlapped(span) else span
         if found is not None:
             kept.append(found)
     return kept

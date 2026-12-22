@@ -167,6 +167,37 @@ def test_a_card_of_every_issuer_is_found_at_either_end(card, stray, httpx_mock):
     assert card not in sent, sent
 
 
+# Digit groups before the card (a date, an amount) fill the card shape, so it ends inside the card.
+STRADDLED = [
+    ("2026-12-21 3782 822463 10005 49.90 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
+    ("2026-12-21 3782 822463 10005", "2026-12-21 [CREDIT_CARD_1]"),
+    ("2026-12-21-3782-822463-10005 ok", "2026-12-21-[CREDIT_CARD_1] ok"),
+    ("2026-12-21 13782 822463 10005 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
+    ("2026-12-21 3782-822463-100051 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
+    ("12 34 13782-822463-10005 ok", "12 34 [CREDIT_CARD_1] ok"),
+    ("2026-12-21 3782 822463 10005\u00e9", "2026-12-21 [CREDIT_CARD_1]\u00e9"),
+]
+
+
+@pytest.mark.parametrize("text, sent", STRADDLED)
+def test_a_card_after_digit_groups_that_fill_the_shape_is_replaced(text, sent, httpx_mock):
+    assert _forwarded(text, httpx_mock) == sent
+    vault = Vault()
+    assert vault.rehydrate(pii_engine.redact_text(text, vault)) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026-12-21 3782 822463 10006 49.90",  # no Luhn check digit
+        "2026-12-21 3782 822463 10005x",  # the last group is part of a word
+        "2026-12-21 3782 822463, 10005",  # a comma ends the number
+    ],
+)
+def test_digit_groups_that_are_no_card_are_sent_unchanged(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
+
+
 def test_an_issuer_uses_the_same_card_lengths_in_text_and_in_headers():
     for prefix in ("4", "34", "37", "30", "36", "38", "39", "35", "51", "55", "2223", "6011", "62", "64", "65"):
         for length in range(13, 20):
@@ -221,13 +252,13 @@ def _text_and_spans(rng, count):
 def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair():
     rng = random.Random(4)
     dropped = 0
-    for count in list(range(12)) * 60 + [200]:
+    for count in list(range(12)) * 120 + [200]:
         text, spans = _text_and_spans(rng, count)
         expected = []
         for span in spans:
             touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in spans)
             if pii_engine_module._lookalike(text, span) and not touched:
-                span = pii_engine_module._card_inside(span)
+                span = pii_engine_module._card_inside(text, span)
                 dropped += span is None
             if span is not None:
                 expected.append(span)
