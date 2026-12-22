@@ -277,7 +277,7 @@ def test_held_text_that_could_not_be_restored_ends_what_the_window_remembers(mon
     vault = Vault(synthetic=True)
     vault._register_restorable("William", "Gary")
     window = streaming.SSERehydrationBuffer(vault)
-    assert window.process_delta_text("June Ga") == "June "
+    assert window.process_delta_text("JuneGa") == "June"
     with monkeypatch.context() as patched:
         patched.setattr(vault, "restore_prefix", lambda *a, **k: 1 / 0)
         assert streaming.drain_window(window) == "Ga"
