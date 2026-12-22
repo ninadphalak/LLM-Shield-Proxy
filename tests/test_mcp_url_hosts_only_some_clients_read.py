@@ -131,8 +131,8 @@ def test_a_line_break_in_the_scheme_of_a_whole_value(httpx_mock):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrap", ["{}", "see {} now"])
-async def test_the_name_a_client_looks_up_is_checked_next_to_the_one_python_looks_up(wrap):
+@pytest.mark.parametrize("text", ["https://stra\u00dfe.test/x", "see https://stra\u00dfe.test/x now", "http://a.test \"@stra\u00dfe.test/x"])
+async def test_the_name_a_client_looks_up_is_checked_next_to_the_one_python_looks_up(text):
     """Python looks up `strasse.test` for this host, a WHATWG client `xn--strae-oqa.test`."""
     seen = []
 
@@ -141,8 +141,26 @@ async def test_the_name_a_client_looks_up_is_checked_next_to_the_one_python_look
         return ["10.0.0.7"] if host.startswith("xn--") else [PUBLIC]
 
     with pytest.raises(EgressPolicyViolationError, match="ip_in_denied_cidr"):
-        await scan_arguments({"q": wrap.format("https://stra\u00dfe.test/x")}, None, resolver=resolve)
-    assert seen == ["stra\u00dfe.test", "xn--strae-oqa.test"]
+        await scan_arguments({"q": text}, None, resolver=resolve)
+    assert seen[-2:] == ["stra\u00dfe.test", "xn--strae-oqa.test"]
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_every_client_reads_alike_is_looked_up_once():
+    seen = []
+
+    async def resolve(host):
+        seen.append(host)
+        return [PUBLIC]
+
+    await scan_arguments({"q": "https://m\u00fcnchen.example/x"}, None, resolver=resolve)
+    assert seen == ["m\u00fcnchen.example"]
+
+
+@pytest.mark.asyncio
+async def test_an_allowlist_may_hold_the_name_as_it_is_written():
+    policy = {"egress_mode": "ALLOWLIST_ONLY", "allowed_domains": ["stra\u00dfe.example"]}
+    await scan_arguments({"q": "https://stra\u00dfe.example/x"}, policy, resolver=_resolve)
 
 
 @pytest.mark.parametrize("url", ["http://_x.evil.example/", "http:\u24d4vil.example/", "http://{evil.example}/", "http://{evil.example,allowed.example}/", "http://{1.1.1.1}/", "http:\u180e1.1.1.1/", "http://-x.nowhere/"])
