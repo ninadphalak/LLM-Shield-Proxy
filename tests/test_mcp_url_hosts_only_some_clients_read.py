@@ -120,7 +120,11 @@ def test_a_character_the_table_refuses_is_dropped(monkeypatch):
         raise egress_guard.idna.IDNAError("not allowed")
 
     monkeypatch.setattr(egress_guard.idna, "uts46_remap", refuse)
-    assert egress_guard._client_name("\u180e127.0.0.1") == ("127.0.0.1", "127.0.0.1")
+    egress_guard._map_character.cache_clear()
+    try:
+        assert egress_guard._client_name("\u180e127.0.0.1") == ("127.0.0.1", "127.0.0.1")
+    finally:
+        egress_guard._map_character.cache_clear()
 
 
 def test_the_siblings_and_the_other_methods_are_covered(httpx_mock, role):
