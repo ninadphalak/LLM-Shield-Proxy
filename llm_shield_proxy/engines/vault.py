@@ -782,7 +782,10 @@ class Vault:
         """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
         if not c:
             return False
-        c = unicodedata.normalize("NFKC", c)
+        folded = unicodedata.normalize("NFKC", c)
+        # Some characters fold to several ("\u2116" to "No"): the character itself then decides.
+        if len(folded) == 1:
+            c = folded
         if not (c.isalnum() or c == "_"):
             return False
 
@@ -889,7 +892,7 @@ class Vault:
             if length > max_output_bytes:
                 raise ValueError("Rehydrated output exceeded maximum safe length")
             if length * 4 > max_output_bytes:
-                result_bytes = len(text.encode("utf-8"))
+                result_bytes = len(text.encode("utf-8", "surrogatepass"))
                 if result_bytes > max_output_bytes:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
 
@@ -949,11 +952,11 @@ class Vault:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
                 if result_bytes is not None or projected_characters * 4 > max_output_bytes:
                     if result_bytes is None:
-                        result_bytes = len("".join(pieces).encode("utf-8")) + len(
-                            text[last:].encode("utf-8")
+                        result_bytes = len("".join(pieces).encode("utf-8", "surrogatepass")) + len(
+                            text[last:].encode("utf-8", "surrogatepass")
                         )
                     projected_bytes = (
-                        result_bytes - len(token.encode("utf-8")) + len(original.encode("utf-8"))
+                        result_bytes - len(token.encode("utf-8", "surrogatepass")) + len(original.encode("utf-8", "surrogatepass"))
                     )
                     if projected_bytes > max_output_bytes:
                         raise ValueError("Rehydrated output exceeded maximum safe length")
