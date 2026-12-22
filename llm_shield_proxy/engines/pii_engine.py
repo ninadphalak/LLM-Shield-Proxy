@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import bisect
+import codecs
 import contextvars
 import difflib
 import functools
@@ -1780,14 +1781,14 @@ _SCHEMA_NUMBER_KEYWORDS: frozenset[str] = frozenset(
         "minContains", "maxContains",
     }
 )
-_SCHEMA_CONTAINER_KEYS: frozenset[str] = frozenset(
+SCHEMA_CONTAINER_KEYS: frozenset[str] = frozenset(
     {
         "parameters", "input_schema", "inputSchema", "parametersJsonSchema", "output_schema",
         "outputSchema", "response_schema", "responseSchema", "responseJsonSchema", "json_schema",
         "schema", "requestedSchema",
     }
 )
-NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | _SCHEMA_CONTAINER_KEYS
+NO_NUMBER_SCAN_KEYS: frozenset[str] = _SCHEMA_NUMBER_KEYWORDS | SCHEMA_CONTAINER_KEYS
 
 
 # Detectors trusted on an object key. A key is not prose: a numeric-string map key, a date
@@ -2515,10 +2516,80 @@ def _decode_base64(chunk: str, urlsafe: bool) -> Optional[bytes]:
         return None
 
 
+# C0 control characters a text file does not hold: all but tab, line feed, form feed, carriage return.
+_NOT_IN_TEXT = re.compile(r"[\x00-\x08\x0b\x0e-\x1f]")
+_UTF16_MARKS = (b"\xff\xfe", b"\xfe\xff")
+
+
+def _is_encoded_text(compact: str, urlsafe: bool) -> bool:
+    """True for base64 of text in any script: strict UTF-8, or UTF-16 with its byte order mark,
+    with none of the control characters text does not hold.
+
+    The share of ASCII says nothing here: Russian or Japanese text has almost none. A value up to
+    PAYLOAD_MAX_REDACT_STRING_LENGTH, the length up to which every string is scanned in full, is
+    decoded whole. A longer one is judged by its first bytes and the windows of _sample_windows
+    alone, at most _FILE_HEAD_CHARS + 3 * _BLOB_SAMPLE_CHARS characters however long it is, and
+    is text only if each of them is.
+    """
+    head = _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
+    if head is None:
+        return False
+    codec = "utf-8"
+    if head[:2] in _UTF16_MARKS:
+        codec = "utf-16-le" if head[:2] == _UTF16_MARKS[0] else "utf-16-be"
+    if not _is_text_window(head, 0, codec):
+        return False
+    if len(compact) > settings.PAYLOAD_MAX_REDACT_STRING_LENGTH:
+        windows = _sample_windows(compact, urlsafe)
+        return windows is not None and all(_is_text_window(window, offset, codec) for offset, window in windows)
+    try:
+        text = (_decode_base64(compact, urlsafe) or b"\xff").decode(codec)
+    except UnicodeDecodeError:
+        return False
+    return _NOT_IN_TEXT.search(text) is None
+
+
+def _is_text_window(window: bytes, offset: int, codec: str) -> bool:
+    """True when `window`, cut from byte `offset` of a file, is text in `codec`. A character cut
+    in two at either end of the window does not count against it."""
+    if offset and codec == "utf-8":
+        start = next((index for index in range(min(3, len(window))) if window[index] & 0xC0 != 0x80), 3)
+        window = window[start:]
+    elif offset:
+        window = window[offset % 2 :]
+        high = window[1:2] if codec == "utf-16-le" else window[:1]
+        if high and 0xDC <= high[0] <= 0xDF:  # the second half of a surrogate pair
+            window = window[2:]
+    try:
+        text = codecs.getincrementaldecoder(codec)().decode(window)
+    except UnicodeDecodeError:
+        return False
+    return _NOT_IN_TEXT.search(text) is None
+
+
+# What a part says its bytes are, when that is text: a media type, a Converse document's
+# `format`, or the extension of a file name.
+_TEXT_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "application/xml", "application/csv"})
+_TEXT_FORMATS: frozenset[str] = frozenset(
+    {"txt", "text", "csv", "tsv", "md", "markdown", "html", "htm", "json", "jsonl", "xml", "yaml", "yml", "log"}
+)
+
+
+def is_text_media_type(media_type: Any) -> bool:
+    if not isinstance(media_type, str):
+        return False
+    name = media_type.split(";", 1)[0].strip().lower()
+    return name.startswith("text/") or name in _TEXT_MEDIA_TYPES or name.endswith(("+json", "+xml"))
+
+
+def is_text_format(extension: Any) -> bool:
+    return isinstance(extension, str) and extension.strip().lower() in _TEXT_FORMATS
+
+
 def _declares_text(prefix: str) -> bool:
-    """A data: URI prefix naming a text/* media type, or none (RFC 2397 then means text/plain)."""
-    media_type = prefix[5:].split(";", 1)[0].split(",", 1)[0].strip().lower()
-    return not media_type or media_type.startswith("text/")
+    """A data: URI prefix naming a text media type, or none (RFC 2397 then means text/plain)."""
+    media_type = prefix[5:].split(";", 1)[0].split(",", 1)[0].strip()
+    return not media_type or is_text_media_type(media_type)
 
 
 def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], str]:
@@ -2526,9 +2597,9 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
 
     - "plain": the payload is not valid base64. The string is the only content; it is text.
     - "file": the payload starts with a known file signature. Never scanned as text; a blob.
-    - "text": a text/* type (or none) whose bytes are UTF-8, UTF-16 with a byte order mark,
-      or else Latin-1, which decodes any bytes; or any other type whose bytes are mostly
-      printable and valid UTF-8.
+    - "text": a text type (or none) whose bytes are UTF-8, UTF-16 with a byte order mark,
+      or else Latin-1, which decodes any bytes; or any other type whose bytes are text in any
+      script (_is_encoded_text), or mostly printable and valid UTF-8.
     - "binary": anything else. Not proven to be text.
     """
     urlsafe = _base64_alphabet(payload)
@@ -2537,9 +2608,11 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
     head = _decode_base64(payload[:_FILE_HEAD_CHARS], urlsafe)
     if head is not None and _starts_with_file_signature(head):
         return "file", None, ""
-    declared_text = _declares_text(prefix)
-    if not declared_text and _encodes_binary(payload, urlsafe):
-        return "binary", None, ""
+    is_text = _declares_text(prefix)
+    if not is_text and _encodes_binary(payload, urlsafe):
+        if not _is_encoded_text(payload, urlsafe):
+            return "binary", None, ""
+        is_text = True
     raw = _decode_base64(payload, urlsafe)
     if raw is None:
         return "plain", None, ""
@@ -2547,13 +2620,15 @@ def _classify_data_uri(prefix: str, payload: str) -> Tuple[str, Optional[str], s
         return "text", raw.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
         pass
-    if not declared_text:
-        return "binary", None, ""
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+    if raw[:2] in _UTF16_MARKS:
         try:
-            return "text", raw.decode("utf-16"), "utf-16"
+            decoded = raw.decode("utf-16")
         except UnicodeDecodeError:
-            pass
+            decoded = None
+        if decoded is not None and (is_text or _NOT_IN_TEXT.search(decoded) is None):
+            return "text", decoded, "utf-16"
+    if not is_text:
+        return "binary", None, ""
     return "text", raw.decode("latin-1"), "latin-1"
 
 
@@ -2570,25 +2645,33 @@ def _uniform_lines(value: str) -> bool:
     return all(len(line) == width for line in lines[:-1]) and 0 < len(lines[-1]) <= width
 
 
-def _encodes_binary(compact: str, urlsafe: bool) -> bool:
-    """Sample windows decode, and the bytes are not mostly printable text."""
-    padded = len(compact) % 4
-    if padded == 1:
-        return False  # no base64 string has this length
+def _sample_windows(compact: str, urlsafe: bool) -> Optional[List[Tuple[int, bytes]]]:
+    """(byte offset, bytes) of up to _BLOB_SAMPLE_CHARS characters at the start, the middle and
+    the end of a base64 string; None when one does not decode."""
     body = compact.rstrip("=")
     starts = {0, (len(body) // 2) // 4 * 4, max(0, (len(body) - _BLOB_SAMPLE_CHARS) // 4 * 4)}
-    decoded = bytearray()
+    windows: List[Tuple[int, bytes]] = []
     for start in sorted(starts):
         window = body[start : start + _BLOB_SAMPLE_CHARS]
         window = window[: len(window) // 4 * 4]
         if not window:
             continue
         try:
-            decoded += base64.b64decode(window, altchars=b"-_" if urlsafe else None, validate=True)
+            decoded = base64.b64decode(window, altchars=b"-_" if urlsafe else None, validate=True)
         except ValueError:
-            return False
-    if not decoded:
+            return None
+        windows.append((start // 4 * 3, decoded))
+    return windows
+
+
+def _encodes_binary(compact: str, urlsafe: bool) -> bool:
+    """Sample windows decode, and the bytes are not mostly printable text."""
+    if len(compact) % 4 == 1:
+        return False  # no base64 string has this length
+    windows = _sample_windows(compact, urlsafe)
+    if not windows:
         return False
+    decoded = b"".join(window for _offset, window in windows)
     printable = sum(1 for byte in decoded if byte in _PRINTABLE_BYTES)
     return printable / len(decoded) <= _MAX_BLOB_PRINTABLE_SHARE
 
@@ -2604,7 +2687,8 @@ def is_binary(value: str) -> bool:
     The one test for a field that holds bytes. A base64 `data:` URI whose payload is a known
     file format or binary (_classify_data_uri). Plain base64 that starts with a known file
     signature, at any length. Plain base64 of at least _MIN_BINARY_CHARS characters that
-    behaves like encoded binary (_encodes_binary_run). Anything else is text.
+    behaves like encoded binary (_encodes_binary_run) and is not text in some script
+    (_is_encoded_text). Anything else is text.
     """
     if _is_base64_data_uri(value):
         return _is_binary_data_uri(value)
@@ -2615,7 +2699,9 @@ def is_binary(value: str) -> bool:
     head = _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
     if head is not None and _starts_with_file_signature(head):
         return True
-    return len(compact) >= _MIN_BINARY_CHARS and _encodes_binary_run(value)
+    return (
+        len(compact) >= _MIN_BINARY_CHARS and _encodes_binary_run(value) and not _is_encoded_text(compact, urlsafe)
+    )
 
 
 def _is_blob(value: str, max_string_length: int) -> bool:
@@ -3817,13 +3903,36 @@ class PIIEngine:
         if settings.REFERENCE_FIELD_SCAN == "off":
             return value
         data_url = key == "url" and value[:5].lower() == "data:"
-        if (key in _BYTES_KEYS or data_url) and is_binary(value):
-            return value
         if key in _MEDIA_BYTES_KEYS or data_url:
-            if _is_base64_data_uri(value):
-                return self._redact_data_uri(value, vault, active_profile, restorable, key, unclaimed=False)
-            return self._redact_bytes_text(value, vault, active_profile, restorable)
+            return self._redact_bytes(value, vault, active_profile, restorable, key)
+        if key in _BYTES_KEYS and is_binary(value):
+            return value
         return self._redact_reference(value, vault, active_profile, restorable, url=key == "url")
+
+    def _redact_bytes(
+        self,
+        value: str,
+        vault: Vault,
+        active_profile: Optional[CompiledProfile],
+        restorable: bool,
+        json_path: str,
+        declared_text: bool = False,
+    ) -> str:
+        """The bytes of a media payload: a file or other binary goes out as sent, text is
+        decoded and scanned. Bytes the part calls text (`declared_text`) are binary only when
+        they start with a known file signature."""
+        if _is_base64_data_uri(value):
+            if is_binary(value):
+                return value
+            return self._redact_data_uri(value, vault, active_profile, restorable, json_path, unclaimed=False)
+        if declared_text:
+            compact = value.replace("\r", "").replace("\n", "")
+            urlsafe = _base64_alphabet(compact)
+            head = None if urlsafe is None else _decode_base64(compact[:_FILE_HEAD_CHARS], urlsafe)
+            declared_text = head is not None and not _starts_with_file_signature(head)
+        if not declared_text and is_binary(value):
+            return value
+        return self._redact_bytes_text(value, vault, active_profile, restorable, declared_text)
 
     def _redact_bytes_text(
         self,
@@ -3831,18 +3940,21 @@ class PIIEngine:
         vault: Vault,
         active_profile: Optional[CompiledProfile],
         restorable: bool,
+        declared_text: bool = False,
     ) -> str:
         """`data` or `file_data` that is not encoded binary: text, as it stands or in base64.
 
-        Base64 of UTF-8 text (a text/plain inline file) is decoded and scanned in full; what is
-        found is replaced and the text encoded again in the same alphabet, so the field stays
-        valid base64. A value written as it stands (a card number, a key) is found first by the
-        structured detectors. Anything else is scanned in full as it stands.
+        Base64 of text (a text/plain inline file) is decoded and scanned in full; what is
+        found is replaced and the text encoded again in the same alphabet and character set, so
+        the field stays valid base64. With `declared_text` (the part says it is text) bytes in
+        no known character set are read as Latin-1, as in a text/* data: URI. A value written as
+        it stands (a card number, a key) is found first by the structured detectors. Anything else is scanned in full as it stands.
         """
         compact = value.replace("\r", "").replace("\n", "")
         urlsafe = _base64_alphabet(compact)
         if urlsafe is not None:
-            kind, decoded, _ = _classify_data_uri("data:application/octet-stream;base64,", compact)
+            prefix = "data:text/plain;base64," if declared_text else "data:application/octet-stream;base64,"
+            kind, decoded, codec = _classify_data_uri(prefix, compact)
             if kind == "text" and decoded:
                 as_written = self._redact_reference(value, vault, active_profile, restorable)
                 if as_written != value:
@@ -3850,7 +3962,9 @@ class PIIEngine:
                 redacted, found = self.redact_text_counted(decoded, vault, active_profile, restorable)
                 if not found:
                     return value
-                return base64.b64encode(redacted.encode("utf-8"), altchars=b"-_" if urlsafe else None).decode("ascii")
+                return base64.b64encode(
+                    redacted.encode(codec, errors="replace"), altchars=b"-_" if urlsafe else None
+                ).decode("ascii")
         return self.redact_text(value, vault, active_profile, restorable=restorable)
 
     def _redact_media(
@@ -3874,12 +3988,18 @@ class PIIEngine:
             return value
         off = settings.REFERENCE_FIELD_SCAN == "off"
         shape = _MEDIA_SHAPES.get(key, frozenset())
+        filename = value.get("filename")
+        declared_text = any(is_text_media_type(value.get(name)) for name in ("media_type", "mimeType", "mime_type")) or (
+            isinstance(filename, str) and "." in filename and is_text_format(filename.rsplit(".", 1)[1])
+        )
         redacted: Dict[str, Any] = {}
         for field_name, item in value.items():
             if key == "file" and field_name == "filename" and isinstance(item, str):
                 item = self.redact_text(item, vault, active_profile, restorable=restorable)
             elif off:
                 pass
+            elif declared_text and field_name in _MEDIA_BYTES_KEYS and isinstance(item, str):
+                item = self._redact_bytes(item, vault, active_profile, restorable, field_name, declared_text=True)
             elif field_name in shape and isinstance(item, str):
                 item = self._redact_reference_field(field_name, item, vault, active_profile, restorable)
             else:

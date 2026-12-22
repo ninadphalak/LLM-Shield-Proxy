@@ -41,6 +41,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
     NO_NUMBER_SCAN_KEYS,
+    SCHEMA_CONTAINER_KEYS,
     CompiledProfile,
     _is_base64_data_uri,
     _is_blob,
@@ -48,6 +49,8 @@ from llm_shield_proxy.engines.pii_engine import (
     _reference_memo,
     _token_minter,
     field_label,
+    is_binary,
+    is_text_format,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -92,6 +95,13 @@ PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# The fields that hold a conversation, in every shape the proxy routes, and the fields that tell
+# a message. With the deep walk off, an object inside an unrecognised field is walked as a
+# request when one of the first holds a list with a message in it (_holds_conversation).
+CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
+MESSAGE_KEYS: frozenset[str] = frozenset({"role", "content", "parts", "message", "text", "tool_calls", "function_call"})
+_SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+
 # The application's own instructions in those shapes, one-way like `system` and
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
 ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
@@ -105,8 +115,10 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Values that are token ids, not text: `logit_bias` maps token ids to weights.
-TOKEN_ID_KEYS: frozenset[str] = frozenset({"logit_bias"})
+# `logit_bias` maps token ids to weights. It is left as sent only when it is such a map (see
+# _is_token_weights); any other value under the key is walked like an unknown field.
+TOKEN_WEIGHT_KEYS: frozenset[str] = frozenset({"logit_bias"})
+_TOKEN_ID = re.compile(r"[0-9]{1,8}")
 
 # Paths (walk labels) whose integer elements are token ids: legacy `prompt`, embeddings `input`.
 TOKEN_ID_PATH = re.compile(r"(?:prompt|input)(?:\[\d+\])*")
@@ -150,6 +162,11 @@ NESTED_REFERENCE_KEYS: frozenset[str] = frozenset(
 # tree walk recognises it by shape too.
 INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
 
+# Bedrock Converse's inline media: the `source` of a document, image, audio or video block is
+# `{"bytes": <base64>}`. Recognised by shape in the tree walk (RequestWalk._converse_bytes).
+CONVERSE_SOURCE_KEY = "source"
+CONVERSE_BYTES_KEY = "bytes"
+
 # Replayed model and caller text found by the "other fields" rule. Scanned whole whatever its
 # length: past the blob ceiling only a string's edges are inspected, and a long reasoning
 # trace is text, not an attachment.
@@ -160,7 +177,9 @@ REPLAYED_TEXT_KEYS: frozenset[str] = frozenset(
 # A field a row handles, whose value is a string when a client follows the API. A row only
 # touches the string form, so an object or list under one of these is walked as a value of
 # unknown type instead of going out as sent.
-TEXT_VALUED_KEYS: frozenset[str] = frozenset({"role", "type", "text", "name", "id", "title", "context", "url"})
+TEXT_VALUED_KEYS: frozenset[str] = frozenset(
+    {"role", "type", "text", "name", "id", "title", "context", "url", "media_type"}
+)
 
 # Anthropic document sources that hold media or a reference: read like media.
 MEDIA_SOURCE_TYPES: Tuple[str, ...] = ("base64", "url", "file")
@@ -228,9 +247,11 @@ class Enter(Step):
 
 @dataclass(frozen=True)
 class Request(Step):
-    """Walk the object as a request of its own (the REQUEST shape), `deeper` levels below."""
+    """Walk the object as a request of its own (the REQUEST shape), `deeper` levels below.
+    `every_field`: its unrecognised fields are walked with the deep walk off too."""
 
     deeper: int = 1
+    every_field: bool = False
 
 
 @dataclass(frozen=True)
@@ -567,10 +588,11 @@ TOOL_CALL = Shape(
 )
 
 # One chat message. One-way when the role is system or developer. An object holding its own
-# `messages` is a request of its own. Its other fields (`reasoning_content`, `refusal`,
-# `audio.transcript` and whatever a provider adds next) get the other-fields rule one level
-# below it. `role` gets the reference scan there through the built-in structural-key rule;
-# `name` has its own rule.
+# `messages` is a request of its own, and its other fields are still a message's: all are walked
+# whatever ENABLE_DEEP_PAYLOAD_REDACTION says. The other fields of a message
+# (`reasoning_content`, `refusal`, `audio.transcript` and whatever a provider adds next) get the
+# other-fields rule one level below it. `role` gets the reference scan there through the
+# built-in structural-key rule; `name` has its own rule.
 MESSAGE = Shape(
     "message",
     fields=(
@@ -583,18 +605,18 @@ MESSAGE = Shape(
     rest=Others(also_handled=("role", "messages"), deeper=1),
     restorable="role",
     not_object=Value(deeper=1),
-    variant=Holding("messages", Request(deeper=1)),
+    variant=Holding("messages", Request(deeper=1, every_field=True)),
 )
 
-# A Responses API prompt object: only its `variables` are the caller's values. Its `id`,
-# `version`, any other field and the variable names go out as sent (kept on purpose).
+# A Responses API prompt object: its `variables` are the caller's values. Its `id` gets the
+# reference scan and any other field is walked like an unknown field. The variable names go out
+# as sent (kept on purpose).
 PROMPT = Shape(
     "prompt object",
     fields=(
         Field("variables", obj=EachValue(ByType(string=TEXT, otherwise=Value(deeper=1))), null=KEEP,
               otherwise=Value(deeper=1)),
     ),
-    rest=None,
 )
 
 # The request itself, field by field in this order (stand-ins are numbered in it), then the
@@ -625,9 +647,9 @@ REQUEST = Shape(
         Field("user", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
         Field("safety_identifier", unless_protected=True, otherwise=Tree(END_USER, deeper=1)),
         # A gateway such as LiteLLM merges `extra_body` into the provider request, so it can
-        # carry `system` and `tools` too: walked as a request of its own. Not an object: goes
-        # out unscanned (kept on purpose).
-        Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=KEEP),
+        # carry `system` and `tools` too: walked as a request of its own. Not an object: a
+        # value of unknown type.
+        Field("extra_body", unless_protected=True, obj=Request(deeper=1), otherwise=Value(deeper=1)),
     ),
     rest=RequestRest(),
 )
@@ -667,6 +689,37 @@ def _path_scans_numbers(json_path: str) -> bool:
 
 def _is_numeric_setting(key: Any, value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and key in NUMERIC_SETTING_KEYS
+
+
+def _is_token_weights(value: Any) -> bool:
+    """True for a flat map of token ids to weights, the shape the API gives `logit_bias`."""
+    return isinstance(value, dict) and all(
+        isinstance(token, str)
+        and _TOKEN_ID.fullmatch(token) is not None
+        and isinstance(weight, (int, float))
+        and not isinstance(weight, bool)
+        and -100 <= weight <= 100
+        for token, weight in value.items()
+    )
+
+
+def _holds_conversation(value: Dict[str, Any]) -> bool:
+    return any(
+        isinstance(value.get(key), list)
+        and any(isinstance(item, dict) and not MESSAGE_KEYS.isdisjoint(item) for item in value[key])
+        for key in CONVERSATION_KEYS
+    )
+
+
+def _is_schema_container(key: Any, value: Any) -> bool:
+    """True for a field that holds a JSON schema: `response_format`, or a schema container such
+    as a tool's `parameters` whose value is a schema and not other data."""
+    if key == "response_format":
+        return True
+    if key not in SCHEMA_CONTAINER_KEYS or not isinstance(value, dict):
+        return False
+    kind = value.get("type")
+    return isinstance(value.get("properties"), dict) or (isinstance(kind, str) and kind.lower() in _SCHEMA_TYPES)
 
 
 def _is_privileged_role(role: Any) -> bool:
@@ -750,6 +803,7 @@ class RequestWalk:
         active_profile: Optional[CompiledProfile] = None,
         depth: int = 0,
         max_depth: int = 20,
+        every_field: bool = False,
     ) -> Dict[str, Any]:
         """A redacted copy of a request object; see PIIEngine.redact_payload."""
         with request_scan_budget():
@@ -761,7 +815,7 @@ class RequestWalk:
                     # PDF and Word documents: replaced by their text when it holds personal
                     # data, so the walk below redacts it (engines/document_scan.py).
                     payload = document_scan.prepare(payload, self.engine, active_profile)
-                return self._request(payload, vault, active_profile, depth, max_depth)
+                return self._request(payload, vault, active_profile, depth, max_depth, every_field)
             finally:
                 if explicit is not None:
                     _request_explicit_keys.reset(explicit)
@@ -785,7 +839,13 @@ class RequestWalk:
     # -- the request ------------------------------------------------------------------------
 
     def _request(
-        self, payload: Any, vault: Vault, profile: Optional[CompiledProfile], depth: int, max_depth: int
+        self,
+        payload: Any,
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+        every_field: bool = False,
     ) -> Any:
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -794,7 +854,36 @@ class RequestWalk:
         node = payload.copy()
         read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "")
         assert read is not None  # REQUEST has a READ_SETTINGS row
-        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth)
+        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth, every_field)
+
+    def _conversations(
+        self,
+        value: Any,
+        protected: frozenset[str],
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        depth: int,
+        max_depth: int,
+    ) -> Any:
+        """An unrecognised field with the deep walk off: every object in it that holds a
+        conversation (_holds_conversation) is walked as a request, the rest goes out as sent. A
+        JSON schema holds no conversation: a property named `messages` is not one.
+
+        A conversation below the nesting limit is refused there; nesting with none is not.
+        """
+        if isinstance(value, dict):
+            if _holds_conversation(value):
+                return self._request(value, vault, profile, depth, max_depth)
+            return {
+                key: item if not isinstance(item, (dict, list))
+                or _skips_whole_value(key, item, protected)
+                or _is_schema_container(key, item)
+                else self._conversations(item, protected, vault, profile, depth + 1, max_depth)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [self._conversations(item, protected, vault, profile, depth + 1, max_depth) for item in value]
+        return value
 
     def _request_rest(
         self,
@@ -805,15 +894,17 @@ class RequestWalk:
         profile: Optional[CompiledProfile],
         depth: int,
         max_depth: int,
+        every_field: bool = False,
     ) -> Dict[str, Any]:
         """Every top-level field no REQUEST row walked, in payload order, then the keys.
 
         The other providers' message text (PROVIDER_TEXT_KEYS) always, everything else unless
-        ENABLE_DEEP_PAYLOAD_REDACTION is off. A string under a built-in structural key gets the
+        ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then too). With it off, a
+        conversation nested in one of the others is still walked (_conversations). A string under a built-in structural key gets the
         reference scan (deep walk on); end-user keys and numeric settings are left alone.
         """
         engine = self.engine
-        deep = settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
         for key in list(node):
             if key in REQUEST_SHAPE_KEYS or key == "extra_body":
                 continue
@@ -825,6 +916,8 @@ class RequestWalk:
             if key in END_USER_ID_KEYS:
                 continue
             if not deep and key not in PROVIDER_TEXT_KEYS:
+                if not _is_schema_container(key, value):
+                    node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
                 continue
             if _is_numeric_setting(key, value):
                 continue
@@ -980,7 +1073,9 @@ class RequestWalk:
         if isinstance(step, Tree):
             return self._tree_step(step, value, vault, profile, depth, max_depth, path, read)
         if isinstance(step, Request):
-            return self.redact_payload(value, vault, profile, depth=depth + step.deeper, max_depth=max_depth)
+            return self.redact_payload(
+                value, vault, profile, depth=depth + step.deeper, max_depth=max_depth, every_field=step.every_field
+            )
         if isinstance(step, EachValue):
             item = step.item
             return {
@@ -1279,7 +1374,9 @@ class RequestWalk:
                         if not structural or _is_named_structure(key, value)
                         else value
                     )
-                elif not keys_are_names and (key in TOKEN_ID_KEYS or _is_numeric_setting(key, value)):
+                elif not keys_are_names and (
+                    _is_numeric_setting(key, value) or (key in TOKEN_WEIGHT_KEYS and _is_token_weights(value))
+                ):
                     new_value = value
                 elif (
                     not keys_are_names
@@ -1287,6 +1384,19 @@ class RequestWalk:
                     and _is_media_field(key, value, lambda text: bool(engine.detect_spans(text, profile, formats_of_1_8=True)))
                 ):
                     new_value = engine._redact_media(key, value, vault, profile, restorable)
+                elif (
+                    max_string_length is not None
+                    and key == CONVERSE_SOURCE_KEY
+                    and isinstance(value, dict)
+                    and len(value) == 1
+                    and isinstance(value.get(CONVERSE_BYTES_KEY), str)
+                ):
+                    new_value = {
+                        CONVERSE_BYTES_KEY: self._converse_bytes(
+                            value[CONVERSE_BYTES_KEY], vault, profile, max_string_length,
+                            f"{json_path}.{key}.{CONVERSE_BYTES_KEY}", restorable, is_text_format(node.get("format")),
+                        )
+                    }
                 else:
                     schema_data = not keys_are_names and key in SCHEMA_VALUE_KEYWORDS
                     new_value = self._tree(
@@ -1330,6 +1440,24 @@ class RequestWalk:
             return engine._redact_number(node, vault, profile, restorable)
 
         return node
+
+    def _converse_bytes(
+        self,
+        encoded: str,
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        ceiling: int,
+        json_path: str,
+        restorable: bool,
+        declared_text: bool,
+    ) -> str:
+        """The bytes of a Converse media block: a file goes out as sent, encoded text is scanned
+        as text (`declared_text`: the document's `format` is a text format).
+        UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
+        engine = self.engine
+        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded) and _is_blob(encoded, ceiling):
+            return engine._handle_unmapped_blob(encoded, json_path, profile)
+        return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
 
     def _rename_keys(
         self,

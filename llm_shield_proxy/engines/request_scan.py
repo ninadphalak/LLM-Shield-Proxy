@@ -776,6 +776,33 @@ def _scan_url(
         raise _dlp_failure() from None
 
 
+async def scan_client_base_url(
+    header: str,
+    path: str,
+    query: str,
+    profile: Optional[CompiledProfile],
+    virtual_key_id: str,
+    request_id: Optional[str],
+) -> str:
+    """The path to forward for a base URL a client sent in `header`.
+
+    Its path and query follow REQUEST_PATH_PII_POLICY as the request's own do, off the event
+    loop and on the request's scan budget. The query is never forwarded. Raises RequestRefused.
+    """
+
+    def scan() -> str:
+        with request_scan_budget():
+            return _scan_url(ROUTE_CATCH_ALL, path, query or None, profile, virtual_key_id, request_id).path
+
+    context = contextvars.copy_context()
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, functools.partial(context.run, scan))
+    except RequestRefused as refusal:
+        if refusal.error_type == "request_path_pii":
+            refusal.content["error"]["message"] = f"{header}: {refusal.content['error']['message']}"
+        raise
+
+
 # The entry.
 
 

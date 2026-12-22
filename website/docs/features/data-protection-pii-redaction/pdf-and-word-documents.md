@@ -5,7 +5,8 @@
 ## What It Does
 
 A client can send a document inside a request: an Anthropic `document` block with a base64
-source, an OpenAI `file` part, a Responses API `input_file`, or a Gemini `inlineData` part.
+source, an OpenAI `file` part, a Responses API `input_file`, a Gemini `inlineData` part, or a
+Bedrock Converse `document` block with `bytes`.
 Without this feature the proxy sends such a document to the provider as it is, because its
 bytes are binary: no detector can read text inside a compressed PDF stream or a zipped Word
 file.
@@ -43,6 +44,8 @@ The text keeps the request's shape:
 * An OpenAI `file` part becomes a `text` part, and a Responses `input_file` an `input_text` part.
   The text starts with `File: <file name>`.
 * A Gemini `inlineData` part becomes a `text` part.
+* A Bedrock Converse `document` block becomes a `text` block. The text starts with the
+  document's `context`, when it has one, then `File: <name>.<format>`.
 
 The values in that text are replaced by the request walk, as any message text is: the same
 stand-ins, the same session vault, and the reply gets the original values back. The layout,
@@ -89,7 +92,7 @@ The proxy recognises a document by its bytes and by what the client says it is:
 * **Other formats.** Spreadsheets, slides, legacy `.doc` files and other files are handled as
   before (see `UNMAPPED_BLOB_POLICY` and `REFERENCE_FIELD_SCAN`). A PDF with attached files or a Word
   file with embedded files (an embedded spreadsheet, for example) is unreadable.
-* **Documents sent by reference.** A `file_id` or URL source names a file the provider already
+* **Documents sent by reference.** A `file_id`, URL or `s3Location` source names a file the provider already
   has; its content never passes through the proxy. File uploads (multipart, and Gemini's upload
   API) are refused by the proxy.
 * **The stateless JSON-RPC branch** (`"jsonrpc": "2.0"` bodies) does not read documents.
