@@ -211,14 +211,16 @@ def test_a_large_binary_input_file_is_still_refused_under_the_block_policy(httpx
     assert status == 413 and len(httpx_mock.get_requests()) == before
 
 
+@pytest.mark.parametrize("offset", [0, 1_000])
 @pytest.mark.parametrize("size", [3_000, 50_000])
-def test_an_input_file_with_a_value_in_its_readable_edges_is_replaced(httpx_mock, vk, size):
+def test_an_input_file_with_a_value_in_its_readable_edges_is_replaced(httpx_mock, vk, size, offset):
     """As in a `data:` URI in the same field: the whole file gives way to the marker."""
-    data = HEADS["pdf"] + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", size)
+    data = HEADS["pdf"] + b"%" * offset + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", size)
     encoded = base64.b64encode(data).decode()
     for value in (encoded, f"data:application/pdf;base64,{encoded}"):
-        status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](value, "a.pdf"))
-        assert status == 200 and "[UNMAPPED_BLOB_PII_REDACTED]" in sent and encoded not in sent
+        for name in ("a.pdf", "notes.txt"):  # a wrong name does not skip the check
+            status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](value, name))
+            assert status == 200 and "[UNMAPPED_BLOB_PII_REDACTED]" in sent and encoded not in sent
 
 
 def test_text_that_is_not_base64_is_scanned_as_it_stands(httpx_mock, vk):
