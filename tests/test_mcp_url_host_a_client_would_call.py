@@ -156,7 +156,7 @@ def test_the_other_methods_are_covered(httpx_mock, role):
         f"[a](<http://{PUBLIC} x@{META}/>)",
         f"http://{PUBLIC} x@{META}...",
         f"https:443 https:443 x@{META}/",
-        f"see http://{PUBLIC}\nx@{META}",
+        f"see http://{PUBLIC}\nx\\@{META}",
         "\ufeff " + BAD,
     ],
 )
