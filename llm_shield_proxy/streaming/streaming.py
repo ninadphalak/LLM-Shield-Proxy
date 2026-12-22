@@ -1067,13 +1067,15 @@ class SSERehydrationBuffer:
         one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
+            held = min(len(self.content_buffer), MAX_HELD_IMAGE)
             self.content_buffer += delta_text
 
             if self.canary and text_holds_canary(self.content_buffer, self.canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
 
-            # Enforce maximum safety length on the buffer.
-            if len(self.content_buffer) > 64 * 1024:
+            # Enforce maximum safety length on the buffer. Text held for an open image does not
+            # make a chunk too long that would be read without it.
+            if len(self.content_buffer) > 64 * 1024 + held:
                 raise StreamCapacityExceeded("SSE buffer exceeded maximum safety threshold (backpressure protection)")
 
             # Fast path: with nothing to restore and no response scan, there is no work.

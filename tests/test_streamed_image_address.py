@@ -134,6 +134,13 @@ def test_held_text_is_not_restored_again_on_every_chunk(monkeypatch):
     assert sum(read) < 5 * len(text)
 
 
+@pytest.mark.parametrize("channel", ["chat", "messages", "responses", "gemini", "ollama"])
+def test_a_long_event_after_a_held_image_does_not_end_the_stream(httpx_mock, channel):
+    write = CHANNELS[channel][1]
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(piece)) for piece in ("![" + "a" * 2000, "b" * 65536)])
+    assert text == "![" + "a" * 2000 + "b" * 65536
+
+
 @pytest.mark.parametrize("count", [3, 300])
 def test_an_address_is_blocked_only_for_a_value_of_four_characters_or_more(count):
     vault = Vault(synthetic=False)
