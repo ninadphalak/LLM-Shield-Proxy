@@ -171,7 +171,7 @@ def test_an_address_is_blocked_only_for_a_value_of_four_characters_or_more(count
     assert not blocked("later-value")
     vault._register_restorable("later-value", "[L]")  # the session gains a value
     assert blocked("later-value")
-    vault.load_state({**vault.dump_state(), "original_to_token": {"other": "[O]"} | {f"n{n:04}": "" for n in range(count)}})
+    vault.load_state({**vault.dump_state(), "original_to_token": {"other": "[O]"} | {f"n{n:04}": "" for n in range(count + 50)}})
     assert blocked("other") and not blocked("later-value")
 
 
