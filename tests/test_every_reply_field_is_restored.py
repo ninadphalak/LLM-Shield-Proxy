@@ -369,7 +369,7 @@ def test_a_reply_of_many_strings_is_searched_once_per_stand_in_of_the_reply():
     assert _stand_ins(reply, vault) == ("filler7@example.org",)
     restored = restore_reply(reply, vault, budget)
     assert restored["choices"][0]["message"]["content"] == "Mail real7@corp.example"
-    assert restored["choices"][0]["logprobs"] == reply["choices"][0]["logprobs"]
+    assert restored["choices"][0]["logprobs"] is None  # the tokens of a text that changed
     assert budget.calls == 1
 
 

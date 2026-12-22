@@ -692,7 +692,8 @@ def test_an_ordinary_stream_never_reaches_the_fallback(httpx_mock, monkeypatch, 
     monkeypatch.setattr(streaming, "restore_unread_event", unexpected)
     monkeypatch.setattr(streaming, "parse_lenient", unexpected)
 
-    text = ask(httpx_mock, lambda tag: ordinary())
+    # A comment is text and has no event to be read as.
+    text = ask(httpx_mock, lambda tag: [frame for frame in ordinary() if not frame.startswith(":")])
 
     assert said(text) == "Sure, here is caf\u00e9 \U0001f600\n\n```py\nx = {'a': 1} done"
 

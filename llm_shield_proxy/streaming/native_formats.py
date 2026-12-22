@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import logging
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote_plus
 
 import orjson as json
@@ -36,6 +36,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
+from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
@@ -49,6 +50,7 @@ from llm_shield_proxy.streaming.streaming import (
     _SiblingPathTails,
     drain_window,
     event_json,
+    event_repeats_a_key,
     one_line,
     parse_lenient,
     redact_model_originated_text,
@@ -361,6 +363,12 @@ class NativeRestorer:
                 holder[field] += tail
             elif tail:
                 frames.append(self._frame(key, tail))
+        for holder in (event, *_list(event.get("candidates"))):
+            if isinstance(holder, dict) and (holder.get("logprobs") or holder.get("logprobsResult")):
+                # Tokens of a text that changed, or that is still held.
+                before = dict(holder)
+                match_text(holder, self._changed or any(w.content_buffer for w in self._windows.values()), self._whole)
+                self._changed = self._changed or holder != before
         # The held text and the scan above are kept whatever happens below: a shape the walk
         # does not expect leaves the rest of the event unrestored, never unscanned.
         try:
@@ -424,7 +432,8 @@ def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: 
 
 
 async def rehydrate_native_stream(
-    raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None
+    raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None,
+    finish: Optional[Callable[[bytes], bytes]] = None,
 ) -> AsyncGenerator[bytes, None]:
     """A Gemini SSE stream or an Ollama NDJSON stream, restored line by line as it arrives.
 
@@ -438,6 +447,7 @@ async def rehydrate_native_stream(
     scanned with response redaction on, and every whole stand-in in it restored. The last line
     is handled even without a newline.
     Work on a line or an event longer than 64 KiB runs in a worker thread, in order.
+    `finish` is applied to each piece of output, last (see `json_rpc.py`).
     """
     from llm_shield_proxy.api.main import app_state
     from llm_shield_proxy.observability.audit import AuditLogger
@@ -489,6 +499,8 @@ async def rehydrate_native_stream(
         else:
             frames, restored, changed = restorer.process(event, redact)
         out = [encoded(frame, eol, True) for frame in frames]
+        if not changed and redact and isinstance(event, dict):
+            changed = await event_repeats_a_key(payload)  # then written again from what was scanned
         out.append(encoded(restored, eol, False) if changed else (line + end).encode("utf-8"))
         return out
 
@@ -561,7 +573,7 @@ async def rehydrate_native_stream(
             yield native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
 
     async def inner() -> AsyncGenerator[bytes, None]:
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
         complete = False
         try:
             async for chunk in raw_stream:
@@ -597,6 +609,8 @@ async def rehydrate_native_stream(
     span = tracer.start_span("buffer_flush")
     try:
         async for piece in inner():
+            if finish is not None:
+                piece = finish(piece)
             attestation.update(piece)
             yield piece
     finally:

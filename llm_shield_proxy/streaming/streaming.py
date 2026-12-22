@@ -14,7 +14,7 @@ import logging
 import math
 import re
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
 
 import orjson as json
 
@@ -31,6 +31,7 @@ from llm_shield_proxy.security.canary import (
 )
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
+from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +344,9 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     return redacted
 
 
-def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset = frozenset()) -> Any:
+def redact_model_originated_tree(
+    node: Any, vault: "Vault", skip_keys: frozenset = frozenset(), arguments: bool = False
+) -> Any:
     """Recursively redact model-originated PII in EVERY string a response carries.
 
     Shape-following walkers are how response redaction gets quietly bypassed. A walker
@@ -361,20 +364,26 @@ def redact_model_originated_tree(node: Any, vault: "Vault", skip_keys: frozenset
 
     `skip_keys` exists for the streaming caller, whose ordered content channel is already
     handled by the retention buffer. The non-streaming caller passes nothing: there is no
-    buffer, so content must be scanned here or not at all.
+    buffer, so content must be scanned here or not at all. `arguments` is True inside a tool
+    call's decoded arguments, where a key named `logprobs` is the caller's own.
     """
     if isinstance(node, dict):
         sealed = sealed_keys(node)
-        return {
+        out = {
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
-                else redact_model_originated_tree(value, vault, skip_keys)
+                else redact_model_originated_tree(
+                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments")
+                )
             )
             for key, value in node.items()
         }
+        if not arguments and (node.get("logprobs") or node.get("logprobsResult")):
+            match_text(out, out != node, lambda text: redact_model_originated_text(text, vault))
+        return out
     if isinstance(node, list):
-        return [redact_model_originated_tree(item, vault, skip_keys) for item in node]
+        return [redact_model_originated_tree(item, vault, skip_keys, arguments) for item in node]
     if isinstance(node, str):
         return redact_model_originated_text(node, vault)
     return node
@@ -542,8 +551,13 @@ def _redact_sibling_strings(
     residue, and the fix is a reduction in disclosure rather than an elimination of it.
     Passing no `tails` keeps the older chunk-local behaviour, which is what the
     non-streaming callers want: they have no stream to join across.
+
+    The token lists of log probabilities are dropped: the text they repeat is held back and
+    leaves in other events.
     """
     if isinstance(node, dict):
+        if (node.get("logprobs") or node.get("logprobsResult")) and not in_arguments(path):
+            node = without_logprobs(node)
         sealed = sealed_keys(node)
         return {
             key: (
@@ -622,12 +636,40 @@ async def _parse_loose(data: str, large: int) -> Any:
     return node
 
 
+def _is_json_body(text: str) -> bool:
+    return text.lstrip()[:1] in ("{", "[") and parse_lenient(text) is not NOT_JSON
+
+
+def repeats_a_key(data: str) -> bool:
+    """True when an object in `data` holds one key twice: a parser keeps the last value, and the
+    client may read the first, which nothing here has seen. Also when that cannot be told."""
+    repeated = False
+
+    def pairs(items: List[Tuple[str, Any]]) -> None:
+        nonlocal repeated
+        repeated = repeated or len({key for key, _ in items}) != len(items)
+
+    try:
+        stdlib_json.loads(data, object_pairs_hook=pairs)
+    except (ValueError, RecursionError):
+        return True
+    return repeated
+
+
+async def event_repeats_a_key(data: str) -> bool:
+    """`repeats_a_key`, in a worker thread for a large event."""
+    large = len(data) > 64 * 1024
+    return await asyncio.to_thread(repeats_a_key, data) if large else repeats_a_key(data)
+
+
 class _UpstreamPieces:
     """The upstream's pieces, with an empty one in between when `again` is set: lines already
-    read are waiting to be handled."""
+    read are waiting to be handled. After the last piece, a line break when `ends_open()`: the
+    last line is a whole JSON body with no line break of its own."""
 
-    def __init__(self, source: AsyncIterator[bytes]) -> None:
+    def __init__(self, source: AsyncIterator[bytes], ends_open: Callable[[], bool]) -> None:
         self._source = source.__aiter__()
+        self._ends_open = ends_open
         self.again = False
 
     def __aiter__(self) -> "_UpstreamPieces":
@@ -637,7 +679,12 @@ class _UpstreamPieces:
         if self.again:
             self.again = False
             return b""
-        return await self._source.__anext__()
+        try:
+            return await self._source.__anext__()
+        except StopAsyncIteration:
+            if self._ends_open():
+                return b"\n"
+            raise
 
 
 class _EventBudget:
@@ -1013,6 +1060,7 @@ async def rehydrate_sse_stream(
     request_id: Optional[str] = None,
     client_format: str = "openai",
     hide_added_usage: bool = False,
+    finish: Optional[Callable[[bytes], bytes]] = None,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -1025,6 +1073,8 @@ async def rehydrate_sse_stream(
     usage. Metering still reads it, but the client gets the stream the provider would have
     sent it without the request: no usage-only chunk and no `"usage": null` on a chunk
     that carries choices.
+
+    `finish` is applied to each piece of output, last (see `json_rpc.py`).
     """
     native_anthropic = client_format == "anthropic"
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -1357,7 +1407,8 @@ async def rehydrate_sse_stream(
                     raise StreamCapacityExceeded("Rehydrated citation exceeded maximum safe length") from exc
                 raise
 
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # A byte order mark before the first line is not part of it.
+        decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
 
         def _bounded_output(piece: bytes) -> bytes:
             if len(piece) > max_output_piece_bytes:
@@ -1378,7 +1429,7 @@ async def rehydrate_sse_stream(
         # Bounded by MAX_HELD_FIELD_LINES and MAX_HELD_FIELD_BYTES.
         held_fields: List[str] = _new_field_hold()
         held_bytes = 0
-        upstream_pieces = _UpstreamPieces(raw_stream)
+        upstream_pieces = _UpstreamPieces(raw_stream, lambda: _is_json_body(line_accumulator))
         stream_has_event_headers = False
         # True after a usage chunk the client did not ask for was dropped: the blank line
         # that ends its event goes with it.
@@ -1411,7 +1462,11 @@ async def rehydrate_sse_stream(
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
                     window.content_buffer = held_before.get(window_key, "")
-            args = (data, vault, sibling_tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
+            return await _restore_unread(data, received, sibling_tails)
+
+        async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
+            """`received` with `data`, the part of it that is not white space or a field name, restored."""
+            args = (data, vault, tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
             if len(data) > RESPONSES_INLINE_EVENT_CHARS:
                 # As for a large Responses event: off the event loop, and awaited, so in order.
                 restored = await asyncio.to_thread(restore_unread_event, *args)
@@ -1422,6 +1477,12 @@ async def rehydrate_sse_stream(
             # The data is the end of the line but for white space.
             head, _, rest = received.rpartition(data)
             return head + restored + rest
+
+        async def _restore_plain_line(line: str, stripped: str) -> str:
+            """A line that is no `data:` line: a comment, an unknown field, or part of a reply that
+            is not a stream. Its JSON is one event of many; its text belongs to no other line."""
+            tails = sibling_tails if stripped[0] in "{[" else _SiblingPathTails()
+            return await _restore_unread(stripped, line, tails)
 
         def _responses_tails() -> Iterator[bytes]:
             """Held Responses API text, as delta events, for a stream that ends early."""
@@ -1491,7 +1552,8 @@ async def rehydrate_sse_stream(
                         translated_line = False
 
                         if stripped.startswith(":"):
-                            # A comment pairs with nothing: written straight through.
+                            # A comment pairs with nothing: written at once.
+                            line = await _restore_plain_line(line, stripped)
                             for ready in _queue_output((line + "\n").encode("utf-8")):
                                 yield ready
                             continue
@@ -1501,6 +1563,8 @@ async def rehydrate_sse_stream(
                             # inserted before this event cannot be written under its header.
                             if stripped.startswith("event:"):
                                 stream_has_event_headers = True
+                            elif not stripped.startswith(("id:", "retry:")):
+                                line = await _restore_plain_line(line, stripped)
                             size = len(line.encode("utf-8")) + 1
                             if held_fields and (
                                 len(held_fields) >= MAX_HELD_FIELD_LINES
@@ -1627,9 +1691,13 @@ async def rehydrate_sse_stream(
                                     # (choice position, path inside the delta, text). Set aside
                                     # from the sibling sweep below, as content is.
                                     windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
+                                    # Choices with log probabilities, and what they held as received.
+                                    with_logprobs: List[Tuple[Dict[str, Any], str]] = []
                                     for choice_position, choice in enumerate(choices):
                                         if not isinstance(choice, dict):
                                             continue
+                                        if choice.get("logprobs"):
+                                            with_logprobs.append((choice, event_json(without_logprobs(choice))))
                                         # Legacy /v1/completions: the text is the choice's own
                                         # channel, and a finished choice takes its tail with it.
                                         if "delta" not in choice and isinstance(choice.get("text"), str):
@@ -1711,6 +1779,12 @@ async def rehydrate_sse_stream(
                                             # Borrow the drained window rather than opening one.
                                             sibling_buffer = sibling_buffer or drained
                                         choice["delta"] = delta
+                                    for choice, as_received in with_logprobs:
+                                        # Tokens of a text that changed, or that is still held.
+                                        index = _entry_index(choice)
+                                        held = any(w.content_buffer for key, w in buffers.items() if key[0] == index)
+                                        changed = held or event_json(without_logprobs(choice)) != as_received
+                                        match_text(choice, changed, _restore_whole)
                                     if sibling_buffer is None:
                                         # An event can carry only sibling fields.
                                         sibling_buffer = next(iter(buffers.values()), None)
@@ -1966,6 +2040,14 @@ async def rehydrate_sse_stream(
                                                 _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
+                                if (
+                                    line is received
+                                    and not drop_event
+                                    and settings.ENABLE_RESPONSE_PII_REDACTION
+                                    and await event_repeats_a_key(sse_payload)
+                                ):
+                                    # Written again from what was scanned.
+                                    line = f"data: {event_json(data_obj)}"
                             except Exception as exc:  # noqa: BLE001
                                 line = await _restore_failed_event(exc, sse_payload, received)
                                 # Held text this event had released is back in its window, but
@@ -2189,6 +2271,8 @@ async def rehydrate_sse_stream(
     try:
         async for outgoing_chunk in _inner_stream():
             emitted_chunks += 1
+            if finish is not None:
+                outgoing_chunk = finish(outgoing_chunk)
             attestation.update(outgoing_chunk)
             yield outgoing_chunk
     finally:

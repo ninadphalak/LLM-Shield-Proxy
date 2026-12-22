@@ -47,8 +47,14 @@ A: No, the proxy emits standard OpenAI-style SSE framing. However, custom protoc
 **Q: What happens if the upstream provider sends malformed SSE JSON?**
 A: Each `data:` line is read on its own, and NaN or Infinity is read as `null`. A line that still is not JSON is not repaired. Its placeholders are restored, its text is scanned when `ENABLE_RESPONSE_PII_REDACTION` is on, and it is sent on at once as one line. An event written over several `data:` lines is handled that way line by line.
 
+**Q: What happens if the provider answers a stream request with one JSON body?**
+A: The body is handled as a reply that is not streamed: placeholders are restored, response redaction and the canary check apply, and the client gets it with the provider's status and content type. In a real stream, a comment or any other line that is not a `data:`, `event:`, `id:` or `retry:` line is restored and scanned as text.
+
+**Q: What happens to `logprobs`?**
+A: They repeat the text token by token. An event whose text the proxy changed or partly holds back loses its token list. With `ENABLE_RESPONSE_PII_REDACTION` on, no streamed event carries one.
+
 ## Practical Effect
 This feature safely rehydrates masked PII on streaming responses without waiting for the entire generation to finish. It preserves incremental streaming delivery while ensuring split tokens do not bypass redaction rules.
 
 ## Related Tests
-Tests: [`tests/test_streaming.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_streaming.py), [`tests/test_stream_events_that_do_not_parse.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stream_events_that_do_not_parse.py).
+Tests: [`tests/test_streaming.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_streaming.py), [`tests/test_stream_events_that_do_not_parse.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stream_events_that_do_not_parse.py), [`tests/test_replies_that_are_not_a_stream.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_replies_that_are_not_a_stream.py), [`tests/test_logprobs_follow_the_text.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_logprobs_follow_the_text.py).
