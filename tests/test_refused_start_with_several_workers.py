@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import pytest
 
@@ -40,63 +40,33 @@ MARKER = "VALUE" + "MUSTNOTPRINT"
 # Files a case names, written into the folder the command starts from.
 FILES = {
     "bad.yaml": "roles: [\n",
-    "bad-regex.yaml": f"custom_patterns:\n  - name: ACME\n    pattern: '([{MARKER}'\n",
-    "colon.yaml": "custom_patterns:\n  - name: 'ACME:ID'\n    pattern: 'ACME-[0-9]{6}'\n",
-    "model.onnx": "not a model\n",
     "audit.jsonl": f"{MARKER} is not json\n",
+    "no-hash.jsonl": '{"sequence": 4}\n',
 }
-# Read by every Python process a case starts: hides a library, or breaks the crypto self-test.
-SITECUSTOMIZE = """
-import importlib.machinery, os, sys
-for name in os.environ.get("HIDE", "").split():
-    sys.modules[name] = None
-class BrokenSelfTest:
-    def find_spec(self, name, path=None, target=None):
-        if name != "llm_shield_proxy.security.fips_kat":
-            return None
-        spec = importlib.machinery.PathFinder.find_spec(name, path)
-        load = spec.loader.exec_module
-        def exec_module(module):
-            load(module)
-            module.test_sha256_kat = lambda: False
-        spec.loader.exec_module = exec_module
-        return spec
-if os.environ.get("BREAK_FIPS"):
-    sys.meta_path.insert(0, BrokenSelfTest())
-"""
+# Read by every Python process a case starts: hides a library.
+SITECUSTOMIZE = "import os, sys\nfor name in os.environ.get('HIDE', '').split():\n    sys.modules[name] = None\n"
 
 # case: (settings, what the one refusal line names)
 REFUSED: Dict[str, Any] = {
     "custom patterns file missing": ({"CUSTOM_REGEX_PATH": "none.yaml"}, "CUSTOM_REGEX_PATH"),
-    "custom pattern RE2 does not take": ({"CUSTOM_REGEX_PATH": "bad-regex.yaml"}, "entry 1 (ACME)"),
-    "custom pattern name Redis cannot hold": (
-        {"CUSTOM_REGEX_PATH": "colon.yaml", "REDIS_URL": "redis://127.0.0.1:1/0"}, "has a ':' in its name"),
     "name model missing": ({"ENABLE_TIER3_ONNX_NER": "true", "ONNX_MODEL_PATH": "none.onnx"}, "ONNX_MODEL_PATH"),
     "name service URL not http": ({"NER_PLUGIN_URL": f"ftp://{MARKER}/x"}, "NER_PLUGIN_URL"),
-    "name service outside the network": ({"NER_PLUGIN_URL": "http://8.8.8.8/x"}, "NER_PLUGIN_URL"),
-    "allow list entry with a wildcard inside": ({"REDACTION_ALLOW_VALUES": f"a*{MARKER}"}, "REDACTION_ALLOW_VALUES entry 1"),
     "query name that is a credential": ({"QUERY_FORWARD_ALLOW": "api_key"}, "QUERY_FORWARD_ALLOW"),
     "documents without the reader": ({"DOCUMENT_SCAN": "block", "HIDE": "pypdf"}, "pypdf"),
     "Bedrock signing without botocore": ({"BEDROCK_AUTH": "sigv4", "HIDE": "botocore"}, "botocore"),
     "audit log without a path": ({"AUDIT_DURABILITY": "required"}, "AUDIT_DURABLE_PATH"),
-    "audit log that cannot be continued": (
+    "audit log that is not JSON": (
         {"AUDIT_DURABILITY": "required", "AUDIT_DURABLE_PATH": "audit.jsonl"}, "The audit log could not be set up"),
-    "ext_proc without its library": ({"ENABLE_EXT_PROC": "true", "HIDE": "grpclib"}, "library grpclib is not installed"),
-    "crypto self-test": ({"FIPS_STRICT_MODE": "true", "BREAK_FIPS": "1"}, "FIPS_STRICT_MODE"),
-    "Vault settings": (
-        {"ENABLE_VAULT_SECRETS": "true", "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_SECRET_PATH": MARKER, "VAULT_AUTH_METHOD": "TOKEN"},
-        "VAULT_TOKEN is required"),
+    "audit log with no hash": (
+        {"AUDIT_DURABILITY": "durable", "AUDIT_DURABLE_PATH": "no-hash.jsonl"}, "The audit log could not be set up"),
     "certificate of the server missing": ({"TLS_CERT_FILE": "none.pem", "TLS_KEY_FILE": "none.pem"}, "TLS_CERT_FILE"),
+    "certificate of the server not PEM": ({"TLS_CERT_FILE": "bad.yaml", "TLS_KEY_FILE": "bad.yaml"}, "TLS_CERT_FILE"),
     "CA file missing": ({"CA_BUNDLE_FILE": "none.pem"}, "CA_BUNDLE_FILE"),
-    "client certificate not PEM": (
-        {"OUTBOUND_CLIENT_CERT": "model.onnx", "OUTBOUND_CLIENT_KEY": "model.onnx"}, "OUTBOUND_CLIENT_CERT"),
+    "client certificate missing": ({"OUTBOUND_CLIENT_CERT": "none.pem", "OUTBOUND_CLIENT_KEY": "none.pem"}, "OUTBOUND_CLIENT_CERT"),
     "weak encryption key": ({"SHIELD_ENCRYPTION_KEY": WEAK_KEY}, "SHIELD_ENCRYPTION_KEY"),
 }
-# The app has these lines of its own, or gets them another way, so the two must say the same.
-SAME_LINE = {
-    "ext_proc without its library", "crypto self-test", "Vault settings", "weak encryption key", "audit log without a path",
-    "custom patterns file missing", "custom pattern RE2 does not take", "documents without the reader",
-}
+# The file and TLS checks have a line of their own. Every other line is the one-worker line.
+OWN_LINE = ("missing", "not PEM")
 
 
 def _site(folder: Path) -> str:
@@ -122,7 +92,7 @@ def test_a_refused_start_with_two_workers_exits_with_status_2(case, app_dir, tmp
     assert len(refusal) == 1, output[-3000:]
     for value in (MARKER, WEAK_KEY, CLIENT_KEY):
         assert value not in output
-    if case in SAME_LINE:
+    if not case.endswith(OWN_LINE):
         one_worker, output = _refused(app_dir, **extra)
         assert one_worker == 2 and any(refusal[0] in line for line in output.splitlines()), output[-3000:]
 
@@ -151,7 +121,7 @@ def test_the_check_opens_no_connection_and_loads_no_engine(case, app_dir):  # no
         "from llm_shield_proxy.core.startup_checks import refusal_before_workers\n"
         "def network(*args, **kwargs): raise SystemExit('used the network')\n"
         "socket.getaddrinfo = socket.create_connection = socket.socket.connect = network\n"
-        "assert refusal_before_workers(settings, 2) == ''\n"
+        "assert refusal_before_workers(settings) == ''\n"
         "heavy = ('llm_shield_proxy.engines.pii_engine', 'llm_shield_proxy.api.main', 'onnxruntime', 'redis', 'httpx')\n"
         "print([n for n in heavy if n in sys.modules])\n"
     )
@@ -194,32 +164,23 @@ def _stop_workers(proc: subprocess.Popen) -> None:
 # --- Checks made in this process ----------------------------------------------------------
 
 
-def test_the_ext_proc_listener_is_opened_once_per_worker_and_closed(tmp_path, monkeypatch):
-    opened: List[Any] = []
-    if os.name == "nt":
-        import socket
+def test_the_app_and_the_check_give_the_same_line_byte_for_byte(monkeypatch):
+    """The lines as they were before both sides took them from one function."""
+    from llm_shield_proxy.engines import crypto_vault
+    from llm_shield_proxy.observability.audit_sink import sink_refusal
 
-        real = socket.socket
-
-        class OnAFreePort(real):  # type: ignore[misc, valid-type]
-            """The listener's fixed port may be in use on this machine; the first free one stands for it."""
-
-            def bind(self, address: Any) -> None:
-                super().bind((address[0], opened[0].getsockname()[1] if opened else 0))
-                opened.append(self)
-
-        monkeypatch.setattr(socket, "socket", OnAFreePort)
-        startup_checks._check_ext_proc_listener("unused", 1)
-        opened.clear()
-        with pytest.raises(startup_checks.StartupRefusal, match="ENABLE_EXT_PROC=false"):
-            startup_checks._check_ext_proc_listener("unused", 2)  # Windows: one port for all workers
-        return
-    monkeypatch.chdir(tmp_path)  # a socket path has room for about 100 characters
-    startup_checks._check_ext_proc_listener("sockets/ext_proc.sock", 2)
-    assert list((tmp_path / "sockets").iterdir()) == []
-    (tmp_path / "file").write_text("", encoding="utf-8")
-    with pytest.raises(startup_checks.StartupRefusal, match="EXT_PROC_SOCK_PATH"):
-        startup_checks._check_ext_proc_listener("file/ext_proc.sock", 2)
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", WEAK_KEY)
+    with pytest.raises(startup_checks.StartupRefusal) as refused:
+        crypto_vault.enforce_encryption_key_policy()
+    assert str(refused.value) == startup_checks.refusal_before_workers(settings) == (
+        "SHIELD_ENCRYPTION_KEY is one byte repeated, so anyone could read the values it protects. Generate a key with: "
+        'python -c "import secrets; print(secrets.token_hex(32))" and set SHIELD_ENCRYPTION_KEY to its output on every '
+        "replica at once. Tokens made with the old key stop decrypting."
+    )
+    assert sink_refusal(ValueError("AUDIT_DURABLE_PATH is required\n when AUDIT_DURABILITY=required")) == (
+        "The audit log could not be set up: AUDIT_DURABLE_PATH is required when AUDIT_DURABILITY=required. "
+        "Fix AUDIT_DURABILITY and AUDIT_DURABLE_PATH."
+    )
 
 
 def test_a_tls_file_the_app_does_not_use_or_must_ask_about_is_no_refusal(tmp_path, monkeypatch):
@@ -229,17 +190,17 @@ def test_a_tls_file_the_app_does_not_use_or_must_ask_about_is_no_refusal(tmp_pat
     # With INSECURE_SKIP_VERIFY the CA file is not read, so a missing one never stopped the start.
     monkeypatch.setattr(settings, "INSECURE_SKIP_VERIFY", True)
     monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(tmp_path / "none.pem"))
-    assert startup_checks.refusal_before_workers(settings, 2) == ""
+    assert startup_checks.refusal_before_workers(settings) == ""
     # A key with a password: the server asks for it. The check neither asks nor refuses.
     key = tmp_path / "key.pem"
     key.write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"made-up")))
     import certifi
 
-    assert startup_checks.refusal_before_workers(settings, 2, (certifi.where(), str(key), None)) == ""
+    assert startup_checks.refusal_before_workers(settings, (certifi.where(), str(key), None)) == ""
 
 
 def test_logging_is_as_before_after_the_check():
     before = logging.root.manager.disable
-    startup_checks.refusal_before_workers(settings, 2)
+    startup_checks.refusal_before_workers(settings)
     assert logging.root.manager.disable == before

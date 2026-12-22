@@ -80,24 +80,22 @@ Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
 audit signing key refusals and the audit-log one still print a traceback, because they
 happen while the app is loaded.
 
-With more than one worker (`--workers` or `WORKERS`), the command first checks what the settings
-and the local files decide. It prints one line, exits with status 2 and starts no worker for:
+With more than one worker (`--workers` or `WORKERS`), the command first checks what it can without
+loading the app. It prints one line, exits with status 2 and starts no worker for:
 
-- a setting that is not valid, a settings file it rejects, or a URL setting that is not usable
-- the policy file, the audit signing key, or the audit-log settings and the end of an existing audit file
-- a custom patterns file that is missing, or has a pattern or a form the proxy does not accept
-- a name model file or its `tokenizer.json` that is missing or cannot be read
-- an optional library that a setting needs and that is not installed
-- a `NER_PLUGIN_URL` that is not usable, or that holds a public IP address
-- a credential name in `QUERY_FORWARD_ALLOW`, or a `REDACTION_ALLOW_VALUES` list over its bounds
-- a weak `SHIELD_ENCRYPTION_KEY`, missing Vault login settings, or a failed FIPS self-test
-- a TLS certificate, key or CA file that cannot be used, or an ext_proc listener that cannot open
+- a setting that is not valid, a settings file it rejects, a URL setting (`NER_PLUGIN_URL` included)
+  that is not usable, or a credential name in `QUERY_FORWARD_ALLOW`
+- a policy file, an audit signing key or an audit log that cannot be used
+- a file that is missing or cannot be read: `CUSTOM_REGEX_PATH`, `ONNX_MODEL_PATH`, `CA_BUNDLE_FILE`
+  or an outbound client certificate or key
+- an inbound TLS certificate, key or client CA file that cannot be used
+- `DOCUMENT_SCAN` without pypdf, or `BEDROCK_AUTH=sigv4` without botocore
+- a weak `SHIELD_ENCRYPTION_KEY`, when `ENABLE_VAULT_SECRETS` is off
 
-Some refusals need the detection engine or a service, so only a worker can make them: a name model
-that does not load, a key in `REDACTION_ALLOW_VALUES`, an unknown type in
-`REDACTION_DISABLED_TYPES`, a `NER_PLUGIN_URL` host name outside your network, and Vault secrets
-that cannot be loaded or hold a weak encryption key. After one of these, a command with several
-workers prints the line and can exit with status 0, or start the worker again. Plain
+Every other refusal is made inside a worker: what a custom patterns file, a name model or an outbound
+certificate file contains, `REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, a name service
+outside your network, Vault, the ext_proc listener and the FIPS self-test. The worker prints its line,
+but the command can then exit with status 0 or start the worker again. Plain
 `uvicorn llm_shield_proxy.api.main:app --workers 2` does that after every refusal. Where a process
 supervisor reads the exit status, check `/readyz` as well, or run one worker per container.
 

@@ -163,7 +163,7 @@ def main() -> None:
 
     if args.workers > 1 or args.reload:
         inbound_tls = (args.tls_cert_file, args.tls_key_file, args.client_ca_file) if "ssl_certfile" in kwargs else ()
-        refusal = refusal_before_workers(settings, args.workers, inbound_tls)
+        refusal = refusal_before_workers(settings, inbound_tls)
         if refusal:
             print(refusal, file=sys.stderr)
             sys.exit(EXIT_BAD_SETTING)

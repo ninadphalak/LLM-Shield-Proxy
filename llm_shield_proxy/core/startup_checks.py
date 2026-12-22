@@ -203,8 +203,8 @@ def configured_audit_key(settings: Any) -> Any:
         ) from None
 
 
-def refusal_before_workers(settings: Any, workers: int = 1, inbound_tls: Tuple[Optional[str], ...] = ()) -> str:
-    """The refusal line for what the settings and the local files alone decide, or "".
+def refusal_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...] = ()) -> str:
+    """The refusal line for what can be decided without the app, or "".
 
     uvicorn runs several workers in processes of their own. When one refuses to start, the
     parent ends with exit status 0 or starts the worker again, so the command looks before it
@@ -216,7 +216,7 @@ def refusal_before_workers(settings: Any, workers: int = 1, inbound_tls: Tuple[O
     before = logging.root.manager.disable
     logging.disable(logging.WARNING)  # each worker logs its warnings itself
     try:
-        _check_before_workers(settings, workers, inbound_tls)
+        _check_before_workers(settings, inbound_tls)
     except StartupRefusal as refused:
         return str(refused)
     finally:
@@ -224,68 +224,50 @@ def refusal_before_workers(settings: Any, workers: int = 1, inbound_tls: Tuple[O
     return ""
 
 
-def _check_before_workers(settings: Any, workers: int, inbound_tls: Tuple[Optional[str], ...]) -> None:
+def _check_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...]) -> None:
+    """Only rules a worker's own function decides, called here, and "the file can be read"."""
+    from importlib.util import find_spec
+
+    from llm_shield_proxy.engines.document_scan import reader_problem
+    from llm_shield_proxy.security.key_strength import weak_key_refusal
+
     if inbound_tls:
         _check_inbound_tls(*inbound_tls)
     configured_audit_key(settings)
     _check_audit_log(settings)
-    refusal = settings.load_policies_at_start()[0]
-    if refusal:
-        raise StartupRefusal(refusal)
-    if settings.CUSTOM_REGEX_PATH and settings.CUSTOM_REGEX_ON_ERROR != "warn":
-        _check_custom_patterns_file(settings)
-    _check_libraries_and_model_files(settings)
+    _check_files_are_readable(settings)
+    name_service_problem = ""
     if (settings.NER_PLUGIN_URL or "").strip():
-        _check_name_service_url(settings)
-    from llm_shield_proxy.engines.redaction_choices import allow_list
+        from llm_shield_proxy.engines.ner_plugin import url_problem
 
-    problems = allow_list(settings.REDACTION_ALLOW_VALUES)[1]
-    refusal = query_forward_refusal(settings) or (f"{problems[0]}. Fix the setting or unset it." if problems else "")
+        name_service_problem = url_problem(settings.NER_PLUGIN_URL.strip())
+    refusal = (
+        settings.load_policies_at_start()[0]
+        # The two libraries are looked up first: importing them takes time and memory.
+        or (reader_problem() if find_spec("pypdf") is None else "")
+        or (bedrock_sigv4_check(settings)[0] if find_spec("botocore") is None else "")
+        or name_service_problem
+        or query_forward_refusal(settings)
+        # With Vault on the key can come from there, so only a worker knows it.
+        or ("" if settings.ENABLE_VAULT_SECRETS else weak_key_refusal(settings.SHIELD_ENCRYPTION_KEY, settings.removed_settings_text()))
+    )
     if refusal:
         raise StartupRefusal(refusal)
-    if settings.FIPS_STRICT_MODE:
-        from llm_shield_proxy.security.fips_kat import run_fips_kat_self_test
-
-        if not run_fips_kat_self_test():
-            raise StartupRefusal(
-                "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
-                "Reinstall the cryptography package and its OpenSSL, then start again."
-            )
-    if settings.ENABLE_VAULT_SECRETS:
-        _check_vault_settings(settings)  # the encryption key can come from Vault: a worker checks it
-    else:
-        from llm_shield_proxy.security.key_strength import encryption_key_problem, weak_key_message
-
-        weak = encryption_key_problem(settings.SHIELD_ENCRYPTION_KEY)
-        if weak:
-            raise StartupRefusal(f"{weak_key_message(weak)} {settings.removed_settings_text()}".rstrip())
-    _check_outbound_tls(settings)
-    if _ext_proc_asked_for(settings):
-        _check_ext_proc_listener(settings.EXT_PROC_SOCK_PATH, workers)
-
-
-class _KeyHasAPassword(Exception):
-    """The server asks for the password itself; the check must not ask too."""
-
-
-def _load_pair(context: Any, cert: str, key: str) -> None:
-    def password() -> str:
-        raise _KeyHasAPassword
-
-    try:
-        context.load_cert_chain(cert, key, password)
-    except _KeyHasAPassword:
-        pass
 
 
 def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
+    """Load the files with the function uvicorn's workers use."""
     import ssl
 
     try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        _load_pair(context, cert, key)
-        if client_ca:
-            context.load_verify_locations(client_ca)
+        with open(key, "rb") as stream:
+            if b"ENCRYPTED" in stream.read():
+                return  # the server asks for the password; asking here too would be one time more
+        from uvicorn.config import create_ssl_context
+
+        create_ssl_context(cert, key, None, ssl.PROTOCOL_TLS_SERVER, ssl.CERT_NONE, client_ca, None)
+    except (ImportError, TypeError):
+        return  # another uvicorn: its workers decide
     except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
         raise StartupRefusal(
             f"The files for inbound TLS cannot be used ({type(exc).__name__}). "
@@ -293,235 +275,42 @@ def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
         ) from exc
 
 
-def _check_outbound_tls(settings: Any) -> None:
-    """The CA and client certificate files api.main's build_upstream_client reads."""
-    import os
-    import ssl
-
-    mtls = settings.ENABLE_MTLS
-    ca = None if settings.INSECURE_SKIP_VERIFY else settings.CA_BUNDLE_FILE or (mtls and settings.SSL_CA_BUNDLE_PATH)
-    cert, key = settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY
-    if mtls and not (cert and key):
-        cert, key = settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH
-    try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        if ca and not os.path.isdir(ca):
-            context.load_verify_locations(ca)
-        if cert and key:
-            _load_pair(context, cert, key)
-    except (OSError, ValueError) as exc:
-        raise StartupRefusal(
-            f"The TLS files for calls to the provider cannot be used ({type(exc).__name__}). Fix "
-            "CA_BUNDLE_FILE, OUTBOUND_CLIENT_CERT and OUTBOUND_CLIENT_KEY, or with ENABLE_MTLS the SSL_ settings."
-        ) from exc
-
-
 def _check_audit_log(settings: Any) -> None:
-    """The audit file's folder and its last record. A worker reads every record."""
+    from llm_shield_proxy.observability.audit_sink import SINK_ERRORS, open_durable_sink, sink_refusal
+
     path = settings.AUDIT_DURABLE_PATH
-    problem = ""
-    if not path:
-        if settings.AUDIT_DURABILITY != "best_effort":
-            problem = f"AUDIT_DURABLE_PATH is required when AUDIT_DURABILITY={settings.AUDIT_DURABILITY}"
-    elif "{" not in path:  # with {pid} or {instance_id} each worker has a file of its own
-        import json
-        import os
-
-        try:
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            if os.path.exists(path):
-                with open(path, "rb") as stream:
-                    start = max(0, os.path.getsize(path) - 65536)
-                    stream.seek(start)
-                    lines = [line for line in stream.read().splitlines() if line.strip()]
-                if lines and (len(lines) > 1 or not start):  # else one long record, seen in part
-                    last = json.loads(lines[-1])
-                    if last and not last.get("hash"):
-                        problem = "Durable audit tail has no hash; refusing unsafe chain recovery"
-        except (OSError, ValueError, AttributeError) as exc:
-            problem = f"Unable to recover audit chain from {path}: {type(exc).__name__}"
-    if problem:
-        raise StartupRefusal(
-            f"The audit log could not be set up: {problem}. Fix AUDIT_DURABILITY and AUDIT_DURABLE_PATH."
-        )
-
-
-def _check_custom_patterns_file(settings: Any) -> None:
-    """Read CUSTOM_REGEX_PATH and compile its patterns, as the engine does. Quotes nothing from it."""
-    import yaml
-    from pydantic import ValidationError
-
-    from llm_shield_proxy.core.config_schema import CustomRegexConfig
-
-    path, problem = settings.CUSTOM_REGEX_PATH, ""
-    colons: List[str] = []
-    sections = CustomRegexConfig.model_fields
+    if path and "{" in path:
+        return  # {pid} or {instance_id}: each worker opens a file of its own
     try:
-        import re2  # type: ignore
-
-        with open(path, "r", encoding="utf-8") as stream:
-            data = yaml.safe_load(stream)
-        if not isinstance(data, dict) or not data or any(key not in sections for key in data):
-            problem = f"the file needs one or more of {', '.join(sections)} at its top level, and nothing else"
-        else:
-            options = re2.Options()
-            options.log_errors = False
-            for number, entry in enumerate(CustomRegexConfig(**data).custom_patterns, start=1):
-                try:
-                    re2.compile(entry.pattern, options)
-                except Exception:
-                    problem = f"entry {number} ({entry.name}) is not a pattern RE2 accepts"
-                    break
-                if ":" in entry.name:
-                    colons.append(f"entry {number} ({entry.name})")
-    except FileNotFoundError:
-        problem = "the file does not exist"
-    except ImportError:
-        problem = "google-re2 is not installed (pip install google-re2)"
-    except yaml.YAMLError as exc:
-        mark = getattr(exc, "problem_mark", None)
-        problem = "not valid YAML" + (f" (line {mark.line + 1})" if mark else "")
-    except ValidationError as exc:
-        place: List[Any] = [*exc.errors(include_input=False)[0]["loc"], ""]
-        where = f"{place[0]} entry {place[1] + 1}" if len(place) > 1 and isinstance(place[1], int) else str(place[0])
-        problem = f"{where} does not have the form the documentation shows"
-    except (OSError, ValueError) as exc:
-        problem = f"could not be read ({type(exc).__name__})"
-    if problem:
-        raise StartupRefusal(
-            f"Custom patterns file {path} (CUSTOM_REGEX_PATH): {problem}. "
-            "Fix the file, or set CUSTOM_REGEX_ON_ERROR=warn to start without it."
-        )
-    from types import SimpleNamespace
-
-    refusal, _ = custom_pattern_name_check(settings, SimpleNamespace(custom_patterns_with_colon=colons))
-    if refusal:
-        raise StartupRefusal(refusal)
+        open_durable_sink(settings.AUDIT_DURABILITY, path)
+    except SINK_ERRORS as exc:
+        raise StartupRefusal(sink_refusal(exc)) from exc
 
 
-def _check_libraries_and_model_files(settings: Any) -> None:
-    """Optional libraries a setting needs, looked up and not imported, and the name model's files."""
+def _check_files_are_readable(settings: Any) -> None:
+    """The files a worker is sure to open with these settings. Their content is the worker's to judge."""
     import os
-    from importlib.util import find_spec
 
-    if find_spec("pypdf") is None:
-        from llm_shield_proxy.engines.document_scan import reader_problem
-
-        problem = reader_problem()
-        if problem:
-            raise StartupRefusal(problem)
-    model = settings.ONNX_MODEL_PATH
-    if settings.ENABLE_TIER3_ONNX_NER and model:
-        why = ""
-        if find_spec("onnxruntime") is None or find_spec("tokenizers") is None:
-            why = "the `ner` extra is not installed"
-        else:
-            try:
-                for path in (model, os.path.join(os.path.dirname(model), "tokenizer.json")):
-                    with open(path, "rb") as stream:
-                        stream.read(1)
-            except OSError as exc:
-                why = type(exc).__name__
-        if why:
+    client = ("OUTBOUND_CLIENT_CERT", "OUTBOUND_CLIENT_KEY")
+    client_used = all(getattr(settings, name) for name in client)
+    if settings.ENABLE_MTLS and not client_used:
+        client, client_used = ("SSL_CLIENT_CERT_PATH", "SSL_CLIENT_KEY_PATH"), True
+    for name, used in (
+        ("CUSTOM_REGEX_PATH", settings.CUSTOM_REGEX_ON_ERROR != "warn"),
+        ("ONNX_MODEL_PATH", settings.ENABLE_TIER3_ONNX_NER),
+        ("CA_BUNDLE_FILE", not settings.INSECURE_SKIP_VERIFY),  # a folder is allowed
+        *((name, client_used) for name in client),
+    ):
+        path = getattr(settings, name)
+        if not (used and path) or (name == "CA_BUNDLE_FILE" and os.path.isdir(path)):
+            continue
+        try:
+            with open(path, "rb") as stream:
+                stream.read(1)
+        except OSError as exc:
             raise StartupRefusal(
-                f"The local name model at {model} (ONNX_MODEL_PATH) cannot be used ({why}), so names would not "
-                "be replaced. Fix: check that the model file is there with its tokenizer.json beside it, and that "
-                'llm-shield-proxy is installed as "llm-shield-proxy[ner]". '
-                "Or set ENABLE_TIER3_ONNX_NER=false to start without name detection by this model."
-            )
-    if settings.BEDROCK_AUTH == "sigv4" and find_spec("botocore") is None:
-        from llm_shield_proxy.api import bedrock_sigv4
-
-        raise StartupRefusal(bedrock_sigv4.MISSING_BOTOCORE)
-    missing = [name for name in ("betterproto", "grpclib") if find_spec(name) is None]
-    if missing and _ext_proc_asked_for(settings):
-        raise StartupRefusal(
-            f"The Envoy ext_proc listener is configured but its gRPC library {missing[0]} is not "
-            "installed. Install the listener's libraries with pip install 'llm-shield-proxy[ext-proc]' "
-            "(uv: also name \"betterproto>=2.0.0b6\"), or set ENABLE_EXT_PROC=false if no Envoy uses it."
-        )
-
-
-def _ext_proc_asked_for(settings: Any) -> bool:
-    return bool(settings.ENABLE_EXT_PROC and {"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"} & set(settings.model_fields_set))
-
-
-def _check_name_service_url(settings: Any) -> None:
-    """The URL as written. A host name is looked up by the workers, never here."""
-    import ipaddress
-
-    from llm_shield_proxy.engines.ner_plugin import public_host_problem, url_problem
-
-    url = settings.NER_PLUGIN_URL.strip()
-    problem = url_problem(url)
-    if not problem:
-        try:
-            ipaddress.ip_address(urlparse(url).hostname or "")
-        except ValueError:
-            return
-        problem = public_host_problem(url, bool(settings.NER_PLUGIN_ALLOW_PUBLIC_HOST))[0]
-    if problem:
-        raise StartupRefusal(problem)
-
-
-def _check_vault_settings(settings: Any) -> None:
-    """The settings Vault's login needs. Nothing is sent to Vault: a login can be a counted one."""
-    import os
-
-    if not settings.VAULT_ADDR or not settings.VAULT_SECRET_PATH:
-        return
-    method = settings.VAULT_AUTH_METHOD
-    token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"  # nosec B105
-    problem = ""
-    if method == "TOKEN" and not settings.VAULT_TOKEN:
-        problem = "VAULT_TOKEN is required for TOKEN auth method"
-    elif method == "APPROLE" and not (settings.VAULT_ROLE_ID and settings.VAULT_SECRET_ID):
-        problem = "VAULT_ROLE_ID and VAULT_SECRET_ID are required for APPROLE auth method"
-    elif method == "KUBERNETES" and not settings.VAULT_K8S_ROLE:
-        problem = "VAULT_K8S_ROLE is required for KUBERNETES auth method"
-    elif method == "KUBERNETES" and not os.path.exists(token_file):
-        problem = f"Kubernetes service account token not found at {token_file}"
-    if problem:
-        raise StartupRefusal(
-            f"Could not load the secrets from Vault at start-up (ValueError: {problem}). "
-            "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
-        )
-
-
-def _check_ext_proc_listener(sock_path: str, workers: int) -> None:
-    """Open the ext_proc listener once per worker, as the workers do, and close it again.
-
-    On Windows it is a fixed port, which a second worker cannot open."""
-    import os
-    import socket
-
-    opened: List[socket.socket] = []
-    try:
-        for _ in range(workers):
-            if os.name == "nt":
-                listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                opened.append(listener)
-                listener.bind(("127.0.0.1", 50051))
-                listener.listen()
-                continue
-            folder = os.path.dirname(sock_path)
-            os.makedirs(folder, mode=0o1770, exist_ok=True)
-            os.chmod(folder, 0o1770)  # nosec B103 noqa: S103
-            if os.path.exists(sock_path):
-                os.unlink(sock_path)
-            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
-            opened.append(listener)
-            listener.bind(sock_path)
-            os.unlink(sock_path)
-    except OSError as exc:
-        raise StartupRefusal(
-            f"The Envoy ext_proc listener could not start at {sock_path} ({type(exc).__name__}). "
-            "Set EXT_PROC_SOCK_PATH to a path this user can write, or ENABLE_EXT_PROC=false "
-            "if no Envoy uses it."
-        ) from exc
-    finally:
-        for listener in opened:
-            listener.close()
+                f"The file {name} names cannot be read ({type(exc).__name__}). Fix the path or the file's permissions."
+            ) from exc
 
 
 def check_before_serving(settings: Any) -> None:
