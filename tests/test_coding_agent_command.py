@@ -594,6 +594,8 @@ def test_only_the_inbound_tls_settings_are_kept_from_the_agents_proxy(spelling):
     plan = build_plan("codex", [], _environ(UPSTREAM_API_KEY="k", OPENAI_API_KEY="k", **inbound, **outbound), port=1, encryption_key=KEY)
     left = {n.upper(): v for n, v in plan.proxy_env.items() if n.upper() in {i.upper() for i in inbound}}
     assert not any(left.values())
+    # On Linux the proxy reads a name in either case, so the old spelling must be gone, not joined.
+    assert sorted(n for n in plan.proxy_env if n.upper() in {i.upper() for i in inbound}) == ["CLIENT_CA_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE"]
     assert {n: plan.proxy_env[n] for n in outbound} == outbound
     assert plan.proxy_url.startswith("http://127.0.0.1:")
     assert len([n for n in plan.notes if "TLS_KEY_FILE" in n]) == 1

@@ -194,7 +194,9 @@ def test_a_tls_file_the_app_does_not_use_or_must_ask_about_is_no_refusal(tmp_pat
     monkeypatch.setattr(settings, "INSECURE_SKIP_VERIFY", True)
     monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(tmp_path / "none.pem"))
     assert startup_checks.refusal_before_workers(settings) == ""
-    # A key with a password: the server asks for it. The check neither asks nor refuses.
+    # A key with a password: the server asks for it. The check neither asks nor refuses. (Loading it
+    # here would wait at a prompt, so the test fails on the call.)
+    monkeypatch.setattr("uvicorn.config.create_ssl_context", lambda *args: pytest.fail("the check would ask for the password"))
     key = tmp_path / "key.pem"
     key.write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"made-up")))
@@ -222,3 +224,52 @@ def test_an_audit_path_with_placeholders_makes_its_folder_and_opens_no_file(tmp_
     for name in names:
         (logs / f"audit-{name}.jsonl").write_text("not json", encoding="utf-8")
     assert startup_checks.refusal_before_workers(settings) == ""
+
+
+# Setups that start: each names something that would be refused if it were used.
+NOT_USED = {
+    "weak key in the environment, Vault on": {"SHIELD_ENCRYPTION_KEY": WEAK_KEY, "ENABLE_VAULT_SECRETS": True},
+    "missing patterns file, CUSTOM_REGEX_ON_ERROR=warn": {"CUSTOM_REGEX_PATH": "none.yaml", "CUSTOM_REGEX_ON_ERROR": "warn"},
+    "missing model, name model off": {"ONNX_MODEL_PATH": "none.onnx", "ENABLE_TIER3_ONNX_NER": False},
+    "CA_BUNDLE_FILE is a folder": {"CA_BUNDLE_FILE": "."},
+    "client certificate without its key": {"OUTBOUND_CLIENT_CERT": "none.pem", "OUTBOUND_CLIENT_KEY": None},
+    "client key without its certificate": {"OUTBOUND_CLIENT_CERT": None, "OUTBOUND_CLIENT_KEY": "none.pem"},
+}
+
+
+@pytest.mark.parametrize("case", NOT_USED)
+def test_a_setup_that_starts_is_not_refused(case, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name, value in NOT_USED[case].items():
+        monkeypatch.setattr(settings, name, value)
+    assert startup_checks.refusal_before_workers(settings) == ""
+
+
+def test_the_client_files_of_enable_mtls_are_checked(tmp_path, monkeypatch):
+    present = tmp_path / "present.pem"
+    present.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(settings, "ENABLE_MTLS", True)
+    for missing in ("SSL_CLIENT_CERT_PATH", "SSL_CLIENT_KEY_PATH"):
+        for name in ("SSL_CLIENT_CERT_PATH", "SSL_CLIENT_KEY_PATH"):
+            monkeypatch.setattr(settings, name, str(tmp_path / "none.pem" if name == missing else present))
+        line = startup_checks.refusal_before_workers(settings)
+        assert missing in line and str(tmp_path) not in line
+
+
+def test_reload_makes_the_same_check(app_dir):  # noqa: F811
+    argv = [sys.executable, "-m", "llm_shield_proxy.cli", "--host", "127.0.0.1", "--port", str(free_port()), "--reload"]
+    code, output = _refused(app_dir, argv, QUERY_FORWARD_ALLOW="api_key")
+    assert code == 2 and "Started reloader" not in output, output[-3000:]
+    assert len(_lines_naming(output, "QUERY_FORWARD_ALLOW")) == 1, output[-3000:]
+
+
+def test_a_warning_during_the_check_is_left_to_the_workers(monkeypatch, caplog):
+    def warns(_settings: Any) -> None:
+        logging.getLogger("llm_shield_proxy").warning("each worker says this too")
+
+    monkeypatch.setattr(startup_checks, "configured_audit_key", warns)
+    with caplog.at_level(logging.DEBUG):
+        assert startup_checks.refusal_before_workers(settings) == ""
+        assert caplog.records == []
+        warns(settings)  # heard outside the check
+    assert len(caplog.records) == 1
