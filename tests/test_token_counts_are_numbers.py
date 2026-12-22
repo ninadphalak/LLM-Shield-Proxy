@@ -95,14 +95,14 @@ def test_ordinary_counts_are_written_as_sent(httpx_mock, monkeypatch, counter, a
     assert counter.counted() == {"prompt": 11, "completion": 0}
 
 
-@pytest.mark.parametrize("value", [0, 1, 12, 10**9])
+@pytest.mark.parametrize("value", [0, 1, 12, 100_000_000])
 def test_a_whole_number_is_a_count(value):
     assert token_count(value) == value
     assert type(token_count(float(value))) is int and token_count(float(value)) == value
 
 
 NOT_COUNTS = [
-    PLANTED, "12", "", None, True, False, 10**9 + 1, float(10**9 + 1), 4111111111111111, -1, -1.0, 1.5, float("nan"), float("inf"), float("-inf"),
+    PLANTED, "12", "", None, True, False, 100_000_001, 100_000_001.0, 123456789, 4111111111111111, -1, -1.0, 1.5, float("nan"), float("inf"), float("-inf"),
     [PLANTED], {PLANTED: 1}, [], {},
 ]
 

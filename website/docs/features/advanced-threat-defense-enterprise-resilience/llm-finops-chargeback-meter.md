@@ -60,7 +60,7 @@ like a model id, `unknown` when the reply names no model. The limits on the numb
 apply there, so each model id is still recorded for chargeback.
 
 ### Token counts
-A count is a whole number from 0 to 1,000,000,000 (`12.0` is written as `12`). When a provider sends
+A count is a whole number from 0 to 100,000,000 (`12.0` is written as `12`). When a provider sends
 anything else there, such as text, a negative number, a fraction or a larger number, the `FINOPS_USAGE_METERED` record and
 the usage count hold `null` in that place, and `llm_shield_tokens_total` does not count it.
 
