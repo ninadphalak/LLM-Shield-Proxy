@@ -38,12 +38,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   in it is not found, whatever its file name.
 - `UNMAPPED_BLOB_POLICY=block` does not refuse every long file: one whose sampled bytes are mostly
   printable, as in many PDFs, is not a blob and goes out when no value is found at its start or end.
-- A number is not checked in the request's `tools` and `functions`, below a schema keyword of another tool
-  definition or of a response schema, or in the
-  request body or a provider's settings object under a setting's name (`seed`) or a structural key
-  (`model`, `index`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list of
-  numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or
-  of a document source.
+- An integer card number is not replaced in some places, also in a tool call's input, a tool result or
+  `metadata`: under a key named like a numeric setting (`seed`, `top_k`), under a structural key (`index`,
+  `type`) outside an Anthropic `tool_use` input, and below a field named like a schema keyword or container
+  (`parameters`, `schema`, `enum`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list
+  of numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or of
+  a document source.
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,

@@ -14,11 +14,27 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from tests.test_numbers_are_trusted_only_where_they_are_settings import CARD, OPENAI, vk
 
+OPENAI = "https://api.openai.com"
+CARD = 4111111111111111
 EMAIL = "marta.kowalczyk@example.org"
 client = TestClient(app)
-assert vk  # the fixture
+
+
+@pytest.fixture
+def vk(monkeypatch):
+    key = "vk-tool-fields"
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    for name, value in (
+        ("VALID_VIRTUAL_KEYS", key), ("UPSTREAM_BASE_URL", OPENAI), ("UPSTREAM_API_KEY", "sk-proxy-global-key"),
+        ("OPENAI_API_KEY", None), ("SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG"),
+        ("SHIELD_FAILURE_MODE", "FAIL_CLOSED"), ("ENABLE_DEEP_PAYLOAD_REDACTION", True),
+        ("PAYLOAD_PROTECTED_KEYS", ""), ("ENABLE_FINOPS_METERING", False), ("ENABLE_RETRY_FAILOVER", False),
+        ("ENABLE_BLAST_RADIUS_LIMITS", False), ("ENABLE_CANARY_TRIPWIRE", False), ("ENABLE_WATERMARKING", False),
+        ("ENABLE_AGENT_BREAKER", False),
+    ):
+        monkeypatch.setattr(settings, name, value)
+    return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
 
 def _converse(text: str) -> Any:
@@ -54,7 +70,7 @@ def _sent(httpx_mock, headers, body: Any) -> Any:
 
 
 @pytest.mark.parametrize("name", BODIES)
-def test_values_are_replaced_with_the_deep_walk_off(httpx_mock, vk, monkeypatch, name):  # noqa: F811
+def test_values_are_replaced_with_the_deep_walk_off(httpx_mock, vk, monkeypatch, name):
     with_it_on = _sent(httpx_mock, vk, BODIES[name](EMAIL))
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
     sent = _sent(httpx_mock, vk, BODIES[name](EMAIL))
@@ -63,6 +79,6 @@ def test_values_are_replaced_with_the_deep_walk_off(httpx_mock, vk, monkeypatch,
 
 
 @pytest.mark.parametrize("name", BODIES)
-def test_a_body_with_nothing_to_replace_arrives_as_sent(httpx_mock, vk, monkeypatch, name):  # noqa: F811
+def test_a_body_with_nothing_to_replace_arrives_as_sent(httpx_mock, vk, monkeypatch, name):
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", False)
     assert _sent(httpx_mock, vk, BODIES[name]("the depot")) == BODIES[name]("the depot")

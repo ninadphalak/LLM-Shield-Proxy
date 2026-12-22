@@ -1,22 +1,18 @@
 
 import asyncio
-import re
 from typing import Any, Optional, Tuple
 
 import orjson
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
+    NO_NUMBER_SCAN_KEYS,
     _is_structural_key,
     _token_minter,
     pii_engine,
 )
-from llm_shield_proxy.engines.request_walk import SCHEMA, SETTINGS, _child_place, _scans_numbers
 
 from .crypto import StatelessPIICipher
-
-# The walk label of a JSON-RPC result, in a single message or a batch.
-_RESULT_PATH = re.compile(r"\$(?:\[\d+\])?\.result")
 
 
 class ASTDepthExceededException(Exception):
@@ -91,13 +87,12 @@ class StatelessASTVisitor:
         data = orjson.loads(payload)
         entities = 0
 
-        # Iterative stack tracking (node, path, depth, numbers, place). `numbers` is False below
-        # a schema keyword or container of a tool definition or response schema, as in the
-        # request walk: bounds and enums are not identifiers.
-        stack = [(data, "$", 0, True, SETTINGS)]
+        # Iterative stack tracking (node, path, depth, numbers). `numbers` is False below
+        # a JSON Schema keyword or schema container: bounds and enums are not identifiers.
+        stack = [(data, "$", 0, True)]
 
         while stack:
-            node, path, depth, numbers, place = stack.pop()
+            node, path, depth, numbers = stack.pop()
 
             if depth >= self.max_depth:
                 raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}")
@@ -125,14 +120,11 @@ class StatelessASTVisitor:
                             node[new_k] = v
                             k = new_k
 
-                    # The tool definitions of a tools/list answer; other results are data.
-                    listed = k == "tools" and _RESULT_PATH.fullmatch(path) is not None
-                    child_place = SCHEMA if listed else _child_place(place, k, v)
-                    child_numbers = numbers and _scans_numbers(child_place, k)
+                    child_numbers = numbers and k not in NO_NUMBER_SCAN_KEYS
                     if isinstance(v, (dict, list)):
                         if depth + 1 >= self.max_depth:
                             raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}.{k}")
-                        stack.append((v, f"{path}.{k}", depth + 1, child_numbers, child_place))
+                        stack.append((v, f"{path}.{k}", depth + 1, child_numbers))
                         continue
 
                     scanned = self._scan_leaf(v, child_numbers)
@@ -153,7 +145,7 @@ class StatelessASTVisitor:
                     if isinstance(v, (dict, list)):
                         if depth + 1 >= self.max_depth:
                             raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}[{i}]")
-                        stack.append((v, f"{path}[{i}]", depth + 1, numbers, place))
+                        stack.append((v, f"{path}[{i}]", depth + 1, numbers))
                         continue
                     scanned = self._scan_leaf(v, numbers)
                     if scanned:

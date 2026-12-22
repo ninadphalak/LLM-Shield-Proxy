@@ -183,32 +183,13 @@ and `examples` the built-in keys are only field names, so they are scanned in fu
 These are forwarded as sent, and only when the value has the shape the provider's API defines:
 
 - a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
-  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in the
-  request body or in a provider's settings object (`generationConfig`, `inferenceConfig`,
-  `additionalModelRequestFields`, Ollama `options`, `thinking`, `reasoning`, the requests of a
-  batch and the like);
-- any number in the request's `tools` and `functions`, and a number below a JSON Schema keyword or
-  container (`maximum`, `enum`, `default`, `parameters`) in another tool definition or a response schema;
+  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
 - `logit_bias` as a flat map of token ids to weights from -100 to 100.
 
-In a tool call's input, a tool result and message fields, and in `metadata` with the deep walk on, these
-key names are not trusted: an integer that is a valid card number is replaced under them, and under a
-structural key such as `index` or `type` too. Up to 1.12.0 it was sent there under a setting's name, below
-a schema field's name and, except in an Anthropic `tool_use` input, under a structural key.
-
-Some integers are still not checked, as before: one under a structural key directly in the request body, in a
-settings object or in a message that holds its own `messages`, and a bare number where the API takes text or token ids: the whole `input` or `prompt`
-(or a list of numbers there), and the whole `content` of a Responses item, of a block nested in a tool
-result, or of a document source.
-
-The replacement is a JSON string such as `"[CREDIT_CARD_1]"`, so the field changes type, as it already
-did under a key with no special meaning. Only a number of 13 to 19 digits with a payment issuer prefix and
-a valid check digit is replaced. A long random id can pass by chance: about 3.4 percent of random integers of 13 to 19
-digits do, and 2.2 to 2.4 percent of generated Discord and Twitter ids. None of the generated timestamps
-(seconds to nanoseconds) did, and an id of 12 digits or fewer never does. To send such an id unchanged,
-list its key in `PAYLOAD_PROTECTED_KEYS`. That works in `metadata` and in OpenAI, Gemini, Cohere and Bedrock
-Converse tool inputs. It has no effect in the `input` of an Anthropic `tool_use` block, as before, or in a
-JSON-RPC body.
+A key counts here by its name, wherever it is in the request. So an integer card number under one of these
+names is not replaced, nor is one under a built-in structural key (`index`, `type`, `model`) outside an
+Anthropic `tool_use` input, or below a JSON Schema keyword or container (`parameters`, `schema`, `enum`,
+`default`). That holds in a tool call's input, a tool result and `metadata` too.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
