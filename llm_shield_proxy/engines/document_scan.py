@@ -2,7 +2,7 @@
 
 Off by default. Until 1.13 a document a client sent inline (an Anthropic `document` block
 with a base64 source, an OpenAI `file` part, a Responses `input_file`, a Gemini
-`inlineData` part) went to the provider as sent: its bytes are binary, and no detector can
+`inlineData` part, a Bedrock Converse `document` block) went to the provider as sent: its bytes are binary, and no detector can
 read text inside a compressed PDF stream or a zipped Word file.
 
 With DOCUMENT_SCAN on, before the request walk runs:
@@ -198,25 +198,44 @@ def _gemini_text_part(key: str) -> Callable[[Dict[str, Any], str], Dict[str, Any
     return replace
 
 
-def _document_at(node: Dict[str, Any]) -> Optional[_Found]:
-    """The inline document this object is, by request shape; None for anything else."""
+def _converse_text_block(node: Dict[str, Any], text: str) -> Dict[str, Any]:
+    # A text block, which every Converse model takes. The document's own `context` stays in it.
+    document = node.get("document")
+    context = document.get("context") if isinstance(document, dict) else None
+    replaced = {name: value for name, value in node.items() if name != "document"}
+    replaced["text"] = f"{context}\n\n{text}" if isinstance(context, str) and context else text
+    return replaced
+
+
+def _documents_at(node: Dict[str, Any]) -> List[_Found]:
+    """The inline documents this object is, by request shape. A part has one; an object that
+    fits more than one shape has each of them read."""
+    documents: List[_Found] = []
     kind = node.get("type")
     if kind == "document":
         source = node.get("source")
         if isinstance(source, dict) and source.get("type") == "base64" and isinstance(source.get("data"), str):
-            return _Found(source["data"], "", _anthropic_text_source, str(source.get("media_type") or ""))
+            documents.append(_Found(source["data"], "", _anthropic_text_source, str(source.get("media_type") or "")))
     if kind == "file":
         file = node.get("file")
         if isinstance(file, dict) and isinstance(file.get("file_data"), str):
-            return _Found(file["file_data"], str(file.get("filename") or ""), _openai_text_part)
+            documents.append(_Found(file["file_data"], str(file.get("filename") or ""), _openai_text_part))
     if kind == "input_file" and isinstance(node.get("file_data"), str):
-        return _Found(node["file_data"], str(node.get("filename") or ""), _responses_text_part)
+        documents.append(_Found(node["file_data"], str(node.get("filename") or ""), _responses_text_part))
     for key in ("inlineData", "inline_data"):
         inline = node.get(key)
         if isinstance(inline, dict) and isinstance(inline.get("data"), str):
             media_type = inline.get("mimeType", inline.get("mime_type"))
-            return _Found(inline["data"], "", _gemini_text_part(key), str(media_type or ""))
-    return None
+            documents.append(_Found(inline["data"], "", _gemini_text_part(key), str(media_type or "")))
+    # Bedrock Converse: {"document": {"name", "format", "source": {"bytes"}}}, with no `type`.
+    document = node.get("document")
+    source = document.get("source") if isinstance(document, dict) else None
+    if isinstance(document, dict) and isinstance(source, dict) and isinstance(source.get("bytes"), str):
+        name = str(document.get("name") or "document")
+        extension = document.get("format")
+        filename = f"{name}.{extension}" if isinstance(extension, str) and extension else name
+        documents.append(_Found(source["bytes"], filename, _converse_text_block))
+    return documents
 
 
 # --- Reading the bytes ------------------------------------------------------------------
@@ -671,9 +690,16 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
     limits = _limits()
 
     def check(node: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
-        found = _document_at(node)
-        if found is None:
-            return None
+        """The object with each document that holds personal data replaced; None when none does."""
+        replaced: Optional[Dict[str, Any]] = None
+        for found in _documents_at(node):
+            text = text_to_send(found, path)
+            if text is not None:
+                replaced = found.replace(node if replaced is None else replaced, text)
+        return replaced
+
+    def text_to_send(found: _Found, path: str) -> Optional[str]:
+        """The text that replaces a document; None when the document goes out as it is."""
         try:
             read = _read(found, limits)
         except _KindUnreadable as error:
@@ -703,7 +729,7 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
             types = tuple(sorted({span[2] for span in spans}))
             raise DocumentRefused(path, kind, entity_types=types)
         _count(kind, "redacted")
-        return found.replace(node, _with_file_name(found.filename, text))
+        return _with_file_name(found.filename, text)
 
     def visit(value: Any, path: str, depth: int) -> Any:
         if depth > _MAX_DEPTH:

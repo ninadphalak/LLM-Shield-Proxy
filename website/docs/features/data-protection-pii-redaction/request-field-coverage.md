@@ -111,8 +111,9 @@ Smaller changes that come with the single scan, with no setting:
 
 A tool's `description`, and the `description` and `title` of every schema inside it,
 are text the caller wrote once and sends with every request. Callers do put names and
-addresses in them. They are redacted on every request, whatever
-`ENABLE_DEEP_PAYLOAD_REDACTION` says.
+addresses in them. In `tools` and `functions` they are redacted on every request, whatever
+`ENABLE_DEEP_PAYLOAD_REDACTION` says. Bedrock Converse's `toolConfig` is an unrecognised field: it
+is redacted unless that setting is `false`.
 
 Values redacted out of that text are **not restored** into the reply. If the model
 repeats the placeholder, the client receives the placeholder. The exception is a value
@@ -176,6 +177,18 @@ JSON is schemaless, so a deployment's own field names cannot be known in advance
 is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
 and `examples` the built-in keys are only field names, so they are scanned in full there.
 
+## Numeric settings and token weights
+
+These are forwarded as sent, and only when the value has the shape the provider's API defines:
+
+- a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
+  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
+- `logit_bias` as a flat map of token ids to weights from -100 to 100.
+
+Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
+the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
+is text or a list, and a document source's `media_type` that is not a string.
+
 ## Blobs
 
 A blob is a base64 `data:` URI whose payload encodes binary, or a string longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`
@@ -224,9 +237,9 @@ whatever followed the comma. Now:
   trust can write these fields, use `UNMAPPED_BLOB_POLICY=block`: it refuses such a payload
   with `HTTP 413`;
 - a payload that is base64 of text is decoded and the text is scanned in full. Text is a
-  `text/*` type (or no type), or bytes that are mostly printable and valid UTF-8 whatever
-  the type says. So text-like images such as SVG are scanned as text, and a value the
-  detectors find in them is replaced, which can break the image. A `text/*` payload that is
+  `text/*`, JSON, CSV or XML type (or no type), or, whatever the type says, bytes that are valid
+  UTF-8 or UTF-16 with a byte order mark and hold no control characters. So text-like images such as SVG are scanned as text, and a value the
+  detectors find in them is replaced, which can break the image. A payload of a text type that is
   not UTF-8 is read as UTF-16 if it starts with a byte order mark, otherwise as Latin-1. If
   anything is found, the URI is rebuilt around the redacted text: Latin-1 characters that
   Unicode normalization turns into other characters (`µ`, `½`) become `?`, and UTF-16 comes
@@ -249,8 +262,34 @@ are scanned in full whatever their length. A `data:` string that is not base64
 (`data:,some text`) is text too.
 
 Media in fields known to hold it (`image_url`, `input_audio`, `file`, a base64, URL or file
-`source`, Gemini `inlineData`) is not a blob. Encoded binary there goes out unchanged; see
+`source`, Gemini `inlineData`, the `source` of a Bedrock Converse document, image, audio or video
+block) is not a blob. Encoded binary there goes out unchanged; see
 [Identifiers, type tags and media](#identifiers-type-tags-and-media) for the rest.
+
+Base64 of text there (a `txt`, `csv` or `md` file) is decoded, scanned in full and encoded again
+in the same character set. Bytes are text when they are valid UTF-8, or UTF-16 with its byte
+order mark, and hold no control characters other than tab and line breaks, in any language. A
+file that says it is text (a text, JSON, CSV or XML media type, a Converse `format` such as `txt`,
+or a file name such as `notes.txt`) is read as Latin-1 when it is neither, and is taken as binary
+only when it starts like a known file format. UTF-16 without a byte order mark is not
+recognised.
+
+For a file that does not say it is text, the check above reads the whole value only up to
+`PAYLOAD_MAX_REDACT_STRING_LENGTH` base64 characters (8192 by default). A longer one is judged by
+samples: up to 4096 characters each from its start, middle and end. If all three samples are
+text, the file is decoded and scanned in full, whatever its length, and read as Latin-1 when it
+turns out not to be valid UTF-8 or UTF-16 elsewhere. If a sample is not valid text and more than
+a quarter of the sampled bytes are not printable ASCII, it is binary and goes out as sent.
+Samples that are mostly printable ASCII make it text, as before.
+
+Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
+Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
+
+In a Converse block, `UNMAPPED_BLOB_POLICY=block` still refuses a binary file longer than the
+ceiling, as before. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
+`UNMAPPED_BLOB_POLICY=warn` it changed the bytes of PDF, `docx`, `txt`, `csv`, `html` and `md`
+documents and of small PNG images, so they arrived broken. Large images, audio and video arrived
+intact.
 
 The edge inspection runs the structured detectors (email, card, SSN, keys and the like)
 and their base64, percent and HTML-entity decoding. It does not run the entropy detector or
@@ -494,6 +533,12 @@ a URL gets the same answer in every process.
 | `block` | The request is refused with `HTTP 400` (`request_path_pii`); nothing is forwarded. The values of the signed-URL parameters listed below are not scanned and never refuse a request. |
 | `pass` | The URL is forwarded as sent. The access line, the error lines and `PROXY_TRAFFIC_EVENT` are written exactly as 1.8.0 wrote them. |
 
+The path and query of a base URL the client sends in `X-Upstream-Base-Url` or
+`X-Shield-Fallback-Url` (with `ALLOW_CLIENT_UPSTREAM_OVERRIDE` on) follow the same policy, before
+any provider call. Each is scanned as a URL of its own, with the limits below; an error message
+starts with the header's name. Only the path is forwarded: the query, a fragment (`#part`) and a
+matrix parameter on the last segment (`;team=a`) are dropped.
+
 Under `redact` and `block`:
 
 - a URL with more than 128 pieces (path segments, query names and query values) or more than
@@ -550,7 +595,7 @@ Not covered (forwarded as sent):
 - a phone number with `+` between its groups in a path segment (`415+555+0132`);
 - hex, UTF-16 base64 and three or more rounds of percent-encoding;
 - a value split over two pieces, and an email inside a JWT's claims;
-- the path part of `X-Upstream-Base-Url`, and a second `:path` entry on `ext_proc`.
+- a second `:path` entry on `ext_proc`.
 
 ## URL query
 
@@ -670,7 +715,11 @@ detection in it is written as `[key]`.
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
   lets unrecognised fields reach the provider unredacted. Message text of every shape
-  listed above, tool definitions and `user` are still redacted.
+  listed above, tool definitions in `tools` and `functions`, and `user` are still redacted.
+  Bedrock Converse `toolConfig` and Cohere v1 `tool_results` are not. Since 1.13.0 an object
+  inside an unrecognised field whose `messages`, `contents` or `chat_history` is a list of
+  messages is walked as a request of its own, at any depth, and one below the nesting limit is
+  refused. A property of that name in a JSON schema is not a conversation.
 - A protected or skipped key is not inspected at all. Declaring a field that does
   carry personal data will send that data to the provider.
 
@@ -682,4 +731,5 @@ detection in it is written as `[key]`.
   `tests/test_request_header_allowlist.py`
 - `benchmarks/payload_walk_latency.py`
 - `tests/test_pii_engine.py`
-- `tests/test_tool_definition_redaction.py`
+- `tests/test_tool_definition_redaction.py`, `tests/test_every_request_field_is_read.py`,
+  `tests/test_text_files_in_any_script_are_scanned.py`

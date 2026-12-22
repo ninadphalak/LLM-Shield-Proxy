@@ -1,1 +1,1 @@
-"""A copy of the request shape walk, and the check that compares it with the live one."""
+"""Frozen copies of replaced code that tests compare the live code with."""
