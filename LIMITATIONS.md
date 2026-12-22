@@ -302,7 +302,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   four characters or more, because a client that shows the image fetches the address. This needs a
   session that holds a value. A stream holds the text back from the `![` until the address is
   complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters is
-  not checked in a stream. Not checked at all: an image written as `![text][name]` with its
+  not checked in a stream, and neither is one cut across events whose `![` is written in part by a
+  restored value, such as a value that ends in `!` before a link. Not checked at all: an image written as `![text][name]` with its
   address elsewhere, an address in `<` `>`, one that holds a space or has a title after it, an HTML `<img>`
   tag, an address that does not start with `http://` or `https://` in small letters, a link a
   person has to click, and replies in the stateless mode. On `/v1/guard/rehydrate/stream`, an image cut between its `!` and its `[` is
