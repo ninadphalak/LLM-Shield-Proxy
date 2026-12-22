@@ -611,13 +611,18 @@ async def _check_client_host(
 async def _check_url(
     url: str, policy: Optional[dict], resolver: Optional[AsyncResolver], timeout: float
 ) -> None:
-    """`evaluate_url` for a URL found in text. A host that starts with a sign is often a template,
-    so there "no such name" does not refuse the call; every other rule holds."""
-    host = extract_host(url)
-    if host[0].isalnum() or ":" in host:
-        await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
-    else:
-        await _check_client_host(_as_client_reads(host), True, compile_policy(policy), resolver, timeout)
+    """`evaluate_url` for a URL found in text. One whose host starts with a sign is often a
+    template or a pattern. A last label with a sign in it (`${HOST}`, `(.*)`) names nothing, so
+    that URL is left alone; elsewhere "no such name" does not refuse the call."""
+    authority = _AUTHORITY_END.split(url[url.find("//") + 2 :], maxsplit=1)[0]
+    if not authority[:1].isalnum() and authority[:1] not in ("[", "%", "@", ":") and _CANONICAL_PREFIX.match(url):
+        readings = (_as_client_reads(a.rpartition("@")[2]) for a in (authority, authority.partition("\\")[0]))
+        if not any(_DIALLED_HOST.fullmatch(host) for host in readings):
+            return
+        host = extract_host(url)
+        if not host[0].isalnum() and ":" not in host:
+            return await _check_client_host(_as_client_reads(host), True, compile_policy(policy), resolver, timeout)
+    await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
 
 
 def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:

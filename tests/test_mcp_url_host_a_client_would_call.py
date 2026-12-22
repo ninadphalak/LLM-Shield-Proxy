@@ -325,6 +325,8 @@ ORDINARY = [
     '"http://example.com".length',
     "see http://example.com's home page",
     "curl http://-flag https://$HOST/path https://$(hostname)/x https://{host}:{port}/",
+    "re.match(r'https://([^/]+)/', u) or r'https://(www\\.)?example\\.com'",
+    json.dumps("curl https://$HOST/x\nnext https://$HOST\n"),
     "it starts with https://... or (https://) or https://\u2026",
     "http://<host>.example.com/",
     "http://example.com/it's",
@@ -438,11 +440,11 @@ def test_a_host_that_starts_with_a_sign_is_checked(httpx_mock, monkeypatch, role
 
 def test_a_host_that_starts_with_a_sign_follows_the_allowlist(httpx_mock, role):
     role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["*.ok.example", PUBLIC])
-    text = "see http://_x.ok.example/a and http://*.ok.example"
+    text = "see http://_x.ok.example/a and http://*.ok.example, psql https://${USER}:${PASS}@${HOST}/db or https://$HOST:80/"
     assert _forwarded(httpx_mock, {"q": text}) == {"q": text}
 
 
-@pytest.mark.parametrize("url", ["http://$[x/", "http://_x\\y/", "http:/_x.ok.example/", "http://_@/"])
+@pytest.mark.parametrize("url", ["http://$[x.ok.example/", "http://_x\\y/", "http://$x\\.y.ok.example/", "http:/_x.ok.example/"])
 def test_a_host_that_starts_with_a_sign_and_cannot_be_read_is_refused(httpx_mock, url):
     _refused(_call({"q": f"see {url}"}), httpx_mock)
 
