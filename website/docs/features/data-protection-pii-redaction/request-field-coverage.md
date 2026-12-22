@@ -112,9 +112,9 @@ Smaller changes that come with the single scan, with no setting:
 
 A tool's `description`, and the `description` and `title` of every schema inside it,
 are text the caller wrote once and sends with every request. Callers do put names and
-addresses in them. In `tools`, `functions` and Bedrock Converse's `toolConfig` they are redacted on
-every request, whatever `ENABLE_DEEP_PAYLOAD_REDACTION` says (`toolConfig` since 1.13.0; before, only
-with that setting on).
+addresses in them. In `tools`, `functions` and Bedrock Converse's `toolConfig` they are redacted
+with `ENABLE_DEEP_PAYLOAD_REDACTION` on or off (`toolConfig` since 1.13.0; before, only with that
+setting on), unless an operator listed the field in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`.
 
 Values redacted out of that text in `tools` and `functions` are **not restored** into the reply. If the model
 repeats the placeholder, the client receives the placeholder. The exception is a value
@@ -187,21 +187,28 @@ These are forwarded as sent, and only when the value has the shape the provider'
   request body or in a provider's settings object (`generationConfig`, `inferenceConfig`,
   `additionalModelRequestFields`, Ollama `options`, `thinking`, `reasoning`, the requests of a
   batch and the like);
-- a number below a JSON Schema keyword or container (`maximum`, `enum`, `default`,
-  `parameters`) in a tool definition or a response schema;
+- any number in the request's `tools` and `functions`, and a number below a JSON Schema keyword or
+  container (`maximum`, `enum`, `default`, `parameters`) in another tool definition or a response schema;
 - `logit_bias` as a flat map of token ids to weights from -100 to 100.
 
-Anywhere else, such as a tool call's input, a tool result, `metadata` or message content, the name of
-the key does not matter: an integer that is a valid card number is replaced, under a structural key
-such as `index` or `type` too. The exceptions are a key an operator listed in `PAYLOAD_PROTECTED_KEYS`
-or `payload_skip_keys`, and numbers in the request body itself under a structural key. Up to 1.12.0 a
-number was left as sent under all of these keys wherever it was in the request.
+In a tool call's input, a tool result and message fields, and in `metadata` with the deep walk on, these
+key names are not trusted: an integer that is a valid card number is replaced under them, and under a
+structural key such as `index` or `type` too. Up to 1.12.0 it was sent there under a setting's name, below
+a schema field's name and, except in an Anthropic `tool_use` input, under a structural key.
+
+Some integers are still not checked, as before: one under a structural key directly in the request body, in a
+settings object or in a message that holds its own `messages`, and a bare number where the API takes text or token ids: the whole `input` or `prompt`
+(or a list of numbers there), and the whole `content` of a Responses item, of a block nested in a tool
+result, or of a document source.
 
 The replacement is a JSON string such as `"[CREDIT_CARD_1]"`, so the field changes type, as it already
-did under any other key. Only a number of 13 to 19 digits with a payment issuer prefix and a valid check
-digit is replaced. A long random id can pass by chance: about 3.4 percent of random integers of 13 to 19
-digits do, and 2.2 to 2.4 percent of Discord and Twitter ids. Timestamps and ids of 10 or 12 digits do
-not. To send such an id unchanged, list its key in `PAYLOAD_PROTECTED_KEYS`.
+did under a key with no special meaning. Only a number of 13 to 19 digits with a payment issuer prefix and
+a valid check digit is replaced. A long random id can pass by chance: about 3.4 percent of random integers of 13 to 19
+digits do, and 2.2 to 2.4 percent of generated Discord and Twitter ids. None of the generated timestamps
+(seconds to nanoseconds) did, and an id of 12 digits or fewer never does. To send such an id unchanged,
+list its key in `PAYLOAD_PROTECTED_KEYS`. That works in `metadata` and in OpenAI, Gemini, Cohere and Bedrock
+Converse tool inputs. It has no effect in the `input` of an Anthropic `tool_use` block, as before, or in a
+JSON-RPC body.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
@@ -310,33 +317,44 @@ of these places:
 - `data` of a Gemini `inlineData` part with a field besides `mimeType` and `data`;
 - `result` of a replayed Responses `image_generation_call`.
 
-A field of the same name anywhere else, such as `images` in a tool call's input or in `metadata`, is
-ordinary data and is scanned as such.
+Elsewhere, such as in a tool call's input or in `metadata`, a field named `file_data`, `images` or
+`result` gets no such reading: it follows the rules for any other field there. With
+`ENABLE_DEEP_PAYLOAD_REDACTION=false` the top-level `images` of an Ollama generate request is sent
+unscanned.
 
-Text in these places is decoded and scanned. For a binary file the readable text at its start and end is
-checked, as for a `data:` URI (see the edge inspection below), and `UNMAPPED_BLOB_POLICY` decides:
+UTF-8 text in these places, and UTF-16 text with a byte order mark, is decoded and scanned. Base64 shorter
+than 128 characters that is neither text nor a known file format is scanned as it stands, and a stand-in
+can be written into it. For any other binary file only the start and the end are checked: the readable text
+in the first and last 4 KB of a known file format, or the first and last 256 base64 characters of any other.
+`UNMAPPED_BLOB_POLICY` decides:
 
 | Value | A binary file in one of these places |
 | :--- | :--- |
 | `skip` | Goes out byte for byte. No check and no audit record. |
 | `warn` (default) | Goes out byte for byte with an `UNMAPPED_BLOB_FORWARDED` audit record. If the check finds a value, the whole file is replaced by `[UNMAPPED_BLOB_PII_REDACTED]`. |
-| `block` | A file longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`, or in which the check finds a value, is refused with `HTTP 413` and an audit record. Any other file goes out byte for byte, with no audit record. |
+| `block` | Refused with `HTTP 413` and an audit record when the check finds a value, whatever the file's length, or when the file is a blob: longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` and meeting the conditions above. Otherwise it goes out byte for byte, with no audit record. |
+
+A long file whose sampled bytes are mostly printable is not a blob, so `block` sends it when the check finds
+nothing. Many PDFs are like that: of 600 real PDFs past the limit, 535 went out under `block`. A value in the
+middle of such a file is not found.
 
 The check can be wrong: it replaced 2 to 5 of 4,000 small files of random bytes, and 2 of 1,500 real
-PDFs, of which one held a real email address. Checking a large file of an unknown format takes time: a
-5 MB one took about 125 to 150 ms, against 70 to 75 ms before 1.13.0.
+PDFs, of which one held a real email address. Checking a large file of an unknown format takes about twice
+as long as before 1.13.0: 105 to 150 ms for a 5 MB one, against 50 to 75 ms.
 
-UTF-16 text without a byte order mark is treated as binary in these places, so it goes out unscanned,
-also when the file name ends in `.txt`. Of 160 such test files in five languages, each with an email
-address, all 160 went out as sent. Before 1.13.0 it was 112: the others, mostly Japanese and Arabic, were
-changed only because their base64 looked like a key. Send such text as UTF-8 or with a byte order mark.
+UTF-16 text without a byte order mark is not recognised as text in these places, so a value in it is not
+found, also when the file name ends in `.txt`. Of 160 such test files in five languages, each with an email
+address, all 160 went out as sent. With 1.12.0 it was 112: the others, mostly Japanese and Arabic, were
+changed because their base64 looked like a key. Send such text as UTF-8 or with a byte order mark.
 
 Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
 Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
 
-In a Converse block, `UNMAPPED_BLOB_POLICY=block` refuses a binary file longer than the ceiling, as
-before, and since 1.13.0 also a shorter one with a value in the readable text at its start or end. `warn`
-and `skip` send a Converse file as it is, without that check. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
+In a Converse block, `UNMAPPED_BLOB_POLICY=block` refuses a binary file that is a blob, as before, and
+since 1.13.0 also one of any length in which the check of its start and end finds a value. A long, mostly
+printable file, as many PDFs are, is not a blob there either. `warn` and `skip` send a binary Converse file
+without that check. To send a Converse file unchecked, list `source` in `PAYLOAD_PROTECTED_KEYS`; `bytes`
+has no effect. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
 `UNMAPPED_BLOB_POLICY=warn` it changed the bytes of PDF, `docx`, `txt`, `csv`, `html` and `md`
 documents and of small PNG images, so they arrived broken. Large images, audio and video arrived
 intact.
