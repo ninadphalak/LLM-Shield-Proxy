@@ -44,10 +44,22 @@ What it does on each run:
   requests cannot go to a cloud provider past the proxy. Codex gets a model provider of its own,
   given with `-c` on its command line (base URL, key variable and `wire_api = "responses"`), so
   your `~/.codex/config.toml` is not changed and a ChatGPT login is not used.
-- **Keeps your keys out of the agent.** The agent's environment holds no provider key
-  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `UPSTREAM_API_KEY`, `FALLBACK_API_KEY`), no
-  `SHIELD_ENCRYPTION_KEY` and no `VALID_VIRTUAL_KEYS`. The agent runs shell commands, so a command
-  it runs cannot print them into the conversation.
+- **Keeps the proxy's settings out of the agent's environment.** The proxy gets your whole
+  environment. The agent gets it without the proxy's own settings: the provider keys
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `UPSTREAM_API_KEY` and the others),
+  `SHIELD_ENCRYPTION_KEY`, `VALID_VIRTUAL_KEYS`, `REDIS_URL`, the Vault, OPA and other service
+  addresses, and the paths of key, certificate and policy files. `HOST`, `PORT`, `WORKERS`,
+  `LOG_LEVEL` and `AWS_REGION` stay, because other programs use those names. With
+  `BEDROCK_AUTH=sigv4` the AWS keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`) are left out too. The standard OpenTelemetry variables (`OTEL_*`) stay,
+  because an agent can send its own telemetry with them, and `OTEL_EXPORTER_OTLP_HEADERS` can hold
+  a collector key. To keep that key from the agent, unset the variable in the shell that runs the
+  command and give the proxy its collector with `TELEMETRY_ENABLED=true`, `TELEMETRY_ENDPOINT_URL`
+  and `TELEMETRY_API_KEY` (sent as the `Authorization` header),
+  which the agent does not get. `--dry-run` prints the names left out. The agent still
+  runs as your user, so it can read the files you can read. If the project the agent works on
+  needs one of these names, such as a `REDIS_URL` for its tests, put that project's own value in
+  the project's `.env` file, or start the agent with `--agent-command` and a script that sets it.
 - **Keeps the encryption key.** It uses `SHIELD_ENCRYPTION_KEY` when you set it. Otherwise it makes
   one on the first run and keeps it in `llm-shield-proxy/agent-encryption-key` in your config
   folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only. The

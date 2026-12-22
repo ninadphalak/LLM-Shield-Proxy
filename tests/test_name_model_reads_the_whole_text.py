@@ -480,11 +480,13 @@ def test_start_up_does_not_also_say_that_names_are_off_by_default(monkeypatch, t
 
 
 def test_the_redact_command_refuses_a_model_that_cannot_be_used(monkeypatch, tmp_path, capsys):
-    from llm_shield_proxy.demo import redact_main
+    from llm_shield_proxy import demo
 
+    # The command raises the root logger to ERROR, which would hide later tests' warnings.
+    monkeypatch.setattr(demo, "_quiet_logging", lambda: None)
     engine = _engine_at(monkeypatch, tmp_path / "model.onnx")
     monkeypatch.setattr("llm_shield_proxy.engines.pii_engine.pii_engine", engine)
-    assert redact_main(["We met with Maria Garcia."]) != 0
+    assert demo.redact_main(["We met with Maria Garcia."]) != 0
     out, err = capsys.readouterr()
     assert out == "" and str(tmp_path / "model.onnx") in err and "ONNX_MODEL_PATH" in err
 

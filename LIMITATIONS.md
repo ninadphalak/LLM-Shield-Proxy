@@ -278,6 +278,24 @@ reports may add narrower constraints; none should imply a broader assurance than
   `output_text`. In a stream, values in other output items, such as the queries of a web or
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
+- In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
+  is handled as text: every stand-in that is whole in it is restored, and with
+  `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,
+  none of them JSON by itself, is handled that way line by line. A stand-in cut between two such
+  lines stays cut. A value the model cuts between two such lines, with no line break or other text
+  in between, loses only its second part; on the native Gemini and Ollama routes it is not found.
+  A value cut between such a line and a neighbouring ordinary event is not found. JSON escapes in
+  such a line are not decoded for the scan. A line break in a restored value becomes a space
+  there, and a restored value with a double quote can leave JSON written over several lines
+  unparseable.
+- In a stream, an event that is a JSON list or string, or a JSON object that cannot be handled,
+  ends the stream under `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default. Under `FAIL_OPEN` it is
+  scanned and restored by itself and the stream goes on: a value cut between it and the event
+  before or after it is not caught, text held from the event before it can arrive after it, and on the Responses route
+  its own text can arrive twice.
+  On the native Gemini and Ollama routes a list or string does not end the stream; it is scanned
+  and restored by itself in both modes.
+- NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
 - Query strings are forwarded in part on the provider routes. With the default `QUERY_FORWARD=allowlist`, a

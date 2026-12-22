@@ -480,8 +480,9 @@ def test_a_restore_error_in_a_stream_follows_the_failure_mode(httpx_mock, monkey
         assert "shield_stream_aborted" in response.text and response.text.endswith("data: [DONE]\n\n")
         assert email not in response.text
     else:
-        # As on the chat route: the rest of the stream is passed on as the provider sent it.
-        assert email in response.text and "response.completed" in response.text
+        # As on the chat route: each event that failed is restored whole, and the next is handled as usual.
+        assert "shield_stream_aborted" not in response.text and "response.completed" in response.text
+        assert EMAIL in response.text and email not in response.text.split("response.output_text.done", 1)[1]
 
 
 def test_a_canary_in_a_done_event_with_escaped_characters_stops_the_stream(httpx_mock, monkeypatch):

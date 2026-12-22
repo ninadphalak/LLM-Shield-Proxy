@@ -244,11 +244,19 @@ class _AnswerCache:
     """Recent answers by a keyed digest of the text. Holds offsets and types, never text.
 
     A chat client sends every earlier turn again with each new one; without this the
-    service would be asked about the same text on every turn.
+    service would be asked about the same text on every turn. Bounded twice: by answers, and
+    by the names all of them hold, because one long text can carry thousands of names.
     """
+
+    # Names held cost about 144 bytes each. Up to NAMES_PER_ENTRY for each entry allowed, so
+    # raising NER_PLUGIN_CACHE_ENTRIES raises both limits; about 7 MB at the default 10,000.
+    NAMES_PER_ENTRY = 5
+    MIN_NAMES = 10_000
 
     def __init__(self, entries: int) -> None:
         self._entries = entries
+        self._max_names = max(self.MIN_NAMES, entries * self.NAMES_PER_ENTRY)
+        self._names = 0
         self._secret = os.urandom(32)
         self._lock = threading.Lock()
         self._answers: "OrderedDict[bytes, Tuple[Span, ...]]" = OrderedDict()
@@ -267,13 +275,13 @@ class _AnswerCache:
             return answer
 
     def put(self, key: bytes, spans: List[Span]) -> None:
-        if not self._entries:
+        if not self._entries or len(spans) > self._max_names:
             return
         with self._lock:
+            self._names += len(spans) - len(self._answers.pop(key, ()))
             self._answers[key] = tuple(spans)
-            self._answers.move_to_end(key)
-            while len(self._answers) > self._entries:
-                self._answers.popitem(last=False)
+            while len(self._answers) > self._entries or self._names > self._max_names:
+                self._names -= len(self._answers.popitem(last=False)[1])
 
 
 class NamePlugin:

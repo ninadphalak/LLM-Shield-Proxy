@@ -751,7 +751,12 @@ class AuditLogger:
         total_tokens: int,
         applied_role_name: str = "global_env",
     ) -> None:
-        """Emits a structured JSON audit event for FinOps chargeback telemetry."""
+        """Emits a structured JSON audit event for FinOps chargeback telemetry.
+
+        `model` is written as the metric's label is: a reply can echo text a client typed.
+        """
+        from llm_shield_proxy.observability.metrics import model_label
+
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event": "FINOPS_USAGE_METERED",
@@ -761,7 +766,7 @@ class AuditLogger:
             "virtual_key_id": virtual_key_id,
             "session_id": _session_field(session_id),
             "severity": "INFO",
-            "model": model,
+            "model": model_label(model),
             "applied_role_name": applied_role_name,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,

@@ -17,8 +17,9 @@ What it guarantees:
   `--settings`, which wins over the user's own settings files, and any `CLAUDE_CODE_USE_*`
   provider switch (Bedrock, Vertex, Foundry) is cleared. Codex gets a model provider of its
   own, given on the command line with `-c`, so a ChatGPT login is not used.
-* The agent's environment holds no provider key, no encryption key and no proxy key list.
-  The agent runs shell commands, so a command it runs cannot print them.
+* The agent's environment holds none of the proxy's settings: no provider key, no encryption
+  key, no session store or other service address, no file path. The agent runs shell
+  commands, and those get its environment. The agent still runs as this user.
 * The proxy reads its settings from the environment and this command's options only. It
   runs in a private temporary folder, so a `.env`, `config.yaml` or `policies.yaml` in the
   project the agent works on is not read.
@@ -60,16 +61,27 @@ CODEX_PROVIDER_ID = "llm_shield_proxy"
 CODEX_KEY_VARIABLE = "LLM_SHIELD_PROXY_KEY"
 SESSION_HEADER = "X-Session-ID"
 
-# Settings the proxy holds that the agent must never see. The agent runs shell commands,
-# so anything in its environment can be printed into a prompt. Taken from the proxy's own
-# settings (every key, token and secret it reads), so a new one is covered without a change here.
-_SECRET_SETTING = re.compile(r"(_API_KEY|_KEY|_TOKEN|_SECRET|_SECRET_ID)$")
+# The proxy's settings with a name other programs use too. Each holds no key, address or path,
+# so the agent keeps them for the project it works on.
+_SHARED_SETTINGS = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL", "AWS_REGION"})
+
+# The names the agent never gets, compared in any letter case, as the proxy reads them: every
+# other setting of the proxy. A key is not always named like one (a store or service URL can
+# hold a password, a path can lead to a key), and a new setting is covered without a change here.
 PROXY_SECRETS = tuple(
-    sorted(
-        {name for name in Settings.model_fields if _SECRET_SETTING.search(name)}
-        | {"ANTHROPIC_AUTH_TOKEN", "VALID_VIRTUAL_KEYS"}
-    )
+    sorted(({*Settings.model_fields} - _SHARED_SETTINGS) | {"ANTHROPIC_AUTH_TOKEN", "UPSTREAM_MCP_BASE_URL"})
 )
+# The keys the proxy signs Bedrock requests with under BEDROCK_AUTH=sigv4.
+_AWS_SIGNING_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+
+
+def _kept_from_agent(environ: Mapping[str, str]) -> List[str]:
+    """The names set in `environ` that the agent does not get."""
+    names = set(PROXY_SECRETS)
+    if any(name.upper() == "BEDROCK_AUTH" and value.strip().lower() == "sigv4" for name, value in environ.items()):
+        names.update(_AWS_SIGNING_KEYS)
+    return sorted(name for name in environ if name.upper() in names)
+
 
 # Claude Code provider switches that send its traffic to a cloud provider, past
 # ANTHROPIC_BASE_URL. Cleared for the agent; an empty value counts as unset.
@@ -114,6 +126,7 @@ class LaunchPlan:
     agent_argv: List[str]
     claude_settings: Optional[Dict[str, Dict[str, str]]] = None
     notes: List[str] = field(default_factory=list)
+    removed: List[str] = field(default_factory=list)  # names set here that the agent does not get
 
     @property
     def proxy_url(self) -> str:
@@ -265,7 +278,8 @@ def build_plan(
     proxy_env.setdefault("SYNTAX_HASHES", "keep")
     proxy_env.setdefault("SCAN_CACHE_ENABLED", "true")
 
-    agent_env = {name: value for name, value in environ.items() if name not in PROXY_SECRETS}
+    removed = _kept_from_agent(environ)
+    agent_env = {name: value for name, value in environ.items() if name not in removed}
     _with_local_no_proxy(agent_env)
     argv: List[str] = [agent_command or spec.command]
     claude_settings: Optional[Dict[str, Dict[str, str]]] = None
@@ -317,6 +331,7 @@ def build_plan(
         agent_argv=argv,
         claude_settings=claude_settings,
         notes=notes,
+        removed=removed,
     )
 
 
@@ -410,7 +425,7 @@ def describe(plan: LaunchPlan, settings_path: Optional[str] = None) -> str:
         f"Agent:    {spec.name}: {' '.join(argv).replace(plan.client_key, _mask(plan.client_key))}",
         f"Client key for this run: {_mask(plan.client_key)}",
         f"Session id sent as {SESSION_HEADER}: {plan.session_id}",
-        "Removed from the agent's environment: " + ", ".join(n for n in PROXY_SECRETS),
+        "Removed from the agent's environment: " + (", ".join(plan.removed) or "(none was set)"),
     ]
     if plan.claude_settings is not None:
         env = dict(plan.claude_settings["env"])
