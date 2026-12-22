@@ -59,7 +59,8 @@ is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as 
 `off` without quotes as `false`, so write `DOCUMENT_SCAN: "off"`. A setting
 with nothing after the colon is refused, unless it is one that can be unset, such as
 `UPSTREAM_API_KEY`. To use the global value, leave the line out. In a list of texts, a number or a
-date without quotes is read as its text.
+date without quotes is read as its text. A setting that takes a comma-separated text, such as
+`QUERY_FORWARD_ALLOW`, also takes a list.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.

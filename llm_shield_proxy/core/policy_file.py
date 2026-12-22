@@ -15,7 +15,7 @@ import datetime
 import functools
 import hashlib
 import os
-from typing import Annotated, Any, Dict, List, NamedTuple, Tuple
+from typing import Annotated, Any, Dict, List, NamedTuple, Optional, Tuple
 
 _MAX_SHOWN_ENTRIES = 5
 
@@ -87,14 +87,14 @@ def _is_defined(role_name: Any, roles: Dict[Any, Any]) -> bool:
 
 @functools.lru_cache(maxsize=1)
 def _role_settings() -> Tuple[Dict[str, Any], Any]:
-    """The type of every setting, and a validator for a mapping of some of them, with the types,
+    """The type and default of every setting, and a validator for a mapping of some of them, with the types,
     choices and bounds of Settings and none of its sources."""
     from pydantic import TypeAdapter
     from typing_extensions import TypedDict
 
     from llm_shield_proxy.core.config import Settings
 
-    types: Dict[str, Any] = {name: field.annotation for name, field in Settings.model_fields.items()}
+    types: Dict[str, Any] = {name: (field.annotation, field.default) for name, field in Settings.model_fields.items()}
     checked = {
         name: Annotated[(field.annotation, *field.metadata)] if field.metadata else field.annotation
         for name, field in Settings.model_fields.items()
@@ -128,31 +128,36 @@ def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     return f"name {position} in the role is not a setting or a key that a role can hold{hint}"
 
 
-def _entries_as_text(values: List[Any]) -> List[Any]:
-    """A list with its numbers and dates as text: YAML reads an account number without quotes as
-    a number. Anything else is left for the check to refuse."""
+def _as_text(value: Any) -> Any:
+    """The text of a number or a date, which is what YAML makes of an account number or a key of
+    digits without quotes. Anything else is left for the check to refuse."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, datetime.date)):
+        return value
+    try:
+        return str(value)
+    except ValueError:  # a number of thousands of digits
+        return value
 
-    def text(value: Any) -> Any:
-        if isinstance(value, bool) or not isinstance(value, (int, float, datetime.date)):
-            return value
-        try:
-            return str(value)
-        except ValueError:  # a number of thousands of digits
-            return value
 
-    return [text(value) for value in values]
+def _comma_separated(setting: str) -> bool:
+    """A text setting that is empty by default holds a comma-separated list."""
+    return _role_settings()[0][setting] == (str, "")
+
+
+def _takes_a_list(setting: str) -> bool:
+    kind = _role_settings()[0][setting][0]
+    return _comma_separated(setting) or kind == list[str] or list[str] in getattr(kind, "__args__", ())
 
 
 def _as_the_setting_takes_it(setting: str, value: Any) -> Any:
-    kind = _role_settings()[0][setting]
-    listed = kind == list[str] or list[str] in getattr(kind, "__args__", ())
-    if isinstance(value, list) and (listed or setting == "QUERY_FORWARD_ALLOW"):
-        value = _entries_as_text(value)
-        if setting == "QUERY_FORWARD_ALLOW" and all(isinstance(entry, str) for entry in value):
-            return ",".join(value)  # documented as a list in a role, as text elsewhere
-    elif kind == list[str] and isinstance(value, str):
+    kind = _role_settings()[0][setting][0]
+    if isinstance(value, list) and _takes_a_list(setting):
+        value = [_as_text(entry) for entry in value]
+        joined = _comma_separated(setting) and all(isinstance(entry, str) for entry in value)
+        return ",".join(value) if joined else value
+    if kind == list[str] and isinstance(value, str):
         return [value] if value else []
-    return value
+    return _as_text(value) if kind == Optional[str] else value
 
 
 def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]:
@@ -165,7 +170,7 @@ def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]
         value = values[setting]
         if value is None:
             reason = "it has no value"
-        elif isinstance(value, list) and any(not isinstance(entry, str) for entry in value):
+        elif isinstance(value, list) and _takes_a_list(setting) and any(not isinstance(entry, str) for entry in value):
             reason = "an entry of the list is not text"
         else:
             reason = validation_message(item)

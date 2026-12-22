@@ -156,9 +156,10 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         ("SHIELD_DEFAULT_MASKING_MODE: SCRUBB", NOT_A_MODE),
         ("SHIELD_DEFAULT_MASKING_MODE: 'SCRUB '", NOT_A_MODE),
         ("shield_default_masking_mode: ''", NOT_A_MODE),
-        ("REQUEST_HEADER_SCAN_EXEMPT: [x-a]", "Input should be a valid string"),
+        ("REQUEST_HEADER_SCAN_EXEMPT: 7", "Input should be a valid string"),
         ("agent_identity_enforcer: STRICT", "Input should be 'off', 'lenient' or 'strict'"),
-        ("upstream_api_key: 12345", "Input should be a valid string"),
+        ("upstream_api_key: [12345]", "Input should be a valid string"),
+        ("upstream_api_key: 0x" + "f" * 6000, "Input should be a valid string"),
     ],
 )
 def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reason):  # noqa: F811
@@ -186,6 +187,10 @@ def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reas
         ("REDACTION_DISABLED_TYPES: [PHONE, 7]", ["PHONE", "7"]),
         ("QUERY_FORWARD_ALLOW: [filter, 7]", "filter,7"),
         ("ALLOWED_AUDIENCES: [7]", ["7"]),
+        ("REQUEST_HEADER_SCAN_EXEMPT: []", ""),
+        ("REQUEST_HEADER_SCAN_EXEMPT: [x-a, x-b]", "x-a,x-b"),
+        ("UPSTREAM_API_KEY: 12345", "12345"),
+        ("OPENAI_API_KEY: 12345", "12345"),
         ("SHIELD_DEFAULT_MASKING_MODE: scrub", "scrub"),
         ("UPSTREAM_API_KEY:", None),
         ("AGENT_IDENTITY_ENFORCER: 0", 0),  # as written: its reader takes 0 as strict
