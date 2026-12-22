@@ -374,11 +374,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   blocklist, and egress policy before routing tool calls.
 - The URL check on `/v1/mcp` reads URLs the way the common Python clients do, and a tool that uses
   another client can read some forms differently, so a host written in such a form can pass the check
-  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; characters that
-  some clients drop, or map to plain letters, before they read the host; braces or trailing
-  punctuation around a host; white space, a tab or a line break inside a host; and a quote or an
-  angle bracket after the host in longer text. A host that is disguised behind a user name in a URL
-  inside longer text is not read; only a value or key that is itself the URL is.
+  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; a host that
+  starts with a sign; characters that some clients drop, or map to plain letters, before they read
+  the host; braces or trailing punctuation around a host; white space, a tab or a line break inside a
+  host; and a quote or an angle bracket after the host in longer text. A host that is disguised
+  behind a user name in a URL inside longer text is not read; only a value or key that is itself the
+  URL is.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
