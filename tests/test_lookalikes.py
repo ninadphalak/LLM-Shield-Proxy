@@ -225,6 +225,8 @@ def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
         "at 1734800000123456788 ns",
         "Batch code 6624375101494274 failed",  # ends with fourteen digits that pass Luhn
         "max 9223372036854775808",
+        "ref 1000036011524493900 ok",  # five digits before a 14-digit card
+        "ref 100004057566828238 ok",  # five digits before a 13-digit card
     ],
 )
 def test_a_run_with_no_card_at_either_end_is_sent_unchanged(text, httpx_mock):
@@ -316,3 +318,20 @@ def test_the_text_read_for_each_number_does_not_grow_with_the_line(entity_type, 
         return text.read / count
 
     assert read_per_number(1600) < 2 * read_per_number(100)
+
+
+def test_a_finding_that_only_touches_a_lookalike_does_not_keep_it():
+    ssn, number = "536-22-8147", "1234500000000000003"
+    after = [(0, 11, "SSN", ssn), (11, 30, "CREDIT_CARD", number)]
+    assert pii_engine_module._without_lookalikes(ssn + number, after) == after[:1]
+    before = [(0, 19, "CREDIT_CARD", number), (19, 30, "SSN", ssn)]
+    assert pii_engine_module._without_lookalikes(number + ssn, before) == before[1:]
+
+
+@pytest.mark.parametrize("text", ["pay by card\n1234500000000000003\ncard list", "tax\n857436502\nphone list"])
+def test_a_word_on_another_line_says_nothing_about_a_number(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text
+
+
+def test_a_word_on_the_same_line_keeps_a_number_replaced(httpx_mock):
+    assert _forwarded("pay by card 1234500000000000003", httpx_mock) == "pay by card [CREDIT_CARD_1]"
