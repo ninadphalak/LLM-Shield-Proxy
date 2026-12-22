@@ -145,7 +145,9 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         ("PAYLOAD_MAX_SCAN_CHARS: 0", "the value is not valid"),
         ("REDACTION_DISABLED_TYPES: 7", "Input should be a valid string"),
         ("REDACTION_DISABLED_TYPES:", "it has no value"),
-        ("QUERY_FORWARD_ALLOW: [7]", "Input should be a valid string"),
+        ("QUERY_FORWARD_ALLOW: [x, true]", "an entry of the list is not text"),
+        ("REDACTION_ALLOW_VALUES: [x, null]", "an entry of the list is not text"),
+        ("ALLOWED_AUDIENCES: [x, [y]]", "an entry of the list is not text"),
         ("REQUEST_HEADER_SCAN_EXEMPT: [x-a]", "Input should be a valid string"),
         ("agent_identity_enforcer: STRICT", "Input should be 'off', 'lenient' or 'strict'"),
         ("upstream_api_key: 12345", "Input should be a valid string"),
@@ -170,6 +172,11 @@ def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reas
         ("REDACTION_ALLOW_VALUES: [a@b.test]", ["a@b.test"]),
         ("QUERY_FORWARD_ALLOW: [filter, orderBy]", "filter,orderBy"),
         ("ALLOWED_AUDIENCES: https://a.test", ["https://a.test"]),
+        # YAML reads these entries as numbers and dates; the readers of the settings take their text.
+        ("REDACTION_ALLOW_VALUES: [a@b.test, 4155552671, 4.5, 2026-01-02]", ["a@b.test", "4155552671", "4.5", "2026-01-02"]),
+        ("REDACTION_DISABLED_TYPES: [PHONE, 7]", ["PHONE", "7"]),
+        ("QUERY_FORWARD_ALLOW: [filter, 7]", "filter,7"),
+        ("ALLOWED_AUDIENCES: [7]", ["7"]),
         ("UPSTREAM_API_KEY:", None),
         ("AGENT_IDENTITY_ENFORCER: 0", 0),  # as written: its reader takes 0 as strict
     ],
@@ -182,6 +189,16 @@ def test_an_accepted_value_is_held_as_the_global_setting_holds_it(policies, line
 def test_every_setting_is_accepted_in_a_role_with_its_default(policies):  # noqa: F811
     defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
     assert _load(policies, yaml.safe_dump(defaults)) == defaults
+
+
+def test_a_number_in_a_roles_allow_list_is_kept(policies, monkeypatch, httpx_mock):  # noqa: F811
+    _load(policies, "REDACTION_ALLOW_VALUES: [4155552671]")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    body = {"model": "m", "messages": [{"role": "user", "content": "call 4155552671 or 4155552672"}]}
+    client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {KEY_ONE}"}, json=body)
+    sent = httpx_mock.get_requests()[-1].content.decode()
+    assert "4155552671" in sent and "4155552672" not in sent
 
 
 def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
