@@ -233,7 +233,7 @@ def _scan_headers(
     except ScanBudgetExceeded as budget_error:
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
     except Exception as exc:  # noqa: BLE001
-        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
             logger.error("%s failed (FAIL_CLOSED): %s", label, type(exc).__name__)
             raise _dlp_failure() from None
         # FAIL_OPEN keeps the request flowing, but never with an unscanned header value:
@@ -421,7 +421,7 @@ def _scan_post_object(
         if isinstance(error, session_vaults.STORE_ERRORS):
             # A new value could not be claimed in the session store: 503 in both modes.
             raise store_failure_refusal(error, client_format) from None
-        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
             # Type name only: a redis-py pipeline error quotes the failed command, and the
             # command that records a new value holds the value.
             logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
@@ -516,7 +516,7 @@ def _scan_json_value(
     except Exception as error:  # noqa: BLE001
         if isinstance(error, session_vaults.STORE_ERRORS):
             raise store_failure_refusal(error, client_format) from None
-        if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
             logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
             raise _dlp_failure() from None
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
@@ -536,7 +536,7 @@ def _scan_text_body(
     """A body that is not JSON. FAIL_CLOSED refuses it; FAIL_OPEN still never forwards it
     raw: UTF-8 text gets one text-level pass, anything else is refused."""
     text: Optional[str] = None
-    if settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
+    if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
         try:
             text = raw_body.decode("utf-8")
         except UnicodeDecodeError:

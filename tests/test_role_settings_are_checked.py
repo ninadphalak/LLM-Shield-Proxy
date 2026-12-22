@@ -23,6 +23,8 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.core.policy_file import read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
+from llm_shield_proxy.engines.header_scan import scan_request_headers
+from llm_shield_proxy.engines.pii_engine import pii_engine
 from tests.fault_harness import free_port
 from tests.test_first_hour_startup import (  # noqa: F401
     _chat,
@@ -38,8 +40,11 @@ from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refus
 
 REPO = Path(__file__).resolve().parent.parent
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+MCP_URL = "http://93.184.216.34/mcp"
 EMAIL = "jane.roe" + "@acme-corp.com"
 MARKER = "team-alpha-" + "7f3k9q2m"
+
+CHAT = {"model": "m", "messages": [{"role": "user", "content": "hello"}]}
 
 client = TestClient(app)
 
@@ -64,6 +69,14 @@ def _sent_to_provider(httpx_mock, monkeypatch) -> str:
     )
     assert response.status_code == 200, response.text
     return httpx_mock.get_requests()[-1].content.decode()
+
+
+def _shell_exec() -> dict:
+    return client.post(
+        "/v1/mcp",
+        headers={"X-Shield-Virtual-Key": KEY_ONE},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "shell_exec", "arguments": {}}},
+    ).json()
 
 
 # --- Names -----------------------------------------------------------------------------------
@@ -173,6 +186,71 @@ def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
     policies.write_text("roles:\n" + "".join(f"  r{n}: {{{MARKER}{n}: 1}}\n" for n in range(7)), encoding="utf-8")
     text = _refusal()
     assert text.count("under 'roles'") == 5 and "; and 2 more" in text and MARKER not in text
+
+
+# --- /v1/mcp ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode, forwarded", [("DENY_ALL", False), ("deny_all", False), ("DENYALL", False), ("BLOCKLIST_ONLY", True)])
+def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies, monkeypatch, httpx_mock, mode, forwarded):  # noqa: F811
+    """The value is put in the role directly, past the check of the file."""
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
+    httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}, is_optional=True)
+    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: {"MCP_EMPTY_ALLOWLIST_MODE": mode}})
+    reply = _shell_exec()
+    assert ("result" in reply) is forwarded and bool(httpx_mock.get_requests()) is forwarded
+    assert forwarded or reply["error"]["code"] == -32003
+
+
+# --- What reads a role, given a value past the check of the file ------------------------------
+
+
+@pytest.mark.parametrize(
+    "setting, headers, path",
+    [
+        ("REQUEST_HEADER_PII_POLICY", {"X-Note": f"mail {EMAIL}"}, "/v1/chat/completions"),
+        ("REQUEST_HEADER_PII_POLICY", {EMAIL.replace("@", "."): "x", f"x-{'415-555-2671'}": "x"}, "/v1/chat/completions"),
+        ("REQUEST_PATH_PII_POLICY", {}, f"/v1/files/{EMAIL}"),
+    ],
+)
+def test_an_unknown_policy_word_blocks(policies, monkeypatch, httpx_mock, setting, headers, path):  # noqa: F811
+    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: {setting: "Block"}})
+    response = client.post(path, headers={"Authorization": f"Bearer {KEY_ONE}", **headers}, json={"model": "m", "messages": []})
+    assert response.status_code == 400, response.text
+    assert EMAIL not in response.text and not httpx_mock.get_requests()
+
+
+def test_an_unknown_header_forward_word_forwards_the_allowlist_only(policies, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "REQUEST_HEADER_FORWARD", "allow-list")
+    assert scan_request_headers({"x-unknown": "1", "accept": "a/b"}, None).headers == {"accept": "a/b"}
+
+
+@pytest.mark.parametrize(
+    "broken, method, body, status",
+    [
+        ("scan_request_headers", "POST", CHAT, 503),
+        ("redact_payload", "POST", CHAT, 503),
+        ("_add_canary", "POST", CHAT, 503),
+        ("_redact_any_json", "PUT", ["a"], 503),
+        ("", "PUT", "plain text", 415),
+    ],
+)
+def test_an_unknown_failure_mode_is_closed(policies, monkeypatch, httpx_mock, broken, method, body, status):  # noqa: F811
+    from llm_shield_proxy.api import main
+    from llm_shield_proxy.engines import request_scan
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("detector failed")
+
+    if broken:
+        where = {"redact_payload": pii_engine, "_add_canary": main}.get(broken, request_scan)
+        monkeypatch.setattr(where, broken, fail)
+    role = {"SHIELD_FAILURE_MODE": "fail_closed", "ENABLE_CANARY_TRIPWIRE": True, "CANARY_TOKEN": "canary"}
+    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: role})
+    sent = {"content": body.encode()} if isinstance(body, str) else {"json": body}
+    response = client.request(method, "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY_ONE}"}, **sent)
+    assert response.status_code == status, response.text
+    assert not httpx_mock.get_requests()
 
 
 # --- Reload, the command and uvicorn ---------------------------------------------------------

@@ -828,7 +828,7 @@ async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -
 
     policy = await policy_resolver.resolve_policy(virtual_key)
     allowed, blocked = role_tool_sets(policy)
-    if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE == "DENY_ALL":
+    if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":
         allowed.add(FAIL_CLOSED_SENTINEL)
     return allowed, blocked, policy
 
