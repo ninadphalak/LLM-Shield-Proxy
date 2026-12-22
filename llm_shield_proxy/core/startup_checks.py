@@ -203,20 +203,172 @@ def configured_audit_key(settings: Any) -> Any:
         ) from None
 
 
-def refusal_before_workers(settings: Any) -> str:
-    """The refusal line of the two checks that would stop every worker process, or "".
+def refusal_before_workers(settings: Any, workers: int = 1) -> str:
+    """The refusal line of the checks that would stop a worker process, or "".
 
-    uvicorn runs several workers in processes of their own and starts a stopped one again, so
-    the command looks before it starts them."""
+    uvicorn runs several workers in processes of their own. When one refuses to start, the
+    parent ends with exit status 0 or starts the worker again, so the command looks before it
+    starts them. The checks and their lines are those of the app's start-up."""
+    import logging
+
+    before = logging.root.manager.disable
+    logging.disable(logging.WARNING)  # each worker logs its warnings itself
     try:
-        configured_audit_key(settings)
+        _check_before_workers(settings, workers)
     except StartupRefusal as refused:
         return str(refused)
-    return settings.load_policies_at_start()[0]
+    finally:
+        logging.disable(before)
+    return ""
+
+
+def _check_before_workers(settings: Any, workers: int) -> None:
+    """Raise what a worker would raise, in the order of a worker's start.
+
+    The detection engine takes seconds to import, and api.main imports it, so each is loaded
+    only when a setting needs it. A default configuration loads neither."""
+    from importlib.util import find_spec
+
+    # While the app module loads.
+    configured_audit_key(settings)
+    if settings.AUDIT_DURABLE_PATH or settings.AUDIT_DURABILITY.lower() != "best_effort":
+        import llm_shield_proxy.observability.audit  # noqa: F401  (opens the audit log as configured)
+
+    # check_before_serving
+    if (
+        settings.CUSTOM_REGEX_PATH
+        or settings.NER_PLUGIN_URL
+        or settings.REDACTION_ALLOW_VALUES
+        or settings.REDACTION_DISABLED_TYPES
+        or (settings.ENABLE_TIER3_ONNX_NER and settings.ONNX_MODEL_PATH)
+    ):
+        refuse_unusable_settings(settings)
+        from llm_shield_proxy.engines.pii_engine import pii_engine
+
+        pii_engine._onnx_session = pii_engine._tokenizer = None  # this process detects nothing
+    else:
+        from llm_shield_proxy.engines.document_scan import reader_problem
+
+        for problem in (
+            settings.load_policies_at_start()[0],
+            reader_problem(),
+            query_forward_refusal(settings),
+            bedrock_sigv4_check(settings)[0],
+        ):
+            if problem:
+                raise StartupRefusal(problem)
+
+    # The rest of the app's lifespan (api/main.py).
+    ext_proc_asked = settings.ENABLE_EXT_PROC and {"ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"} & set(settings.model_fields_set)
+    if ext_proc_asked and any(find_spec(name) is None for name in ("grpclib", "betterproto")):
+        from llm_shield_proxy.api.main import _load_ext_proc
+
+        _load_ext_proc()
+    if settings.FIPS_STRICT_MODE:
+        from llm_shield_proxy.security.fips_kat import run_fips_kat_self_test
+
+        if not run_fips_kat_self_test():
+            raise StartupRefusal(
+                "The FIPS 140-3 cryptographic self-test failed, and FIPS_STRICT_MODE is on. "
+                "Reinstall the cryptography package and its OpenSSL, then start again."
+            )
+    _check_encryption_key(settings)
+    if ext_proc_asked:
+        _check_ext_proc_listener(settings.EXT_PROC_SOCK_PATH, workers)
+
+
+def _check_encryption_key(settings: Any) -> None:
+    """SHIELD_ENCRYPTION_KEY as a worker gets it: from Vault when that is on, else the setting."""
+    from llm_shield_proxy.security.key_strength import encryption_key_problem, weak_key_message
+
+    key = settings.SHIELD_ENCRYPTION_KEY
+    if settings.ENABLE_VAULT_SECRETS:
+        import asyncio
+
+        from llm_shield_proxy.security.vault_client import AsyncVaultSecretProvider
+
+        async def key_from_vault() -> Optional[str]:
+            provider = AsyncVaultSecretProvider()  # its own, so no secret stays in this process
+            try:
+                await provider.fetch_secrets()
+                return provider.get_secret("SHIELD_ENCRYPTION_KEY")
+            finally:
+                await provider.aclose()
+
+        try:
+            key = asyncio.run(key_from_vault()) or key
+        except Exception as exc:
+            reason = type(exc).__name__
+            if isinstance(exc, ValueError):  # the client's own fixed texts
+                reason += ": " + " ".join(str(exc).split())
+            raise StartupRefusal(
+                f"Could not load the secrets from Vault at start-up ({reason}). "
+                "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
+            ) from exc
+    weak = encryption_key_problem(key)
+    if weak:
+        raise StartupRefusal(f"{weak_key_message(weak)} {settings.removed_settings_text()}".rstrip())
+
+
+def _check_ext_proc_listener(sock_path: str, workers: int) -> None:
+    """Open the ext_proc listener once per worker, as the workers do, and close it again.
+
+    On Windows it is a fixed port, which a second worker cannot open."""
+    import os
+    import socket
+
+    opened: List[socket.socket] = []
+    try:
+        for _ in range(workers):
+            if os.name == "nt":
+                listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                opened.append(listener)
+                listener.bind(("127.0.0.1", 50051))
+                listener.listen()
+                continue
+            folder = os.path.dirname(sock_path)
+            os.makedirs(folder, mode=0o1770, exist_ok=True)
+            os.chmod(folder, 0o1770)  # nosec B103 noqa: S103
+            if os.path.exists(sock_path):
+                os.unlink(sock_path)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
+            opened.append(listener)
+            listener.bind(sock_path)
+            os.unlink(sock_path)
+    except OSError as exc:
+        raise StartupRefusal(
+            f"The Envoy ext_proc listener could not start at {sock_path} ({type(exc).__name__}). "
+            "Set EXT_PROC_SOCK_PATH to a path this user can write, or ENABLE_EXT_PROC=false "
+            "if no Envoy uses it."
+        ) from exc
+    finally:
+        for listener in opened:
+            listener.close()
 
 
 def check_before_serving(settings: Any) -> None:
     """Checks the app runs first in its lifespan, whichever server starts it."""
+    import logging
+
+    refuse_unusable_settings(settings)
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    server_log = logging.getLogger("uvicorn.error")
+    if settings.CUSTOM_REGEX_PATH:
+        # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
+        names = pii_engine.custom_pattern_names
+        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
+    problem = shared_state_problem(settings)
+    if problem and settings.SHARED_STATE_CHECK == "refuse":
+        raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
+    if problem:
+        server_log.warning("%s", problem)
+    report_unknown_setting_names(settings, server_log)
+    server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def refuse_unusable_settings(settings: Any) -> None:
+    """Raise StartupRefusal for a setting or a file it names that cannot be used; log the warnings."""
     import logging
 
     logger = logging.getLogger(__name__)
@@ -263,15 +415,9 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(ner_plugin_refusal)
     if ner_plugin_warning:
         server_log.warning("%s", ner_plugin_warning)
-    # A credential never travels in a forwarded query (a per-key value ignores such a name).
-    from llm_shield_proxy.core.config import credential_query_names
-
-    refused = credential_query_names(settings.QUERY_FORWARD_ALLOW)
-    if refused:
-        raise StartupRefusal(
-            f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
-            "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
-        )
+    refusal = query_forward_refusal(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
     refusal, warning = redaction_choices_check(settings, pii_engine)
     if refusal:
         raise StartupRefusal(refusal)
@@ -282,17 +428,21 @@ def check_before_serving(settings: Any) -> None:
         server_log.warning("%s", warning_sigv4)
     if warning:
         server_log.warning("%s", warning)
-    if settings.CUSTOM_REGEX_PATH:
-        # Also when none loaded: "Loaded 0" is how an operator sees that nothing protects them.
-        names = pii_engine.custom_pattern_names
-        server_log.info("Loaded %d custom patterns: %s", len(names), ", ".join(names) or "none")
-    problem = shared_state_problem(settings)
-    if problem and settings.SHARED_STATE_CHECK == "refuse":
-        raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
-    if problem:
-        server_log.warning("%s", problem)
-    report_unknown_setting_names(settings, server_log)
-    server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def query_forward_refusal(settings: Any) -> str:
+    """The refusal line for a credential name in QUERY_FORWARD_ALLOW, or "".
+
+    A credential never travels in a forwarded query (a per-key value ignores such a name)."""
+    from llm_shield_proxy.core.config import credential_query_names
+
+    refused = credential_query_names(settings.QUERY_FORWARD_ALLOW)
+    if not refused:
+        return ""
+    return (
+        f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
+        "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
+    )
 
 
 def custom_pattern_name_check(settings: Any, engine: Any) -> Tuple[str, str]:

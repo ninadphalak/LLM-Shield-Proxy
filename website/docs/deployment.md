@@ -78,9 +78,17 @@ be used, a credential name such as `key` in `QUERY_FORWARD_ALLOW`, and a `REDACT
 traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
 Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
 audit signing key refusals and the audit-log one still print a traceback, because they
-happen while the app is loaded. With more than one worker (`--workers` or `WORKERS`), the command
-checks the audit signing key and the policy file before it starts the workers. The other checks in
-this paragraph run inside each worker, and the command may then not exit with status 2.
+happen while the app is loaded.
+
+With more than one worker (`--workers` or `WORKERS`), the command makes all of these checks once
+before it starts the workers, prints the same line and exits with status 2. No worker is started.
+The check uses its own login and read when `ENABLE_VAULT_SECRETS` is on, so Vault sees one more
+of each than there are workers. A configuration with custom patterns, a name model, a name service,
+`REDACTION_ALLOW_VALUES` or `REDACTION_DISABLED_TYPES` takes a few seconds longer to start with
+several workers, because the command loads the detection engine to check it. Plain
+`uvicorn llm_shield_proxy.api.main:app --workers 2` does not make these checks first: it exits with
+status 0 after a refusal, or starts the refused worker again, so use the `llm-shield-proxy` command
+where a process supervisor reads the exit status.
 
 ## Settings files
 
