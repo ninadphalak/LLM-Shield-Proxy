@@ -291,10 +291,6 @@ _PHONE_1_8 = r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[.\s]?" + _DASH_1_8 + r"?(?:\d{3
 # An extension is part of the number: "x204", "ext. 204", "extension 204".
 _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 
-# Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person, so they are not
-# an IP_ADDRESS in any mode. A longer dotted number that starts like one is not one of them.
-_NOT_A_LOCAL_ADDRESS = r"(?=\d)(?!(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)(?!\.?\d))"
-
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
@@ -327,7 +323,6 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         "IP_ADDRESS",
         re.compile(
             _ASCII_LEFT_BOUNDARY
-            + _NOT_A_LOCAL_ADDRESS
             + r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
             + _ASCII_RIGHT_BOUNDARY
         ),
@@ -767,11 +762,10 @@ def _is_ipv6_address(value: str) -> bool:
     if not settings.DETECT_IPV6_ADDRESSES:
         return False
     try:
-        mapped = ipaddress.IPv6Address(value).ipv4_mapped
+        ipaddress.IPv6Address(value)
     except ValueError:
         return False
-    # "::ffff:127.0.0.1", as Node.js logs a local client, is left alone as "127.0.0.1" is.
-    return mapped is None or re.match(_NOT_A_LOCAL_ADDRESS, str(mapped)) is not None
+    return True
 
 
 # A password a person chose is short and low in entropy, so the entropy check never finds it.
@@ -2243,6 +2237,32 @@ def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return raw_spans + added if added else raw_spans
 
 
+# Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
+# "::ffff:" is how Node.js logs a local client.
+_LOCAL_ADDRESS = re.compile(r"(?i)(?:::ffff:)?(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)")
+
+
+def _without_local_addresses(spans: List[_Span]) -> List[_Span]:
+    """`spans` without those that are exactly a local address.
+
+    Last, after overlaps are resolved, so what stands next to such an address is found as it is
+    next to any other. What touched it is then replaced from its first digit or letter on: the
+    space between them stays.
+    """
+    kept: List[_Span] = []
+    dropped_end = -1
+    for start, end, entity_type, matched in spans:
+        touches = bool(kept) and kept[-1][1] == start
+        if entity_type == "IP_ADDRESS" and not touches and _LOCAL_ADDRESS.fullmatch(matched):
+            dropped_end = end
+            continue
+        if start == dropped_end:
+            matched = matched.lstrip(_DIGIT_RUN_SEPARATORS)
+            start = end - len(matched)
+        kept.append((start, end, entity_type, matched))
+    return kept
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -2298,7 +2318,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    return completed
+    return _without_local_addresses(completed)
 
 
 def _without_allowed_values(

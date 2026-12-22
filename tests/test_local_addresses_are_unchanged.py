@@ -77,6 +77,22 @@ def test_an_address_of_a_machine_is_still_replaced(text, address, httpx_mock):
     assert address not in _forwarded(text, None, httpx_mock)
 
 
+@pytest.mark.parametrize("synthetic", [False, True])
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0", "::ffff:127.0.0.1", "255.255.255.255"])
+@pytest.mark.parametrize("joint", [" ", "-"])
+@pytest.mark.parametrize(
+    "value",
+    ["4111111111111111", "4111 1111 1111 1111", "378282246310005", "5555-5555-5555-4444", "415-555-0134", "536-22-8147"],
+)
+def test_a_value_next_to_a_local_address_is_replaced(value, joint, address, synthetic, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", synthetic)
+    text = f"login from {address}{joint}{value} ok"
+    sent = _forwarded(text, None, httpx_mock)
+    assert value not in sent and sent.startswith(f"login from {address}"), sent
+    vault = Vault()
+    assert vault.rehydrate(pii_engine.redact_text(text, vault)) == text
+
+
 def test_a_header_value_with_a_loopback_address_has_no_finding():
     assert pii_engine.detect_spans("127.0.0.1", tier1_only=True, formats_of_1_8=True) == []
 
