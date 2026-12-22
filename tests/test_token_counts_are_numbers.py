@@ -102,7 +102,7 @@ def test_a_whole_number_is_a_count(value):
 
 
 NOT_COUNTS = [
-    PLANTED, "12", "", None, True, False, -1, -1.0, 1.5, float("nan"), float("inf"), float("-inf"),
+    PLANTED, "12", "", None, True, False, 10**9 + 1, float(10**9 + 1), 4111111111111111, -1, -1.0, 1.5, float("nan"), float("inf"), float("-inf"),
     [PLANTED], {PLANTED: 1}, [], {},
 ]
 

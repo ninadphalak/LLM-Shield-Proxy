@@ -37,12 +37,16 @@ def model_label(model: Any) -> str:
     return name
 
 
+# Above any real count: a longer number, such as a card number, is not one.
+_MAX_TOKEN_COUNT = 1_000_000_000
+
+
 def token_count(value: Any) -> Optional[int]:
     """`value` as it may be written to a metric, an audit record or telemetry: a whole number
-    from 0 up, or None. A provider's reply can hold any JSON value where a count belongs."""
+    from 0 to 1,000,000,000, or None. A provider's reply can hold any JSON value where a count belongs."""
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_TOKEN_COUNT:
         return None
     return value
 
