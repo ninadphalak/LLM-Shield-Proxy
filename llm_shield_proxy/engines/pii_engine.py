@@ -2139,13 +2139,33 @@ _DIGIT_GROUP = re.compile(r"[0-9]+")
 _MAX_STRAY_DIGITS = 4
 
 
+def _is_issued_card(digits: str) -> bool:
+    """Whether `digits` is a valid card number of a length its issuer uses.
+
+    Stricter than the check of a number that stands alone: a longer number holds several
+    shorter ones, and one of them passes the issuer and Luhn checks by chance in one batch
+    code or timestamp of fourteen.
+    """
+    length = len(digits)
+    if digits.startswith("4"):  # Visa
+        usual = length in (13, 16, 19)
+    elif digits.startswith(("34", "37")):  # American Express
+        usual = length == 15
+    elif digits.startswith(("2", "5")):  # Mastercard
+        usual = length == 16
+    elif digits.startswith(("30", "36", "38", "39")):  # Diners Club
+        usual = length >= 14
+    else:  # JCB, Discover, UnionPay
+        usual = length >= 16
+    return usual and _is_payment_iin(digits) and _luhn_ok(digits)
+
+
 def _card_at_an_end(run: str) -> bool:
     """Whether `run`, at most 19 digits, starts or ends with a card and has a few digits more."""
-    for stray in range(1, min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS) + 1):
-        for digits in (run[stray:], run[:-stray]):
-            if _is_payment_iin(digits) and _luhn_ok(digits):
-                return True
-    return False
+    return any(
+        _is_issued_card(run[stray:]) or _is_issued_card(run[:-stray])
+        for stray in range(1, min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS) + 1)
+    )
 
 
 def _card_inside(span: _Span) -> Optional[_Span]:

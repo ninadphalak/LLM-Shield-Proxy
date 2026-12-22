@@ -145,6 +145,19 @@ def test_a_card_glued_to_stray_digits_is_replaced(text, sent, httpx_mock):
     assert _forwarded(text, httpx_mock) == sent
 
 
+@pytest.mark.parametrize("stray", ["1", "00", "999", "1024"])
+@pytest.mark.parametrize(
+    "card",
+    [
+        "4222222222222", "4111111111111111", "5555555555554444", "2223003122003222", "371449635398431",
+        "30569309025904", "3530111333300000", "6011111111111117", "6200000000000005",
+    ],
+)
+def test_a_card_of_every_issuer_is_found_at_either_end(card, stray, httpx_mock):
+    sent = _forwarded(f"a 7-{stray}{card} b 7-{card}{stray} c", httpx_mock)
+    assert card not in sent, sent
+
+
 @pytest.mark.parametrize("synthetic", [False, True])
 @pytest.mark.parametrize("text", [text for text, _sent in GLUED])
 def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
@@ -163,6 +176,8 @@ def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
         "ref 19111111111111110 ok",  # no issuer prefix
         "ref 1234500000000000003 ok",  # the card shape would start after the fifth digit
         "at 1734800000123456788 ns",
+        "Batch code 6624375101494274 failed",  # ends with fourteen digits that pass Luhn
+        "max 9223372036854775808",
     ],
 )
 def test_a_run_with_no_card_at_either_end_is_sent_unchanged(text, httpx_mock):
