@@ -78,9 +78,10 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
     llm_shield_sse_active_streams,
+    token_count,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
-from llm_shield_proxy.observability.tracing import propagator, tracer
+from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
@@ -729,6 +730,8 @@ app = FastAPI(
     description="Streaming privacy transformation proxy for OpenAI-compatible traffic",
     version=APP_VERSION,
     lifespan=lifespan,
+    # The proxy has its own spans; the framework's would hold the raw path and query.
+    **framework_telemetry_off(FastAPI),
 )
 # A start-up refusal is reported as one line instead of a traceback.
 app.add_middleware(StartupRefusalReporter)
@@ -2546,7 +2549,7 @@ async def _proxy_catch_all_internal(
                                     logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
-                            if total_tokens > 0:
+                            if token_count(total_tokens) != 0:
                                 background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
 
                     # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
