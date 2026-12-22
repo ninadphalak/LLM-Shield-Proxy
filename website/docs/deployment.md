@@ -82,8 +82,9 @@ happen while the app is loaded.
 
 With more than one worker (`--workers` or `WORKERS`), the command makes all of these checks once
 before it starts the workers, prints the same line and exits with status 2. No worker is started.
-The check uses its own login and read when `ENABLE_VAULT_SECRETS` is on, so Vault sees one more
-of each than there are workers. A configuration with custom patterns, a name model, a name service,
+A TLS certificate, key or CA file that cannot be used stops it the same way. With
+`ENABLE_VAULT_SECRETS=true` the check logs in to Vault and reads the secrets itself, so Vault sees
+one login more than there are workers. A configuration with custom patterns, a name model, a name service,
 `REDACTION_ALLOW_VALUES` or `REDACTION_DISABLED_TYPES` takes a few seconds longer to start with
 several workers, because the command loads the detection engine to check it. Plain
 `uvicorn llm_shield_proxy.api.main:app --workers 2` does not make these checks first: it exits with
