@@ -2194,6 +2194,32 @@ def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return raw_spans + added if added else raw_spans
 
 
+# Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
+# "::ffff:" is how Node.js logs a local client.
+_LOCAL_ADDRESS = re.compile(r"(?i)(?:::ffff:)?(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)")
+
+
+def _without_local_addresses(spans: List[_Span]) -> List[_Span]:
+    """`spans` without those that are exactly a local address.
+
+    Last, after overlaps are resolved, so what stands next to such an address is found as it is
+    next to any other. What touched it is then replaced from its first digit or letter on: the
+    space between them stays.
+    """
+    kept: List[_Span] = []
+    dropped_end = -1
+    for start, end, entity_type, matched in spans:
+        touches = bool(kept) and kept[-1][1] == start
+        if entity_type == "IP_ADDRESS" and not touches and _LOCAL_ADDRESS.fullmatch(matched):
+            dropped_end = end
+            continue
+        if start == dropped_end:
+            matched = matched.lstrip(_DIGIT_RUN_SEPARATORS)
+            start = end - len(matched)
+        kept.append((start, end, entity_type, matched))
+    return kept
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -2249,7 +2275,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    return completed
+    return _without_local_addresses(completed)
 
 
 def _without_allowed_values(
