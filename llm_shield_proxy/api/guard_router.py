@@ -85,8 +85,8 @@ guard_router = APIRouter()
 MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
-# The carry-over is bounded by the vault's retention window, which is at most
-# max_placeholder_length - 1. A caller returning a huge carry is either buggy or
+# The carry-over is bounded by what a stream holds back: the start of a stand-in, the reply scan's
+# window, and an open Markdown image (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
 # hostile; either way it must not become an unbounded server-side allocation.
 MAX_CARRY_CHARS = 64 * 1024
 

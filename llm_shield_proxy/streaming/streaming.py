@@ -848,6 +848,27 @@ class _BoundedOutputCoalescer:
         return (ready,)
 
 
+# The longest piece of text a stream holds back because a Markdown image is still open in it.
+# Each chunk reads the held text again, so this also bounds the work per chunk.
+MAX_HELD_IMAGE = 2048
+# The address of a Markdown image or link: what `Vault.block_image_exfiltration` reads as one.
+# The group is empty when the address has not ended, or ends in white space.
+_IMAGE_ADDRESS = re.compile(r"\]\(https?://[^\s)]+(\)?)")
+
+
+def _image_still_open(text: str) -> bool:
+    """Whether more text could complete a Markdown image that starts in `text`.
+
+    That is a "![" on the last line, after the last image there that has its whole address.
+    """
+    line = text.rfind("\n") + 1
+    opened = text.find("![", line)
+    for address in _IMAGE_ADDRESS.finditer(text, line):
+        if address[1] and -1 < opened < address.start():
+            opened = text.find("![", address.end())
+    return opened >= 0
+
+
 class SSERehydrationBuffer:
     """Sliding-window buffer preventing partial entity token leakage across SSE stream chunks."""
 
@@ -862,6 +883,9 @@ class SSERehydrationBuffer:
         # The end of the model's text already sent. A stand-in at the start of the buffer is
         # read with what came before it, as in a whole reply.
         self._sent_end: str = ""
+        # Characters at the start of the buffer held only because an image is open (see
+        # `_restore_start`). The reply scan has read them, and does not read them again.
+        self._held_for_image: int = 0
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
@@ -878,6 +902,7 @@ class SSERehydrationBuffer:
     @held.setter
     def held(self, text: str) -> None:
         self.content_buffer = text
+        self._held_for_image = 0
         self.forget_sent()
 
     def forget_sent(self) -> None:
@@ -885,19 +910,38 @@ class SSERehydrationBuffer:
         longer what stands before its next text, which is read as the start of a text."""
         self._sent_end = ""
 
-    def _restore_start(self, retention_length: int) -> str:
-        """Restores the buffer up to the hold and keeps the rest, as it came."""
-        restored, consumed = self.vault.restore_prefix(
-            self.content_buffer,
-            retention_length=retention_length,
-            max_output_bytes=self.max_output_bytes,
-            preceding=self._sent_end,
-        )
+    def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
+        """Restores the buffer up to the hold and keeps the rest, as it came.
+
+        A Markdown image that is still open is held too, so its address is checked whole. The
+        restored text says whether it is open: a stand-in may hold the ")" that ends an address.
+        """
+
+        def restore(hold: int) -> Tuple[str, int]:
+            return self.vault.restore_prefix(
+                self.content_buffer,
+                retention_length=hold,
+                max_output_bytes=self.max_output_bytes,
+                preceding=self._sent_end,
+            )
+
+        restored, consumed = restore(retention_length)
+        ready = consumed
         if self.vault.token_to_original:
-            if retention_length == 0:
-                restored = self.vault.block_image_exfiltration(restored)
+            # The "!" of an image may have been sent already.
+            mark = "!" if self._sent_end.endswith("!") else ""
+            if not is_final:
+                read = mark + self.content_buffer
+                end = consumed + len(mark)
+                start = read.find("![", max(0, end - MAX_HELD_IMAGE), end)
+                if start >= 0 and _image_still_open(mark + restored):
+                    start = max(0, start - len(mark))
+                    restored, consumed = restore(len(self.content_buffer) - start) if start else ("", 0)
+            if "![" in mark + restored and any(address[1] for address in _IMAGE_ADDRESS.finditer(restored)):
+                restored = self.vault.block_image_exfiltration(mark + restored)[len(mark) :]
             self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
         self.content_buffer = self.content_buffer[consumed:]
+        self._held_for_image = ready - consumed
         return restored
 
     def _response_retention_length(self, text: str) -> int:
@@ -1042,15 +1086,17 @@ class SSERehydrationBuffer:
                 # Widen the hold-back so a MODEL-originated value cannot straddle the
                 # emit boundary. The vault bound covers only this session's own
                 # tokens, and a value the model invented is not among them.
+                scanned = self._held_for_image
                 retention_length = max(
-                    retention_length, self._response_retention_length(self.content_buffer)
+                    retention_length, self._response_retention_length(self.content_buffer[scanned:])
                 )
                 # Everything from here on is unscanned and must stay held below.
                 response_hold = retention_length
                 scanned_to = len(self.content_buffer) - retention_length
-                if scanned_to > 0:
+                if scanned_to > scanned:
                     self.content_buffer = (
-                        self._redact_model_originated(self.content_buffer[:scanned_to])
+                        self.content_buffer[:scanned]
+                        + self._redact_model_originated(self.content_buffer[scanned:scanned_to])
                         + self.content_buffer[scanned_to:]
                     )
 
@@ -1090,9 +1136,12 @@ class SSERehydrationBuffer:
             # This holds on the final call too: a caller that passes its last text with
             # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
             if settings.ENABLE_RESPONSE_PII_REDACTION:
-                self.content_buffer = self._redact_model_originated(self.content_buffer)
+                scanned = self._held_for_image
+                self.content_buffer = self.content_buffer[:scanned] + self._redact_model_originated(
+                    self.content_buffer[scanned:]
+                )
             if one_pass:
-                emitted_parts.append(self._restore_start(0))
+                emitted_parts.append(self._restore_start(0, is_final=True))
             else:
                 emitted_parts.append(self.vault.rehydrate(self.content_buffer, retention_length=0))
             self.content_buffer = ""
