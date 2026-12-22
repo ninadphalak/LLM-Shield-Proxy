@@ -34,7 +34,7 @@ llm-shield-proxy audit-verify \
   --audit-log /var/lib/llm-shield/audit-123.jsonl \
   --pubkey-file audit-public-key.pem
 ```
-*If you omit the public key, the CLI will only verify the unkeyed hash chain, which provides no authenticity.*
+*If you omit the public key, the CLI checks only that the unkeyed hash chain is continuous, which provides no authenticity. It prints `NOT VERIFIED: continuity only` and exits `1`.*
 
 ## FAQ
 

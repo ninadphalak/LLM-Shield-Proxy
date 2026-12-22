@@ -107,7 +107,7 @@ class MCPDiscoveryPrunerMiddleware:
             AuditLogger.log_security_event(
                 event_type="cache_invalidation_failure",
                 severity="WARNING",
-                details={"reason": "Redis cache invalidation failed", "error": str(e)},
+                details={"reason": "Redis cache invalidation failed", "error": type(e).__name__},
                 virtual_key_id=tenant_id
             )
 
@@ -235,7 +235,7 @@ class MCPDiscoveryPrunerMiddleware:
             AuditLogger.log_security_event(
                 event_type="mcp_upstream_failure",
                 severity="CRITICAL",
-                details={"reason": "MCP Upstream Unavailable", "error": str(e)},
+                details={"reason": "MCP Upstream Unavailable", "error": type(e).__name__},
                 virtual_key_id=virtual_key
             )
 

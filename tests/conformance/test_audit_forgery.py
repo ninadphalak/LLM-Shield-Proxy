@@ -373,3 +373,30 @@ def test_cli_exit_code_requires_authenticity(tmp_path):
     assert _cli(tmp_path, forged, pem) == 1, "unsigned records must fail against a key"
     assert _cli(tmp_path, forged) == 1, "continuity without a key must not exit 0"
     assert _cli(tmp_path, forged, extra=["--allow-unsigned"]) == 0
+
+
+def test_cli_calls_a_chain_valid_only_when_its_signatures_were_checked(tmp_path, capsys):
+    private, pem, fingerprint = _signing_pair()
+    first, previous = _signed(private, fingerprint, 1, GENESIS)
+    second, _ = _signed(private, fingerprint, 2, previous)
+    out_file = tmp_path / "result.json"
+    json_out = ["--json-out", str(out_file)]
+
+    for extra, code in (([], 1), (["--allow-unsigned"], 0)):
+        assert _cli(tmp_path, [first, second], extra=extra + json_out) == code
+        printed = capsys.readouterr()
+        text = (printed.out + printed.err).lower()
+        assert "not verified: continuity only (no public key was supplied" in text
+        assert "valid" not in text and "true" not in text
+        written = json.loads(out_file.read_text(encoding="utf-8"))
+        assert written["chain_status"] == "continuity_only" and written["chain_valid"] is None
+
+    assert _cli(tmp_path, [first, second], pem, json_out) == 0
+    assert "Audit chain:        VALID (hash chain and Ed25519 signatures verified" in capsys.readouterr().out
+    written = json.loads(out_file.read_text(encoding="utf-8"))
+    assert written["chain_status"] == "verified" and written["chain_valid"] is True
+
+    changed = dict(second, event="CHANGED")
+    for pubkey in (pem, None):
+        assert _cli(tmp_path, [first, changed], pubkey, ["--allow-unsigned"]) == 1
+        assert "TAMPER / DISCONTINUITY DETECTED" in capsys.readouterr().out

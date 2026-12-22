@@ -24,7 +24,6 @@ import re
 import socket
 import ssl
 import time
-import traceback
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -63,7 +62,12 @@ from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
-from llm_shield_proxy.observability.log_safety import install_httpx_url_filter, url_origin
+from llm_shield_proxy.observability.log_safety import (
+    error_frames,
+    install_error_type_filter,
+    install_httpx_url_filter,
+    url_origin,
+)
 from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
@@ -117,6 +121,7 @@ from llm_shield_proxy.streaming.streaming import (
 logger = logging.getLogger(__name__)
 # httpx logs each provider call with its full URL; keep the origin only.
 install_httpx_url_filter()
+install_error_type_filter()
 
 # hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
 silence_hpack_logs()
@@ -543,7 +548,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             try:
                 settings.reload_policies()
             except Exception as e:
-                logger.error(f"Policy reload task error: {e}")
+                logger.error("Policy reload task error: %s", type(e).__name__)
             try:
                 await asyncio.wait_for(shutdown_ev.wait(), timeout=settings.POLICIES_RELOAD_INTERVAL_SECONDS)
             except asyncio.TimeoutError:
@@ -766,24 +771,6 @@ def _logged_path(request: Request) -> str:
     return url_scan.logged_target(_request_state(request), path, _fixed_paths()).partition("?")[0]
 
 
-_TRACEBACK_FRAME_LIMIT = 20
-
-
-def _format_sanitized_traceback(exc: BaseException) -> str:
-    """Return `file:line in function` without `str(exc)` or source lines to prevent PII leakage."""
-    try:
-        summary = traceback.StackSummary.extract(
-            traceback.walk_tb(exc.__traceback__),
-            limit=_TRACEBACK_FRAME_LIMIT,
-            lookup_lines=False,
-        )
-    except Exception:  # noqa: BLE001
-        return "<traceback unavailable>"
-    if not summary:
-        return "<no frames>"
-    return "\n".join(f"  {frame.filename}:{frame.lineno} in {frame.name}" for frame in summary)
-
-
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Sanitized global exception handler preventing raw PII or stack trace leaks."""
@@ -795,7 +782,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         logged_path,
         request_id,
         type(exc).__name__,
-        _format_sanitized_traceback(exc),
+        error_frames(exc),
     )
     AuditLogger.log_unhandled_exception(
         request_id=request_id,
