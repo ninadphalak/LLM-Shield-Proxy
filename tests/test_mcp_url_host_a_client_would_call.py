@@ -183,10 +183,19 @@ def test_padding_does_not_move_the_host_out_of_view(httpx_mock):
     _refused(_call({"url": f"http://{PUBLIC}<{'a ' * 100_000}@{META}/"}), httpx_mock)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["http:\u200bx.example/", "see http://ok.example x@1\u00ad27.0.0.1", "see http://ok.example<@1\u00ad27.1/"])
+async def test_the_check_itself_drops_invisible_characters(text):
+    async def resolve(host):
+        return [PUBLIC]
+
+    with pytest.raises(EgressPolicyViolationError):
+        await scan_arguments(text, resolver=resolve)
+
+
 def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(httpx_mock):
     _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
     _refused(_call({"url": f"http://\u200b\ufeff{META}/"}), httpx_mock)
-    _refused(_call({"url": f"http:\u200bmetadata.google.internal/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0ht\ntp://{META}/"}), httpx_mock)
 
@@ -394,7 +403,7 @@ async def test_a_url_with_a_user_is_looked_up_once():
 @pytest.mark.parametrize("tail", ["", " x@8.8.8.8", "x@8.8.8.8/"])
 async def test_the_cost_grows_with_the_length_only(part, tail):
     def cost(count):
-        text = part * count + tail
+        text = "see " + part * count + tail
         best = 9.0
         for _ in range(3):
             start = time.perf_counter()
