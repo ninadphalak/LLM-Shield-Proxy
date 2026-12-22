@@ -2203,17 +2203,33 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
+    lookalikes = [_lookalike(text, span) for span in raw_spans]
+    if not any(lookalikes):
+        return raw_spans
+    # For the spans that start before a position: the largest end, with its type, and the
+    # largest end among the other types. So each span is checked without reading all the others.
+    by_start = sorted(raw_spans)
+    starts = [span[0] for span in by_start]
+    reach = [("", -1, -1)]
+    for _start, end, entity_type, _matched in by_start:
+        top_type, top, other = reach[-1]
+        if entity_type == top_type:
+            top = max(top, end)
+        elif end > top:
+            top_type, top, other = entity_type, end, top
+        else:
+            other = max(other, end)
+        reach.append((top_type, top, other))
+
     def overlapped(span: _Span) -> bool:
         # A shape that another detection also touches ("219-09-1000-219-09-1001", two SSNs
         # and the card shape over both) is judged with that detection, so it stays.
-        return any(
-            other is not span and other[2] != span[2] and other[0] < span[1] and span[0] < other[1]
-            for other in raw_spans
-        )
+        top_type, top, other = reach[bisect.bisect_left(starts, span[1])]
+        return (other if top_type == span[2] else top) > span[0]
 
     kept = []
-    for span in raw_spans:
-        found = _card_inside(span) if _lookalike(text, span) and not overlapped(span) else span
+    for span, lookalike in zip(raw_spans, lookalikes):
+        found = _card_inside(span) if lookalike and not overlapped(span) else span
         if found is not None:
             kept.append(found)
     return kept

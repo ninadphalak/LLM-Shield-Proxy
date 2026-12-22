@@ -13,6 +13,7 @@ the real value of the same shape is still replaced.
 from __future__ import annotations
 
 import json
+import random
 
 import pytest
 from fastapi.testclient import TestClient
@@ -204,3 +205,47 @@ def test_redact_lookalikes_replaces_them_as_before(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
     for text in LOOKALIKES:
         assert _forwarded(text, httpx_mock) != text, text
+
+
+def _text_and_spans(rng, count):
+    """`count` spans of a few types over a text of digits; many overlap, touch or repeat."""
+    text = "".join(rng.choice("0123456789 -") for _ in range(count * 12 + 40))
+    spans = []
+    for _ in range(count):
+        start = rng.randrange(len(text) - 30)
+        end = start + rng.choice([1, 5, 9, 9, 16, 17, 19, 25])
+        spans.append((start, end, rng.choice(["PHONE", "CREDIT_CARD", "SSN", "EMAIL"]), text[start:end]))
+    return text, spans
+
+
+def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair():
+    rng = random.Random(4)
+    dropped = 0
+    for count in list(range(12)) * 60 + [200]:
+        text, spans = _text_and_spans(rng, count)
+        expected = []
+        for span in spans:
+            touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in spans)
+            if pii_engine_module._lookalike(text, span) and not touched:
+                span = pii_engine_module._card_inside(span)
+                dropped += span is None
+            if span is not None:
+                expected.append(span)
+        assert pii_engine_module._without_lookalikes(text, spans) == expected
+    assert dropped > 50
+
+
+def test_many_numbers_are_judged_without_comparing_every_pair():
+    reads = 0
+
+    class Span(tuple):
+        def __getitem__(self, index):
+            nonlocal reads
+            reads += 1
+            return super().__getitem__(index)
+
+    number = "1234500000000000003 "
+    count = 2000
+    spans = [Span((i * 20, i * 20 + 19, "CREDIT_CARD", number[:19])) for i in range(count)]
+    assert pii_engine_module._without_lookalikes(number * count, spans) == []
+    assert reads < 20 * count
