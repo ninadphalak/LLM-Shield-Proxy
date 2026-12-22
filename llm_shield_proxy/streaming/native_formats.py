@@ -377,15 +377,15 @@ class NativeRestorer:
             logger.warning("A native reply event was not fully restored (%s); sent as scanned", type(exc).__name__)
         return frames, event, self._changed
 
-    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, str]]:
-        """Every open window and its text, for `put_back`."""
-        return {key: (window, window.content_buffer) for key, window in self._windows.items()}
+    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str]]]:
+        """Every open window and what it holds, for `put_back`."""
+        return {key: (window, window.held) for key, window in self._windows.items()}
 
-    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, str]]) -> None:
+    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str]]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
-        self._windows = {key: window for key, (window, _text) in held.items()}
-        for window, text in held.values():
-            window.content_buffer = text
+        self._windows = {key: window for key, (window, _state) in held.items()}
+        for window, state in held.values():
+            window.held = state
 
     def unread(self, data: str, redact: bool) -> str:
         """An event `process` could not take, scanned and restored whole."""

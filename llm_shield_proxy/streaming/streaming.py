@@ -21,7 +21,7 @@ import orjson as json
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
+from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import (
     body_holds_canary,
@@ -209,9 +209,10 @@ def _json_string_body(value: str) -> str:
 class _JsonStringVaultView:
     """A vault whose restored values are escaped for a JSON string context."""
 
-    # Bound as a class attribute so `type(vault).rehydrate is Vault.rehydrate` still
-    # holds and `SSERehydrationBuffer._rehydrate` keeps passing its byte ceiling.
+    # Bound as class attributes so `type(vault).rehydrate is Vault.rehydrate` still
+    # holds and a stream restores with this view's escaped values.
     rehydrate = Vault.rehydrate
+    restore_prefix = Vault.restore_prefix
 
     def __init__(self, vault: Any) -> None:
         self._vault = vault
@@ -838,7 +839,11 @@ class SSERehydrationBuffer:
         self, vault: Vault, max_output_bytes: Optional[int] = None, canary: Optional[str] = None
     ) -> None:
         self.vault: Vault = vault
+        # The model's text not sent yet, as it came: nothing restored is kept here.
         self.content_buffer: str = ""
+        # The end of the model's text already sent. A stand-in at the start of the buffer is
+        # read with what came before it, as in a whole reply.
+        self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
@@ -847,18 +852,29 @@ class SSERehydrationBuffer:
         # start is held back so no part of it is emitted before the match.
         self.canary: Optional[str] = canary or None
 
-    def _rehydrate(self, text: str, retention_length: int) -> str:
-        # Only the built-in implementation declares the allocation-time cap.
-        # Vault subclasses/adapters may preserve the historical two-argument
-        # rehydrate contract; the encoded-output boundary below still checks
-        # their returned piece before it is queued.
-        if getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate:
-            return self.vault.rehydrate(
-                text,
-                retention_length=retention_length,
-                max_output_bytes=self.max_output_bytes,
-            )
-        return self.vault.rehydrate(text, retention_length=retention_length)
+    @property
+    def held(self) -> Tuple[str, str]:
+        """What this buffer keeps between two deltas, to put back after an event that failed."""
+        return self.content_buffer, self._sent_end
+
+    @held.setter
+    def held(self, state: Tuple[str, str]) -> None:
+        self.content_buffer, self._sent_end = state
+
+    def _restore_start(self, retention_length: int) -> str:
+        """Restores the buffer up to the hold and keeps the rest, as it came."""
+        restored, consumed = self.vault.restore_prefix(
+            self.content_buffer,
+            retention_length=retention_length,
+            max_output_bytes=self.max_output_bytes,
+            preceding=self._sent_end,
+        )
+        if self.vault.token_to_original:
+            if retention_length == 0:
+                restored = self.vault.block_image_exfiltration(restored)
+            self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
+        self.content_buffer = self.content_buffer[consumed:]
+        return restored
 
     def _response_retention_length(self, text: str) -> int:
         """Characters to hold back so a detectable value cannot straddle the boundary.
@@ -970,6 +986,9 @@ class SSERehydrationBuffer:
         # span per token to any collector. rehydrate_sse_stream opens one span for
         # the whole stream.
         emitted_parts = []
+        # A vault of another kind has its own `rehydrate`, which may take two arguments only:
+        # it has no byte ceiling, and its output is checked before it is queued.
+        one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
             self.content_buffer += delta_text
@@ -986,68 +1005,75 @@ class SSERehydrationBuffer:
             # carried no PII leaves the vault empty, and skipping here forwarded every
             # model-originated value except the held-back tail.
             token_to_original = getattr(self.vault, "token_to_original", None)
-            response_hold = 0
-            if (
+            idle = (
                 token_to_original is not None
                 and not token_to_original
                 and type(self.vault).__name__ != "StatelessCryptoVault"
                 and not settings.ENABLE_RESPONSE_PII_REDACTION
-            ):
-                pass
-            else:
-                # Calculate dynamic prefix retention bound
-                retention_length = self._calculate_retention_length(self.content_buffer)
-
-                if settings.ENABLE_RESPONSE_PII_REDACTION:
-                    # Widen the hold-back so a MODEL-originated value cannot straddle the
-                    # emit boundary. The vault bound covers only this session's own
-                    # tokens, and a value the model invented is not among them.
-                    retention_length = max(
-                        retention_length, self._response_retention_length(self.content_buffer)
-                    )
-                    # Everything from here on is unscanned and must stay held below.
-                    response_hold = retention_length
-                    scanned_to = len(self.content_buffer) - retention_length
-                    if scanned_to > 0:
-                        self.content_buffer = (
-                            self._redact_model_originated(self.content_buffer[:scanned_to])
-                            + self.content_buffer[scanned_to:]
-                        )
-
-                # Apply boundary-aware rehydration up to the retention boundary
-                self.content_buffer = self._rehydrate(
-                    self.content_buffer, retention_length=retention_length
-                )
-
-            # Recalculate retention in case replacements modified the tail
+            )
+            # Calculate dynamic prefix retention bound
             retention_length = self._calculate_retention_length(self.content_buffer)
-            if settings.ENABLE_RESPONSE_PII_REDACTION:
-                # Redaction rewrote only the scanned prefix; the held tail is unchanged, so
-                # the same hold applies. Never shorter, or an unscanned suffix is emitted.
-                # This holds on the final call too: a caller that passes its last text with
-                # `is_final=True` (the ext_proc body hook does) gets the tail scanned by the
-                # end-of-stream branch below instead of emitted here unscanned.
-                if not response_hold:
-                    response_hold = self._response_retention_length(self.content_buffer)
-                retention_length = max(retention_length, response_hold)
+            response_hold = 0
+            if not idle and settings.ENABLE_RESPONSE_PII_REDACTION:
+                # Widen the hold-back so a MODEL-originated value cannot straddle the
+                # emit boundary. The vault bound covers only this session's own
+                # tokens, and a value the model invented is not among them.
+                retention_length = max(
+                    retention_length, self._response_retention_length(self.content_buffer)
+                )
+                # Everything from here on is unscanned and must stay held below.
+                response_hold = retention_length
+                scanned_to = len(self.content_buffer) - retention_length
+                if scanned_to > 0:
+                    self.content_buffer = (
+                        self._redact_model_originated(self.content_buffer[:scanned_to])
+                        + self.content_buffer[scanned_to:]
+                    )
 
-            if retention_length == 0 or len(self.content_buffer) <= retention_length:
-                if retention_length == 0:
-                    emitted_parts.append(self.content_buffer)
-                    self.content_buffer = ""
+            if one_pass:
+                # What is restored is sent at once. The buffer keeps only the model's text: a
+                # restored value is never read for a stand-in again, and the next delta's
+                # hold is measured on the model's text alone.
+                emitted_parts.append(self._restore_start(retention_length))
             else:
-                emitted = self.content_buffer[:-retention_length]
-                self.content_buffer = self.content_buffer[-retention_length:]
-                emitted_parts.append(emitted)
+                # A vault of another kind returns one text: what it restored and what it
+                # held. The hold is measured again on that text.
+                if not idle:
+                    self.content_buffer = self.vault.rehydrate(
+                        self.content_buffer, retention_length=retention_length
+                    )
+                retention_length = self._calculate_retention_length(self.content_buffer)
+                if settings.ENABLE_RESPONSE_PII_REDACTION:
+                    # Redaction rewrote only the scanned prefix; the held tail is unchanged, so
+                    # the same hold applies. Never shorter, or an unscanned suffix is emitted.
+                    if not response_hold:
+                        response_hold = self._response_retention_length(self.content_buffer)
+                    retention_length = max(retention_length, response_hold)
+
+                if retention_length == 0 or len(self.content_buffer) <= retention_length:
+                    if retention_length == 0:
+                        emitted_parts.append(self.content_buffer)
+                        self.content_buffer = ""
+                else:
+                    emitted = self.content_buffer[:-retention_length]
+                    self.content_buffer = self.content_buffer[-retention_length:]
+                    emitted_parts.append(emitted)
 
         if is_final and self.content_buffer:
             # The retained tail has never been scanned. At end of stream no further
             # context is coming, so scan it now or it leaves the proxy unexamined --
             # which is exactly where a value deliberately placed at the end would sit.
+            # This holds on the final call too: a caller that passes its last text with
+            # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
             if settings.ENABLE_RESPONSE_PII_REDACTION:
                 self.content_buffer = self._redact_model_originated(self.content_buffer)
-            emitted_parts.append(self._rehydrate(self.content_buffer, retention_length=0))
+            if one_pass:
+                emitted_parts.append(self._restore_start(0))
+            else:
+                emitted_parts.append(self.vault.rehydrate(self.content_buffer, retention_length=0))
             self.content_buffer = ""
+        if is_final:
+            self._sent_end = ""
 
         return "".join(emitted_parts)
 
@@ -1127,7 +1153,7 @@ async def rehydrate_sse_stream(
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
         # fails is then sent whole, so its text is taken out of the windows again.
-        held_before: Dict[_WindowKey, str] = {}
+        held_before: Dict[_WindowKey, Tuple[str, str]] = {}
 
         def _buffer_for(key: _WindowKey) -> SSERehydrationBuffer:
             """The retention window for one channel, created on first sight."""
@@ -1461,7 +1487,7 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.content_buffer = held_before.get(window_key, "")
+                    window.held = held_before.get(window_key, ("", ""))
             return await _restore_unread(data, received, sibling_tails)
 
         async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
@@ -1590,7 +1616,7 @@ async def rehydrate_sse_stream(
                             received = line
                             if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
                                 held_before.clear()
-                                held_before.update((key, window.content_buffer) for key, window in buffers.items())
+                                held_before.update((key, window.held) for key, window in buffers.items())
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
