@@ -38,9 +38,10 @@ import ipaddress
 import logging
 import re
 import socket
+import unicodedata
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, List, Optional, Sequence, Union
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from llm_shield_proxy.security.role_lists import read_string_list, report_unusable
 
@@ -94,8 +95,8 @@ MAX_WALK_DEPTH = 20
 # `extract_host` then rejects every non-canonical form, so they fail closed. Something
 # that can start an authority must follow the separators (a letter or digit in any
 # script, `[`, a percent escape, or userinfo's `@` / `:`), so prose such as `https:)`
-# is not a URL.
-_URL_FINDER = re.compile(r"https?:(?=[\\/]*(?:[^\W_]|[\[%@:]))[^\s\"'<>]+", re.IGNORECASE)
+# is not a URL: the second group stays empty, and only `_client_hosts` reads on from there.
+_URL_FINDER = re.compile(r"(https?:[\\/]*)((?:[^\W_]|[\[%@:])[^\s\"'<>]*)?", re.IGNORECASE)
 # `https:443`, `https:8443.` in prose: a bare scheme-colon-digits token. WHATWG reads the
 # digits as an IPv4 number; one in 1..2^24-1 without a leading zero is 0.x.y.z, which is
 # unroutable, so the token is not treated as a URL. `http:0` (0.0.0.0) and larger values
@@ -108,6 +109,24 @@ _CANONICAL_PREFIX = re.compile(r"https?://[^/\\]", re.IGNORECASE)
 _WHATWG_STRIPPED = re.compile(r"[\t\n\r]")
 # WHATWG trims leading/trailing C0 control characters and space.
 _C0_OR_SPACE = "".join(chr(c) for c in range(0x21))
+
+# How far a client reads the authority. The finder above stops at white space, a quote, `<`
+# or `>`; clients read those as part of the user name and call the host after the last `@`.
+_AUTHORITY_END = re.compile(r"[/?#]")
+_SPACE = re.compile(r"\s")
+_LINE_END = re.compile(r"[\r\n]")
+_BACKSLASH = re.compile(r"\\")  # ends the authority for WHATWG and urllib3, not for httpx
+_NOT_A_PORT = re.compile(r":[0-9]*[^0-9/?#\s]")  # no host holds a colon, except before its port
+_LEADING_BLANKS = re.compile(r"[\s\x00-\x1f]*")
+# What closes a URL that starts right after this character: a quoted string, a tag.
+_CLOSERS = {opener: re.compile(closer) for opener, closer in ('""', "''", "<>", "><")}
+# A host some client dials: an address in brackets, or a name whose last label is a plain
+# one (no ASCII sign, no typographic quote). Other signs may stand in the labels before it.
+_NOT_IN_LABEL = r"\s\x00-,/:-@\[-^`{-\xbf\u2010-\u206f\u3001-\u303f"
+_DIALLED_HOST = re.compile(rf"(\[[^\[\]\s]*\]|(?:[^\s:\[\]]*\.)?[^.{_NOT_IN_LABEL}]+\.?)(?::[0-9]*)?")
+_PLAIN_HOST = re.compile(rf"\[[^\[\]\s]*\]|[^{_NOT_IN_LABEL}]+")
+_INVISIBLE = re.compile(r"[\u034f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+_IPV4_NUMBER = re.compile(r"0x0*([0-9a-f]{0,8})|0+([0-7]{0,11})|([1-9][0-9]{0,9})", re.ASCII | re.IGNORECASE)
 
 
 class EgressPolicyViolationError(Exception):
@@ -310,8 +329,12 @@ async def evaluate_url(
     without touching a real network.
     """
     compiled = compile_policy(policy)
-    host = extract_host(url)
+    return await _check_host(url, extract_host(url), compiled, resolver, timeout)
 
+
+async def _check_host(
+    url: str, host: str, compiled: CompiledEgressPolicy, resolver: Optional[AsyncResolver], timeout: float
+) -> List[str]:
     if compiled.mode == "ALLOWLIST_ONLY" and not _domain_allowed(host, compiled.allowed_domains):
         raise EgressPolicyViolationError(url=url, host=host, reason="allowlist_only_denied")
 
@@ -438,6 +461,139 @@ def _is_prose_port(candidate: str) -> bool:
     return match is not None and int(match.group(1)) < _WHATWG_ZERO_NET_LIMIT
 
 
+def _loose_ipv4(host: str) -> Optional[ipaddress.IPv4Address]:
+    """The IPv4 address WHATWG and inet_aton read in `host` (`127.1`, `0x7f000001`), or None."""
+    parts = host.removesuffix(".").split(".", 4)
+    if len(parts) > 4:
+        return None
+    numbers = []
+    for part in parts:
+        match = _IPV4_NUMBER.fullmatch(part)
+        if match is None:
+            return None
+        hexadecimal, octal, decimal = match.groups()
+        if hexadecimal is not None:
+            numbers.append(int(hexadecimal or "0", 16))
+        else:
+            numbers.append(int(decimal) if decimal else int(octal or "0", 8))
+    *leading, last = numbers
+    if any(number > 255 for number in leading) or last >= 256 ** (5 - len(numbers)):
+        return None
+    return ipaddress.IPv4Address(sum(n << (8 * (3 - i)) for i, n in enumerate(leading)) + last)
+
+
+def _as_client_reads(host: str) -> str:
+    """`host` percent-decoded, in lower case and compatibility form, without invisible characters."""
+    host = unquote(host)
+    if not host.isascii():
+        host = unicodedata.normalize("NFKC", host).replace("\u3002", ".")
+        host = "".join(c for c in _INVISIBLE.sub("", host) if unicodedata.category(c) != "Cf")
+    return host.strip().strip(_C0_OR_SPACE).lower()
+
+
+def _client_hosts(text: str) -> List[Tuple[str, bool]]:
+    """Hosts a client would call for a URL in `text` where `_URL_FINDER` reads another, or none.
+
+    Each comes with True when a client that is handed this URL calls that host: `text` as a
+    whole is the URL, or no white space and no closing quote or tag comes before the host.
+    False means the URL stands in longer text, and the stretch may be a sentence.
+
+    Linear in the length of `text`: a position is searched for again only once a URL starts
+    after it, and the last `@` before a position is looked up once.
+    """
+    if not any(sign in text for sign in "@\"'<>_-"):
+        return []
+    size = len(text)
+    blanks = _LEADING_BLANKS.match(text)
+    first = blanks.end() if blanks else 0
+    ahead: Dict[re.Pattern, int] = {}
+    last_at: Dict[int, int] = {}
+    seen: Set[Tuple[int, int, bool]] = set()
+    hosts: Dict[Tuple[str, bool], None] = {}
+
+    def upcoming(pattern: re.Pattern, begin: int) -> int:
+        if ahead.get(pattern, -1) < begin:
+            match = pattern.search(text, begin)
+            ahead[pattern] = match.start() if match else size
+        return ahead[pattern]
+
+    for url in _URL_FINDER.finditer(text):
+        begin, found_end = url.end(1), url.end()
+        whole = url.start() == first
+        end = upcoming(_AUTHORITY_END, begin)
+        backslash = min(end, upcoming(_BACKSLASH, begin))
+        closer = _CLOSERS.get(text[url.start() - 1]) if url.start() else None
+        boundary = min(end, upcoming(_SPACE, begin), upcoming(closer, begin) if closer else end)
+        line_end = min(end, upcoming(_LINE_END, begin))
+        for cut in dict.fromkeys((boundary, backslash, line_end, end)):
+            if cut not in last_at:
+                last_at[cut] = text.rfind("@", begin, cut)
+            at = last_at[cut]
+            certain = cut <= boundary or (whole and cut in (backslash, end))
+            if at < begin:
+                if not certain or upcoming(_NOT_A_PORT, begin) < cut or _SPACE.match(text, begin):
+                    continue
+                at = begin - 1
+            if (at, cut, certain) in seen:
+                continue
+            seen.add((at, cut, certain))
+            raw = text[at + 1 : cut].strip()
+            in_finder = url.group(2) is not None and at < found_end
+            if not raw or (in_finder and raw == text[at + 1 : min(cut, found_end)]):
+                continue  # `evaluate_url` reads the same host
+            host = _as_client_reads(raw)
+            dialled = _DIALLED_HOST.fullmatch(host)
+            if at < begin and url.group(2) is None:
+                # `https://_name.example`, but not `https://*.example` or `https://${HOST}`.
+                if not dialled or "." not in host or not _PLAIN_HOST.fullmatch(dialled.group(1)):
+                    continue
+                certain = whole
+            if dialled is None:
+                certain = False
+                dialled = _PLAIN_HOST.match(host)
+                if dialled is None or in_finder:
+                    continue
+                hosts[(dialled.group().strip("._-"), False)] = None
+            else:
+                hosts[(dialled.group(1), certain)] = None
+    return list(hosts)
+
+
+async def _check_client_host(
+    host: str, certain: bool, compiled: CompiledEgressPolicy, resolver: Optional[AsyncResolver], timeout: float
+) -> None:
+    """Checks one host from `_client_hosts`.
+
+    A certain one follows every rule. In longer text the "host" is usually the end of an
+    e-mail address, so only a forbidden address refuses the call there: a name that does not
+    resolve, or is not on the allowlist, does not. The refusal does not quote a name, which
+    may be a person's; it carries the address and the rule.
+    """
+    if not host:
+        return
+    literal = _literal_ip(host)
+    if literal is None:
+        literal = _loose_ipv4(host)
+        if literal is not None and literal in _THIS_NETWORK and int(literal) and host.count(".") < 3:
+            return  # `node@20`, `left-pad@0.5.1`: unroutable, as for `_PROSE_PORT`
+    if literal is not None:
+        host = str(literal)
+    elif host.startswith("["):
+        return  # not an address, so no client calls it
+    if not certain and compiled.mode != "DEFAULT_BLOCK":
+        compiled = CompiledEgressPolicy("DEFAULT_BLOCK", compiled.denied_networks, ())
+    try:
+        await _check_host("", host, compiled, resolver, timeout)
+    except EgressPolicyViolationError as exc:
+        unresolved = exc.reason.startswith("dns_resolution_")
+        if unresolved and not (certain and _PLAIN_HOST.fullmatch(host)):
+            return
+        raise EgressPolicyViolationError(
+            url="", host=host if literal is not None else "", reason=exc.reason,
+            matched_ip=exc.matched_ip, matched_rule=exc.matched_rule,
+        ) from None
+
+
 def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
     """Recursively AST-walks arbitrary JSON-RPC arguments, collecting http(s) URL substrings
     from every string value and every object key.
@@ -445,8 +601,14 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
     Fails closed past `max_depth`: raises `EgressPolicyViolationError` rather than
     silently skipping, because an unscanned value is still forwarded upstream.
     """
+    return _find_destinations(value, max_depth)[0]
+
+
+def _find_destinations(value: Any, max_depth: int = MAX_WALK_DEPTH) -> Tuple[List[str], List[Tuple[str, bool]]]:
+    """`find_urls`, and the hosts from `_client_hosts` for the same strings."""
     found: List[str] = []
     seen: set = set()
+    hosts: Dict[Tuple[str, bool], None] = {}
 
     def _add(candidate: str) -> None:
         if candidate not in seen:
@@ -461,10 +623,10 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
             # its backslash. WHATWG treats `\` as `/` in http(s) URLs, so the host is the
             # same either way; any other backslash is still refused by extract_host.
             v = v.replace("\\/", "/")
-            for match in _URL_FINDER.findall(v):
-                if _is_prose_port(match):
-                    continue
-                _add(match)
+            for url in _URL_FINDER.finditer(v):
+                if url.group(2) is not None and not _is_prose_port(url.group()):
+                    _add(url.group())
+            hosts.update(dict.fromkeys(_client_hosts(v)))
             # A whole value that WHATWG would read as one URL once tab/LF/CR are deleted
             # (`http://public.example\n@169.254.169.254/`) is evaluated in that form too.
             trimmed = v.strip(_C0_OR_SPACE)
@@ -481,7 +643,7 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
                 _walk(item, depth + 1)
 
     _walk(value, 0)
-    return found
+    return found, list(hosts)
 
 
 async def scan_arguments(
@@ -490,11 +652,22 @@ async def scan_arguments(
     *,
     resolver: Optional[AsyncResolver] = None,
     timeout: float = DEFAULT_DNS_TIMEOUT_SECONDS,
+    already_checked: Any = None,
 ) -> None:
     """Finds every http(s) URL anywhere inside `arguments` and evaluates each one.
 
-    Raises `EgressPolicyViolationError` on the first violation found. Intended as the
+    What `already_checked` holds too is not looked up again. Raises `EgressPolicyViolationError` on the first violation found. Intended as the
     single entry point the MCP router calls before proxying a `tools/call` request.
     """
-    for url in find_urls(arguments):
+    urls, hosts = _find_destinations(arguments)
+    known_urls, known_hosts = _find_destinations(already_checked)
+    seen_urls, seen_hosts = set(known_urls), set(known_hosts)
+    for url in urls:
+        if url in seen_urls:
+            continue
         await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
+    introduced = [found for found in hosts if found not in seen_hosts]
+    if introduced:
+        compiled = compile_policy(policy)
+        for host, certain in introduced:
+            await _check_client_host(host, certain, compiled, resolver, timeout)

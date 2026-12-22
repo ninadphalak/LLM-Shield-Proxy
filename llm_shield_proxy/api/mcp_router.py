@@ -65,8 +65,6 @@ from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
     PinnedTarget,
-    evaluate_url,
-    find_urls,
     resolve_pinned_target,
     scan_arguments,
 )
@@ -717,8 +715,7 @@ async def _process_single_call(
     # Only the DIFFERENCE is evaluated, so a payload sanitization did not rewrite -- the
     # overwhelming majority -- costs no additional DNS at all.
     try:
-        for introduced in set(find_urls(forward_params)) - set(find_urls(params)):
-            await evaluate_url(introduced, egress_policy)
+        await scan_arguments(forward_params, egress_policy, already_checked=params)
     except EgressPolicyViolationError as exc:
         AuditLogger.log_security_event(
             event_type="mcp_egress_policy_violation",
