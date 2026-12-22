@@ -152,13 +152,13 @@ To connect your policy resolver to the `/v1/mcp` endpoint, implement the resolve
 ```python
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import request_policy_ctx
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 
 class YamlPolicyResolver(BasePolicyResolver):
     async def resolve_policy(self, virtual_key: str) -> dict:
-        policies = settings._flattened_policies
-        role = policies.get(virtual_key) or policies.get("default_role") or {}
+        # The role the gateway found for this request: by key, by fingerprint, else default_role.
+        role = request_policy_ctx.get()
         return {
             "allowed_tools": role.get("allowed_tools", []),
             "blocked_tools": role.get("blocked_tools", []),
@@ -170,6 +170,8 @@ class YamlPolicyResolver(BasePolicyResolver):
 
 app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 ```
+
+Do not look the role up again in the resolver. The gateway has already chosen it, and its other settings, such as the rate limit, come from the same role.
 
 ### Accepted values for the list keys
 

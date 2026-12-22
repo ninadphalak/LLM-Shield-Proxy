@@ -25,6 +25,7 @@ from llm_shield_proxy.core.policy_file import read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from tests.fault_harness import free_port
 from tests.test_first_hour_startup import (  # noqa: F401
     _chat,
@@ -200,6 +201,23 @@ def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies,
     reply = _shell_exec()
     assert ("result" in reply) is forwarded and bool(httpx_mock.get_requests()) is forwarded
     assert forwarded or reply["error"]["code"] == -32003
+
+
+def test_the_published_resolver_uses_the_role_the_gateway_found(policies, monkeypatch, httpx_mock):  # noqa: F811
+    """A role mapped by the key's fingerprint, with a default_role that allows more."""
+    guide = (REPO / "website" / "docs" / "guides" / "mcp-tool-governance.md").read_text(encoding="utf-8")
+    [example] = [b for b in re.findall(r"```python\n(.*?)```", guide, re.S) if "class YamlPolicyResolver" in b]
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
+    httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}, is_optional=True)
+    roles = "roles:\n  narrow: {allowed_tools: [search_kb]}\n  wide: {allowed_tools: [shell_exec]}\ndefault_role: wide\n"
+    monkeypatch.setattr(app, "dependency_overrides", dict(app.dependency_overrides))
+    exec(compile(example, "guide", "exec"), {"__name__": "guide"})  # noqa: S102
+    policies.write_text(f"{roles}virtual_keys:\n  {get_virtual_key_id(KEY_ONE)}: narrow\n", encoding="utf-8")
+    check_before_serving(settings)
+    assert _shell_exec()["error"]["code"] == -32003 and not httpx_mock.get_requests()
+    policies.write_text(f"{roles}virtual_keys:\n  {KEY_TWO}: narrow\n", encoding="utf-8")
+    settings.reload_policies()
+    assert "result" in _shell_exec()  # not listed: default_role
 
 
 # --- What reads a role, given a value past the check of the file ------------------------------
