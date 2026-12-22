@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import header_scan
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
@@ -137,6 +139,12 @@ GLUED = [
     ("qty 1-14111111111111111 ok", "qty 1-[CREDIT_CARD_1] ok"),
     ("qty 1 41111111111111112 ok", "qty 1 [CREDIT_CARD_1] ok"),
     ("qty 12-4111111111111111 5 ok", "qty 12-[CREDIT_CARD_1] ok"),
+    # Written in groups, with the stray digits glued to the first or the last group.
+    ("ref 13782 822463 10005 ok", "ref [CREDIT_CARD_1] ok"),
+    ("ref 993782-822463-10005 ok", "ref [CREDIT_CARD_1] ok"),
+    ("qty 7 3782 822463 100051 ok", "qty 7 [CREDIT_CARD_1] ok"),
+    ("qty 12-3056-930902-590412 ok", "qty 12-[CREDIT_CARD_1] ok"),
+    ("qty 7 3056 930902 590412 ok", "qty 7 [CREDIT_CARD_1] ok"),
 ]
 
 
@@ -158,6 +166,14 @@ def test_a_card_of_every_issuer_is_found_at_either_end(card, stray, httpx_mock):
     assert card not in sent, sent
 
 
+def test_an_issuer_uses_the_same_card_lengths_in_text_and_in_headers():
+    for prefix in ("4", "34", "37", "30", "36", "38", "39", "35", "51", "55", "2223", "6011", "62", "64", "65"):
+        for length in range(13, 20):
+            body = prefix.ljust(length - 1, "0")
+            digits = next(body + check for check in "0123456789" if pii_engine_module._luhn_ok(body + check))
+            assert pii_engine_module._is_issued_card(digits) == header_scan._card_shaped(digits), digits
+
+
 @pytest.mark.parametrize("synthetic", [False, True])
 @pytest.mark.parametrize("text", [text for text, _sent in GLUED])
 def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
@@ -165,7 +181,7 @@ def test_a_card_glued_to_stray_digits_is_restored(text, synthetic, monkeypatch):
     monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "test-secret-not-a-real-one")
     vault = Vault()
     sent = pii_engine.redact_text(text, vault)
-    assert sent != text and "1111111111111" not in sent
+    assert sent != text and "1111111111111" not in sent and "822463" not in sent
     assert vault.rehydrate(sent) == text
 
 

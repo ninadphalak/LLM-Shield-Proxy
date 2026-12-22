@@ -55,7 +55,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
   without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
   (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
-  word is near it. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
+  word is near it. A valid card with up to four other digits glued to one end is still replaced;
+  a card in the middle of a longer number, or a 13 or 14-digit card with five or six digits glued
+  to it, may not be. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written

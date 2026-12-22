@@ -2160,11 +2160,13 @@ def _is_issued_card(digits: str) -> bool:
     return usual and _is_payment_iin(digits) and _luhn_ok(digits)
 
 
-def _card_at_an_end(run: str) -> bool:
-    """Whether `run`, at most 19 digits, starts or ends with a card and has a few digits more."""
-    return any(
-        _is_issued_card(run[stray:]) or _is_issued_card(run[:-stray])
-        for stray in range(1, min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS) + 1)
+def _card_at_an_end(groups: List[str]) -> bool:
+    """Whether `groups`, at most 19 digits together, are a card with a few digits glued to the
+    first group or to the last one."""
+    run = "".join(groups)
+    most = min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS)
+    return any(_is_issued_card(run[stray:]) for stray in range(1, min(most, len(groups[0]) - 1) + 1)) or any(
+        _is_issued_card(run[:-stray]) for stray in range(1, min(most, len(groups[-1]) - 1) + 1)
     )
 
 
@@ -2172,8 +2174,8 @@ def _card_inside(span: _Span) -> Optional[_Span]:
     """The card number that starts after the first digit group of a card-shaped `span`, or None.
 
     "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
-    card with stray digits glued to it ("14111111111111111") is returned with them: a stand-in
-    right after a digit could not be told from a longer number.
+    card with stray digits glued to it ("14111111111111111", "13782 822463 10005") is returned
+    with them: a stand-in right after a digit could not be told from a longer number.
     """
     start, _end, entity_type, matched = span
     if entity_type != "CREDIT_CARD":
@@ -2185,9 +2187,11 @@ def _card_inside(span: _Span) -> Optional[_Span]:
             digits = "".join(_DIGIT_GROUP.findall(card))
             if _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS and _is_payment_iin(digits) and _luhn_ok(digits):
                 return start + groups[first][0], start + groups[last][1], entity_type, card
-    for first_digit, after in groups:
-        if _card_at_an_end(matched[first_digit:after]):
-            return start + first_digit, start + after, entity_type, matched[first_digit:after]
+    for first in range(len(groups)):
+        for last in range(len(groups) - 1, first - 1, -1):
+            card = matched[groups[first][0] : groups[last][1]]
+            if _card_at_an_end(_DIGIT_GROUP.findall(card)):
+                return start + groups[first][0], start + groups[last][1], entity_type, card
     return None
 
 
