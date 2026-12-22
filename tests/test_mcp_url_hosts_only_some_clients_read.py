@@ -91,7 +91,7 @@ FORBIDDEN = [
     "http://{127.0.0.1:8099/x,y}", "http://{127}.0.0.{1}/", "http://{127}.0.0.[1-1]/", "http://{l}[o-o]calhost/",
     "http://{127.0.0\\.1}/", "http://{%3127.0.0.1}/", "http://{[::1]}:80/", "http://{[fe80::1%25eth0]}/",
     "http://{2130706433}/", "http://{localhost}/", "http://{0.0.0.0}/", "http://{ y,127.0.0.1}/",
-    "http://{metadata.google.internal}/", "http://_.localhost/", "http://{a,b}[0-9][0-9]/",
+    "http://{metadata.google.internal}/", "http://{metadata.goog}/", "http://{x,127.0.0\\.1}/", "http://_.localhost/", "http://{a,b}[0-9][0-9]/",
 ]
 
 
@@ -243,6 +243,8 @@ async def test_the_number_of_added_lookups_in_one_call_is_bounded():
     for start, end, before in ((0, 33, ()), (32, 33, checked)):
         with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
             await call(start, end, before)
+    with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+        egress_guard.find_urls([f"https://_x{i}.nowhere/" for i in range(33)])
 
 
 @pytest.mark.asyncio
@@ -305,7 +307,7 @@ def test_a_mapped_name_is_composed():
 TEMPLATES = [
     "https://__HOST__/x", "https://_/", "http://-flag", "https://{host}/x", "https://{0}:{1}/x", 'f"https://{env.host}/api"', "https://{request.host}/x",
     "https://{self.host}/x", "https://{bucket}.s3.amazonaws.com/key", "https://{sub}.{domain.name}/", "http:{www.internal,x:1}", "https:\u201cquoted\u201d", "http:\u24dbost/",
-    "https://{a.example,b.example}/", "https://_db[1-3].example/",
+    "https://{a.example,b.example}/", "https://_db[1-3].example/", "https://{www,api}:{80,81}/",
 ]
 
 
