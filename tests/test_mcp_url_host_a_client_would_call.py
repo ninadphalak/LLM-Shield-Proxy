@@ -228,6 +228,21 @@ async def test_a_lookup_without_an_answer_refuses_the_call(answer):
     assert refused.value.reason.startswith("dns_resolution_")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["b.example", "b.example:443", "x@b.example", "%62.example", "b\u3002example", "b\u00ad.example", "B.Example"])
+async def test_an_allowed_host_after_the_at_sign_passes_and_is_looked_up_once(host):
+    seen: list = []
+
+    async def resolve(name):
+        seen.append(name)
+        return [PUBLIC]
+
+    policy = {"egress_mode": "ALLOWLIST_ONLY", "allowed_domains": ["a.example", "b.example"]}
+    checked = await scan_arguments(f"http://a.example x@{host}/y", policy, resolver=resolve)
+    await scan_arguments(f"http://a.example x@{host}/y", policy, resolver=resolve, checked=checked)
+    assert seen == ["a.example", "b.example"]
+
+
 def test_a_host_that_only_the_forwarded_copy_holds_is_checked(httpx_mock, monkeypatch):
     """The scan replaces an e-mail address, so the host after the `@` can be a new one."""
     sent: list = []

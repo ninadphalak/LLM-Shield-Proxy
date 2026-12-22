@@ -2,7 +2,7 @@
 
 [⬅️ Back to MCP Tool Policy Configuration](/docs/guides/mcp-tool-governance) · [SSRF & DNS-Rebinding Egress Firewall](/docs/features/secure-infrastructure-service-mesh/ssrf-dns-rebinding-egress-firewall)
 
-This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 700 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
+This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 640 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
 
 **Scope.** The route is a JSON-RPC gateway for `tools/call`, `tools/list` and `resources/read` inside a controlled network boundary. It does not implement the Streamable HTTP lifecycle (no `initialize`, no sessions, no GET stream), so `Host` and `Origin` validation belong to whatever listens in front of it, not to this code. See [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md) for the maturity tier.
 
@@ -42,9 +42,9 @@ Tests: `test_dns_resolution_failure_fails_closed`, `test_dns_timeout_fails_close
 
 Tests: `test_cloud_metadata_ip_blocked`, `test_an_embedded_ipv4_address_is_judged_by_the_ipv4_rules`, `test_compile_policy_rejects_unknown_mode_by_failing_closed`.
 
-The host has to be the one a client would call. Clients take white space, quotes, `<` and `>` as part of the user name in a URL and call the host after the last `@`. `_client_hosts` reads the authority that way next to the plain reading, and either one can refuse the call. Every rule applies to that host when the whole value is the URL, or when no white space stands before the `@`. In longer text with white space before the `@` the name is not looked up: only a denied address written in full, `localhost` or a metadata name refuses the call.
+The host has to be the one a client would call. Clients take white space, quotes, `<` and `>` as part of the user name in a URL and call the host after the last `@`. When a whole value or key is a URL, `_whole_value_host` reads that host, every rule applies to it, and the call is refused when it is neither a plain name nor an address. A URL inside longer text is not read this way.
 
-Tests: `test_the_host_after_the_at_sign_is_checked` and `test_a_name_after_a_blank_in_longer_text_is_never_looked_up` in [`tests/test_mcp_url_host_a_client_would_call.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_host_a_client_would_call.py).
+Tests: `test_the_host_after_the_at_sign_is_checked` and `test_a_whole_value_whose_host_cannot_be_read_is_refused` in [`tests/test_mcp_url_host_a_client_would_call.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_host_a_client_would_call.py).
 
 ### 6. Check and pin in one step
 
