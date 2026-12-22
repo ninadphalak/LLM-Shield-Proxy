@@ -59,8 +59,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   Maestro, Mir, RuPay or Switch card, at a length its network uses, is still replaced with other
   digits before or after it: separate groups, or up to four digits glued to one end. Three cards
   in a longer number may reach the provider: one of another network (such as UATP, which starts
-  with 1), one with digits glued to both ends, and one of 13 or 14 digits with five or six glued
-  to it. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
+  with 1), one with digits glued to both ends, and one with more than four digits glued to it.
+  `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written

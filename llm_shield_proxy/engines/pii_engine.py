@@ -2173,7 +2173,7 @@ _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 
 def _card_inside(text: str, span: _Span) -> Optional[_Span]:
-    """The card number that starts after the first digit group of a card-shaped `span`, or None.
+    """The card number inside a card-shaped `span` that is no card as a whole, or None.
 
     "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
     card with stray digits glued to its first or its last group ("14111111111111111",
@@ -2226,7 +2226,7 @@ def _card_among(text: str, start: int, end: int, past: int) -> Optional[Tuple[in
             if glued or not known_issuer:
                 if card_end - card_start not in lengths:
                     continue
-            if (glued or first > 0) and _luhn_ok(digits[card_start:card_end]):
+            if _luhn_ok(digits[card_start:card_end]):
                 # Whole groups before glued digits, then the earliest and the longest.
                 order = (glued, first, -last)
                 best = order if best is None else min(best, order)
