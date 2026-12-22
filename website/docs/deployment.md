@@ -78,9 +78,36 @@ be used, a credential name such as `key` in `QUERY_FORWARD_ALLOW`, and a `REDACT
 traceback and exited with status 3. Start with `--log-level debug` to see the traceback as well.
 Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
 audit signing key refusals and the audit-log one still print a traceback, because they
-happen while the app is loaded. With more than one worker (`--workers` or `WORKERS`), the command
-checks the audit signing key and the policy file before it starts the workers. The other checks in
-this paragraph run inside each worker, and the command may then not exit with status 2.
+happen while the app is loaded.
+
+With more than one worker (`--workers` or `WORKERS`), the command first checks what it can without
+loading the app. It prints one line, exits with status 2 and starts no worker for:
+
+- a setting that is not valid, a settings file it rejects, a URL setting (`NER_PLUGIN_URL` included)
+  that is not usable, or a credential name in `QUERY_FORWARD_ALLOW`
+- a policy file or an audit signing key that cannot be used
+- audit-log settings that do not fit together, an `AUDIT_DURABLE_PATH` whose folder cannot be made, or
+  one without a placeholder that names a file the proxy cannot read or continue. With `{instance_id}`
+  or `{pid}` in the path, only the folder before the placeholder is checked
+- a file that is missing or cannot be read: `CUSTOM_REGEX_PATH`, `ONNX_MODEL_PATH`, `CA_BUNDLE_FILE`
+  or an outbound client certificate or key
+- an inbound TLS certificate, key or client CA file that cannot be used, unless the key has a password
+- `DOCUMENT_SCAN` without pypdf, or `BEDROCK_AUTH=sigv4` without botocore
+- a weak `SHIELD_ENCRYPTION_KEY`, when `ENABLE_VAULT_SECRETS` is off
+
+Every other refusal is made inside a worker: what a custom patterns file, a name model or an outbound
+certificate file contains, `REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, a name service
+outside your network, Vault, the ext_proc listener and the FIPS self-test. The worker prints its line,
+but the command can then exit with status 0 or start the worker again. These cases start the workers
+again without end: an audit file named with `{instance_id}` that cannot be continued, an audit folder
+named with a placeholder that cannot be made (`logs/{instance_id}/audit.jsonl`), a placeholder the
+proxy does not know or that is not closed (`{pid`), a last audit record whose `sequence` is not a
+number, and an inbound TLS key with a password whose certificate is missing. A damaged audit file
+without a placeholder in its path, whose last line is JSON but not an object, stops the command with
+a traceback and exit status 1. Plain
+`uvicorn llm_shield_proxy.api.main:app --workers 2` can exit with status 0 or restart its workers
+after any refusal. Where a process supervisor reads the exit status, check `/readyz` as well, or run
+one worker per container. `--reload` makes the same check first and exits with status 2.
 
 ## Settings files
 

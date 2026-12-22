@@ -30,7 +30,13 @@ from fastapi import APIRouter
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal, configured_audit_key
-from llm_shield_proxy.observability.audit_sink import AuditPersistenceError, JSONLFileAuditSink
+from llm_shield_proxy.observability.audit_sink import (
+    SINK_ERRORS,
+    AuditPersistenceError,
+    JSONLFileAuditSink,
+    open_durable_sink,
+    sink_refusal,
+)
 from llm_shield_proxy.observability.log_safety import url_origin
 
 logger = logging.getLogger(__name__)
@@ -211,28 +217,15 @@ class AuditLogger:
         This method exists for startup wiring and tests. Reconfiguration while
         records are actively being emitted is unsupported.
         """
-        normalized = mode.lower()
-        if normalized not in {"best_effort", "durable", "required"}:
-            raise ValueError("AUDIT_DURABILITY must be best_effort, durable, or required")
-        if normalized != "best_effort" and not path:
-            raise ValueError(f"AUDIT_DURABLE_PATH is required when AUDIT_DURABILITY={normalized}")
-
-        cls._durability = normalized
-        cls._durable_sink = None
+        cls._durability, cls._durable_sink, previous = open_durable_sink(
+            mode, path, fsync=fsync, instance_id=cls._instance_id, pid=os.getpid()
+        )
         cls._recovered = False
-        if path:
-            resolved_path = path.format(instance_id=cls._instance_id, pid=os.getpid())
-            sink = JSONLFileAuditSink(resolved_path, fsync=fsync)
-            previous = sink.last_record()
-            cls._durable_sink = sink
-            if previous:
-                previous_hash = previous.get("hash")
-                if not previous_hash:
-                    raise AuditPersistenceError("Durable audit tail has no hash; refusing unsafe chain recovery")
-                cls._last_hash = str(previous_hash)
-                cls._sequence = int(previous.get("sequence", 0))
-                cls._chain_id = str(previous.get("chain_id") or uuid.uuid4())
-                cls._recovered = True
+        if previous:
+            cls._last_hash = str(previous["hash"])
+            cls._sequence = int(previous.get("sequence", 0))
+            cls._chain_id = str(previous.get("chain_id") or uuid.uuid4())
+            cls._recovered = True
 
     @classmethod
     def _start_worker_if_needed(cls):
@@ -916,10 +909,6 @@ try:
         settings.AUDIT_DURABLE_PATH,
         fsync=settings.AUDIT_DURABLE_FSYNC,
     )
-except (ValueError, OSError, AuditPersistenceError) as _exc:
-    # These texts name settings and the file path, never a record.
-    raise StartupRefusal(
-        f"The audit log could not be set up: {' '.join(str(_exc).split())}. "
-        "Fix AUDIT_DURABILITY and AUDIT_DURABLE_PATH."
-    ) from _exc
+except SINK_ERRORS as _exc:
+    raise StartupRefusal(sink_refusal(_exc)) from _exc
 

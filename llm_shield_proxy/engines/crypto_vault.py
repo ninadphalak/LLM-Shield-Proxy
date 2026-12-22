@@ -20,7 +20,7 @@ from llm_shield_proxy.security.key_strength import (
     decode_key_material,
     encryption_key_problem,
     short_key_problem,
-    weak_key_message,
+    weak_key_refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,9 +51,9 @@ def enforce_encryption_key_policy() -> None:
         # Starts, as in 1.7.3; STATELESS_CRYPTO still refuses it at first use.
         logger.error(short)
     leftovers = settings.removed_settings_text()
-    reason = encryption_key_problem(key_src)
-    if reason is not None:
-        raise StartupRefusal(f"{weak_key_message(reason)} {leftovers}".rstrip())
+    refusal = weak_key_refusal(key_src, leftovers)
+    if refusal:
+        raise StartupRefusal(refusal)
     if leftovers:
         logger.warning(leftovers)
 
