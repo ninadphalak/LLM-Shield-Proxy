@@ -301,6 +301,33 @@ def test_the_name_of_a_file_field_in_other_data_does_not_make_a_file(httpx_mock,
             assert str(value) not in sent, data
 
 
+@pytest.mark.parametrize("shape", [name for name in SHAPES if "image" not in name])
+@pytest.mark.parametrize("codec", CODECS)
+def test_base64_with_line_breaks_is_read_too(httpx_mock, vk, shape, codec):
+    text = CODECS[codec](TEXTS["russian"] * 30 + EMAIL)
+    clean = _binary("png", 3_000)
+    _status, sent = _post(httpx_mock, vk, SHAPES[shape](base64.encodebytes(text).decode(), "notes.txt"))
+    received = base64.b64decode(_longest(json.loads(sent))).decode("utf-8" if codec == "utf-8" else "utf-16")
+    assert EMAIL not in received and "[EMAIL_1]" in received
+    body = SHAPES[shape](base64.encodebytes(clean).decode(), "a.png")
+    assert json.loads(_post(httpx_mock, vk, body)[1]) == body
+
+
+def test_a_wrapped_file_with_a_value_in_its_edges_is_replaced(httpx_mock, vk):
+    data = HEADS["pdf"] + b"%" * 1_000 + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", 3_000)
+    _status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](base64.encodebytes(data).decode(), "a.pdf"))
+    assert "[UNMAPPED_BLOB_PII_REDACTED]" in sent
+
+
+def test_a_snake_case_media_type_says_a_gemini_part_is_text(httpx_mock, vk):
+    text = ("Größe und Maße der Tür: überprüfen. äöüÄÖÜß " * 20 + EMAIL).encode("cp1252")
+    encoded = base64.b64encode(text).decode()
+    part = {"inline_data": {"mime_type": "text/plain", "data": encoded, "display_name": "a"}}
+    _status, sent = _post(httpx_mock, vk, _parts(part))
+    received = base64.b64decode(_longest(json.loads(sent))).decode("cp1252")
+    assert EMAIL not in received and received.startswith("Größe und Maße")
+
+
 @pytest.mark.parametrize("prefix", ["requests", "batch", "generateContentRequest", "system", "embedding"])
 def test_a_gemini_part_is_a_file_in_every_place_of_a_part(httpx_mock, vk, prefix):
     data = _binary("png", 3_000)
