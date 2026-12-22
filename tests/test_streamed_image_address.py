@@ -89,6 +89,19 @@ def test_text_is_held_only_while_an_image_can_still_be_open():
     assert _pieces(vault, ["see ![a](https://e.example/1.png", ") b"]) == ["see ", "![a](https://e.example/1.png) b", ""]
 
 
+def test_the_carry_of_a_guard_step_holds_the_whole_start_of_an_image():
+    """/v1/guard/rehydrate/stream keeps only the held text between two steps."""
+    vault = _vault()
+    reply = "see ![a](https://e.example/[P_1]) end"
+    for cut in range(1, len(reply)):
+        first, second = streaming.SSERehydrationBuffer(vault), streaming.SSERehydrationBuffer(vault)
+        sent = first.process_delta_text(reply[:cut])
+        second.held = first.content_buffer
+        sent += second.process_delta_text(reply[cut:]) + second.process_delta_text("", is_final=True)
+        # A step that ends in "!" has sent it: the next one cannot know (LIMITATIONS.md).
+        assert (BLOCKED in sent) == (reply[cut - 1] != "!"), cut
+
+
 def test_an_open_image_is_held_up_to_the_limit():
     vault = _vault()
     window = streaming.SSERehydrationBuffer(vault)

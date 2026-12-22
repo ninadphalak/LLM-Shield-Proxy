@@ -927,7 +927,9 @@ class SSERehydrationBuffer:
             return restored, start + consumed
 
         # Only the new text is read when the buffer is an open image that it cannot end.
-        known = 0 if is_final else self._held_for_image
+        known = self._held_for_image
+        if is_final or self.content_buffer[:known] == "!":
+            known = 0
         restored, consumed = restore(retention_length, known)
         still_open = known > 0 and "\n" not in restored and ")" not in restored
         if known and not still_open:
@@ -939,8 +941,10 @@ class SSERehydrationBuffer:
             if not is_final:
                 read = mark + self.content_buffer
                 end = consumed + len(mark)
-                start = read.find("![", max(0, end - MAX_HELD_IMAGE), end)
-                if start >= 0 and (still_open or _image_still_open(mark + restored)):
+                # The "[" after a "!" may be held already, as the start of a stand-in.
+                after = "[" if self.content_buffer.startswith("[", consumed) else ""
+                start = read.find("![", max(0, end - MAX_HELD_IMAGE), end + 1)
+                if start >= 0 and (still_open or _image_still_open(mark + restored + after)):
                     start = max(0, start - len(mark))
                     restored, consumed = restore(len(self.content_buffer) - start) if start else ("", 0)
                 elif still_open:
