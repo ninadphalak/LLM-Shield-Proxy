@@ -237,6 +237,11 @@ def test_a_structural_key_an_operator_listed_is_still_skipped(httpx_mock, vk, mo
     assert sent["metadata"] == {"index": CARD, "object": "[CREDIT_CARD_1]"}
 
 
+def test_a_structural_key_in_a_settings_object_is_not_data(httpx_mock, vk):
+    body = {**_message(), "generationConfig": {"index": CARD, "seed": CARD}}
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
 def test_ordinary_numbers_under_structural_keys_are_forwarded_as_sent(httpx_mock, vk):
     data = {"index": 7, "type": 3, "object": 12345678901, "role": 1.5, "format": True}
     body = {**_message(note=data), "metadata": data}

@@ -295,10 +295,35 @@ def test_the_name_of_a_file_field_in_other_data_does_not_make_a_file(httpx_mock,
             {"images": [value]}, {"images": value}, {"file_data": value}, {"result": value},
             {"file": {"file_data": value, "note": "x"}},
             {"inlineData": {"mimeType": "image/png", "data": value, "displayName": "x"}},
-            {"note": {"type": "input_file", "file_data": value}},
+            {"note": {"type": "input_file", "file_data": value}}, {"type": "input_file", "file_data": value},
         ):
             _status, sent = _post(httpx_mock, vk, _in_data(place, data))
             assert str(value) not in sent, data
+
+
+def test_the_block_policy_reads_a_small_known_file_past_its_first_bytes(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    data = HEADS["pdf"] + b"%" * 1_000 + f"<</Author ({EMAIL})>>\n".encode() + _binary("random", 3_000)
+    for encode in (base64.b64encode, base64.encodebytes):
+        for shape in ("responses input_file", "converse document"):
+            for name in ("a.pdf", "notes.txt"):  # a wrong name does not skip the check
+                status, _answer = _post(httpx_mock, vk, SHAPES[shape](encode(data).decode(), name))
+                assert status == 413, (shape, name)
+
+
+@pytest.mark.parametrize("policy", ["warn", "block"])
+def test_the_numbers_inside_a_pdf_are_not_a_value(httpx_mock, vk, monkeypatch, policy):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", policy)
+    data = HEADS["pdf"] + b"/FontBBox [4155550134 0 612 792]\nstartxref 4155550199\n" + _binary("random", 3_000)
+    for shape in ("responses input_file", "converse document"):
+        assert _received(httpx_mock, vk, shape, data, "a.pdf") == data
+
+
+def test_a_converse_file_that_says_it_is_text_is_scanned_under_the_block_policy(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    text = (f"Адрес {EMAIL} склад. " + TEXTS["russian"] * 10).encode("cp1251")
+    received = _received(httpx_mock, vk, "converse document", text, "notes.txt")
+    assert b"[EMAIL_1]" in received and EMAIL.encode() not in received
 
 
 def test_a_part_of_another_kind_holds_no_file(httpx_mock, vk):
@@ -341,7 +366,7 @@ def test_a_snake_case_media_type_says_a_gemini_part_is_text(httpx_mock, vk):
     assert EMAIL not in received and received.startswith("Größe und Maße")
 
 
-@pytest.mark.parametrize("prefix", ["requests", "batch", "generateContentRequest", "system", "embedding"])
+@pytest.mark.parametrize("prefix", ["requests", "batch", "generateContentRequest", "system", "embedding", "response"])
 def test_a_gemini_part_is_a_file_in_every_place_of_a_part(httpx_mock, vk, prefix):
     data = _binary("png", 3_000)
     encoded = base64.b64encode(data).decode()
@@ -353,6 +378,7 @@ def test_a_gemini_part_is_a_file_in_every_place_of_a_part(httpx_mock, vk, prefix
         "generateContentRequest": {"generateContentRequest": part},
         "system": {**part, "systemInstruction": content},
         "embedding": {"content": content},
+        "response": _parts({"functionResponse": {"name": "f", "parts": content["parts"]}}),
     }[prefix]
     _status, sent = _post(httpx_mock, vk, body)
     assert json.loads(sent) == body
