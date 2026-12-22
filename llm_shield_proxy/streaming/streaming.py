@@ -446,6 +446,10 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     return f"[{entity}_REDACTED]{fragment[furthest_end - join:]}"
 
 
+# The `jsonrpc` member of every JSON-RPC message. The protocol allows no other value.
+_JSON_RPC_VERSION = "2.0"
+
+
 class _SiblingPathTails:
     """Bounded, per-stream memory of what each sibling JSON path already emitted.
 
@@ -492,6 +496,9 @@ class _SiblingPathTails:
         tails = self._tails
         # pop, not get: re-inserting below is what moves this path to the recency end.
         previous = tails.pop(path, "")
+        if fragment == previous == _JSON_RPC_VERSION and path.endswith(".jsonrpc"):
+            # One constant in every event, not a text that grows: "2.02.02.0" is no address.
+            previous = ""
         emitted = _redact_across_join(previous, fragment, vault)
         window = settings.RESPONSE_PII_SCAN_WINDOW
         joined = previous + emitted

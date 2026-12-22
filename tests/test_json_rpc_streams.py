@@ -108,3 +108,46 @@ def test_a_line_that_is_not_json_leaves_without_the_values(httpx_mock):
 def test_a_ciphertext_field_of_another_type_does_not_end_the_stream(httpx_mock):
     text = ask(httpx_mock, CHAT, lambda a: [{"email": "x", "_ctx_hash_email": 7}, {"ok": a["note"]}])
     assert results_of(text)[-1] == {"ok": "plain"}
+
+
+RPC_ROUTES = [CHAT, "/v1/completions", "/v1/responses", "/v1/messages", OLLAMA, GEMINI]
+
+
+@pytest.mark.parametrize("path", RPC_ROUTES)
+def test_the_protocol_version_stays_as_sent_with_response_redaction_on(httpx_mock, monkeypatch, path):
+    """The same "2.0" in event after event is not one growing text, so it is never read as an address."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    events = [{"jsonrpc": "2.0", "id": 1, "result": {"n": f"step {i}", "by": INVENTED}} for i in range(12)]
+    prefix, end = ("", "\n") if path == OLLAMA else ("data: ", "\n\n")
+    raw = "".join(prefix + json.dumps(event) + end for event in events).encode()
+    httpx_mock.add_response(headers={"content-type": "text/event-stream"}, stream=IteratorStream([raw]))
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "stream": True, "params": {"arguments": {"a": "b"}}}
+    text = client.post(path, headers=KEY, json=body).text
+    replies = [json.loads(line.removeprefix("data: ")) for line in text.splitlines() if "{" in line]
+    assert [reply["jsonrpc"] for reply in replies if "jsonrpc" in reply] == ["2.0"] * 12
+    assert INVENTED not in text
+
+
+@pytest.mark.parametrize("pieces", [["2.0", "10.1.", "2.3"], ["10.1", "2.0", ".3.4"], ["mail ab", "2.0", "@example.com"], ["2.0", "2.0", " 456-78", "-9012"]])
+@pytest.mark.parametrize("field", ["jsonrpc", "note"])
+def test_a_value_cut_across_events_of_a_field_is_still_caught(monkeypatch, field, pieces):
+    """Only the constant alone is left out of the join: any other text in the field is joined with it."""
+    from llm_shield_proxy.engines.vault import Vault
+    from llm_shield_proxy.streaming.streaming import _SiblingPathTails
+
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    vault, tails = Vault(synthetic=False), _SiblingPathTails()
+    out = [tails.scan(f".{field}", piece, vault) for piece in pieces]
+    assert any("_REDACTED]" in piece for piece in out), out
+
+
+def test_the_version_of_many_nested_messages_keeps_the_memory_bounded(monkeypatch):
+    from llm_shield_proxy.engines.vault import Vault
+    from llm_shield_proxy.streaming.streaming import MAX_SIBLING_PATHS, _SiblingPathTails
+
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    vault, tails = Vault(synthetic=False), _SiblingPathTails()
+    for number in range(300):
+        for _ in range(3):
+            assert tails.scan(f".k{number}.jsonrpc", "2.0", vault) == "2.0"
+    assert len(tails) == MAX_SIBLING_PATHS
