@@ -161,4 +161,5 @@ def test_equal_pieces_of_a_value_in_another_field_are_still_joined(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     vault, tails = Vault(synthetic=False), _SiblingPathTails()
     assert "4242" * 4 not in "".join(tails.scan(".note", "4242", vault) for _ in range(4))
-    assert any("_REDACTED]" in tails.scan(".version", "2.0", vault) for _ in range(3))
+    for path in (".version", ".xjsonrpc"):  # a name that only ends in jsonrpc is another field
+        assert any("_REDACTED]" in tails.scan(path, "2.0", vault) for _ in range(3))
