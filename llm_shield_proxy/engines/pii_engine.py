@@ -2156,39 +2156,43 @@ def _is_issued_card(digits: str) -> bool:
     return usual and _is_payment_iin(digits) and _luhn_ok(digits)
 
 
-def _card_at_an_end(groups: List[str]) -> bool:
-    """Whether `groups`, at most 19 digits together, are a card with a few digits glued to the
-    first group or to the last one."""
-    run = "".join(groups)
-    most = min(_MAX_STRAY_DIGITS, len(run) - _CARD_MIN_DIGITS)
-    return any(_is_issued_card(run[stray:]) for stray in range(1, min(most, len(groups[0]) - 1) + 1)) or any(
-        _is_issued_card(run[:-stray]) for stray in range(1, min(most, len(groups[-1]) - 1) + 1)
-    )
-
-
 def _card_inside(span: _Span) -> Optional[_Span]:
     """The card number that starts after the first digit group of a card-shaped `span`, or None.
 
     "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
-    card with stray digits glued to it ("14111111111111111", "13782 822463 10005") is returned
-    with them: a stand-in right after a digit could not be told from a longer number.
+    card with stray digits glued to its first or its last group ("14111111111111111",
+    "13782 822463 10005") is returned with them: a stand-in right after a digit could not be told
+    from a longer number.
+
+    A card has 13 digits or more and a shape at most 19, so a card starts at one of the first
+    seven digits, however many groups there are.
     """
     start, _end, entity_type, matched = span
     if entity_type != "CREDIT_CARD":
         return None
     groups = [group.span() for group in _DIGIT_GROUP.finditer(matched)]
-    for first in range(1, len(groups)):
-        for last in range(len(groups) - 1, first - 1, -1):
-            card = matched[groups[first][0] : groups[last][1]]
-            digits = "".join(_DIGIT_GROUP.findall(card))
-            if _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS and _is_payment_iin(digits) and _luhn_ok(digits):
-                return start + groups[first][0], start + groups[last][1], entity_type, card
-    for first in range(len(groups)):
-        for last in range(len(groups) - 1, first - 1, -1):
-            card = matched[groups[first][0] : groups[last][1]]
-            if _card_at_an_end(_DIGIT_GROUP.findall(card)):
-                return start + groups[first][0], start + groups[last][1], entity_type, card
-    return None
+    digits = "".join(matched[first:end] for first, end in groups)
+    # For each digit: its group, and how many digits of that group are before and after it.
+    places = [(group, at - first, end - at - 1) for group, (first, end) in enumerate(groups) for at in range(first, end)]
+    found = None
+    for card_start in range(len(digits) - _CARD_MIN_DIGITS + 1):
+        first, stray_before, _after = places[card_start]
+        if stray_before > _MAX_STRAY_DIGITS or not _is_payment_iin(digits[card_start:]):
+            continue
+        for card_end in range(card_start + _CARD_MIN_DIGITS, len(digits) + 1):
+            last, _before, stray_after = places[card_end - 1]
+            if stray_after > _MAX_STRAY_DIGITS or (stray_before and stray_after):
+                continue
+            card = digits[card_start:card_end]
+            glued = bool(stray_before or stray_after)
+            if _is_issued_card(card) if glued else first > 0 and _luhn_ok(card):
+                # Whole groups before glued digits, then the earliest and the longest.
+                order = (glued, first, -last)
+                found = order if found is None else min(found, order)
+    if found is None:
+        return None
+    first_digit, after = groups[found[1]][0], groups[-found[2]][1]
+    return start + first_digit, start + after, entity_type, matched[first_digit:after]
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
