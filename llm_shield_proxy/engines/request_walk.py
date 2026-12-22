@@ -132,13 +132,14 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 DATA, SETTINGS, SCHEMA = range(3)
 
 # Fields of a body or of a settings object that hold settings: Gemini, Bedrock (Converse, Titan,
-# Nova), Ollama, Vertex, Anthropic, OpenAI Responses and Realtime, OpenRouter. `requests`, `request` and
-# `params` hold the bodies of a batch.
+# Nova), Ollama, Vertex, Anthropic, OpenAI Responses and Realtime, OpenRouter. `batch`, `input_config`,
+# `requests`, `request` and `params` hold the bodies of a batch, `generateContentRequest` that of a
+# Gemini token count.
 SETTINGS_OBJECT_KEYS: frozenset[str] = frozenset(
     {
         "generationConfig", "generation_config", "thinkingConfig", "inferenceConfig", "additionalModelRequestFields",
         "textGenerationConfig", "imageGenerationConfig", "options", "parameters", "thinking", "reasoning", "text",
-        "session", "requests", "request", "params",
+        "session", "requests", "request", "params", "batch", "input_config", "inputConfig", "generateContentRequest",
     }
 )
 
@@ -147,7 +148,8 @@ SETTINGS_OBJECT_KEYS: frozenset[str] = frozenset(
 SCHEMA_PLACE_KEYS: frozenset[str] = frozenset(
     {
         "tools", "functions", "toolConfig", "tool_config", "response_format", "format", "output_config",
-        "outputConfig", "output_format", "guided_json",
+        "outputConfig", "output_format", "guided_json", "structured_outputs", "responseFormat",
+        "response_json_schema", "_responseJsonSchema", "grammar",
     }
 )
 _SCHEMA_KEYWORDS: frozenset[str] = frozenset(

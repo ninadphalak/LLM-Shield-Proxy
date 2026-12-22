@@ -1,5 +1,6 @@
 
 import asyncio
+import re
 from typing import Any, Optional, Tuple
 
 import orjson
@@ -10,9 +11,12 @@ from llm_shield_proxy.engines.pii_engine import (
     _token_minter,
     pii_engine,
 )
-from llm_shield_proxy.engines.request_walk import SETTINGS, _child_place, _scans_numbers
+from llm_shield_proxy.engines.request_walk import SCHEMA, SETTINGS, _child_place, _scans_numbers
 
 from .crypto import StatelessPIICipher
+
+# The walk label of a JSON-RPC result, in a single message or a batch.
+_RESULT_PATH = re.compile(r"\$(?:\[\d+\])?\.result")
 
 
 class ASTDepthExceededException(Exception):
@@ -121,7 +125,9 @@ class StatelessASTVisitor:
                             node[new_k] = v
                             k = new_k
 
-                    child_place = _child_place(place, k, v)
+                    # The tool definitions of a tools/list answer; other results are data.
+                    listed = k == "tools" and _RESULT_PATH.fullmatch(path) is not None
+                    child_place = SCHEMA if listed else _child_place(place, k, v)
                     child_numbers = numbers and _scans_numbers(child_place, k)
                     if isinstance(v, (dict, list)):
                         if depth + 1 >= self.max_depth:

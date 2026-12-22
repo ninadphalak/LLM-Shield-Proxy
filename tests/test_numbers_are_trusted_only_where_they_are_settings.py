@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Callable, Dict
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, settings
 from llm_shield_proxy.engines import request_walk
 from llm_shield_proxy.engines.pii_engine import NO_NUMBER_SCAN_KEYS
+from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 
 OPENAI = "https://api.openai.com"
 CARD = 4111111111111111
@@ -239,3 +241,96 @@ def test_ordinary_numbers_under_structural_keys_are_forwarded_as_sent(httpx_mock
     data = {"index": 7, "type": 3, "object": 12345678901, "role": 1.5, "format": True}
     body = {**_message(note=data), "metadata": data}
     assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+BOUNDS = {"properties": {"code": {"maximum": CARD, "default": CARD, "enum": [CARD]}}}
+
+# Every place that holds settings, written out: a seed there is forwarded as sent.
+SETTINGS_PLACES: Dict[str, Callable[[Any], Dict[str, Any]]] = {
+    **{
+        name: lambda value, name=name: {**_message(), name: value}
+        for name in (
+            "generationConfig", "generation_config", "inferenceConfig", "additionalModelRequestFields",
+            "textGenerationConfig", "imageGenerationConfig", "options", "parameters", "thinking", "reasoning", "text",
+            "session", "request", "params", "extra_body",
+        )
+    },
+    "thinkingConfig": lambda value: {"contents": [], "generationConfig": {"thinkingConfig": value}},
+    "gemini token count": lambda value: {"generateContentRequest": {"contents": [], "generationConfig": value}},
+    "gemini batch": lambda value: {
+        "batch": {"input_config": {"requests": {"requests": [{"request": {"contents": [], "generation_config": value}}]}}}},
+    "gemini batch, camel case": lambda value: {
+        "batch": {"inputConfig": {"requests": {"requests": [{"request": {"contents": [], "generationConfig": value}}]}}}},
+    "anthropic batch": lambda value: {"requests": [{"custom_id": "a", "params": value}]},
+}
+
+# Every place that holds a response schema or tool definitions, written out.
+SCHEMA_PLACES: Dict[str, Callable[[Any], Dict[str, Any]]] = {
+    **{
+        name: lambda schema, name=name: {**_message(), name: schema}
+        for name in ("format", "guided_json", "schema", "json_schema", "output_format", "parameters")
+    },
+    "tools": lambda schema: {**_message(), "tools": [{"name": "f", "input_schema": schema}]},
+    "functions": lambda schema: {**_message(), "functions": [{"name": "f", "parameters": schema}]},
+    "functions in settings": lambda schema: {
+        **_message(), "additionalModelRequestFields": {"functions": [{"name": "f", "parameters": schema}]}},
+    "toolConfig": lambda schema: {**_message(), "toolConfig": {"tools": [{"toolSpec": {"inputSchema": {"json": schema}}}]}},
+    "tool_config": lambda schema: {**_message(), "tool_config": {"tools": [{"parameters": schema}]}},
+    "response_format": lambda schema: {**_message(), "response_format": {"json_schema": {"schema": schema}}},
+    "output_config": lambda schema: {**_message(), "output_config": {"format": {"schema": schema}}},
+    "outputConfig": lambda schema: {**_message(), "outputConfig": {"textFormat": {"structure": {"jsonSchema": schema}}}},
+    "vllm structured_outputs": lambda schema: {**_message(), "structured_outputs": {"json": schema}},
+    "vllm extra_body": lambda schema: {**_message(), "extra_body": {"structured_outputs": {"json": schema}}},
+    "tgi grammar": lambda schema: {"inputs": "x", "parameters": {"grammar": {"type": "json", "value": schema}}},
+    **{
+        f"gemini {name}": lambda schema, name=name: {"contents": [], "generationConfig": {name: schema}}
+        for name in (
+            "responseSchema", "response_schema", "responseJsonSchema", "_responseJsonSchema", "response_json_schema")
+    },
+    "gemini responseFormat": lambda schema: {
+        "contents": [], "generationConfig": {"responseFormat": {"text": {"mimeType": "APPLICATION_JSON", "schema": schema}}}},
+}
+
+
+@pytest.mark.parametrize("place", SETTINGS_PLACES)
+def test_a_seed_in_a_settings_object_is_forwarded_as_sent(httpx_mock, vk, place):
+    body = SETTINGS_PLACES[place]({"seed": CARD, "top_k": 4})
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+@pytest.mark.parametrize("place", SCHEMA_PLACES)
+def test_schema_bounds_are_forwarded_as_sent(httpx_mock, vk, place):
+    body = SCHEMA_PLACES[place](BOUNDS)
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"properties": {"a": {"const": CARD}}}, {"items": {"const": CARD}}, {"enum": [CARD]},
+        {"$ref": "#/a", "default": CARD}, {"$defs": {"a": {"const": CARD}}}, {"anyOf": [{"const": CARD}]},
+        {"oneOf": [{"const": CARD}]}, {"allOf": [{"const": CARD}]}, {"schema": {"const": CARD}},
+        {"type": "OBJECT", "default": CARD},
+    ],
+    ids=lambda schema: next(iter(schema)),
+)
+def test_a_schema_is_told_by_any_of_its_keywords(httpx_mock, vk, schema):
+    body = {"contents": [], "generationConfig": {"responseSchema": schema}}
+    assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+def test_a_property_named_like_a_setting_is_not_one(httpx_mock, vk):
+    body = {**_message(), "generationConfig": {"properties": {"seed": CARD}}}
+    assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_a_json_rpc_tools_list_answer_is_forwarded_as_sent(httpx_mock, vk, batch):
+    tools = [{"name": "f", "inputSchema": {"type": "object", **BOUNDS}}]
+    answer = {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools, "structuredContent": {"parameters": {"card": CARD}}}}
+    if batch:  # a list is not a JSON-RPC body on the provider routes: read by the walk itself
+        sent = json.loads(StatelessASTVisitor(MagicMock(encrypt=lambda *_: "x"))._mutate_sync(json.dumps([answer]).encode()))[0]
+    else:
+        sent = json.loads(_sent(httpx_mock, vk, answer))
+    assert sent["result"]["tools"] == tools
+    assert str(CARD) not in json.dumps(sent["result"]["structuredContent"])
