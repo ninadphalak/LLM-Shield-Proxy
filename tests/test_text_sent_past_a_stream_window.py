@@ -26,7 +26,7 @@ from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import native_formats, streaming
 
 client = TestClient(app)
-EMAIL = "maria.lindqvist@example.org"
+EMAIL = "maria.lindqvist@example.org"  # its stand-in is drawn at random, in small letters; no text here ends like its start
 # Built at run time: a key-shaped literal is not written into the repository.
 KEY = {"Authorization": "Bearer " + "sk-" + "proj-" + "past-window-test", "X-Shield-Masking-Mode": "SYNTHETIC"}
 
@@ -144,7 +144,7 @@ def test_a_stand_in_after_a_failed_event_is_restored_once(httpx_mock, boom, chan
     write = CHANNELS[channel][1]
 
     def lines(tag: str) -> List[str]:
-        first = "Hello June" if not held else "Hello " + tag[:held]
+        first = "Hello JUNE" if not held else "Hello " + tag[:held]
         # The failing event ends in a restored stand-in, or its text would be sent as it came.
         failing = {**write(f" said {tag}: "), "boom": 1}
         return [json.dumps(write(first)), json.dumps(failing), json.dumps(write(f"{tag[held:]} went. ")), json.dumps(write("ok"))]
@@ -152,7 +152,7 @@ def test_a_stand_in_after_a_failed_event_is_restored_once(httpx_mock, boom, chan
     text = _ask(httpx_mock, channel, lines)
 
     assert boom == [1]
-    assert text == f"Hello {'June' if not held else ''} said {EMAIL}: {EMAIL} went. ok"
+    assert text == f"Hello {'JUNE' if not held else ''} said {EMAIL}: {EMAIL} went. ok"
 
 
 # A list ends a FAIL_CLOSED stream, except on the native routes.
@@ -172,9 +172,9 @@ def test_a_stand_in_after_text_past_the_window_is_restored(httpx_mock, monkeypat
     line = {"not json": "{ said: ", "a number": "7", "a list": json.dumps([" said: "])}[between]
     shown = {"not json": "{ said:", "a number": "", "a list": " said: "}[between]
 
-    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write("Hello June")), line, json.dumps(write(f"{tag} went. "))])
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write("Hello JUNE")), line, json.dumps(write(f"{tag} went. "))])
 
-    assert text == f"Hello June{shown}{EMAIL} went. "
+    assert text == f"Hello JUNE{shown}{EMAIL} went. "
 
 
 @pytest.mark.parametrize(
@@ -191,9 +191,9 @@ def test_a_stand_in_after_text_past_the_window_is_restored(httpx_mock, monkeypat
 def test_a_stand_in_after_text_of_another_shape_is_restored(httpx_mock, channel, event):
     write = CHANNELS[channel][1]
 
-    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write("Hello June")), json.dumps(event), json.dumps(write(f"{tag} went. "))])
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write("Hello JUNE")), json.dumps(event), json.dumps(write(f"{tag} went. "))])
 
-    assert text == f"Hello June said: {EMAIL} went. "
+    assert text == f"Hello JUNE said: {EMAIL} went. "
 
 
 @pytest.mark.parametrize("closed", ["chat", "messages", "responses", "gemini", "ollama"])
@@ -202,7 +202,7 @@ def test_a_channel_that_ends_is_not_remembered_by_the_next(httpx_mock, closed):
     write = CHANNELS[closed][1]
 
     def lines(tag: str) -> List[str]:
-        first, second = write("Hello June"), write(f"{tag} went. ")
+        first, second = write("Hello JUNE"), write(f"{tag} went. ")
         end: List[Dict[str, Any]] = []
         if closed == "chat":
             first["choices"][0]["finish_reason"] = "stop"
@@ -218,14 +218,14 @@ def test_a_channel_that_ends_is_not_remembered_by_the_next(httpx_mock, closed):
             first["done"] = True
         return [json.dumps(event) for event in [first, *end, second]]
 
-    assert _ask(httpx_mock, closed, lines) == f"Hello June{EMAIL} went. "
+    assert _ask(httpx_mock, closed, lines) == f"Hello JUNE{EMAIL} went. "
 
 
 @pytest.mark.parametrize("channel", sorted(CHANNELS))
 def test_a_streamed_image_address_with_a_value_is_blocked(httpx_mock, channel):
     write = CHANNELS[channel][1]
-    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(f"see ![a](https://evil.example/{tag}) end"))])
-    assert text == "see ![a]([IMAGE_EXFILTRATION_BLOCKED]) end"
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(f"see ![a](https://evil.example/{tag}) end."))])
+    assert text == "see ![a]([IMAGE_EXFILTRATION_BLOCKED]) end."
 
 
 @pytest.mark.parametrize("channel", ["chat", "gemini"])
@@ -233,9 +233,9 @@ def test_a_stand_in_after_a_bare_json_line_is_restored(httpx_mock, channel):
     write = CHANNELS[channel][1]
 
     def lines(tag: str) -> List[str]:
-        return [json.dumps(write("Hello June")) + '\n{"text": " said: "}', json.dumps(write(f"{tag} went. "))]
+        return [json.dumps(write("Hello JUNE")) + '\n{"text": " said: "}', json.dumps(write(f"{tag} went. "))]
 
-    assert _ask(httpx_mock, channel, lines) == f"Hello June said: {EMAIL} went. "
+    assert _ask(httpx_mock, channel, lines) == f"Hello JUNE said: {EMAIL} went. "
 
 
 @pytest.mark.parametrize("quiet", [": keep-alive", "data:", "event: ping", "id: 7"])
@@ -246,12 +246,12 @@ def test_a_line_with_no_text_keeps_what_the_window_remembers(httpx_mock, channel
 
     def lines(tag: str) -> List[str]:
         tags.append(tag)
-        return [json.dumps(write("Hello June")) + f"\n\n{quiet}", json.dumps(write(f"{tag} went. "))]
+        return [json.dumps(write("Hello JUNE")) + f"\n\n{quiet}", json.dumps(write(f"{tag} went. "))]
 
     text = _ask(httpx_mock, channel, lines)
 
-    # One word, "June" and the stand-in: left alone, as in a whole reply.
-    assert f"June{quiet if quiet[0] == ':' else ''}" in text and f"{tags[0]} went. " in text and EMAIL not in text
+    # One word, "JUNE" and the stand-in: left alone, as in a whole reply.
+    assert f"JUNE{quiet if quiet[0] == ':' else ''}" in text and f"{tags[0]} went. " in text and EMAIL not in text
 
 
 @pytest.mark.parametrize("fmt", ["gemini", "ollama"])
@@ -259,9 +259,9 @@ def test_text_held_when_an_error_arrives_is_read_after_what_was_sent(fmt):
     vault = Vault(synthetic=True)
     vault._register_restorable("William", "Gary")
     restorer = native_formats.NativeRestorer(fmt, vault, 10_000, None)
-    sent = restorer.process(CHANNELS[fmt][1]("Hello JuneGary"), False)[1]
+    sent = restorer.process(CHANNELS[fmt][1]("Hello JUNEGary"), False)[1]
     frames, _event, _changed = restorer.process({"error": "overloaded"}, False)
-    assert "".join(_texts([sent, *frames])) == "Hello JuneGary"  # one word, as in a whole reply
+    assert "".join(_texts([sent, *frames])) == "Hello JUNEGary"  # one word, as in a whole reply
 
 
 def test_a_list_inside_a_whole_gemini_reply_ends_what_the_window_remembers():
@@ -269,8 +269,8 @@ def test_a_list_inside_a_whole_gemini_reply_ends_what_the_window_remembers():
     vault._register_restorable("William", "Gary")
     restorer = native_formats.NativeRestorer("gemini", vault, 10_000, None, growth_limit=10_000)
     write = CHANNELS["gemini"][1]
-    out = [restorer.process(event, False)[1] for event in (write("Hello June"), [" said: "], write("Gary went. "))]
-    assert "".join(_texts(out)) == "Hello June said: William went. "
+    out = [restorer.process(event, False)[1] for event in (write("Hello JUNE"), [" said: "], write("Gary went. "))]
+    assert "".join(_texts(out)) == "Hello JUNE said: William went. "
 
 
 def test_held_text_that_could_not_be_restored_ends_what_the_window_remembers(monkeypatch):
