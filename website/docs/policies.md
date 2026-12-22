@@ -42,7 +42,7 @@ The following core security features can be overridden on a per-role basis:
 
 *Note: You can also override network limits like `RATE_LIMIT_RPM` and `MAX_PAYLOAD_SIZE_BYTES` per role.*
 
-### Names and values in a role
+### Names in a role
 
 A role can hold any setting listed in [Deployment](deployment.md), in upper or lower case, and
 these keys: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes`,
@@ -54,15 +54,9 @@ holds a note and has no effect.
 `allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
 use `REDACTION_DISABLED_TYPES`.
 
-A setting in a role takes the values the global setting takes: `MCP_EMPTY_ALLOWLIST_MODE: deny_all`
-is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. YAML reads
-`off` without quotes as `false`, so write `DOCUMENT_SCAN: "off"`. A setting
-with nothing after the colon is refused, unless it is one that can be unset, such as
-`UPSTREAM_API_KEY`. To use the global value, leave the line out. A number or a date without
-quotes is read as its text where the setting takes one text or a list of texts. Put it in quotes when
-YAML would change it: `1.10` becomes `1.1` and `0123` becomes `83`. A setting that takes a
-comma-separated text, such as `REQUEST_HEADER_SCAN_EXEMPT`, does not take a list with entries.
-`QUERY_FORWARD_ALLOW`, `REDACTION_ALLOW_VALUES` and `REDACTION_DISABLED_TYPES` take either.
+The names are checked, the values are not. Write a value exactly as [Deployment](deployment.md) shows
+it, in the same case: the start does not stop for `UNMAPPED_BLOB_POLICY: Block`. Write true and false
+settings without quotes, because `"false"` in quotes counts as on.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
@@ -115,8 +109,8 @@ start stops when:
 - the file cannot be read, or is not valid YAML;
 - the top level, `roles`, `virtual_keys` or a role is not a mapping (a section or a role with
   nothing under it is fine);
-- a role holds an unknown name, or a value its setting does not take (see
-  [names and values in a role](#names-and-values-in-a-role));
+- a role holds an unknown name, or one name twice in different cases (see
+  [names in a role](#names-in-a-role));
 - `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
   one (nothing in it, or only comments).
 

@@ -6,16 +6,14 @@ the start, and on a hot reload it leaves the policy in force as it is. No messag
 carries text of the file: an entry is named by its position, because a role name can be a key
 written in the wrong place. A setting is named only when it is one of the names below.
 
-A role holds settings, checked as the global ones are, and the keys in ROLE_KEYS.
+A role holds settings and the keys in ROLE_KEYS. Their names are checked here, their values are not.
 """
 
 from __future__ import annotations
 
-import datetime
-import functools
 import hashlib
 import os
-from typing import Annotated, Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Tuple
 
 _MAX_SHOWN_ENTRIES = 5
 
@@ -43,12 +41,6 @@ ROLE_KEYS = frozenset(
         "upstream_api_key",
     }
 )
-# The role keys whose value gets a setting's check. Every other one has a reader that takes the
-# closed option for a value it cannot use.
-_CHECKED_ROLE_KEYS = {
-    "agent_identity_enforcer": "AGENT_IDENTITY_ENFORCER",
-    "upstream_api_key": "UPSTREAM_API_KEY",
-}
 
 
 class PolicyFileError(ValueError):
@@ -85,37 +77,17 @@ def _is_defined(role_name: Any, roles: Dict[Any, Any]) -> bool:
         return False
 
 
-# In a role this setting has always taken a list too, and is documented so. Its reader reads both.
-_LIST_IN_A_ROLE = {"QUERY_FORWARD_ALLOW": str | list[str]}
-
-
-@functools.lru_cache(maxsize=1)
-def _role_settings() -> Tuple[Dict[str, Any], Any]:
-    """The type of every setting, and a validator for a mapping of some of them, with the types,
-    choices and bounds of Settings and none of its sources."""
-    from pydantic import TypeAdapter
-    from typing_extensions import TypedDict
-
-    from llm_shield_proxy.core.config import Settings
-
-    types: Dict[str, Any] = {name: field.annotation for name, field in Settings.model_fields.items()}
-    types.update(_LIST_IN_A_ROLE)
-    checked = {
-        name: Annotated[(types[name], *field.metadata)] if field.metadata else types[name]
-        for name, field in Settings.model_fields.items()
-    }
-    return types, TypeAdapter(TypedDict("RoleSettings", checked, total=False))  # type: ignore[operator]
-
-
 def _known_name(written: Any) -> str:
     """The name the readers of a role look up for a name in the file, or "" for none."""
+    from llm_shield_proxy.core.config import Settings
+
     if not isinstance(written, str):
         return ""
     lower, upper = written.lower(), written.upper()
     # identity.py reads a role's issuers under the lower-case name only.
     if written in ROLE_KEYS or lower == "allowed_issuers":
         return lower
-    if upper in _role_settings()[0]:
+    if upper in Settings.model_fields:
         return upper
     return lower if lower in ROLE_KEYS else ""
 
@@ -123,69 +95,19 @@ def _known_name(written: Any) -> str:
 def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     import difflib
 
-    from llm_shield_proxy.core.config import _SUGGESTION_CUTOFF
+    from llm_shield_proxy.core.config import _SUGGESTION_CUTOFF, Settings
 
     hint = ""
     if suggest and isinstance(written, str):
-        names = sorted({*_role_settings()[0], *(key.upper() for key in ROLE_KEYS)})
+        names = sorted({*Settings.model_fields, *(key.upper() for key in ROLE_KEYS)})
         close = difflib.get_close_matches(written.upper(), names, n=1, cutoff=_SUGGESTION_CUTOFF)
         hint = f" (did you mean {_known_name(close[0])}?)" if close else ""
     return f"name {position} in the role is not a setting or a key that a role can hold{hint}"
 
 
-def _as_text(value: Any) -> Any:
-    """The text of a number or a date, which is what YAML makes of an account number or a key of
-    digits without quotes. Anything else is left for the check to refuse."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, datetime.date)):
-        return value
-    try:
-        return str(value)
-    except ValueError:  # a number of thousands of digits
-        return value
-
-
-def _takes_a_list(setting: str) -> bool:
-    kind = _role_settings()[0][setting]
-    return kind == list[str] or list[str] in getattr(kind, "__args__", ())
-
-
-def _as_the_setting_takes_it(setting: str, value: Any) -> Any:
-    kind = _role_settings()[0][setting]
-    if isinstance(value, list) and _takes_a_list(setting):
-        return [_as_text(entry) for entry in value]
-    if kind == list[str] and isinstance(value, str):
-        return [value] if value else []
-    if kind not in (str, Optional[str]) or isinstance(value, datetime.datetime):
-        # A date gives back the text of the file. A date with a time may not, so it is refused.
-        return value
-    return "" if value == [] else _as_text(value)  # the readers take an empty list as no text
-
-
-def _value_problems(values: Dict[str, Any], errors: List[Any]) -> Dict[str, str]:
-    """What is wrong with each setting the check refused, without its value."""
-    from llm_shield_proxy.core.startup_checks import validation_message
-
-    problems: Dict[str, str] = {}
-    for item in errors:
-        setting = str(item["loc"][0])  # a deeper part of the location can be text of the file
-        value = values[setting]
-        if value is None:
-            reason = "it has no value"
-        elif isinstance(value, list) and _takes_a_list(setting) and any(not isinstance(entry, str) for entry in value):
-            reason = "an entry of the list is not text"
-        else:
-            reason = validation_message(item)
-        if isinstance(value, bool):
-            reason += " (YAML reads off, on, yes and no as true or false: put the word in quotes)"
-        problems.setdefault(setting, reason)
-    return problems
-
-
 def _checked_role(role: Dict[Any, Any], *, shown: int) -> Tuple[Dict[str, Any], List[str]]:
-    """The role as its readers look it up, with the values the global settings would hold, and
-    what is wrong with it. Only the first `shown` problems get the search for a close name."""
-    from pydantic import ValidationError
-
+    """The role under the names its readers look up, its values as written, and what is wrong
+    with the names. Only the first `shown` problems get the search for a close name."""
     checked: Dict[str, Any] = {}
     problems: List[str] = []
     seen = set()
@@ -198,27 +120,6 @@ def _checked_role(role: Dict[Any, Any], *, shown: int) -> Tuple[Dict[str, Any], 
         else:
             seen.add(name.upper())
             checked[name] = value
-
-    types, validator = _role_settings()
-    setting_of = {name: _CHECKED_ROLE_KEYS.get(name, name) for name in checked}
-    values = {s: _as_the_setting_takes_it(s, checked[name]) for name, s in setting_of.items() if s in types}
-    accepted: Dict[str, Any] = {}
-    refused: Dict[str, str] = {}
-    try:
-        accepted = validator.validate_python(values)
-    except ValidationError as exc:
-        refused = _value_problems(values, exc.errors(include_input=False))
-    if "SHIELD_DEFAULT_MASKING_MODE" in values and "SHIELD_DEFAULT_MASKING_MODE" not in refused:
-        # The setting is plain text, and its reader takes SYNTHETIC for a word it does not know.
-        from llm_shield_proxy.engines.masking import MaskingMode
-
-        if str(values["SHIELD_DEFAULT_MASKING_MODE"]).upper() not in MaskingMode.__members__:
-            refused["SHIELD_DEFAULT_MASKING_MODE"] = f"it is not one of {', '.join(MaskingMode.__members__)}"
-    problems += [f"{name} is not valid: {refused[s]}" for name, s in setting_of.items() if s in refused]
-    for name in checked:
-        # The enforcer's own reader takes 0 and "false" as strict, so they are left as written.
-        if name in accepted and name != "AGENT_IDENTITY_ENFORCER":
-            checked[name] = accepted[name]
     return checked, problems
 
 

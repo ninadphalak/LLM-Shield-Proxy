@@ -703,8 +703,9 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
         try:
             read = _read(found, limits)
         except _KindUnreadable as error:
-            # Only the exact value "forward" sends a document unread: a value that is not one
-            # of the setting's choices (say "block") must refuse, not forward.
+            # Only the exact value "forward" sends a document unread: a per-key value in
+            # policies.yaml is not checked against the setting's choices, and a mistyped one
+            # (say "block") must refuse, not forward.
             refuse = settings.DOCUMENT_SCAN_UNREADABLE != "forward" or error.reason in _ALWAYS_REFUSED
             _count(error.kind, "unreadable_refused" if refuse else "unreadable_forwarded")
             if refuse:

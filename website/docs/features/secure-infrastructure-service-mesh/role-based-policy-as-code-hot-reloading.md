@@ -31,7 +31,7 @@ flowchart LR
 | `POLICIES_RELOAD_INTERVAL_SECONDS` | The polling interval to check for file changes (default 5s). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
-* **Validation Safety:** If a malformed YAML file is pushed (for example invalid syntax, or a role with an unknown setting name or a value its setting does not take), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
+* **Validation Safety:** If a malformed YAML file is pushed (for example invalid syntax, or a role with an unknown setting name), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
 * **Propagation Delay:** Reload time includes the polling interval plus the time it takes Kubernetes to propagate ConfigMap updates to the mounted pod volume (which can take up to a minute).
 
 ## FAQ

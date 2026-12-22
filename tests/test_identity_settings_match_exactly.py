@@ -73,16 +73,13 @@ def role(tmp_path, monkeypatch, jwks_fetches):
     monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
     identity._dpop_replay_cache.clear()
 
-    def load(past_the_file_check=False, **values) -> None:
+    def load(**values) -> None:
         policy = {
             "agent_identity_enforcer": "strict",
             "allowed_issuers": [ISSUER],
             "allowed_audiences": [AUDIENCE],
             **values,
         }
-        if past_the_file_check:  # a value the check of the policies file refuses
-            settings._flattened_policies, settings._policies_loaded = {"default_role": policy}, True
-            return
         doc = {"roles": {"agent": policy}, "virtual_keys": {}, "default_role": "agent"}
         (tmp_path / "policies.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
         settings.reload_policies(force=True)
@@ -164,22 +161,12 @@ def test_only_an_equal_audience_is_accepted(role, configured):
 # --- the enforcer mode -----------------------------------------------------------------
 
 _MODE_LINE = "agent_identity_enforcer is not one of off, lenient, strict"
-_REFUSED_MODES = ["STRICT", "Lenient", "", None, ["lenient"], {"mode": "off"}]
-# The global setting reads these as a boolean. In a role they stay strict.
-_BOOLEAN_WORDS = ["OFF", "true", 1, 0]
+_UNKNOWN_MODES = ["STRICT", "Lenient", "OFF", "", "true", None, 1, 0, ["lenient"], {"mode": "off"}]
 
 
-@pytest.mark.parametrize("mode", _REFUSED_MODES)
-def test_an_unknown_mode_in_a_role_is_not_loaded(role, mode):
-    role()
-    before = settings._flattened_policies
-    role(agent_identity_enforcer=mode)
-    assert settings._flattened_policies is before
-
-
-@pytest.mark.parametrize("mode", ["strict", True, *_BOOLEAN_WORDS, *_REFUSED_MODES])
+@pytest.mark.parametrize("mode", ["strict", True, *_UNKNOWN_MODES])
 def test_strict_and_unknown_modes_check_the_method_and_the_url(role, mode):
-    role(agent_identity_enforcer=mode, past_the_file_check=mode in _REFUSED_MODES)
+    role(agent_identity_enforcer=mode)
     assert _call().status_code == 200
     assert _call(htm="GET").status_code == 401
     assert _call(htu="http://testserver/v1/guard/rehydrate").status_code == 401
@@ -202,7 +189,7 @@ def test_off_still_needs_no_token(role, mode):
 
 def test_an_unknown_mode_is_logged_once_as_an_error_without_its_value(role, caplog):
     identity._reported_modes.clear()
-    role(agent_identity_enforcer="Strict-c4n4ry", past_the_file_check=True)
+    role(agent_identity_enforcer="Strict-c4n4ry")
     with caplog.at_level(logging.ERROR, logger=identity.__name__):
         for _ in range(3):
             assert _call().status_code == 200
