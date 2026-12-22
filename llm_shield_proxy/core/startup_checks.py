@@ -276,15 +276,19 @@ def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
 
 
 def _check_audit_log(settings: Any) -> None:
-    from llm_shield_proxy.observability.audit_sink import SINK_ERRORS, open_durable_sink, sink_refusal
+    from llm_shield_proxy.observability import audit_sink
 
-    path = settings.AUDIT_DURABLE_PATH
-    if path and "{" in path:
-        return  # {pid} or {instance_id}: each worker opens a file of its own
+    path = settings.AUDIT_DURABLE_PATH or ""
+    before_placeholder, placeholder, _ = path.partition("{")
     try:
-        open_durable_sink(settings.AUDIT_DURABILITY, path)
-    except SINK_ERRORS as exc:
-        raise StartupRefusal(sink_refusal(exc)) from exc
+        if placeholder:
+            # {pid} or {instance_id}: each worker opens a file of its own, never this process. A
+            # sink makes the folder of its file and nothing else until the first record.
+            audit_sink.JSONLFileAuditSink(before_placeholder + "x")
+        else:
+            audit_sink.open_durable_sink(settings.AUDIT_DURABILITY, path)
+    except audit_sink.SINK_ERRORS as exc:
+        raise StartupRefusal(audit_sink.sink_refusal(exc)) from exc
 
 
 def _check_files_are_readable(settings: Any) -> None:

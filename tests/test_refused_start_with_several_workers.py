@@ -59,6 +59,9 @@ REFUSED: Dict[str, Any] = {
         {"AUDIT_DURABILITY": "required", "AUDIT_DURABLE_PATH": "audit.jsonl"}, "The audit log could not be set up"),
     "audit log with no hash": (
         {"AUDIT_DURABILITY": "durable", "AUDIT_DURABLE_PATH": "no-hash.jsonl"}, "The audit log could not be set up"),
+    "folder of one audit log per worker cannot be made": (
+        {"AUDIT_DURABILITY": "required", "AUDIT_DURABLE_PATH": "audit.jsonl/logs/audit-{instance_id}-{pid}.jsonl"},
+        "The audit log could not be set up"),
     "certificate of the server missing": ({"TLS_CERT_FILE": "none.pem", "TLS_KEY_FILE": "none.pem"}, "TLS_CERT_FILE"),
     "certificate of the server not PEM": ({"TLS_CERT_FILE": "bad.yaml", "TLS_KEY_FILE": "bad.yaml"}, "TLS_CERT_FILE"),
     "CA file missing": ({"CA_BUNDLE_FILE": "none.pem"}, "CA_BUNDLE_FILE"),
@@ -204,3 +207,18 @@ def test_logging_is_as_before_after_the_check():
     before = logging.root.manager.disable
     startup_checks.refusal_before_workers(settings)
     assert logging.root.manager.disable == before
+
+
+def test_an_audit_path_with_placeholders_makes_its_folder_and_opens_no_file(tmp_path, monkeypatch):
+    """A file left by an old process with this process id must not stop a sound start."""
+    import socket
+
+    names = (f"{socket.gethostname()}-{os.getpid()}", f"x-{os.getpid()}")
+    logs = tmp_path / "made" / "logs"
+    monkeypatch.setattr(settings, "AUDIT_DURABILITY", "required")
+    monkeypatch.setattr(settings, "AUDIT_DURABLE_PATH", str(logs / "audit-{instance_id}-{pid}.jsonl"))
+    assert startup_checks.refusal_before_workers(settings) == ""
+    assert logs.is_dir() and list(logs.iterdir()) == []
+    for name in names:
+        (logs / f"audit-{name}.jsonl").write_text("not json", encoding="utf-8")
+    assert startup_checks.refusal_before_workers(settings) == ""
