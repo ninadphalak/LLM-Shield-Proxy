@@ -301,6 +301,19 @@ def test_the_name_of_a_file_field_in_other_data_does_not_make_a_file(httpx_mock,
             assert str(value) not in sent, data
 
 
+def test_a_part_of_another_kind_holds_no_file(httpx_mock, vk):
+    secret = base64.b64encode(_binary("random", 200)).decode()
+    for body in (
+        {"messages": [{"role": "user", "content": "hi", "file_data": secret}]},
+        _user({"type": "text", "text": "hi", "file_data": secret}),
+        _user({"type": "text", "text": "hi", "images": [secret]}),
+        _user({"type": "text", "text": "hi", "file": {"file_data": secret, "note": "x"}}),
+        {"input": [{"type": "mcp_call", "id": "m", "result": secret}]},
+        {"input": "hi", "images": [secret]},
+    ):
+        assert secret not in _post(httpx_mock, vk, body)[1], body
+
+
 @pytest.mark.parametrize("shape", [name for name in SHAPES if "image" not in name])
 @pytest.mark.parametrize("codec", CODECS)
 def test_base64_with_line_breaks_is_read_too(httpx_mock, vk, shape, codec):
