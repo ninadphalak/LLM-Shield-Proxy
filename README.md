@@ -230,7 +230,8 @@ but the formats do not. Testing more formats caused two false failures in six tr
 LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
 built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
 guardrail (see above). Moving over from Presidio? See
-[migration from Presidio](website/docs/migration-from-presidio.md). The table above shows how
+[migration from Presidio](website/docs/migration-from-presidio.md). Coming from LLM Guard, which is
+archived? See [coming from LLM Guard](website/docs/coming-from-llm-guard.md). The table above shows how
 LiteLLM and Portkey handled the benchmark's test values in one unreplicated run each.
 
 ## Running it in production
