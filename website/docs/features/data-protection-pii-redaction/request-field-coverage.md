@@ -18,7 +18,8 @@ Two groups are handled differently:
 - **Other providers' message text**, walked generically but always: Gemini `contents`,
   `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
   `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
-  `inputText`. Gemini `inlineData` parts are media: see
+  `inputText`. Bedrock Converse's tool definitions in `toolConfig` and Cohere v1's `tool_results`
+  are walked the same way. Gemini `inlineData` parts are media: see
   [Identifiers, type tags and media](#identifiers-type-tags-and-media).
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
@@ -111,11 +112,11 @@ Smaller changes that come with the single scan, with no setting:
 
 A tool's `description`, and the `description` and `title` of every schema inside it,
 are text the caller wrote once and sends with every request. Callers do put names and
-addresses in them. In `tools` and `functions` they are redacted on every request, whatever
-`ENABLE_DEEP_PAYLOAD_REDACTION` says. Bedrock Converse's `toolConfig` is an unrecognised field: it
-is redacted unless that setting is `false`.
+addresses in them. In `tools`, `functions` and Bedrock Converse's `toolConfig` they are redacted on
+every request, whatever `ENABLE_DEEP_PAYLOAD_REDACTION` says (`toolConfig` since 1.13.0; before, only
+with that setting on).
 
-Values redacted out of that text are **not restored** into the reply. If the model
+Values redacted out of that text in `tools` and `functions` are **not restored** into the reply. If the model
 repeats the placeholder, the client receives the placeholder. The exception is a value
 the caller also sent on a restorable path, such as their own message: restoring it
 discloses nothing the caller did not send, and it keeps a single placeholder for a
@@ -182,8 +183,16 @@ and `examples` the built-in keys are only field names, so they are scanned in fu
 These are forwarded as sent, and only when the value has the shape the provider's API defines:
 
 - a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
-  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
+  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in the
+  request body or in a provider's settings object (`generationConfig`, `inferenceConfig`,
+  `additionalModelRequestFields`, Ollama `options`, `thinking`, `reasoning` and the like);
+- a number below a JSON Schema keyword or container (`maximum`, `enum`, `default`,
+  `parameters`) in a tool definition or a response schema;
 - `logit_bias` as a flat map of token ids to weights from -100 to 100.
+
+Anywhere else, such as a tool call's input, a tool result, `metadata` or message content, the name of
+the key does not matter: an integer that is a valid card number is replaced. Up to 1.12.0 a number
+was left as sent under one of these keys wherever it was in the request.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
@@ -281,6 +290,20 @@ text, the file is decoded and scanned in full, whatever its length, and read as 
 turns out not to be valid UTF-8 or UTF-16 elsewhere. If a sample is not valid text and more than
 a quarter of the sampled bytes are not printable ASCII, it is binary and goes out as sent.
 Samples that are mostly printable ASCII make it text, as before.
+
+A file is also read this way, since 1.13.0, when it is sent as base64 without a `data:` prefix in one
+of these fields:
+
+- `file_data` of a Responses `input_file`, or of a file part with a field besides `file_data`,
+  `file_id` and `filename`;
+- `images` of an Ollama request or message;
+- `data` of a Gemini `inlineData` part with a field besides `mimeType` and `data`;
+- `result` of a replayed Responses `image_generation_call`.
+
+Text there is decoded and scanned. A binary file goes out byte for byte after the edge inspection and
+the audit record a `data:` URI gets in the same field: a value in the readable text at its start or end
+replaces the file with the marker. `UNMAPPED_BLOB_POLICY=block` refuses one longer than the ceiling.
+Up to 1.12.0 a small binary file there could have a stand-in written into its base64.
 
 Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
 Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
@@ -715,8 +738,9 @@ detection in it is written as `[key]`.
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
   lets unrecognised fields reach the provider unredacted. Message text of every shape
-  listed above, tool definitions in `tools` and `functions`, and `user` are still redacted.
-  Bedrock Converse `toolConfig` and Cohere v1 `tool_results` are not. Since 1.13.0 an object
+  listed above, tool definitions in `tools`, `functions` and Bedrock Converse `toolConfig`, Cohere v1
+  `tool_results`, and `user` are still redacted. Tool definitions in Converse
+  `additionalModelRequestFields` are not. Since 1.13.0 an object
   inside an unrecognised field whose `messages`, `contents` or `chat_history` is a list of
   messages is walked as a request of its own, at any depth, and one below the nesting limit is
   refused. A property of that name in a JSON schema is not a conversation.

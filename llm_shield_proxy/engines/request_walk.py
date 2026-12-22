@@ -97,6 +97,11 @@ PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Tool definitions and tool results of the other shapes: Bedrock Converse `toolConfig` (Gemini's
+# field of that name, `tool_config` too, names the functions to call) and Cohere v1
+# `tool_results`. Walked whatever ENABLE_DEEP_PAYLOAD_REDACTION says, like `tools`.
+PROVIDER_TOOL_KEYS: frozenset[str] = frozenset({"toolConfig", "tool_config", "tool_results"})
+
 # The fields that hold a conversation, in every shape the proxy routes, and the fields that tell
 # a message. With the deep walk off, an object inside an unrecognised field is walked as a
 # request when one of the first holds a list with a message in it (_holds_conversation).
@@ -958,10 +963,11 @@ class RequestWalk:
     ) -> Dict[str, Any]:
         """Every top-level field no REQUEST row walked, in payload order, then the keys.
 
-        The other providers' message text (PROVIDER_TEXT_KEYS) always, everything else unless
-        ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then too). With it off, a
-        conversation nested in one of the others is still walked (_conversations). A string under a built-in structural key gets the
-        reference scan (deep walk on); end-user keys and numeric settings are left alone.
+        The other providers' message text and tool fields (PROVIDER_TEXT_KEYS, PROVIDER_TOOL_KEYS)
+        always, everything else unless ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then
+        too). With it off, a conversation nested in one of the others is still walked
+        (_conversations). A string under a built-in structural key gets the reference scan (deep
+        walk on); end-user keys and numeric settings are left alone.
         """
         engine = self.engine
         deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
@@ -975,7 +981,7 @@ class RequestWalk:
                 continue
             if key in END_USER_ID_KEYS:
                 continue
-            if not deep and key not in PROVIDER_TEXT_KEYS:
+            if not deep and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS:
                 if not _is_schema_container(key, value):
                     node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
                 continue
