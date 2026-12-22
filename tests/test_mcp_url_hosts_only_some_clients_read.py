@@ -221,6 +221,24 @@ async def test_the_number_of_added_lookups_in_one_call_is_bounded():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["https://{host}/x", "https://{0}:{1}/x", "http:{www.internal,x:1}"])
+async def test_a_template_is_not_looked_up(text):
+    async def resolve(host):
+        raise AssertionError("looked up")
+
+    assert await scan_arguments({"q": text}, None, resolver=resolve) == set()
+
+
+@pytest.mark.asyncio
+async def test_prose_between_two_braces_is_no_list_of_hosts():
+    await scan_arguments("https://{ and then" + ", some more words" * 200 + " }", None, resolver=_resolve)
+
+
+def test_a_mapped_name_is_composed():
+    assert egress_guard._client_name("mu\u0308nchen\u3002example") == ("xn--mnchen-3ya.example", "m\u00fcnchen.example")
+
+
+@pytest.mark.asyncio
 async def test_the_error_does_not_quote_a_name():
     with pytest.raises(EgressPolicyViolationError) as caught:
         await scan_arguments({"q": "http://_jane.internal/"}, None, resolver=_resolve)

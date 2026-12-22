@@ -565,7 +565,7 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
         return None
     name = match.group(1).rstrip("._-")
     labels = name.split(".")
-    if name.startswith("[") or labels[-1][:1].isdigit():  # as a client decides it
+    if labels[-1][:1].isdigit():  # as a client decides it
         address = _literal_ip(name) or _loose_ipv4(name)
         if address is not None:
             return str(address), name
