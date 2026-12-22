@@ -104,7 +104,8 @@ def _known_name(written: Any) -> str:
     """The name the readers of a role look up for a name in the file, or "" for none."""
     written = str(written)
     lower, upper = written.lower(), written.upper()
-    if written in ROLE_KEYS:
+    # identity.py reads a role's issuers under the lower-case name only.
+    if written in ROLE_KEYS or lower == "allowed_issuers":
         return lower
     if upper in _role_settings()[0]:
         return upper

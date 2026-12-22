@@ -188,7 +188,9 @@ def test_an_accepted_value_is_held_as_the_global_setting_holds_it(policies, line
 
 def test_every_setting_is_accepted_in_a_role_with_its_default(policies):  # noqa: F811
     defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
-    assert _load(policies, yaml.safe_dump(defaults)) == defaults
+    held = _load(policies, yaml.safe_dump(defaults))
+    assert held.pop("allowed_issuers") == defaults.pop("ALLOWED_ISSUERS")  # read under this name only
+    assert held == defaults
 
 
 def test_a_number_in_a_roles_allow_list_is_kept(policies, monkeypatch, httpx_mock):  # noqa: F811

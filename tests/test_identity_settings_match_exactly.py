@@ -126,6 +126,16 @@ def test_a_configured_issuer_is_accepted(role, jwks_fetches, configured):
     assert jwks_fetches == [f"{ISSUER}/.well-known/jwks.json"]
 
 
+@pytest.mark.parametrize("name", ["ALLOWED_ISSUERS", "Allowed_Issuers"])
+def test_a_roles_issuers_are_read_in_any_case(role, tmp_path, name):
+    role()
+    path = tmp_path / "policies.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("allowed_issuers", name), encoding="utf-8")
+    settings.reload_policies(force=True)
+    assert _call().status_code == 200
+    assert _call(key=_OTHER_KEY, iss="https://idp.example.com").status_code == 401
+
+
 @pytest.mark.parametrize("as_list", [False, True])
 @pytest.mark.parametrize("issuer", ["https://idp.example.com", ISSUER + "/", ISSUER + "/b", "https", ISSUER.upper()])
 def test_only_an_equal_issuer_is_accepted(role, jwks_fetches, issuer, as_list):
