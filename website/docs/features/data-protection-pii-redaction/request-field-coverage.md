@@ -185,14 +185,23 @@ These are forwarded as sent, and only when the value has the shape the provider'
 - a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
   `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in the
   request body or in a provider's settings object (`generationConfig`, `inferenceConfig`,
-  `additionalModelRequestFields`, Ollama `options`, `thinking`, `reasoning` and the like);
+  `additionalModelRequestFields`, Ollama `options`, `thinking`, `reasoning`, the requests of a
+  batch and the like);
 - a number below a JSON Schema keyword or container (`maximum`, `enum`, `default`,
   `parameters`) in a tool definition or a response schema;
 - `logit_bias` as a flat map of token ids to weights from -100 to 100.
 
 Anywhere else, such as a tool call's input, a tool result, `metadata` or message content, the name of
-the key does not matter: an integer that is a valid card number is replaced. Up to 1.12.0 a number
-was left as sent under one of these keys wherever it was in the request.
+the key does not matter: an integer that is a valid card number is replaced, under a structural key
+such as `index` or `type` too. The exceptions are a key an operator listed in `PAYLOAD_PROTECTED_KEYS`
+or `payload_skip_keys`, and numbers in the request body itself under a structural key. Up to 1.12.0 a
+number was left as sent under all of these keys wherever it was in the request.
+
+The replacement is a JSON string such as `"[CREDIT_CARD_1]"`, so the field changes type, as it already
+did under any other key. Only a number of 13 to 19 digits with a payment issuer prefix and a valid check
+digit is replaced. A long random id can pass by chance: about 3.4 percent of random integers of 13 to 19
+digits do, and 2.2 to 2.4 percent of Discord and Twitter ids. Timestamps and ids of 10 or 12 digits do
+not. To send such an id unchanged, list its key in `PAYLOAD_PROTECTED_KEYS`.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
@@ -292,24 +301,42 @@ a quarter of the sampled bytes are not printable ASCII, it is binary and goes ou
 Samples that are mostly printable ASCII make it text, as before.
 
 A file is also read this way, since 1.13.0, when it is sent as base64 without a `data:` prefix in one
-of these fields:
+of these places:
 
-- `file_data` of a Responses `input_file`, or of a file part with a field besides `file_data`,
-  `file_id` and `filename`;
-- `images` of an Ollama request or message;
+- `file_data` of a Responses `input_file` part, also in a tool output or a prompt variable;
+- `file_data` of an OpenAI file part whose `file` has a field besides `file_data`, `file_id` and
+  `filename`;
+- `images` of an Ollama message or generate request;
 - `data` of a Gemini `inlineData` part with a field besides `mimeType` and `data`;
 - `result` of a replayed Responses `image_generation_call`.
 
-Text there is decoded and scanned. A binary file goes out byte for byte after the edge inspection and
-the audit record a `data:` URI gets in the same field: a value in the readable text at its start or end
-replaces the file with the marker. `UNMAPPED_BLOB_POLICY=block` refuses one longer than the ceiling.
-Up to 1.12.0 a small binary file there could have a stand-in written into its base64.
+A field of the same name anywhere else, such as `images` in a tool call's input or in `metadata`, is
+ordinary data and is scanned as such.
+
+Text in these places is decoded and scanned. For a binary file the readable text at its start and end is
+checked, as for a `data:` URI (see the edge inspection below), and `UNMAPPED_BLOB_POLICY` decides:
+
+| Value | A binary file in one of these places |
+| :--- | :--- |
+| `skip` | Goes out byte for byte. No check and no audit record. |
+| `warn` (default) | Goes out byte for byte with an `UNMAPPED_BLOB_FORWARDED` audit record. If the check finds a value, the whole file is replaced by `[UNMAPPED_BLOB_PII_REDACTED]`. |
+| `block` | A file longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH`, or in which the check finds a value, is refused with `HTTP 413` and an audit record. Any other file goes out byte for byte, with no audit record. |
+
+The check can be wrong: it replaced 2 to 5 of 4,000 small files of random bytes, and 2 of 1,500 real
+PDFs, of which one held a real email address. Checking a large file of an unknown format takes time: a
+5 MB one took about 125 to 150 ms, against 70 to 75 ms before 1.13.0.
+
+UTF-16 text without a byte order mark is treated as binary in these places, so it goes out unscanned,
+also when the file name ends in `.txt`. Of 160 such test files in five languages, each with an email
+address, all 160 went out as sent. Before 1.13.0 it was 112: the others, mostly Japanese and Arabic, were
+changed only because their base64 looked like a key. Send such text as UTF-8 or with a byte order mark.
 
 Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
 Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
 
-In a Converse block, `UNMAPPED_BLOB_POLICY=block` still refuses a binary file longer than the
-ceiling, as before. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
+In a Converse block, `UNMAPPED_BLOB_POLICY=block` refuses a binary file longer than the ceiling, as
+before, and since 1.13.0 also a shorter one with a value in the readable text at its start or end. `warn`
+and `skip` send a Converse file as it is, without that check. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
 `UNMAPPED_BLOB_POLICY=warn` it changed the bytes of PDF, `docx`, `txt`, `csv`, `html` and `md`
 documents and of small PNG images, so they arrived broken. Large images, audio and video arrived
 intact.

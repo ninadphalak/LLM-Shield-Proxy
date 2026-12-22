@@ -34,6 +34,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
 - The variable names of a Responses `prompt` object are sent as written; their values are scanned.
+- UTF-16 text without a byte order mark, sent as a base64 file, is treated as binary and is not
+  scanned, whatever its file name.
+- A number is not checked in a tool definition, below a schema keyword of a response schema, or in the
+  request body or a provider's settings object under a setting's name (`seed`) or a structural key
+  (`model`, `index`).
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
