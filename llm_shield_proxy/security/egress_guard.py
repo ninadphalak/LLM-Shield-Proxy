@@ -143,6 +143,7 @@ _UNFOUND_HOST = re.compile(
 _CURL_PATTERN = re.compile(r"\{([^{}]*)\}|\[(\w+)-(\w+)[^\]]*\]|([^{\[]+)")
 _CURL_ITEM = re.compile(r"[^\s\"'<>/?#]*(?:[/?#]|\Z)")
 _MAX_CURL_HOSTS = 100
+_MAX_UNFOUND_HOSTS = 1000  # in one call: each may cost a DNS lookup
 # A plain host at the start of a mapped authority, up to its end or to a sign that a reader of text
 # takes for the end of a URL.
 _NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|(?:[0-9a-z._\-]|[^\x00-\x7f\s])++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
@@ -563,10 +564,11 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
     if match is None:
         return None
     name = match.group(1).rstrip("._-")
-    address = _literal_ip(name) or _loose_ipv4(name)
-    if address is not None:
-        return str(address), name
     labels = name.split(".")
+    if name.startswith("[") or labels[-1][:1].isdigit():  # as a client decides it
+        address = _literal_ip(name) or _loose_ipv4(name)
+        if address is not None:
+            return str(address), name
     if len(name) > 253 or not all(0 < len(label) < 64 for label in labels):
         return None
     ascii_labels = [label if label.isascii() else "xn--" + label.encode("punycode").decode() for label in labels]
@@ -588,8 +590,7 @@ def _curl_hosts(text: str) -> List[str]:
             total *= len(values)
             options = [str(n).zfill(len(first)) if numbers else chr(n) for n in values[: _MAX_CURL_HOSTS + 1]]
         else:
-            unescaped = (re.sub(r"\\(.)", r"\1", item) for item in items.split(","))
-            options = list(dict.fromkeys(item for item in unescaped if _CURL_ITEM.match(item)))
+            options = [re.sub(r"\\(.)", r"\1", item) for item in dict.fromkeys(items.split(",")) if _CURL_ITEM.match(item)]
             total *= len(options)
         if total > _MAX_CURL_HOSTS:
             raise EgressPolicyViolationError(url="", host="", reason="ambiguous_host")
@@ -597,14 +598,13 @@ def _curl_hosts(text: str) -> List[str]:
     return ["".join(choice) for choice in itertools.product(*parts)]
 
 
-def _unfound_hosts(text: str) -> Dict[Tuple[str, bool], str]:
-    """Hosts some client would call for a URL in `text` that `_URL_FINDER` does not find.
+def _add_unfound_hosts(text: str, hosts: Dict[Tuple[str, bool], str]) -> None:
+    """Adds hosts some client would call for a URL in `text` that `_URL_FINDER` does not find.
 
     `(name to look up, from a curl pattern) -> name as written`. A pattern in braces mostly is a
     template (`https://{host}/`, `https://{0}:{1}/`), so a single word and a small number are left out.
     """
-    hosts: Dict[Tuple[str, bool], str] = {}
-    for slashes, authority in _UNFOUND_HOST.findall(text):
+    for slashes, authority in dict.fromkeys(_UNFOUND_HOST.findall(text)):
         pattern = "{" in authority or "[" in authority
         if pattern and not slashes:
             continue  # curl wants a slash; `http:{` is an object in a script
@@ -613,13 +613,14 @@ def _unfound_hosts(text: str) -> Dict[Tuple[str, bool], str]:
             if name is None:
                 continue
             looked_up, written = name
-            address = _literal_ip(looked_up)
+            address = _literal_ip(looked_up) if pattern else None
             if pattern and address is None and "." not in written and written != "localhost":
                 continue
-            if pattern and address is not None and address in _THIS_NETWORK and written != "0.0.0.0":  # nosec B104 - compared, not bound
+            if address is not None and address in _THIS_NETWORK and written != "0.0.0.0":  # nosec B104 - compared, not bound
                 continue
             hosts[looked_up, pattern] = written
-    return hosts
+            if len(hosts) > _MAX_UNFOUND_HOSTS:
+                raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
 
 
 def _mapped_host(host: str) -> Optional[Tuple[str, str]]:
@@ -645,7 +646,7 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
 def _find_destinations(
     value: Any, max_depth: int = MAX_WALK_DEPTH
 ) -> Tuple[List[str], List[str], Dict[Tuple[str, bool], str]]:
-    """`find_urls`, and for the same strings the hosts from `_whole_value_host` and `_unfound_hosts`."""
+    """`find_urls`, and for the same strings the hosts from `_whole_value_host` and `_add_unfound_hosts`."""
     found: List[str] = []
     seen: set = set()
     hosts: Dict[str, None] = {}
@@ -676,14 +677,14 @@ def _find_destinations(
                     continue
                 bracket = _BRACKET_AFTER_HOST.fullmatch(match)
                 _add(bracket.group(1) if bracket else match)
-            unfound.update(_unfound_hosts(v))
+            _add_unfound_hosts(v, unfound)
             # A whole value that WHATWG would read as one URL once tab/LF/CR are deleted
             # (`http://public.example\n@169.254.169.254/`) is evaluated in that form too.
             if _WHATWG_STRIPPED.search(trimmed):
                 collapsed = _WHATWG_STRIPPED.sub("", trimmed)
                 if re.match(r"https?:", collapsed, re.IGNORECASE):
                     _add(collapsed)
-                    unfound.update(_unfound_hosts(collapsed))
+                    _add_unfound_hosts(collapsed, unfound)
         elif isinstance(v, dict):
             for key, item in v.items():
                 _walk(key, depth + 1)  # forwarded like a value, so checked like one
@@ -714,7 +715,9 @@ async def scan_arguments(
     for url in urls:
         if url not in checked:
             await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
-    for host in [*(extract_host(url) for url in urls if not url.isascii()), *hosts]:
+            if not url.isascii() and (mapped := _mapped_host(extract_host(url))) is not None:
+                unfound[mapped[0], False] = mapped[1]
+    for host in hosts:
         if (mapped := _mapped_host(host)) is not None:
             unfound[mapped[0], False] = mapped[1]
     if hosts or unfound:

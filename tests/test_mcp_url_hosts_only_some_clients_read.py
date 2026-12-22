@@ -211,6 +211,16 @@ async def test_a_user_name_is_not_taken_for_a_host(text):
 
 
 @pytest.mark.asyncio
+async def test_the_number_of_added_lookups_in_one_call_is_bounded():
+    def call(count):
+        return scan_arguments([f"https://_x{i}.nowhere/" for i in range(count)], None, resolver=_resolve)
+
+    await call(1000)
+    with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+        await call(1001)
+
+
+@pytest.mark.asyncio
 async def test_the_error_does_not_quote_a_name():
     with pytest.raises(EgressPolicyViolationError) as caught:
         await scan_arguments({"q": "http://_jane.internal/"}, None, resolver=_resolve)
@@ -218,7 +228,7 @@ async def test_the_error_does_not_quote_a_name():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("part", ["http:_", "http:/_a", "http://{", "http://{a", "http:/{http:/_}", "http:/_[", "{a}", "a,", "\u24db", "http:/_a@", "http:\u24db"])
+@pytest.mark.parametrize("part", ["http:_", "http:/_a", "http://{", "http://{a", "http:/{http:/_}", "http:/_[", "{a}", "a,", "\u24db", "http:/_a@", "http:\u24db", "http://_\u24db ", "http://{a,b} "])
 async def test_the_cost_grows_with_the_length_only(part):
     def seconds(size):
         text = "http://{" + part * (size // len(part)) + "}"

@@ -2,7 +2,7 @@
 
 [⬅️ Back to MCP Tool Policy Configuration](/docs/guides/mcp-tool-governance) · [SSRF & DNS-Rebinding Egress Firewall](/docs/features/secure-infrastructure-service-mesh/ssrf-dns-rebinding-egress-firewall)
 
-This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 610 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
+This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 760 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
 
 **Scope.** The route is a JSON-RPC gateway for `tools/call`, `tools/list` and `resources/read` inside a controlled network boundary. It does not implement the Streamable HTTP lifecycle (no `initialize`, no sessions, no GET stream), so `Host` and `Origin` validation belong to whatever listens in front of it, not to this code. See [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md) for the maturity tier.
 
@@ -45,6 +45,10 @@ Tests: `test_cloud_metadata_ip_blocked`, `test_an_embedded_ipv4_address_is_judge
 The host has to be the one a client would call. Clients take white space, quotes, `<` and `>` as part of the user name in a URL and call the host after the last `@`. When a whole value or key is a URL, `_whole_value_host` reads that host, every rule applies to it, and the call is refused when it is neither a plain name nor an address. A value with white space after its last `@`, and a URL inside longer text, are not read this way.
 
 Tests: `test_the_host_after_the_at_sign_is_checked` and `test_a_whole_value_whose_host_cannot_be_read_is_refused` in [`tests/test_mcp_url_host_a_client_would_call.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_host_a_client_would_call.py).
+
+Some hosts are read by some clients only: one that starts with `_`, one that a browser reads after it drops or maps characters, one that curl expands from `{a,b}`. `_add_unfound_hosts` collects these next to what `find_urls` returns. They are only added to the check and never replace a URL that was found. A name that does not exist passes there, because such text often is a template.
+
+Tests: `test_a_forbidden_host_is_refused_as_a_value_a_key_and_in_text`, `test_a_character_that_clients_drop_does_not_hide_the_host` and `test_a_template_and_ordinary_text_are_forwarded` in [`tests/test_mcp_url_hosts_only_some_clients_read.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_hosts_only_some_clients_read.py).
 
 ### 6. Check and pin in one step
 
