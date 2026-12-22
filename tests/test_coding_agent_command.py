@@ -236,7 +236,6 @@ _CREDENTIALS_AND_THEIR_PATHS = {
     "NER_PLUGIN_URL": "http://user:pw@127.0.0.1:9",
     "TELEMETRY_ENDPOINT_URL": "https://user:pw@otel.example",
     "UPSTREAM_MCP_BASE_URL": "https://user:pw@mcp.example",
-    "TLS_KEY_FILE": os.path.abspath("/keys/tls.pem"),
     "SSL_CLIENT_KEY_PATH": os.path.abspath("/keys/client.pem"),
     "OUTBOUND_CLIENT_KEY": os.path.abspath("/keys/out.pem"),
     "POLICIES_FILE_PATH": os.path.abspath("/etc/policies.yaml"),
@@ -532,6 +531,98 @@ def test_a_relative_policies_path_is_in_force_for_the_agents_proxy(tmp_path, mon
         code = coding_agent.run(plan, proxy_log=str(log), quiet=True)
         assert code == 41, log.read_text(encoding="utf-8", errors="replace")[-3000:]
         assert provider.bodies == []
+
+
+# ---- Inbound TLS settings ----------------------------------------------------------------
+
+
+@pytest.fixture
+def listener_tls(tmp_path) -> Dict[str, str]:
+    """The settings of a proxy that serves https, with a certificate it can really use."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    (tmp_path / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp_path / "key.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return {"TLS_CERT_FILE": str(tmp_path / "cert.pem"), "TLS_KEY_FILE": str(tmp_path / "key.pem")}
+
+
+@pytest.mark.parametrize("where", ["environment", "a .env file above the proxy's folder"])
+def test_the_agent_starts_with_inbound_tls_settings_present(where, tmp_path, monkeypatch, capsys, listener_tls):
+    if where == "environment":
+        for name, value in listener_tls.items():
+            monkeypatch.setenv(name, value)
+    else:
+        # The proxy reads the nearest .env above its private folder, which is under the temp folder.
+        (tmp_path / "temp").mkdir()
+        (tmp_path / ".env").write_text("".join(f"{k}='{v}'\n" for k, v in listener_tls.items()), encoding="utf-8")
+        monkeypatch.setattr(coding_agent.tempfile, "tempdir", str(tmp_path / "temp"))
+    monkeypatch.setattr(coding_agent, "STARTUP_TIMEOUT_SECONDS", 45.0)
+    script = (
+        "import os, urllib.request as u\n"
+        "u.build_opener(u.ProxyHandler({})).open(os.environ['ANTHROPIC_BASE_URL'] + '/livez', timeout=30)\n"
+        "raise SystemExit(9)\n"
+    )
+    with _Provider() as provider:
+        _prepare(monkeypatch, tmp_path, provider)
+        plan = build_plan("claude", ["-c", script, "--settings"], dict(os.environ), port=coding_agent.free_port(),
+                          encryption_key=secrets.token_hex(32), upstream=f"http://127.0.0.1:{provider.port}", agent_command=sys.executable)
+        log = tmp_path / "proxy.log"
+        code = coding_agent.run(plan, proxy_log=str(log))
+    assert code == 9, log.read_text(encoding="utf-8", errors="replace")[-3000:]
+    lines = [line for line in capsys.readouterr().err.splitlines() if "TLS_CERT_FILE" in line]
+    assert len(lines) == (1 if where == "environment" else 0), lines
+    assert not any(value in line for value in listener_tls.values() for line in lines)
+
+
+@pytest.mark.parametrize("spelling", [str.upper, str.lower])
+def test_only_the_inbound_tls_settings_are_kept_from_the_agents_proxy(spelling):
+    inbound = {spelling(n): "x.pem" for n in ("TLS_CERT_FILE", "TLS_KEY_FILE", "CLIENT_CA_FILE")}
+    outbound = {"CA_BUNDLE_FILE": os.path.abspath("ca.pem"), "OUTBOUND_CLIENT_CERT": os.path.abspath("out.pem")}
+    plan = build_plan("codex", [], _environ(UPSTREAM_API_KEY="k", OPENAI_API_KEY="k", **inbound, **outbound), port=1, encryption_key=KEY)
+    left = {n.upper(): v for n, v in plan.proxy_env.items() if n.upper() in {i.upper() for i in inbound}}
+    assert not any(left.values())
+    assert {n: plan.proxy_env[n] for n in outbound} == outbound
+    assert plan.proxy_url.startswith("http://127.0.0.1:")
+    assert len([n for n in plan.notes if "TLS_KEY_FILE" in n]) == 1
+
+
+def test_the_same_settings_serve_https_when_the_proxy_is_started_normally(tmp_path, listener_tls):
+    import ssl
+    import subprocess
+    import urllib.request
+
+    port = coding_agent.free_port()
+    argv = [sys.executable, "-m", "llm_shield_proxy.cli", "--host", "127.0.0.1", "--port", str(port)]
+    with open(tmp_path / "proxy.log", "wb") as log:
+        env = dict(os.environ, ENABLE_EXT_PROC="false", TELEMETRY_ENABLED="false", **listener_tls)
+        proxy = subprocess.Popen(argv, cwd=tmp_path, env=env, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
+        )
+        deadline, status = time.monotonic() + 90, 0
+        while status != 200 and proxy.poll() is None and time.monotonic() < deadline:
+            try:
+                status = opener.open(f"https://127.0.0.1:{port}/livez", timeout=2).status
+            except OSError:
+                time.sleep(0.2)
+        assert status == 200, (tmp_path / "proxy.log").read_text(encoding="utf-8", errors="replace")[-3000:]
+    finally:
+        coding_agent.stop(proxy)
 
 
 @posix_only

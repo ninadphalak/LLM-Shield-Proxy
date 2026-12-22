@@ -22,7 +22,8 @@ What it guarantees:
   commands, and those get its environment. The agent still runs as this user.
 * The proxy reads its settings from the environment and this command's options only. It
   runs in a private temporary folder, so a `.env`, `config.yaml` or `policies.yaml` in the
-  project the agent works on is not read.
+  project the agent works on is not read. Its inbound TLS settings are left out: the agent
+  reaches it on 127.0.0.1 over http.
 * When the proxy stops, the agent's requests fail. Nothing goes to the provider without it.
 """
 
@@ -230,6 +231,11 @@ _PROXY_FILE_SETTINGS = (
 )
 
 
+# The settings that make the proxy serve https. The agent's proxy listens on 127.0.0.1 only and the
+# agent reaches it over http, so it gets none of them.
+_INBOUND_TLS_SETTINGS = ("TLS_CERT_FILE", "TLS_KEY_FILE", "CLIENT_CA_FILE")
+
+
 def build_plan(
     agent: str,
     agent_args: Sequence[str],
@@ -274,6 +280,13 @@ def build_plan(
             and (value != "policies.yaml" or os.path.lexists(value))
         }
     )
+    inbound_tls = sorted(name.upper() for name, value in environ.items() if value and name.upper() in _INBOUND_TLS_SETTINGS)
+    if inbound_tls:
+        notes.append(f"Not used for this run: {', '.join(inbound_tls)}. The agent reaches the proxy on {PROXY_HOST} over http.")
+    for name in [name for name in proxy_env if name.upper() in _INBOUND_TLS_SETTINGS]:
+        del proxy_env[name]
+    # Empty, not only absent: an empty value also wins over a .env file above the proxy's folder.
+    proxy_env.update(dict.fromkeys(_INBOUND_TLS_SETTINGS, ""))
     # Defaults for an agent's traffic. A value the person set in the environment wins.
     proxy_env.setdefault("SYNTAX_HASHES", "keep")
     proxy_env.setdefault("SCAN_CACHE_ENABLED", "true")
