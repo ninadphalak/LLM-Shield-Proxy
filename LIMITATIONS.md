@@ -197,6 +197,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   service-mesh, and egress controls are required where bypass prevention matters.
 - “Zero egress” in project reports means that declared raw protected fixtures were absent at that
   tested boundary. It does not mean the proxy makes no network requests.
+- The names of the settings in a role of `policies.yaml` are checked at start-up, their values are
+  used as written. For a value that is not one of their words, `MCP_EMPTY_ALLOWLIST_MODE`, `DOCUMENT_SCAN`,
+  `REQUEST_HEADER_PII_POLICY`, `REQUEST_PATH_PII_POLICY` and `REQUEST_HEADER_FORWARD` take the
+  closed option. `UNMAPPED_BLOB_POLICY` acts as `warn`, `SHIELD_DEFAULT_MASKING_MODE` as `SYNTHETIC` and
+  `AUDIT_SESSION_ID` as `auto`. `SHIELD_FAILURE_MODE` in a role must be exactly `FAIL_CLOSED` or
+  `FAIL_OPEN`: any other spelling, lower case included, is read as `FAIL_OPEN` by most of the proxy.
 
 ## Storage and memory depend on mode and deployment
 

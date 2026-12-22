@@ -677,7 +677,7 @@ def scan_request_headers(
     signed = _signed_headers(headers)
     result = HeaderScanResult(headers={})
     hop_by_hop = HOP_BY_HOP_HEADERS | _connection_named(headers)
-    allowlist = settings.REQUEST_HEADER_FORWARD == "allowlist"
+    allowlist = settings.REQUEST_HEADER_FORWARD != "scan"
     allowed = _exempt_names(settings.REQUEST_HEADER_FORWARD_ALLOW)
 
     for name, value in headers.items():
@@ -706,7 +706,7 @@ def scan_request_headers(
         name_types = _name_has_pii(name, profile)
         if name_types:
             finding = HeaderFinding(header=NAME_REDACTED, entity_types=name_types, action="DROPPED")
-            if policy == "block":
+            if policy != "redact":
                 finding.action = "BLOCKED"
                 _record(result, finding)
                 result.refusal = finding
@@ -728,7 +728,7 @@ def scan_request_headers(
             result.refusal = finding
             result.refusal_reason = "signed"
             return result
-        if policy == "block":
+        if policy != "redact":
             finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
             _record(result, finding)
             result.refusal = finding
