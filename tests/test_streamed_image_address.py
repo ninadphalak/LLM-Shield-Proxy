@@ -118,3 +118,39 @@ def test_held_text_is_scanned_once_and_whole(monkeypatch):
     sent = "".join([window.process_delta_text(c) for c in reply] + [window.process_delta_text("", is_final=True)])
     assert sent.endswith(f"]({BLOCKED}) end") and "nuwpc" not in sent and "@" not in sent
     assert sum(map(len, read)) <= len(reply)
+
+
+@pytest.mark.parametrize("count", [3, 300])
+def test_an_address_is_blocked_only_for_a_value_of_four_characters_or_more(count):
+    vault = Vault(synthetic=False)
+    for number in range(count):
+        vault._register_restorable(f"abcd-{number}.*", f"[P_{number}]")
+    for value in ("abc", "wxyz", "wxyz(1", "né%20z"):
+        vault._register_restorable(value, f"[{value}]")
+
+    def blocked(address: str) -> bool:
+        return BLOCKED in vault.block_image_exfiltration(f"![a](https://e.example/{address})")
+
+    assert [blocked(a) for a in ("abcd-1.*", "x-abcd-2.*/p.png", "wxyz", "0wxyz(1", "né%20z")] == [True] * 5
+    assert [blocked(a) for a in ("abc", "abcd-1xx", "wxy", "WXYZ", "ne%20z", "abcd-/p.png")] == [False] * 6
+
+    assert not blocked("later-value")
+    vault._register_restorable("later-value", "[L]")  # the session gains a value
+    assert blocked("later-value")
+    vault.load_state({**vault.dump_state(), "original_to_token": {"other": "[O]"} | {f"n{n:04}": "" for n in range(count)}})
+    assert blocked("other") and not blocked("later-value")
+
+
+def test_the_check_reads_the_values_of_a_large_session_once():
+    class Counting(dict):
+        reads = 0
+
+        def __iter__(self):
+            Counting.reads += 1
+            return super().__iter__()
+
+    vault = Vault(synthetic=False)
+    vault.original_to_token = Counting({f"value-{n}": f"[P_{n}]" for n in range(500)})
+    for _ in range(20):
+        assert BLOCKED not in vault.block_image_exfiltration("![a](https://e.example/chart.png)")
+    assert Counting.reads == 1

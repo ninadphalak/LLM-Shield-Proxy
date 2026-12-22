@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from itertools import islice
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 
 from faker import Faker
@@ -517,6 +518,11 @@ class Vault:
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
         self._next_start: Optional[re.Pattern[str]] = None
+        # The first four characters of every value that long, with the lengths of the values that
+        # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
+        self._value_lengths: Dict[str, set[int]] = {}
+        self._values_map: Optional[Dict[str, str]] = None
+        self._values_seen: int = 0
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -982,11 +988,33 @@ class Vault:
         pieces.append(text[last:end])
         return "".join(pieces), end - skipped
 
+    def _holds_a_value(self, address: str) -> bool:
+        """Whether `address` contains a value of four characters or more.
+
+        The cost depends on the length of the address, not on how many values the vault holds:
+        no more values than the address has characters are looked for one by one.
+        """
+        with self._lock:
+            values = self.original_to_token
+            if len(values) <= len(address):
+                return any(len(value) >= 4 and value in address for value in values)
+            if values is not self._values_map or len(values) < self._values_seen:
+                self._value_lengths, self._values_map, self._values_seen = {}, values, 0
+            if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
+                for value in islice(values, self._values_seen, None):
+                    if len(value) >= 4:
+                        self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                self._values_seen = len(values)
+            return any(
+                address[at : at + length] in values
+                for at in range(len(address) - 3)
+                for length in self._value_lengths.get(address[at : at + 4], ())
+            )
+
     def block_image_exfiltration(self, result: str) -> str:
         """Replaces the address of a Markdown image that could carry a value out."""
         if "![" not in result:
             return result
-        originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
         return re.sub(
             r"!\[(.*?)\]\((https?://[^\s)]+)\)",
             lambda m: (
@@ -994,7 +1022,7 @@ class Vault:
                 if (
                     "?" in m.group(2)
                     or "leak" in m.group(2).lower()
-                    or any(orig in m.group(2) for orig in originals_ge_4)
+                    or self._holds_a_value(m.group(2))
                 )
                 else m.group(0)
             ),
