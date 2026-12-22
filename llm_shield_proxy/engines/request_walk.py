@@ -1554,7 +1554,7 @@ class RequestWalk:
         known_file = _file_text(compact) is not None
         if not known_file and (declared_text or not is_binary(encoded)):
             return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
-        if settings.UNMAPPED_BLOB_POLICY == "block" and len(encoded) <= ceiling:
+        if settings.UNMAPPED_BLOB_POLICY == "block" and not _is_blob(encoded, ceiling):
             return encoded
         # The edges of a known file are read from its bytes only behind a data: prefix.
         checked = f"data:application/octet-stream;base64,{compact}" if known_file else encoded

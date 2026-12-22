@@ -203,6 +203,9 @@ def test_a_large_binary_input_file_is_still_refused_under_the_block_policy(httpx
     monkeypatch.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
     small, large = _binary("png", 3_000), _binary("png", 50_000)
     assert _received(httpx_mock, vk, shape, small, "a.png") == small
+    # A long file whose bytes are mostly printable was forwarded, and still is.
+    printable = HEADS["pdf"] + b"0 0 612 792 re W n BT /F1 12 Tf ET\n" * 600
+    assert _received(httpx_mock, vk, shape, printable, "a.pdf") == printable
     before = len(httpx_mock.get_requests())
     status, _sent = _post(httpx_mock, vk, SHAPES[shape](base64.b64encode(large).decode(), "a.png"))
     assert status == 413 and len(httpx_mock.get_requests()) == before
@@ -221,3 +224,10 @@ def test_an_input_file_with_a_value_in_its_readable_edges_is_replaced(httpx_mock
 def test_text_that_is_not_base64_is_scanned_as_it_stands(httpx_mock, vk):
     _status, sent = _post(httpx_mock, vk, SHAPES["responses input_file"](f"Write to {EMAIL}, please", "notes.txt"))
     assert "Write to [EMAIL_1], please" in sent
+
+
+@pytest.mark.parametrize("shape", [name for name in SHAPES if "image" not in name])
+def test_a_file_that_says_it_is_text_is_scanned_in_an_unknown_character_set(httpx_mock, vk, shape):
+    text = "Größe und Maße der Tür: überprüfen. äöüÄÖÜß " * 20 + EMAIL
+    received = _received(httpx_mock, vk, shape, text.encode("cp1252"), "notes.txt").decode("cp1252")
+    assert EMAIL not in received and received.startswith("Größe und Maße")
