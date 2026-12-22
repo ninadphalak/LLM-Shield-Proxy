@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, settings
 from llm_shield_proxy.engines import request_walk
 from llm_shield_proxy.engines.pii_engine import NO_NUMBER_SCAN_KEYS
 
@@ -71,8 +71,8 @@ DATA_PLACES: Dict[str, Callable[[Any], Dict[str, Any]]] = {
     "prompt variable": lambda data: {"prompt": {"id": "pmpt_1", "variables": {"order": data}}},
 }
 
-# Numeric settings, schema containers and schema keywords.
-KEYS = sorted(NO_NUMBER_SCAN_KEYS | request_walk.NUMERIC_SETTING_KEYS)
+# Structural keys, numeric settings, schema containers and schema keywords.
+KEYS = sorted(NO_NUMBER_SCAN_KEYS | request_walk.NUMERIC_SETTING_KEYS | DEFAULT_PROTECTED_PAYLOAD_KEYS)
 
 SCHEMA = {
     "type": "object",
@@ -221,3 +221,21 @@ def test_schema_bounds_in_a_json_rpc_body_are_forwarded_as_sent(httpx_mock, vk):
     tools = [{"name": "f", "inputSchema": {"type": "object", "properties": {"code": bounds}}}]
     body = {"jsonrpc": "2.0", "id": 1, "method": "sampling/createMessage", "params": {"tools": tools}}
     assert json.loads(_sent(httpx_mock, vk, body))["params"]["tools"] == tools
+
+
+@pytest.mark.parametrize("field", ["text", "title", "context", "name", "id"])
+def test_a_number_where_a_block_holds_text_is_replaced(httpx_mock, vk, field):
+    for kind in ("text", "document"):
+        assert str(CARD) not in _sent(httpx_mock, vk, _block(type=kind, **{field: CARD}))
+
+
+def test_a_structural_key_an_operator_listed_is_still_skipped(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "PAYLOAD_PROTECTED_KEYS", "index")
+    sent = json.loads(_sent(httpx_mock, vk, {**_message(), "metadata": {"index": CARD, "object": CARD}}))
+    assert sent["metadata"] == {"index": CARD, "object": "[CREDIT_CARD_1]"}
+
+
+def test_ordinary_numbers_under_structural_keys_are_forwarded_as_sent(httpx_mock, vk):
+    data = {"index": 7, "type": 3, "object": 12345678901, "role": 1.5, "format": True}
+    body = {**_message(note=data), "metadata": data}
+    assert json.loads(_sent(httpx_mock, vk, body)) == body

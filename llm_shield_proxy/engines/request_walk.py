@@ -851,6 +851,14 @@ def _is_named_structure(key: Any, value: Any, explicit: Optional[frozenset[str]]
     return key not in (_explicit_keys() if explicit is None else explicit)
 
 
+def _is_named_number(key: Any, value: Any, explicit: Optional[frozenset[str]] = None) -> bool:
+    """A number under a built-in structural key nobody listed. Among data (the DATA place) it is
+    checked like any other number; a key an operator or a role listed is still skipped whole."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or key not in DEFAULT_PROTECTED_PAYLOAD_KEYS:
+        return False
+    return key not in (_explicit_keys() if explicit is None else explicit)
+
+
 # ---------------------------------------------------------------------------------------------
 # The walk.
 # ---------------------------------------------------------------------------------------------
@@ -1347,9 +1355,11 @@ class RequestWalk:
             if _skips_whole_value(key, value, protected):
                 if _is_named_structure(key, value, explicit):
                     node[key] = engine._redact_reference_field(key, value, vault, profile, restorable)
+                elif _is_named_number(key, value, explicit):
+                    node[key] = engine._redact_number(value, vault, profile, restorable)
                 continue
             if key in handled:
-                if key in TEXT_VALUED_KEYS and isinstance(value, (dict, list)):
+                if key in TEXT_VALUED_KEYS and isinstance(value, (dict, list, int, float)):
                     node[key] = self._value(value, vault, profile, depth + 1, max_depth, f"{json_path}.{key}", restorable)
                 elif key in references and isinstance(value, str):
                     node[key] = engine._redact_reference_field(key, value, vault, profile, restorable)
@@ -1442,7 +1452,9 @@ class RequestWalk:
             settings_here = place == SETTINGS and not keys_are_names
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
-                if structural or (key in reference_keys and isinstance(value, str)):
+                if structural and scan_numbers and place == DATA and _is_named_number(key, value):
+                    new_value = engine._redact_number(value, vault, profile, restorable)
+                elif structural or (key in reference_keys and isinstance(value, str)):
                     new_value = (
                         engine._redact_reference_field(key, value, vault, profile, restorable)
                         if not structural or _is_named_structure(key, value)
