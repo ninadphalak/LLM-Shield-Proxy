@@ -684,7 +684,6 @@ def _find_destinations(
                 collapsed = _WHATWG_STRIPPED.sub("", trimmed)
                 if re.match(r"https?:", collapsed, re.IGNORECASE):
                     _add(collapsed)
-                    _add_unfound_hosts(collapsed, unfound)
         elif isinstance(v, dict):
             for key, item in v.items():
                 _walk(key, depth + 1)  # forwarded like a value, so checked like one
