@@ -74,7 +74,7 @@ SHAPES: Dict[str, Callable[[str, str], Dict[str, Any]]] = {
     "converse document": lambda d, n: _user(_converse(d, n)),
     "converse tool result": lambda d, n: _user({"toolResult": {"toolUseId": "t", "content": [_converse(d, n)]}}),
     "ollama chat images": lambda d, n: {"messages": [{"role": "user", "content": "hi", "images": [d]}]},
-    "ollama generate images": lambda d, n: {"prompt": "hi", "images": [d]},
+    "ollama generate images": lambda d, n: {"model": "l", "prompt": "hi", "images": [d]},
     "responses generated image": lambda d, n: {"input": [{"type": "image_generation_call", "id": "ig_1", "result": d}]},
 }
 
@@ -254,12 +254,65 @@ def test_a_file_that_says_it_is_text_is_scanned_in_an_unknown_character_set(http
     assert EMAIL not in received and received.startswith("Größe und Maße")
 
 
-@pytest.mark.parametrize("field", ["result", "data"])
-def test_random_base64_in_a_field_that_holds_no_file_is_still_replaced(httpx_mock, vk, field):
+def _in_data(place: str, data: Any) -> Dict[str, Any]:
+    """`data` as a tool input, a tool result or metadata, in each request format."""
+    message: Dict[str, Any] = {"role": "user", "content": "hi"}
+    if place.startswith("metadata"):
+        base = {"chat": {"messages": [message]}, "responses": {"input": "hi"}, "gemini": {"contents": []},
+                "ollama": {"model": "l", "prompt": "hi"}}[place.split(" ")[1]]
+        return {**base, "metadata": data}
+    return {
+        "chat input": lambda: {"messages": [{"role": "assistant", "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "f", "arguments": data}}]}]},
+        "anthropic input": lambda: _user({"type": "tool_use", "id": "t", "name": "f", "input": data}),
+        "anthropic result": lambda: _user(
+            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "json", "json": data}]}),
+        "converse input": lambda: _user({"toolUse": {"toolUseId": "t", "name": "f", "input": data}}),
+        "converse result": lambda: _user({"toolResult": {"toolUseId": "t", "content": [{"json": data}]}}),
+        "gemini input": lambda: _parts({"functionCall": {"name": "f", "args": data}}),
+        "gemini result": lambda: _parts({"functionResponse": {"name": "f", "response": data}}),
+        "cohere input": lambda: {"message": "x", "tool_results": [{"call": {"name": "f", "parameters": data}}]},
+        "cohere result": lambda: {"message": "x", "tool_results": [{"call": {"name": "f"}, "outputs": [data]}]},
+        "responses input": lambda: {"input": [{"type": "function_call", "call_id": "c", "arguments": data}]},
+        "responses result": lambda: {"input": [{"type": "function_call_output", "call_id": "c", "output": data}]},
+        "ollama input": lambda: {"model": "l", "messages": [
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "f", "arguments": data}}]}]},
+    }[place]()
+
+
+DATA_PLACES = [
+    "metadata chat", "metadata responses", "metadata gemini", "metadata ollama", "chat input", "anthropic input",
+    "anthropic result", "converse input", "converse result", "gemini input", "gemini result", "cohere input",
+    "cohere result", "responses input", "responses result", "ollama input",
+]
+
+
+@pytest.mark.parametrize("place", DATA_PLACES)
+def test_the_name_of_a_file_field_in_other_data_does_not_make_a_file(httpx_mock, vk, place):
     secret = base64.b64encode(_binary("random", 200)).decode()
-    for body in (
-        {"input": [{"type": "mcp_call", "id": "m", "note": {field: secret}}]},
-        {"messages": [{"role": "user", "content": "hi", "note": {field: secret}}]},
-    ):
-        _status, sent = _post(httpx_mock, vk, body)
-        assert secret not in sent
+    for value in (secret, EMAIL, "4111 1111 1111 1111", 4111111111111111):
+        for data in (
+            {"images": [value]}, {"images": value}, {"file_data": value}, {"result": value},
+            {"file": {"file_data": value, "note": "x"}},
+            {"inlineData": {"mimeType": "image/png", "data": value, "displayName": "x"}},
+            {"note": {"type": "input_file", "file_data": value}},
+        ):
+            _status, sent = _post(httpx_mock, vk, _in_data(place, data))
+            assert str(value) not in sent, data
+
+
+@pytest.mark.parametrize("prefix", ["requests", "batch", "generateContentRequest", "system", "embedding"])
+def test_a_gemini_part_is_a_file_in_every_place_of_a_part(httpx_mock, vk, prefix):
+    data = _binary("png", 3_000)
+    encoded = base64.b64encode(data).decode()
+    part = _parts({"inlineData": {"mimeType": "image/png", "data": encoded, "displayName": "a"}})
+    content = part["contents"][0]
+    body = {
+        "requests": {"requests": [part]},
+        "batch": {"batch": {"input_config": {"requests": {"requests": [{"request": part}]}}}},
+        "generateContentRequest": {"generateContentRequest": part},
+        "system": {**part, "systemInstruction": content},
+        "embedding": {"content": content},
+    }[prefix]
+    _status, sent = _post(httpx_mock, vk, body)
+    assert json.loads(sent) == body
