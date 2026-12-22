@@ -471,3 +471,12 @@ async def test_a_policy_range_can_still_name_a_whole_ipv6_prefix():
     for form in ("6to4", "nat64 local /96"):
         with pytest.raises(EgressPolicyViolationError):
             await evaluate_url(f"http://[{_embedding_forms('8.8.8.8')[form]}]/", policy)
+
+
+def test_ipv6_ranges_next_to_the_special_purpose_ones_stay_reachable():
+    """IETF assignments that are globally reachable, and the neighbours of the refused ranges."""
+    for address in (
+        "2001:1::1", "2001:3::1", "2001:2:1::1", "2001:4:112::1", "2001:20::1", "2620:4f:8000::1", "100:0:0:2::1",
+        "3fff:1000::1", "5eff::1", "5f01::1", "2001:200::1",
+    ):
+        assert is_public_ip(address), address

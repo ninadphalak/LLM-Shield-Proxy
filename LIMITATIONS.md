@@ -309,6 +309,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `output_text`. In a stream, values in other output items, such as the queries of a web or
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
+- `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
+  step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,
@@ -318,7 +320,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   A value cut between such a line and a neighbouring ordinary event is not found. JSON escapes in
   such a line are not decoded for the scan. A line break in a restored value becomes a space
   there, and a restored value with a double quote can leave JSON written over several lines
-  unparseable.
+  unparseable. The event after such a line is read as if nothing came before it.
 - In a stream, an event that is a JSON list or string, or a JSON object that cannot be handled,
   ends the stream under `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default. Under `FAIL_OPEN` it is
   scanned and restored by itself and the stream goes on: a value cut between it and the event
@@ -336,6 +338,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
   cut across two such lines stays cut, and a value cut across two loses at most its second part.
   `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
+  such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
+  that repeats the whole answer in every event has it scanned whole each time, which costs time that
+  grows with the answer.
 - NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.
@@ -386,6 +392,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
   blocklist, and egress policy before routing tool calls.
+- The URL check on `/v1/mcp` reads URLs the way the common Python clients do, and a tool that uses
+  another client can read some forms differently, so a host written in such a form can pass the check
+  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; a host that
+  starts with a sign; characters that some clients drop, or map to plain letters, before they read
+  the host; braces or trailing punctuation around a host; white space, a tab or a line break inside a
+  host; and a quote or an angle bracket after the host in longer text. A host that is disguised
+  behind a user name in a URL inside longer text is not read; only a value or key that is itself the
+  URL is.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,

@@ -14,14 +14,15 @@ import logging
 import math
 import re
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import AbstractSet, Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import orjson as json
 
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.vault import Vault, open_json_escape_length
+from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
+from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import (
     body_holds_canary,
@@ -191,13 +192,13 @@ def _list_entry_identity(item: Any, position: int) -> str:
 
 
 def _tool_argument_fragments(delta: Any) -> Iterator[tuple]:
-    """Yields `(tool-call index, function object)` for each argument fragment in a delta."""
+    """Yields `(tool-call index, function object)` for each tool call with arguments in a delta."""
     entries = delta.get("tool_calls") if isinstance(delta, dict) else None
     for entry in entries if isinstance(entries, list) else ():
         if not isinstance(entry, dict):
             continue
         function = entry.get("function")
-        if isinstance(function, dict) and isinstance(function.get("arguments"), str):
+        if isinstance(function, dict) and "arguments" in function:
             yield _entry_index(entry), function
 
 
@@ -209,9 +210,10 @@ def _json_string_body(value: str) -> str:
 class _JsonStringVaultView:
     """A vault whose restored values are escaped for a JSON string context."""
 
-    # Bound as a class attribute so `type(vault).rehydrate is Vault.rehydrate` still
-    # holds and `SSERehydrationBuffer._rehydrate` keeps passing its byte ceiling.
+    # Bound as class attributes so `type(vault).rehydrate is Vault.rehydrate` still
+    # holds and a stream restores with this view's escaped values.
     rehydrate = Vault.rehydrate
+    restore_prefix = Vault.restore_prefix
 
     def __init__(self, vault: Any) -> None:
         self._vault = vault
@@ -251,11 +253,12 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
         if not isinstance(entry, dict) or _entry_index(entry) != tool_index:
             continue
         function = entry.get("function")
-        if not isinstance(function, dict):
+        held = function.get("arguments") if isinstance(function, dict) else None
+        if not isinstance(function, dict) or not (held is None or isinstance(held, str)):
             continue
         # Appended rather than assigned: a fragment for this call may already have been
         # restored into this same event, and the flush belongs after it.
-        function["arguments"] = f"{function.get('arguments', '')}{text}"
+        function["arguments"] = (held or "") + text
         return position
     entries.append({"index": tool_index, "function": {"arguments": text}})
     return len(entries) - 1
@@ -446,6 +449,10 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     return f"[{entity}_REDACTED]{fragment[furthest_end - join:]}"
 
 
+# The `jsonrpc` member of every JSON-RPC message. The protocol allows no other value.
+_JSON_RPC_VERSION = "2.0"
+
+
 class _SiblingPathTails:
     """Bounded, per-stream memory of what each sibling JSON path already emitted.
 
@@ -492,6 +499,9 @@ class _SiblingPathTails:
         tails = self._tails
         # pop, not get: re-inserting below is what moves this path to the recency end.
         previous = tails.pop(path, "")
+        if fragment == previous == _JSON_RPC_VERSION and path.endswith(".jsonrpc"):
+            # One constant in every event, not a text that grows: "2.02.02.0" is no address.
+            previous = ""
         emitted = _redact_across_join(previous, fragment, vault)
         window = settings.RESPONSE_PII_SCAN_WINDOW
         joined = previous + emitted
@@ -527,6 +537,7 @@ def _redact_sibling_strings(
     skip_content: bool = True,
     tails: Optional[_SiblingPathTails] = None,
     path: str = "",
+    aside: AbstractSet[Tuple[int, str]] = frozenset(),
 ) -> Any:
     """Redact model-originated PII in event fields OTHER than the delta content.
 
@@ -554,8 +565,13 @@ def _redact_sibling_strings(
 
     The token lists of log probabilities are dropped: the text they repeat is held back and
     leaves in other events.
+
+    `aside` names the fields of this event a retention window scanned and restored, as
+    (id of the object, key) while the event is alive: a field elsewhere with the same name
+    is scanned.
     """
     if isinstance(node, dict):
+        place = id(node)
         if (node.get("logprobs") or node.get("logprobsResult")) and not in_arguments(path):
             node = without_logprobs(node)
         sealed = sealed_keys(node)
@@ -564,12 +580,13 @@ def _redact_sibling_strings(
                 value
                 if key in _SSE_STRUCTURAL_KEYS
                 or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
+                or (place, key) in aside
                 or _is_sealed(key, value, sealed)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.
                 else _redact_sibling_strings(
-                    value, buffer, skip_content, tails, f"{path}.{key}"
+                    value, buffer, skip_content, tails, f"{path}.{key}", aside
                 )
             )
             for key, value in node.items()
@@ -585,6 +602,7 @@ def _redact_sibling_strings(
                 skip_content,
                 tails,
                 f"{path}[{_list_entry_identity(item, position)}]",
+                aside,
             )
             for position, item in enumerate(node)
         ]
@@ -772,7 +790,8 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text, window.content_buffer = window.content_buffer, ""
+        text = window.content_buffer
+        window.held = ""
         return text
 
 
@@ -838,7 +857,11 @@ class SSERehydrationBuffer:
         self, vault: Vault, max_output_bytes: Optional[int] = None, canary: Optional[str] = None
     ) -> None:
         self.vault: Vault = vault
+        # The model's text not sent yet, as it came: nothing restored is kept here.
         self.content_buffer: str = ""
+        # The end of the model's text already sent. A stand-in at the start of the buffer is
+        # read with what came before it, as in a whole reply.
+        self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
@@ -847,18 +870,35 @@ class SSERehydrationBuffer:
         # start is held back so no part of it is emitted before the match.
         self.canary: Optional[str] = canary or None
 
-    def _rehydrate(self, text: str, retention_length: int) -> str:
-        # Only the built-in implementation declares the allocation-time cap.
-        # Vault subclasses/adapters may preserve the historical two-argument
-        # rehydrate contract; the encoded-output boundary below still checks
-        # their returned piece before it is queued.
-        if getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate:
-            return self.vault.rehydrate(
-                text,
-                retention_length=retention_length,
-                max_output_bytes=self.max_output_bytes,
-            )
-        return self.vault.rehydrate(text, retention_length=retention_length)
+    @property
+    def held(self) -> str:
+        """The text not sent yet, to put back after an event that failed and is sent whole."""
+        return self.content_buffer
+
+    @held.setter
+    def held(self, text: str) -> None:
+        self.content_buffer = text
+        self.forget_sent()
+
+    def forget_sent(self) -> None:
+        """For text that reached the client past this buffer: what the buffer sent last is no
+        longer what stands before its next text, which is read as the start of a text."""
+        self._sent_end = ""
+
+    def _restore_start(self, retention_length: int) -> str:
+        """Restores the buffer up to the hold and keeps the rest, as it came."""
+        restored, consumed = self.vault.restore_prefix(
+            self.content_buffer,
+            retention_length=retention_length,
+            max_output_bytes=self.max_output_bytes,
+            preceding=self._sent_end,
+        )
+        if self.vault.token_to_original:
+            if retention_length == 0:
+                restored = self.vault.block_image_exfiltration(restored)
+            self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
+        self.content_buffer = self.content_buffer[consumed:]
+        return restored
 
     def _response_retention_length(self, text: str) -> int:
         """Characters to hold back so a detectable value cannot straddle the boundary.
@@ -970,6 +1010,9 @@ class SSERehydrationBuffer:
         # span per token to any collector. rehydrate_sse_stream opens one span for
         # the whole stream.
         emitted_parts = []
+        # A vault of another kind has its own `rehydrate`, which may take two arguments only:
+        # it has no byte ceiling, and its output is checked before it is queued.
+        one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
             self.content_buffer += delta_text
@@ -986,68 +1029,75 @@ class SSERehydrationBuffer:
             # carried no PII leaves the vault empty, and skipping here forwarded every
             # model-originated value except the held-back tail.
             token_to_original = getattr(self.vault, "token_to_original", None)
-            response_hold = 0
-            if (
+            idle = (
                 token_to_original is not None
                 and not token_to_original
                 and type(self.vault).__name__ != "StatelessCryptoVault"
                 and not settings.ENABLE_RESPONSE_PII_REDACTION
-            ):
-                pass
-            else:
-                # Calculate dynamic prefix retention bound
-                retention_length = self._calculate_retention_length(self.content_buffer)
-
-                if settings.ENABLE_RESPONSE_PII_REDACTION:
-                    # Widen the hold-back so a MODEL-originated value cannot straddle the
-                    # emit boundary. The vault bound covers only this session's own
-                    # tokens, and a value the model invented is not among them.
-                    retention_length = max(
-                        retention_length, self._response_retention_length(self.content_buffer)
-                    )
-                    # Everything from here on is unscanned and must stay held below.
-                    response_hold = retention_length
-                    scanned_to = len(self.content_buffer) - retention_length
-                    if scanned_to > 0:
-                        self.content_buffer = (
-                            self._redact_model_originated(self.content_buffer[:scanned_to])
-                            + self.content_buffer[scanned_to:]
-                        )
-
-                # Apply boundary-aware rehydration up to the retention boundary
-                self.content_buffer = self._rehydrate(
-                    self.content_buffer, retention_length=retention_length
-                )
-
-            # Recalculate retention in case replacements modified the tail
+            )
+            # Calculate dynamic prefix retention bound
             retention_length = self._calculate_retention_length(self.content_buffer)
-            if settings.ENABLE_RESPONSE_PII_REDACTION:
-                # Redaction rewrote only the scanned prefix; the held tail is unchanged, so
-                # the same hold applies. Never shorter, or an unscanned suffix is emitted.
-                # This holds on the final call too: a caller that passes its last text with
-                # `is_final=True` (the ext_proc body hook does) gets the tail scanned by the
-                # end-of-stream branch below instead of emitted here unscanned.
-                if not response_hold:
-                    response_hold = self._response_retention_length(self.content_buffer)
-                retention_length = max(retention_length, response_hold)
+            response_hold = 0
+            if not idle and settings.ENABLE_RESPONSE_PII_REDACTION:
+                # Widen the hold-back so a MODEL-originated value cannot straddle the
+                # emit boundary. The vault bound covers only this session's own
+                # tokens, and a value the model invented is not among them.
+                retention_length = max(
+                    retention_length, self._response_retention_length(self.content_buffer)
+                )
+                # Everything from here on is unscanned and must stay held below.
+                response_hold = retention_length
+                scanned_to = len(self.content_buffer) - retention_length
+                if scanned_to > 0:
+                    self.content_buffer = (
+                        self._redact_model_originated(self.content_buffer[:scanned_to])
+                        + self.content_buffer[scanned_to:]
+                    )
 
-            if retention_length == 0 or len(self.content_buffer) <= retention_length:
-                if retention_length == 0:
-                    emitted_parts.append(self.content_buffer)
-                    self.content_buffer = ""
+            if one_pass:
+                # What is restored is sent at once. The buffer keeps only the model's text: a
+                # restored value is never read for a stand-in again, and the next delta's
+                # hold is measured on the model's text alone.
+                emitted_parts.append(self._restore_start(retention_length))
             else:
-                emitted = self.content_buffer[:-retention_length]
-                self.content_buffer = self.content_buffer[-retention_length:]
-                emitted_parts.append(emitted)
+                # A vault of another kind returns one text: what it restored and what it
+                # held. The hold is measured again on that text.
+                if not idle:
+                    self.content_buffer = self.vault.rehydrate(
+                        self.content_buffer, retention_length=retention_length
+                    )
+                retention_length = self._calculate_retention_length(self.content_buffer)
+                if settings.ENABLE_RESPONSE_PII_REDACTION:
+                    # Redaction rewrote only the scanned prefix; the held tail is unchanged, so
+                    # the same hold applies. Never shorter, or an unscanned suffix is emitted.
+                    if not response_hold:
+                        response_hold = self._response_retention_length(self.content_buffer)
+                    retention_length = max(retention_length, response_hold)
+
+                if retention_length == 0 or len(self.content_buffer) <= retention_length:
+                    if retention_length == 0:
+                        emitted_parts.append(self.content_buffer)
+                        self.content_buffer = ""
+                else:
+                    emitted = self.content_buffer[:-retention_length]
+                    self.content_buffer = self.content_buffer[-retention_length:]
+                    emitted_parts.append(emitted)
 
         if is_final and self.content_buffer:
             # The retained tail has never been scanned. At end of stream no further
             # context is coming, so scan it now or it leaves the proxy unexamined --
             # which is exactly where a value deliberately placed at the end would sit.
+            # This holds on the final call too: a caller that passes its last text with
+            # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
             if settings.ENABLE_RESPONSE_PII_REDACTION:
                 self.content_buffer = self._redact_model_originated(self.content_buffer)
-            emitted_parts.append(self._rehydrate(self.content_buffer, retention_length=0))
+            if one_pass:
+                emitted_parts.append(self._restore_start(0))
+            else:
+                emitted_parts.append(self.vault.rehydrate(self.content_buffer, retention_length=0))
             self.content_buffer = ""
+        if is_final:
+            self._sent_end = ""
 
         return "".join(emitted_parts)
 
@@ -1145,6 +1195,17 @@ async def rehydrate_sse_stream(
             )
             buffers[key] = created
             return created
+
+        def _sent_past_windows() -> None:
+            """Text of no known channel reached the client on its own (see `forget_sent`)."""
+            for window in buffers.values():
+                window.forget_sent()
+            responses_events.forget_sent()
+
+        def _sent_past_window(key: _WindowKey, value: Any) -> None:
+            """A channel's text in a shape its window does not read reached the client as `value`."""
+            if value and key in buffers:
+                buffers[key].forget_sent()
 
         def _flush_window(key: _WindowKey) -> str:
             """Drains one window, or returns empty if it was never opened."""
@@ -1396,6 +1457,14 @@ async def rehydrate_sse_stream(
                 window = _buffer_for((0, None))
             return window
 
+        def _native_line(event: Dict[str, Any], holder: Dict[str, Any], field: str, tails: Optional[_SiblingPathTails]) -> str:
+            """A Messages event as its line. `holder[field]` went through its window; with response
+            redaction on, every other field of the event is scanned here."""
+            if settings.ENABLE_RESPONSE_PII_REDACTION:
+                aside = {(id(holder), field)}
+                event = _redact_sibling_strings(event, _borrowed_window(), skip_content=False, tails=tails, aside=aside)
+            return f"data: {event_json(event)}"
+
         def _restore_whole(text: str) -> str:
             """A field that arrives whole in one event, restored under the stream's output bound."""
             try:
@@ -1461,7 +1530,9 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.content_buffer = held_before.get(window_key, "")
+                    window.held = held_before.get(window_key, "")
+            if data:
+                _sent_past_windows()
             return await _restore_unread(data, received, sibling_tails)
 
         async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
@@ -1481,7 +1552,10 @@ async def rehydrate_sse_stream(
         async def _restore_plain_line(line: str, stripped: str) -> str:
             """A line that is no `data:` line: a comment, an unknown field, or part of a reply that
             is not a stream. Its JSON is one event of many; its text belongs to no other line."""
-            tails = sibling_tails if stripped[0] in "{[" else _SiblingPathTails()
+            tails = _SiblingPathTails()
+            if stripped[0] in "{[":
+                tails = sibling_tails
+                _sent_past_windows()
             return await _restore_unread(stripped, line, tails)
 
         def _responses_tails() -> Iterator[bytes]:
@@ -1590,7 +1664,7 @@ async def rehydrate_sse_stream(
                             received = line
                             if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
                                 held_before.clear()
-                                held_before.update((key, window.content_buffer) for key, window in buffers.items())
+                                held_before.update((key, window.held) for key, window in buffers.items())
                             try:
                                 # True once a branch has routed this event's content into a retention window.
                                 scanned_line = False
@@ -1648,7 +1722,7 @@ async def rehydrate_sse_stream(
                                             from llm_shield_proxy.observability.audit import AuditLogger
                                             AuditLogger.log_finops_metered(sess_id, vk_id, mdl, p_tok, c_tok, t_tok)
 
-                                        if isinstance(total_tokens, (int, float)) and total_tokens > 0:
+                                        if token_count(total_tokens) != 0:
                                             # Reference retained via app_state.background_tasks so
                                             # this can't be garbage-collected mid-flight.
                                             app_state.spawn_background_task(
@@ -1691,6 +1765,9 @@ async def rehydrate_sse_stream(
                                     # (choice position, path inside the delta, text). Set aside
                                     # from the sibling sweep below, as content is.
                                     windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
+                                    # The other fields a window handled in this event, for the same
+                                    # reason: (id of the object that holds the text, its key).
+                                    aside: Set[Tuple[int, str]] = set()
                                     # Choices with log probabilities, and what they held as received.
                                     with_logprobs: List[Tuple[Dict[str, Any], str]] = []
                                     for choice_position, choice in enumerate(choices):
@@ -1709,6 +1786,7 @@ async def rehydrate_sse_stream(
                                             if choice.get("finish_reason") is not None:
                                                 text += _flush_window((choice_index, None))
                                             choice["text"] = text
+                                            aside.add((id(choice), "text"))
                                             sibling_buffer = text_window
                                             continue
                                         delta = choice.get("delta")
@@ -1719,7 +1797,10 @@ async def rehydrate_sse_stream(
                                             scanned_line = True
                                             content_window = _buffer_for((choice_index, None))
                                             delta["content"] = content_window.process_delta_text(delta["content"])
+                                            aside.add((id(delta), "content"))
                                             sibling_buffer = content_window
+                                        else:
+                                            _sent_past_window((choice_index, None), delta.get("content"))
                                         # Streamed reasoning is ordered prose too: one window per field.
                                         for reasoning_key in _REASONING_DELTA_KEYS:
                                             if isinstance(delta.get(reasoning_key), str):
@@ -1732,6 +1813,8 @@ async def rehydrate_sse_stream(
                                                     (choice_position, (reasoning_key,), delta[reasoning_key])
                                                 )
                                                 sibling_buffer = sibling_buffer or reasoning_window
+                                            else:
+                                                _sent_past_window((choice_index, reasoning_key), delta.get(reasoning_key))
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
                                         details = delta.get("reasoning_details")
@@ -1759,11 +1842,15 @@ async def rehydrate_sse_stream(
                                                 sibling_buffer = sibling_buffer or detail_window
                                         # Tool arguments are model-generated text on their own ordered channel.
                                         for tool_index, function in _tool_argument_fragments(delta):
+                                            if not isinstance(function["arguments"], str):
+                                                _sent_past_window((choice_index, tool_index), function["arguments"])
+                                                continue
                                             scanned_line = True
                                             tool_window = _buffer_for((choice_index, tool_index))
                                             function["arguments"] = tool_window.process_delta_text(
                                                 function["arguments"]
                                             )
+                                            aside.add((id(function), "arguments"))
                                             sibling_buffer = tool_window
                                         # A finished choice takes its held text and parses its
                                         # arguments now, inside this event: a client that builds
@@ -1803,9 +1890,13 @@ async def rehydrate_sse_stream(
                                             # treat the caller's restored value as the model's.
                                             for c_pos, field_path, _text in windowed_reasoning:
                                                 _container(choices[c_pos]["delta"], field_path).pop(field_path[-1], None)
+                                            for c_pos, field_path in drained_paths:
+                                                holder = _container(choices[c_pos]["delta"], field_path)
+                                                aside.add((id(holder), field_path[-1]))
                                             data_obj = _redact_sibling_strings(
-                                                data_obj, sibling_buffer, tails=sibling_tails
+                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside
                                             )
+                                            scanned_line = True
                                             for c_pos, field_path, text in windowed_reasoning:
                                                 _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         line = f"data: {event_json(data_obj)}"
@@ -1823,7 +1914,7 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         delta["text"] = _buffer_for((0, None)).process_delta_text(delta["text"])
-                                        line = f"data: {event_json(data_obj)}"
+                                        line = _native_line(data_obj, delta, "text", sibling_tails)
                                     elif "text" in delta and isinstance(delta["text"], str):
                                         scanned_line = True
                                         raw_content = delta["text"]
@@ -1854,7 +1945,7 @@ async def rehydrate_sse_stream(
                                         )
                                         if native_anthropic:
                                             delta["partial_json"] = restored
-                                            line = f"data: {event_json(data_obj)}"
+                                            line = _native_line(data_obj, delta, "partial_json", sibling_tails)
                                         else:
                                             translated_line = True
                                             line = _tool_call_line(tool_ordinal, restored)
@@ -1868,7 +1959,7 @@ async def rehydrate_sse_stream(
                                             delta["thinking"]
                                         )
                                         if native_anthropic:
-                                            line = f"data: {event_json(data_obj)}"
+                                            line = _native_line(data_obj, delta, "thinking", sibling_tails)
                                         else:
                                             # An OpenAI client reads thinking as reasoning_content.
                                             translated_line = True
@@ -1901,7 +1992,8 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         cb["text"] = _buffer_for((0, None)).process_delta_text(cb["text"])
-                                        line = f"data: {event_json(data_obj)}"
+                                        # No cross-event tails: a block's start is an object of its own, as a citation is.
+                                        line = _native_line(data_obj, cb, "text", None)
                                     elif "text" in cb and isinstance(cb["text"], str):
                                         scanned_line = True
                                         raw_content = cb["text"]
@@ -2024,20 +2116,11 @@ async def rehydrate_sse_stream(
                                                 "not scanned"
                                             )
                                     if sweep_buffer is not None:
-                                        # Restored text a finishing choice took from its windows is
-                                        # set aside: the sweep must not read it as the model's.
-                                        set_aside = []
-                                        for c_pos, field_path in drained_paths:
-                                            holder = _container(data_obj["choices"][c_pos]["delta"], field_path)
-                                            set_aside.append((c_pos, field_path, holder.pop(field_path[-1])))
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
                                             data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
                                         )
-                                        for c_pos, field_path, text in set_aside:
-                                            for target in (data_obj, swept):
-                                                _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
                                 if (
