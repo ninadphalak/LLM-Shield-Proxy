@@ -14,7 +14,7 @@ import logging
 import math
 import re
 from collections import Counter
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import AbstractSet, Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import orjson as json
 
@@ -251,11 +251,12 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
         if not isinstance(entry, dict) or _entry_index(entry) != tool_index:
             continue
         function = entry.get("function")
-        if not isinstance(function, dict):
+        held = function.get("arguments") if isinstance(function, dict) else None
+        if not isinstance(function, dict) or not (held is None or isinstance(held, str)):
             continue
         # Appended rather than assigned: a fragment for this call may already have been
         # restored into this same event, and the flush belongs after it.
-        function["arguments"] = f"{function.get('arguments', '')}{text}"
+        function["arguments"] = (held or "") + text
         return position
     entries.append({"index": tool_index, "function": {"arguments": text}})
     return len(entries) - 1
@@ -534,6 +535,7 @@ def _redact_sibling_strings(
     skip_content: bool = True,
     tails: Optional[_SiblingPathTails] = None,
     path: str = "",
+    aside: AbstractSet[Tuple[int, str]] = frozenset(),
 ) -> Any:
     """Redact model-originated PII in event fields OTHER than the delta content.
 
@@ -561,8 +563,13 @@ def _redact_sibling_strings(
 
     The token lists of log probabilities are dropped: the text they repeat is held back and
     leaves in other events.
+
+    `aside` names the fields of this event a retention window scanned and restored, as
+    (id of the object, key) while the event is alive: a field elsewhere with the same name
+    is scanned.
     """
     if isinstance(node, dict):
+        place = id(node)
         if (node.get("logprobs") or node.get("logprobsResult")) and not in_arguments(path):
             node = without_logprobs(node)
         sealed = sealed_keys(node)
@@ -571,12 +578,13 @@ def _redact_sibling_strings(
                 value
                 if key in _SSE_STRUCTURAL_KEYS
                 or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
+                or (place, key) in aside
                 or _is_sealed(key, value, sealed)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.
                 else _redact_sibling_strings(
-                    value, buffer, skip_content, tails, f"{path}.{key}"
+                    value, buffer, skip_content, tails, f"{path}.{key}", aside
                 )
             )
             for key, value in node.items()
@@ -592,6 +600,7 @@ def _redact_sibling_strings(
                 skip_content,
                 tails,
                 f"{path}[{_list_entry_identity(item, position)}]",
+                aside,
             )
             for position, item in enumerate(node)
         ]
@@ -1403,6 +1412,14 @@ async def rehydrate_sse_stream(
                 window = _buffer_for((0, None))
             return window
 
+        def _native_line(event: Dict[str, Any], holder: Dict[str, Any], field: str, tails: Optional[_SiblingPathTails]) -> str:
+            """A Messages event as its line. `holder[field]` went through its window; with response
+            redaction on, every other field of the event is scanned here."""
+            if settings.ENABLE_RESPONSE_PII_REDACTION:
+                aside = {(id(holder), field)}
+                event = _redact_sibling_strings(event, _borrowed_window(), skip_content=False, tails=tails, aside=aside)
+            return f"data: {event_json(event)}"
+
         def _restore_whole(text: str) -> str:
             """A field that arrives whole in one event, restored under the stream's output bound."""
             try:
@@ -1698,6 +1715,9 @@ async def rehydrate_sse_stream(
                                     # (choice position, path inside the delta, text). Set aside
                                     # from the sibling sweep below, as content is.
                                     windowed_reasoning: List[Tuple[int, Tuple[Any, ...], str]] = []
+                                    # The other fields a window handled in this event, for the same
+                                    # reason: (id of the object that holds the text, its key).
+                                    aside: Set[Tuple[int, str]] = set()
                                     # Choices with log probabilities, and what they held as received.
                                     with_logprobs: List[Tuple[Dict[str, Any], str]] = []
                                     for choice_position, choice in enumerate(choices):
@@ -1716,6 +1736,7 @@ async def rehydrate_sse_stream(
                                             if choice.get("finish_reason") is not None:
                                                 text += _flush_window((choice_index, None))
                                             choice["text"] = text
+                                            aside.add((id(choice), "text"))
                                             sibling_buffer = text_window
                                             continue
                                         delta = choice.get("delta")
@@ -1726,6 +1747,7 @@ async def rehydrate_sse_stream(
                                             scanned_line = True
                                             content_window = _buffer_for((choice_index, None))
                                             delta["content"] = content_window.process_delta_text(delta["content"])
+                                            aside.add((id(delta), "content"))
                                             sibling_buffer = content_window
                                         # Streamed reasoning is ordered prose too: one window per field.
                                         for reasoning_key in _REASONING_DELTA_KEYS:
@@ -1771,6 +1793,7 @@ async def rehydrate_sse_stream(
                                             function["arguments"] = tool_window.process_delta_text(
                                                 function["arguments"]
                                             )
+                                            aside.add((id(function), "arguments"))
                                             sibling_buffer = tool_window
                                         # A finished choice takes its held text and parses its
                                         # arguments now, inside this event: a client that builds
@@ -1810,9 +1833,13 @@ async def rehydrate_sse_stream(
                                             # treat the caller's restored value as the model's.
                                             for c_pos, field_path, _text in windowed_reasoning:
                                                 _container(choices[c_pos]["delta"], field_path).pop(field_path[-1], None)
+                                            for c_pos, field_path in drained_paths:
+                                                holder = _container(choices[c_pos]["delta"], field_path)
+                                                aside.add((id(holder), field_path[-1]))
                                             data_obj = _redact_sibling_strings(
-                                                data_obj, sibling_buffer, tails=sibling_tails
+                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside
                                             )
+                                            scanned_line = True
                                             for c_pos, field_path, text in windowed_reasoning:
                                                 _container(data_obj["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         line = f"data: {event_json(data_obj)}"
@@ -1830,7 +1857,7 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         delta["text"] = _buffer_for((0, None)).process_delta_text(delta["text"])
-                                        line = f"data: {event_json(data_obj)}"
+                                        line = _native_line(data_obj, delta, "text", sibling_tails)
                                     elif "text" in delta and isinstance(delta["text"], str):
                                         scanned_line = True
                                         raw_content = delta["text"]
@@ -1861,7 +1888,7 @@ async def rehydrate_sse_stream(
                                         )
                                         if native_anthropic:
                                             delta["partial_json"] = restored
-                                            line = f"data: {event_json(data_obj)}"
+                                            line = _native_line(data_obj, delta, "partial_json", sibling_tails)
                                         else:
                                             translated_line = True
                                             line = _tool_call_line(tool_ordinal, restored)
@@ -1875,7 +1902,7 @@ async def rehydrate_sse_stream(
                                             delta["thinking"]
                                         )
                                         if native_anthropic:
-                                            line = f"data: {event_json(data_obj)}"
+                                            line = _native_line(data_obj, delta, "thinking", sibling_tails)
                                         else:
                                             # An OpenAI client reads thinking as reasoning_content.
                                             translated_line = True
@@ -1908,7 +1935,8 @@ async def rehydrate_sse_stream(
                                         scanned_line = True
                                         native_text_index = _entry_index(data_obj)
                                         cb["text"] = _buffer_for((0, None)).process_delta_text(cb["text"])
-                                        line = f"data: {event_json(data_obj)}"
+                                        # No cross-event tails: a block's start is an object of its own, as a citation is.
+                                        line = _native_line(data_obj, cb, "text", None)
                                     elif "text" in cb and isinstance(cb["text"], str):
                                         scanned_line = True
                                         raw_content = cb["text"]
@@ -2031,20 +2059,11 @@ async def rehydrate_sse_stream(
                                                 "not scanned"
                                             )
                                     if sweep_buffer is not None:
-                                        # Restored text a finishing choice took from its windows is
-                                        # set aside: the sweep must not read it as the model's.
-                                        set_aside = []
-                                        for c_pos, field_path in drained_paths:
-                                            holder = _container(data_obj["choices"][c_pos]["delta"], field_path)
-                                            set_aside.append((c_pos, field_path, holder.pop(field_path[-1])))
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
                                             data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
                                         )
-                                        for c_pos, field_path, text in set_aside:
-                                            for target in (data_obj, swept):
-                                                _container(target["choices"][c_pos]["delta"], field_path)[field_path[-1]] = text
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
                                 if (
