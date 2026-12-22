@@ -724,7 +724,7 @@ def prepare(payload: Dict[str, Any], engine: Any, profile: Any) -> Dict[str, Any
         if not spans:
             _count(kind, "clean")
             return None
-        if mode == "block":
+        if mode != "redact":
             _count(kind, "refused_pii")
             types = tuple(sorted({span[2] for span in spans}))
             raise DocumentRefused(path, kind, entity_types=types)

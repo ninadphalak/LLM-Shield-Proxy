@@ -34,10 +34,18 @@ reports may add narrower constraints; none should imply a broader assurance than
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
 - The variable names of a Responses `prompt` object are sent as written; their values are scanned.
-- A number in a tool call's input below a field named like a schema container (`parameters`,
-  `schema`) is not scanned.
-- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, Bedrock Converse `toolConfig` and Cohere v1
-  `tool_results` are not scanned.
+- UTF-16 text without a byte order mark, sent as a base64 file, is not recognised as text, so a value
+  in it is not found, whatever its file name.
+- `UNMAPPED_BLOB_POLICY=block` does not refuse every long file: one whose sampled bytes are mostly
+  printable, as in many PDFs, is not a blob and goes out when no value is found at its start or end.
+- An integer card number is not replaced in some places, also in a tool call's input, a tool result or
+  `metadata`: under a key named like a numeric setting (`seed`, `top_k`), under a structural key (`index`,
+  `type`) outside an Anthropic `tool_use` input, and below a field named like a schema keyword or container
+  (`parameters`, `schema`, `enum`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list
+  of numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or of
+  a document source.
+- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
+  in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
@@ -55,7 +63,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
   without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
   (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
-  word is near it. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
+  word is near it. A card with other digits before or after it
+  is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
+  Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
+  it is written in one run, or in its usual groups (such as 4-4-4-4 or 4-6-5) joined by one space
+  or one hyphen; and the other digits are separate groups, or one to four digits glued to its start
+  or to its end, not to both. Any other card with digits next to it can be sent, in part or whole:
+  - a card of another network, such as UATP, which starts with 1;
+  - a card with digits glued to both ends, or with more than four digits glued to one end;
+  - a card whose own groups are not joined by one space or one hyphen: a space and a hyphen
+    together, two spaces, an en dash or another dash, a dot, a comma, a slash, a colon, a tab, a
+    line break or a no-break space. A card after a date, in groups joined by a dash other than the
+    hyphen, can be sent whole.
+
+  `REDACT_LOOKALIKES=true` replaces what 1.12.0 replaced. For a card with its groups joined
+  in one of these other ways, that can be a part of the card or nothing.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written
@@ -175,6 +197,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   service-mesh, and egress controls are required where bypass prevention matters.
 - “Zero egress” in project reports means that declared raw protected fixtures were absent at that
   tested boundary. It does not mean the proxy makes no network requests.
+- The names of the settings in a role of `policies.yaml` are checked at start-up, their values are
+  used as written. For a value that is not one of their words, `MCP_EMPTY_ALLOWLIST_MODE`, `DOCUMENT_SCAN`,
+  `REQUEST_HEADER_PII_POLICY`, `REQUEST_PATH_PII_POLICY` and `REQUEST_HEADER_FORWARD` take the
+  closed option. `UNMAPPED_BLOB_POLICY` acts as `warn`, `SHIELD_DEFAULT_MASKING_MODE` as `SYNTHETIC` and
+  `AUDIT_SESSION_ID` as `auto`. `SHIELD_FAILURE_MODE` in a role must be exactly `FAIL_CLOSED` or
+  `FAIL_OPEN`: any other spelling, lower case included, is read as `FAIL_OPEN` by most of the proxy.
 
 ## Storage and memory depend on mode and deployment
 
@@ -295,6 +323,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `output_text`. In a stream, values in other output items, such as the queries of a web or
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
+- `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
+  step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,
@@ -304,7 +334,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   A value cut between such a line and a neighbouring ordinary event is not found. JSON escapes in
   such a line are not decoded for the scan. A line break in a restored value becomes a space
   there, and a restored value with a double quote can leave JSON written over several lines
-  unparseable.
+  unparseable. The event after such a line is read as if nothing came before it.
 - In a stream, an event that is a JSON list or string, or a JSON object that cannot be handled,
   ends the stream under `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default. Under `FAIL_OPEN` it is
   scanned and restored by itself and the stream goes on: a value cut between it and the event
@@ -376,6 +406,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
   blocklist, and egress policy before routing tool calls.
+- The URL check on `/v1/mcp` reads URLs the way the common Python clients do, and a tool that uses
+  another client can read some forms differently, so a host written in such a form can pass the check
+  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; a host that
+  starts with a sign; characters that some clients drop, or map to plain letters, before they read
+  the host; braces or trailing punctuation around a host; white space, a tab or a line break inside a
+  host; and a quote or an angle bracket after the host in longer text. A host that is disguised
+  behind a user name in a URL inside longer text is not read; only a value or key that is itself the
+  URL is.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
