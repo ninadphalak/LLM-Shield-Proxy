@@ -240,8 +240,8 @@ def scan_url(
                 flagged.add(segment)
         new_query = "&".join(sent_pairs)
         logged_target += "?" + "&".join(written_pairs)
-    _audit(route, pieces.found, "BLOCKED" if policy == "block" else "REDACTED", virtual_key_id, request_id)
-    if policy == "block" and (pieces.found["path"] or pieces.found["query"]):
+    _audit(route, pieces.found, "BLOCKED" if policy != "redact" else "REDACTED", virtual_key_id, request_id)
+    if policy != "redact" and (pieces.found["path"] or pieces.found["query"]):
         part = "path" if pieces.found["path"] else "query"
         index, types = pieces.found[part][0]
         raise UrlRefused(

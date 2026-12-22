@@ -39,10 +39,14 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request
 from llm_shield_proxy.engines import document_scan
 from llm_shield_proxy.engines.pii_engine import (
     _THOUGHT_SIGNATURE_KEYS,
+    BLOB_BOUNDARY_SCAN_CHARS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
     NO_NUMBER_SCAN_KEYS,
     SCHEMA_CONTAINER_KEYS,
     CompiledProfile,
+    UnmappedBlobError,
+    _file_text,
+    _file_text_span_counts,
     _is_base64_data_uri,
     _is_blob,
     _is_media_field,
@@ -51,6 +55,7 @@ from llm_shield_proxy.engines.pii_engine import (
     field_label,
     is_binary,
     is_text_format,
+    is_text_media_type,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -94,6 +99,11 @@ PROVIDER_TEXT_KEYS: frozenset[str] = frozenset(
         "inputText",
     }
 )
+
+# Tool definitions and tool results of the other shapes: Bedrock Converse `toolConfig` (Gemini's
+# field of that name, `tool_config` too, names the functions to call) and Cohere v1
+# `tool_results`. Walked whatever ENABLE_DEEP_PAYLOAD_REDACTION says, like `tools`.
+PROVIDER_TOOL_KEYS: frozenset[str] = frozenset({"toolConfig", "tool_config", "tool_results"})
 
 # The fields that hold a conversation, in every shape the proxy routes, and the fields that tell
 # a message. With the deep walk off, an object inside an unrecognised field is walked as a
@@ -166,6 +176,19 @@ INLINE_MEDIA_KEYS: frozenset[str] = frozenset({"inlineData", "inline_data"})
 # `{"bytes": <base64>}`. Recognised by shape in the tree walk (RequestWalk._converse_bytes).
 CONVERSE_SOURCE_KEY = "source"
 CONVERSE_BYTES_KEY = "bytes"
+
+# Fields that hold a file as bare base64 besides the media shapes, each only in its place:
+# `file_data` of a Responses `input_file` part, an OpenAI file part whose `file` has a field the
+# media shape does not name, `images` of an Ollama message or generate request, the `result` of a
+# replayed Responses image_generation_call (_part_file_field), and the `data` of a Gemini inline part
+# that has a field the media shape does not name (GEMINI_PART). Elsewhere the names are ordinary data.
+PART_FILE_KEYS: frozenset[str] = frozenset({"file_data", "file", "images", "result"})
+# The walk labels of a Gemini part: in a body's text fields, a function response, or a batch.
+GEMINI_PART = re.compile(
+    r"(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.)*"
+    r"(?:contents?|systemInstruction|system_instruction)(?:\[\d+\])?\.parts(?:\[\d+\])?"
+    r"(?:\.(?:functionResponse|function_response)\.parts(?:\[\d+\])?)?"
+)
 
 # Replayed model and caller text found by the "other fields" rule. Scanned whole whatever its
 # length: past the blob ceiling only a string's edges are inspected, and a long reasoning
@@ -703,6 +726,29 @@ def _is_token_weights(value: Any) -> bool:
     )
 
 
+def _says_text(holder: Dict[str, Any]) -> bool:
+    """True when the object that holds a file says it is text, by its file name or media type."""
+    name = holder.get("filename")
+    if isinstance(name, str) and "." in name and is_text_format(name.rsplit(".", 1)[1]):
+        return True
+    return is_text_media_type(holder.get("mimeType", holder.get("mime_type")))
+
+
+def _part_file_field(node: Dict[str, Any], key: str, json_path: str) -> Optional[bool]:
+    """None when `node[key]` is not a file field (PART_FILE_KEYS), else whether the file is said to be
+    text. `node` is an object of a known shape, `json_path` its walk label."""
+    kind, value = node.get("type"), node[key]
+    if key == "file_data" and kind == "input_file":
+        return _says_text(node)
+    if key == "file" and kind == "file" and isinstance(value, dict):
+        return _says_text(value)
+    if (key == "images" and json_path == "messages") or (
+        key == "result" and kind == "image_generation_call" and json_path == "input"
+    ):
+        return False
+    return None
+
+
 def _holds_conversation(value: Dict[str, Any]) -> bool:
     return any(
         isinstance(value.get(key), list)
@@ -898,10 +944,11 @@ class RequestWalk:
     ) -> Dict[str, Any]:
         """Every top-level field no REQUEST row walked, in payload order, then the keys.
 
-        The other providers' message text (PROVIDER_TEXT_KEYS) always, everything else unless
-        ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then too). With it off, a
-        conversation nested in one of the others is still walked (_conversations). A string under a built-in structural key gets the
-        reference scan (deep walk on); end-user keys and numeric settings are left alone.
+        The other providers' message text and tool fields (PROVIDER_TEXT_KEYS, PROVIDER_TOOL_KEYS)
+        always, everything else unless ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then
+        too). With it off, a conversation nested in one of the others is still walked
+        (_conversations). A string under a built-in structural key gets the reference scan (deep
+        walk on); end-user keys and numeric settings are left alone.
         """
         engine = self.engine
         deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
@@ -915,7 +962,7 @@ class RequestWalk:
                 continue
             if key in END_USER_ID_KEYS:
                 continue
-            if not deep and key not in PROVIDER_TEXT_KEYS:
+            if not deep and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS:
                 if not _is_schema_container(key, value):
                     node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
                 continue
@@ -926,6 +973,8 @@ class RequestWalk:
                 restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
                 scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
+                # An Ollama generate request's images. `node` is a request here, not a message.
+                file_text=False if key == "images" and "messages" not in node and "model" in node else None,
             )
         if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.
@@ -1307,6 +1356,9 @@ class RequestWalk:
                 reference_keys=NESTED_REFERENCE_KEYS,
                 scan_numbers=scan_numbers and key not in NO_NUMBER_SCAN_KEYS,
                 label=key,
+                file_text=_part_file_field(node, key, json_path)
+                if key in PART_FILE_KEYS and (handled or json_path == "prompt.variables")
+                else None,
             )
         # Keys are forwarded too: an identifier used as a field name is scanned.
         renamed = self._rename_keys(node, protected | handled, vault, profile, restorable)
@@ -1331,6 +1383,7 @@ class RequestWalk:
         reference_keys: frozenset[str] = frozenset(),
         scan_numbers: bool = True,
         label: Optional[str] = None,
+        file_text: Optional[bool] = None,
     ) -> Any:
         """Every string beneath `node`, skipping structure and opaque blobs.
 
@@ -1346,7 +1399,9 @@ class RequestWalk:
         `text_keys` is scanned in full, past the blob ceiling too; one directly under a key in
         `reference_keys` gets the reference scan. `scan_numbers` False leaves every number in
         the subtree unchanged. `label` is the key `node` is the value of: a string under a key
-        that names a password or a key is replaced whole (pii_engine.field_label).
+        that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
+        string here is a file in base64, or an object here holds one in its `file_data` or `data`,
+        and whether it is said to be text.
         """
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -1357,6 +1412,8 @@ class RequestWalk:
                 return engine._redact_data_uri(
                     node, vault, profile, restorable, json_path, unclaimed=max_string_length is not None
                 )
+            if file_text is not None and max_string_length is not None:
+                return self._file_bytes(node, vault, profile, max_string_length, json_path, restorable, file_text)
             if max_string_length is not None and _is_blob(node, max_string_length):
                 return engine._handle_unmapped_blob(node, json_path, profile)
             with field_label(label):
@@ -1366,6 +1423,7 @@ class RequestWalk:
 
         if isinstance(node, dict):
             redacted: Dict[str, Any] = {}
+            file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
                 if structural or (key in reference_keys and isinstance(value, str)):
@@ -1415,6 +1473,10 @@ class RequestWalk:
                         reference_keys=reference_keys,
                         scan_numbers=scan_numbers and (keys_are_names or key not in NO_NUMBER_SCAN_KEYS),
                         label=None if keys_are_names else key,
+                        file_text=file_text if key == file_key
+                        else _says_text(value)
+                        if key in INLINE_MEDIA_KEYS and isinstance(value, dict) and GEMINI_PART.fullmatch(json_path)
+                        else None,
                     )
                 # A key is forwarded like a value: an email or card number used as a key (or as
                 # a schema property name) is scanned. Structural keywords are not.
@@ -1432,6 +1494,7 @@ class RequestWalk:
                     f"{json_path}[{index}]",
                     one_way_keys=one_way_keys, restorable=restorable, text_keys=text_keys,
                     reference_keys=reference_keys, scan_numbers=scan_numbers, label=label,
+                    file_text=file_text if isinstance(item, str) else None,
                 )
                 for index, item in enumerate(node)
             ]
@@ -1453,11 +1516,56 @@ class RequestWalk:
     ) -> str:
         """The bytes of a Converse media block: a file goes out as sent, encoded text is scanned
         as text (`declared_text`: the document's `format` is a text format).
-        UNMAPPED_BLOB_POLICY=block still refuses a file past the blob ceiling here."""
+        UNMAPPED_BLOB_POLICY=block refuses some files here (_refuse_blocked_file)."""
+        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded):
+            known_file = _file_text(encoded.replace("\r", "").replace("\n", "")) is not None
+            self._refuse_blocked_file(encoded, profile, ceiling, json_path, edges=known_file or not declared_text)
+        return self.engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
+
+    def _refuse_blocked_file(
+        self, encoded: str, profile: Optional[CompiledProfile], ceiling: int, json_path: str, edges: bool = True
+    ) -> None:
+        """UNMAPPED_BLOB_POLICY=block for a binary file: refused past the blob ceiling and, with `edges`,
+        when its start or end holds a value, by the check _handle_unmapped_blob makes under `warn`."""
         engine = self.engine
-        if settings.UNMAPPED_BLOB_POLICY == "block" and is_binary(encoded) and _is_blob(encoded, ceiling):
-            return engine._handle_unmapped_blob(encoded, json_path, profile)
-        return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
+        if not _is_blob(encoded, ceiling):
+            if not edges:
+                return
+            body = encoded.replace("\r", "").replace("\n", "")
+            text = _file_text(body)
+            tail = max(0, len(body) - BLOB_BOUNDARY_SCAN_CHARS) // 4 * 4
+            probe = text if text is not None else f"{body[:BLOB_BOUNDARY_SCAN_CHARS]}\n{body[tail:]}"
+            spans = engine.detect_spans(probe, profile, tier1_only=True, formats_of_1_8=True)
+            if not any(text is None or _file_text_span_counts(span, probe) for span in spans):
+                return
+        raise UnmappedBlobError(json_path or "<root>", len(encoded))
+
+    def _file_bytes(
+        self,
+        encoded: str,
+        vault: Vault,
+        profile: Optional[CompiledProfile],
+        ceiling: int,
+        json_path: str,
+        restorable: bool,
+        declared_text: bool,
+    ) -> str:
+        """A file as bare base64 in a field no media shape claims (PART_FILE_KEYS). Text is decoded and
+        scanned, whatever the script. A binary file goes out as sent after the check a `data:` URI of
+        the same bytes gets in the same field (_handle_unmapped_blob: the readable text at its edges,
+        the audit record). UNMAPPED_BLOB_POLICY=block refuses it instead (_refuse_blocked_file)."""
+        engine = self.engine
+        compact = encoded.replace("\r", "").replace("\n", "")
+        known_file = _file_text(compact) is not None
+        if not known_file and (declared_text or not is_binary(encoded)):
+            return engine._redact_bytes(encoded, vault, profile, restorable, json_path, declared_text)
+        if settings.UNMAPPED_BLOB_POLICY == "block":
+            self._refuse_blocked_file(encoded, profile, ceiling, json_path)
+            return encoded
+        # The edges of a known file are read from its bytes only behind a data: prefix.
+        checked = f"data:application/octet-stream;base64,{compact}" if known_file else encoded
+        result = engine._handle_unmapped_blob(checked, json_path, profile)
+        return encoded if result == checked else result
 
     def _rename_keys(
         self,
