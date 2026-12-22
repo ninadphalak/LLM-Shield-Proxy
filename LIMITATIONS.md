@@ -372,11 +372,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
   blocklist, and egress policy before routing tool calls.
-- The URL check on `/v1/mcp` reads a host name up to white space, a tab or line break included. For a
-  URL inside longer text, or followed by a sentence, it also stops at a quote, `<` or `>`, and a URL
-  with such a sign right after `//` is taken for a placeholder. A URL written with no slash after the
-  scheme (`http:host`) is not always found. Some HTTP clients read on past these characters or accept
-  that form, so such a host can pass the check, and `ALLOWLIST_ONLY`, unread.
+- The URL check on `/v1/mcp` reads URLs the way the common Python clients do, and a tool that uses
+  another client can read some forms differently, so a host written in such a form can pass the check
+  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; characters that
+  some clients drop, or map to plain letters, before they read the host; braces or trailing
+  punctuation around a host; white space, a tab or a line break inside a host; and a quote or an
+  angle bracket after the host in longer text.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
