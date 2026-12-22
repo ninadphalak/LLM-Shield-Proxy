@@ -78,6 +78,7 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
     llm_shield_sse_active_streams,
+    token_count,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
@@ -2548,7 +2549,7 @@ async def _proxy_catch_all_internal(
                                     logger.error("Failed to record token metrics (%s)", type(e).__name__)
                                 AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
 
-                            if total_tokens > 0:
+                            if token_count(total_tokens) != 0:
                                 background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
 
                     # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.

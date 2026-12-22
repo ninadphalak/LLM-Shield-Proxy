@@ -88,6 +88,21 @@ def test_a_count_sent_as_text_is_null_in_the_record_and_not_counted(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("total", [PLANTED, None, [PLANTED], -5, 4111111111111111], ids=repr)
+def test_a_total_that_is_no_count_does_not_lose_the_other_counts(
+    httpx_mock, monkeypatch, counter, audit_lines, caplog, total, stream
+):
+    usage = {"prompt_tokens": 3, "completion_tokens": 7, "total_tokens": total}
+
+    written = _metered(httpx_mock, monkeypatch, audit_lines, usage, stream)
+
+    assert written == {"prompt_tokens": 3, "completion_tokens": 7, "total_tokens": None}
+    assert counter.counted() == {"prompt": 3, "completion": 7}
+    assert "Structured response rehydration failed" not in caplog.text  # handled as an ordinary reply
+    assert PLANTED not in counter.scrape() + caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_ordinary_counts_are_written_as_sent(httpx_mock, monkeypatch, counter, audit_lines, stream):
     usage = {"prompt_tokens": 11, "completion_tokens": 0, "total_tokens": 11}
 
