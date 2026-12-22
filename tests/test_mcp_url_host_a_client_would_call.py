@@ -97,6 +97,7 @@ def _forwarded(httpx_mock, arguments):
 @pytest.mark.parametrize("sign", [*SPACES, *"\"'<>`{|^", "\0", "\u200b", "%40", "@x", "<@x", "<%40", "<\\", '" <'])
 def test_the_host_after_the_at_sign_is_checked(httpx_mock, sign):
     _refused(_call({"url": f"http://{PUBLIC}{sign}@{META}/latest"}), httpx_mock)
+    _refused(_call({"url": f"see http://{PUBLIC}{sign}@{META}/latest"}), httpx_mock)
 
 
 @pytest.mark.parametrize("user", ["_", "-", ")", "$", "*", "<", '"', " ", "", ":)"])
@@ -117,7 +118,8 @@ def test_a_user_name_that_starts_with_a_sign_is_read(httpx_mock, user):
     ],
 )
 def test_every_spelling_of_a_forbidden_target_is_refused(httpx_mock, target):
-    _refused(_call({"url": f"http://{PUBLIC}<@{target}/admin"}), httpx_mock)
+    _refused(_call({"url": f"see http://{PUBLIC}<@{target}/admin"}), httpx_mock)
+    _refused(_call({"url": f"http://{PUBLIC} x@{target}/admin"}), httpx_mock)
 
 
 @pytest.mark.parametrize("scheme", ["hTTp://", "HTTPS://", "https:443 ", "http:443<", "https:)", "http:/", "http:"])
@@ -184,7 +186,7 @@ def test_padding_does_not_move_the_host_out_of_view(httpx_mock):
 def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(httpx_mock):
     _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
     _refused(_call({"url": f"http://\u200b\ufeff{META}/"}), httpx_mock)
-    _refused(_call({"url": f"http:\u200b{META}/"}), httpx_mock)
+    _refused(_call({"url": f"http:\u200bmetadata.google.internal/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0ht\ntp://{META}/"}), httpx_mock)
 
@@ -207,6 +209,7 @@ def test_the_role_rules_apply_to_the_host_after_the_at_sign(httpx_mock, role):
     [
         ">http://ok.example<@other.example/", "<b>http://ok.example<b@other.example/", '"http://ok.example"@other.example/x',
         "curl 'http://ok.example'@other.example/x", "see http://ok.example<@other.example/ now",
+        "see http://ok.example<@other.example:443/ now", "see http://ok.example<@other.example\\@ok.example/ now",
         '{"url":"http://ok.example<@other.example","n":1}', "[a](http://ok.example<@other.example/)",
     ],
 )
@@ -253,7 +256,7 @@ async def test_a_host_the_copy_holds_in_a_stricter_place_is_checked_again():
     policy = {"egress_mode": "ALLOWLIST_ONLY", "allowed_domains": ["ok.example"]}
     checked = await scan_arguments("see http://ok.example y@8.8.8.8", policy, resolver=resolve)
     with pytest.raises(EgressPolicyViolationError):
-        await scan_arguments("http://ok.example<@8.8.8.8/", policy, resolver=resolve, checked=checked)
+        await scan_arguments("see http://ok.example<@8.8.8.8/", policy, resolver=resolve, checked=checked)
 
 
 def test_a_host_that_only_the_forwarded_copy_holds_is_checked(httpx_mock, monkeypatch):

@@ -584,8 +584,6 @@ async def _check_client_host(
     up and not held against the allowlist: the "host" is usually the end of an e-mail address.
     The refusal does not quote a name, which may be a person's.
     """
-    if not any(c.isalnum() for c in host):
-        return  # `https://...`, `(https://)`: no name
     literal = _literal_ip(host) or _loose_ipv4(host)
     if literal is None and host.startswith("[") and host.endswith("]"):
         return  # not an address, so no client calls it
