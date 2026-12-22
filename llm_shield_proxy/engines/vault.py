@@ -17,7 +17,6 @@ import contextlib
 import contextvars
 import hashlib
 import hmac
-import itertools
 import json
 import logging
 import os
@@ -514,6 +513,10 @@ class Vault:
         self._indexed_map: Optional[Dict[str, str]] = None
         self._indexed_size: int = -1
         self._sorted_tokens: list[str] = []
+        # The first character of every restorable token, and a pattern that finds the next one
+        # in a text. Kept with the index above.
+        self._first_characters: set[str] = set()
+        self._next_start: Optional[re.Pattern[str]] = None
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -631,9 +634,15 @@ class Vault:
             # Keep the index current instead of rebuilding it on the next delta.
             for k in range(1, len(token)):
                 self._token_prefixes.add(token[:k])
+            if token[:1] not in self._first_characters:
+                self._index_first_characters({*self._first_characters, token[:1]})
             position = bisect.bisect_right(self._sorted_tokens, -len(token), key=lambda t: -len(t))
             self._sorted_tokens.insert(position, token)
             self._indexed_size = len(tokens)
+
+    def _index_first_characters(self, characters: set[str]) -> None:
+        self._first_characters = characters
+        self._next_start = re.compile(f"[{re.escape(''.join(characters))}]") if any(characters) else None
 
     def _token_index(self) -> set[str]:
         """The proper-prefix set over token_to_original, rebuilt only when that changed."""
@@ -644,6 +653,7 @@ class Vault:
                 for k in range(1, len(token)):
                     prefixes.add(token[:k])
             self._token_prefixes = prefixes
+            self._index_first_characters({token[:1] for token in list(tokens)})
             self._sorted_tokens = sorted(tokens, key=len, reverse=True)
             self._indexed_map = tokens
             self._indexed_size = len(tokens)
@@ -899,13 +909,13 @@ class Vault:
         with self._lock:
             prefixes = self._token_index()
             longest = self.max_token_length
+            next_start = self._next_start
         tokens = self.token_to_original
         escape_last_chars = _JSON_ESCAPE_LAST_CHARS
         boundary_safe = self._is_boundary_safe_chars
 
         # Only places that hold the first character of a stand-in are looked at.
-        firsts = {c for c in set(text) if c in prefixes or c in tokens}
-        starts = itertools.compress(itertools.count(skipped), map(firsts.__contains__, text)) if firsts else ()
+        starts = (match.start() + skipped for match in next_start.finditer(text)) if next_start else ()
 
         out_len = length  # length of the output if the read stopped here
         text = preceding + text

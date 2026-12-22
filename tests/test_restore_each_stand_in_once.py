@@ -8,6 +8,8 @@ also held text it had already restored and restored it again with the next delta
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from llm_shield_proxy.core.config import settings
@@ -178,3 +180,44 @@ def test_a_stand_in_across_the_scan_window_is_restored(monkeypatch):
 class _Budget:
     def rehydrate(self, vault, text: str) -> str:
         return vault.rehydrate(text)
+
+
+def test_a_reply_with_few_stand_ins_is_not_read_character_by_character():
+    # The read jumps from one place where a stand-in can start to the next, so it takes a small
+    # part of the time of one set lookup per character. Half is a wide bound.
+    text = "The report shows that costs stayed flat, and the team expects the same. " * 14_000 + "["
+    vault = _vault({"[PERSON_1]": "Ann"})
+
+    def best(run) -> float:
+        times = []
+        for _ in range(5):
+            start = time.perf_counter()
+            run()
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert vault.rehydrate(text + "[PERSON_1]") == text + "Ann"
+    assert best(lambda: vault.rehydrate(text)) < best(lambda: sum(map({"["}.__contains__, text))) / 2
+
+
+@pytest.mark.parametrize("token", ["Gary", "^x-1", "-7]", "\\q", "]a", "&&b", "[P_2]", "é1", "\n2"])
+def test_a_stand_in_added_during_a_session_is_found(token):
+    vault = _vault({"[P_1]": "Ann"})
+    text = f"[P_1] {token} [P_1]"
+    buffer = SSERehydrationBuffer(vault)
+    assert vault.rehydrate(text) == f"Ann {token} Ann"
+    assert buffer.process_delta_text(f"{token} ") == f"{token} "
+    vault._register_restorable("Bob", token)
+    assert vault.rehydrate(text) == "Ann Bob Ann"
+    assert buffer.process_delta_text(text) + buffer.process_delta_text("", is_final=True) == "Ann Bob Ann"
+
+
+def test_stand_ins_loaded_from_a_store_are_found():
+    vault = _vault({"[P_1]": "Ann"})
+    assert vault.rehydrate("Gary [P_1]") == "Gary Ann"
+    vault.load_state(_vault({"Gary": "Bob"}).dump_state())
+    assert vault.rehydrate("Gary [P_1]") == "Bob [P_1]"
+    vault.token_to_original["Maya"] = "Zoe"  # put there directly, as a Redis load does
+    assert vault.rehydrate("Gary Maya") == "Bob Zoe"
+    vault.load_state({})
+    assert vault.rehydrate("Gary Maya") == "Gary Maya"
