@@ -304,7 +304,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   A value cut between such a line and a neighbouring ordinary event is not found. JSON escapes in
   such a line are not decoded for the scan. A line break in a restored value becomes a space
   there, and a restored value with a double quote can leave JSON written over several lines
-  unparseable.
+  unparseable. The event after such a line is read as if nothing came before it.
 - In a stream, an event that is a JSON list or string, or a JSON object that cannot be handled,
   ends the stream under `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default. Under `FAIL_OPEN` it is
   scanned and restored by itself and the stream goes on: a value cut between it and the event

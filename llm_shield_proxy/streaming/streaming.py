@@ -191,13 +191,13 @@ def _list_entry_identity(item: Any, position: int) -> str:
 
 
 def _tool_argument_fragments(delta: Any) -> Iterator[tuple]:
-    """Yields `(tool-call index, function object)` for each argument fragment in a delta."""
+    """Yields `(tool-call index, function object)` for each tool call with arguments in a delta."""
     entries = delta.get("tool_calls") if isinstance(delta, dict) else None
     for entry in entries if isinstance(entries, list) else ():
         if not isinstance(entry, dict):
             continue
         function = entry.get("function")
-        if isinstance(function, dict) and isinstance(function.get("arguments"), str):
+        if isinstance(function, dict) and "arguments" in function:
             yield _entry_index(entry), function
 
 
@@ -773,7 +773,8 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text, window.content_buffer = window.content_buffer, ""
+        text = window.content_buffer
+        window.held = ""
         return text
 
 
@@ -853,13 +854,19 @@ class SSERehydrationBuffer:
         self.canary: Optional[str] = canary or None
 
     @property
-    def held(self) -> Tuple[str, str]:
-        """What this buffer keeps between two deltas, to put back after an event that failed."""
-        return self.content_buffer, self._sent_end
+    def held(self) -> str:
+        """The text not sent yet, to put back after an event that failed and is sent whole."""
+        return self.content_buffer
 
     @held.setter
-    def held(self, state: Tuple[str, str]) -> None:
-        self.content_buffer, self._sent_end = state
+    def held(self, text: str) -> None:
+        self.content_buffer = text
+        self.forget_sent()
+
+    def forget_sent(self) -> None:
+        """For text that reached the client past this buffer: what the buffer sent last is no
+        longer what stands before its next text, which is read as the start of a text."""
+        self._sent_end = ""
 
     def _restore_start(self, retention_length: int) -> str:
         """Restores the buffer up to the hold and keeps the rest, as it came."""
@@ -1153,7 +1160,7 @@ async def rehydrate_sse_stream(
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
         # fails is then sent whole, so its text is taken out of the windows again.
-        held_before: Dict[_WindowKey, Tuple[str, str]] = {}
+        held_before: Dict[_WindowKey, str] = {}
 
         def _buffer_for(key: _WindowKey) -> SSERehydrationBuffer:
             """The retention window for one channel, created on first sight."""
@@ -1171,6 +1178,17 @@ async def rehydrate_sse_stream(
             )
             buffers[key] = created
             return created
+
+        def _sent_past_windows() -> None:
+            """Text of no known channel reached the client on its own (see `forget_sent`)."""
+            for window in buffers.values():
+                window.forget_sent()
+            responses_events.forget_sent()
+
+        def _sent_past_window(key: _WindowKey, value: Any) -> None:
+            """A channel's text in a shape its window does not read reached the client as `value`."""
+            if value and key in buffers:
+                buffers[key].forget_sent()
 
         def _flush_window(key: _WindowKey) -> str:
             """Drains one window, or returns empty if it was never opened."""
@@ -1487,7 +1505,9 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.held = held_before.get(window_key, ("", ""))
+                    window.held = held_before.get(window_key, "")
+            if data:
+                _sent_past_windows()
             return await _restore_unread(data, received, sibling_tails)
 
         async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
@@ -1507,7 +1527,10 @@ async def rehydrate_sse_stream(
         async def _restore_plain_line(line: str, stripped: str) -> str:
             """A line that is no `data:` line: a comment, an unknown field, or part of a reply that
             is not a stream. Its JSON is one event of many; its text belongs to no other line."""
-            tails = sibling_tails if stripped[0] in "{[" else _SiblingPathTails()
+            tails = _SiblingPathTails()
+            if stripped[0] in "{[":
+                tails = sibling_tails
+                _sent_past_windows()
             return await _restore_unread(stripped, line, tails)
 
         def _responses_tails() -> Iterator[bytes]:
@@ -1746,6 +1769,8 @@ async def rehydrate_sse_stream(
                                             content_window = _buffer_for((choice_index, None))
                                             delta["content"] = content_window.process_delta_text(delta["content"])
                                             sibling_buffer = content_window
+                                        else:
+                                            _sent_past_window((choice_index, None), delta.get("content"))
                                         # Streamed reasoning is ordered prose too: one window per field.
                                         for reasoning_key in _REASONING_DELTA_KEYS:
                                             if isinstance(delta.get(reasoning_key), str):
@@ -1758,6 +1783,8 @@ async def rehydrate_sse_stream(
                                                     (choice_position, (reasoning_key,), delta[reasoning_key])
                                                 )
                                                 sibling_buffer = sibling_buffer or reasoning_window
+                                            else:
+                                                _sent_past_window((choice_index, reasoning_key), delta.get(reasoning_key))
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
                                         details = delta.get("reasoning_details")
@@ -1785,6 +1812,9 @@ async def rehydrate_sse_stream(
                                                 sibling_buffer = sibling_buffer or detail_window
                                         # Tool arguments are model-generated text on their own ordered channel.
                                         for tool_index, function in _tool_argument_fragments(delta):
+                                            if not isinstance(function["arguments"], str):
+                                                _sent_past_window((choice_index, tool_index), function["arguments"])
+                                                continue
                                             scanned_line = True
                                             tool_window = _buffer_for((choice_index, tool_index))
                                             function["arguments"] = tool_window.process_delta_text(

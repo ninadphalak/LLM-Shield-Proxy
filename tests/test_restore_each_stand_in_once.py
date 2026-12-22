@@ -140,7 +140,8 @@ def test_a_failed_event_puts_back_what_the_buffer_held():
     before = buffer.held
     buffer.process_delta_text(" Ma")
     buffer.held = before
-    assert buffer.process_delta_text("Maya", is_final=True) == "Maya"
+    # The failed event reached the client in between: "June" is not what stands before "Maya".
+    assert buffer.process_delta_text("Maya", is_final=True) == "Ann"
 
 
 def test_a_long_reply_is_restored_like_a_short_one():
