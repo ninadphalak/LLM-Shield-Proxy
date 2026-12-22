@@ -701,3 +701,145 @@ def test_a_refused_document_is_never_sent(proxy, httpx_mock, scan):
     assert response.json()["error"]["type"] == "document_refused"
     assert EMAIL not in response.text
     assert httpx_mock.get_requests() == []
+
+
+# --- Bedrock Converse document blocks, through the Bedrock route -------------------------------
+
+BEDROCK = "https://bedrock-runtime.us-west-2.amazonaws.com"
+CONVERSE_PATH = "/model/anthropic.claude-3-5-sonnet-20241022-v2:0/converse"
+
+
+def _converse(data: bytes, extension: str = "pdf", **document) -> dict:
+    block = {"document": {"name": "Report", "format": extension, "source": {"bytes": _b64(data)}, **document}}
+    return {"messages": [{"role": "user", "content": [{"text": "Summarise the attached document."}, block]}]}
+
+
+def _large_pdf() -> bytes:
+    """A PDF the size of a real one: a stream of incompressible bytes and a long cross-reference table."""
+    import random
+
+    noise = random.Random(7).randbytes(60_000)
+    rows = b"".join(b"%010d 00000 n \n" % (index * 397) for index in range(1, 200))
+    return b"%PDF-1.7\n1 0 obj\nstream\n" + noise + b"\nendstream\nxref\n0 200\n" + rows + b"startxref\n60100\n%%EOF\n"
+
+
+@pytest.fixture
+def bedrock(proxy, httpx_mock, monkeypatch):
+    client, headers = proxy
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", BEDROCK)
+    monkeypatch.setattr(settings, "BEDROCK_AUTH", "api_key")
+
+    def post(body: dict):
+        """(the client's response, the body the stub provider received or None)"""
+        response = client.post(CONVERSE_PATH, headers=headers, json=body)
+        requests = httpx_mock.get_requests()
+        return response, json.loads(requests[-1].content) if requests else None
+
+    def reply(request):
+        text = json.loads(request.content)["messages"][0]["content"][-1].get("text", "ok")
+        return httpx.Response(
+            200, json={"output": {"message": {"role": "assistant", "content": [{"text": text}]}}, "stopReason": "end_turn"}
+        )
+
+    httpx_mock.add_callback(reply, method="POST", is_optional=True, is_reusable=True)
+    return post
+
+
+def test_a_converse_document_is_replaced_by_its_redacted_text(bedrock):
+    body = _converse(_pdf([["Invoice 2026-114", f"Contact {EMAIL}"]]), context=f"Sent by {SSN}")
+    response, sent = bedrock(body)
+
+    assert response.status_code == 200, response.text
+    question, block = sent["messages"][0]["content"]
+    assert question == body["messages"][0]["content"][0]
+    assert set(block) == {"text"}
+    assert block["text"].startswith("Sent by ")  # the document's context
+    assert "File: Report.pdf" in block["text"] and "Invoice 2026-114" in block["text"]
+    assert EMAIL not in block["text"] and SSN not in block["text"]
+    assert EMAIL in response.json()["output"]["message"]["content"][0]["text"]
+
+
+def test_a_converse_word_document_is_read(bedrock):
+    _response, sent = bedrock(_converse(_docx(_paragraphs(f"Contact {EMAIL}")), "docx"))
+    assert set(sent["messages"][0]["content"][1]) == {"text"}
+    assert EMAIL not in json.dumps(sent)
+
+
+def test_block_refuses_a_converse_document_with_personal_data(bedrock, scan):
+    scan.setattr(settings, "DOCUMENT_SCAN", "block")
+    response, sent = bedrock(_converse(_pdf([[f"Contact {EMAIL}"]])))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["type"] == "document_refused"
+    assert EMAIL not in response.text and sent is None
+
+
+@pytest.mark.parametrize("mode", ["redact", "block"])
+def test_an_unreadable_converse_document_follows_the_unreadable_setting(bedrock, scan, mode):
+    scan.setattr(settings, "DOCUMENT_SCAN", mode)
+    body = _converse(_encrypted_pdf(_pdf([[EMAIL]]), "secret"))
+    response, sent = bedrock(body)
+    assert response.status_code == 400 and sent is None
+
+    scan.setattr(settings, "DOCUMENT_SCAN_UNREADABLE", "forward")
+    response, sent = bedrock(body)
+    assert response.status_code == 200 and sent == body
+
+
+def test_with_the_setting_off_a_converse_document_goes_out_as_sent(bedrock, scan):
+    scan.setattr(settings, "DOCUMENT_SCAN", "off")
+    body = _converse(_pdf([[f"Contact {EMAIL}"]]))
+    response, sent = bedrock(body)
+    assert response.status_code == 200 and sent == body
+
+
+@pytest.mark.parametrize("mode", ["off", "redact", "block"])
+def test_a_clean_converse_document_and_a_picture_go_out_byte_for_byte(bedrock, scan, mode):
+    scan.setattr(settings, "DOCUMENT_SCAN", mode)
+    body = _converse(_pdf([["Quarterly plan", "Ship the new onboarding flow"]]))
+    picture = _b64(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 90)
+    body["messages"][0]["content"].append({"image": {"format": "png", "source": {"bytes": picture}}})
+    response, sent = bedrock(body)
+    assert response.status_code == 200 and sent == body
+
+
+def test_a_large_converse_document_goes_out_as_sent_or_is_refused_by_the_blob_policy(bedrock, scan):
+    scan.setattr(settings, "DOCUMENT_SCAN", "off")
+    scan.setattr(settings, "UNMAPPED_BLOB_POLICY", "warn")
+    body = _converse(_large_pdf())
+    response, sent = bedrock(body)
+    assert response.status_code == 200 and sent == body
+
+    scan.setattr(settings, "UNMAPPED_BLOB_POLICY", "block")
+    assert bedrock(body)[0].status_code == 413
+
+
+@pytest.mark.parametrize("filler", [0, 3000])
+def test_a_converse_text_file_is_scanned_as_text(bedrock, filler):
+    text = "word " * filler + f"Contact {EMAIL} today. " + "word " * filler
+    response, sent = bedrock(_converse(text.encode(), "txt"))
+
+    document = sent["messages"][0]["content"][1]["document"]
+    received = base64.b64decode(document["source"]["bytes"], validate=True).decode()
+    assert response.status_code == 200 and document["format"] == "txt"
+    assert received.startswith("word " * filler) and "today." in received and EMAIL not in received
+
+
+def test_a_converse_document_in_a_tool_result_is_read(bedrock, scan):
+    scan.setattr(settings, "DOCUMENT_SCAN", "block")
+    body = _converse(_pdf([[f"Contact {EMAIL}"]]))
+    body["messages"][0]["content"] = [{"toolResult": {"toolUseId": "t1", "content": body["messages"][0]["content"]}}]
+    assert bedrock(body)[0].status_code == 400
+
+
+@pytest.mark.parametrize("mode", ["redact", "block"])
+def test_an_object_that_fits_two_document_shapes_has_each_document_read(scan, mode):
+    scan.setattr(settings, "DOCUMENT_SCAN", mode)
+    clean, personal = _pdf([["Quarterly plan"]]), _pdf([[f"Contact {EMAIL}"]])
+    payload = _anthropic(clean, **_converse(personal)["messages"][0]["content"][1])
+    if mode == "block":
+        with pytest.raises(DocumentRefused):
+            _redact(payload)
+        return
+    block = _redact(payload)["messages"][0]["content"][0]
+    assert "document" not in block and EMAIL not in block["text"]

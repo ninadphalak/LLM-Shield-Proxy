@@ -33,6 +33,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   one piece of text is read up to one window of the local name model, and a longer piece logs a
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
+- The variable names of a Responses `prompt` object are sent as written; their values are scanned.
+- A number in a tool call's input below a field named like a schema container (`parameters`,
+  `schema`) is not scanned.
+- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, Bedrock Converse `toolConfig` and Cohere v1
+  `tool_results` are not scanned.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
