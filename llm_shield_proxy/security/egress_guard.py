@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import functools
 import ipaddress
 import itertools
 import logging
@@ -547,6 +548,7 @@ def _whole_value_host(value: str) -> Optional[str]:
     return str(address) if address is not None else host.group(1)
 
 
+@functools.lru_cache(maxsize=4096)
 def _map_character(char: str) -> str:
     """What a WHATWG client makes of `char` in a host, by the UTS 46 table: "" for one it drops, and
     for one the table refuses, because a newer table may drop it."""
@@ -558,7 +560,7 @@ def _map_character(char: str) -> str:
 
 def _client_name(text: str) -> Optional[Tuple[str, str]]:
     """The host a client reads at the start of `text`, as it is looked up and as it is written.
-    None when that is neither a plain name nor an address."""
+    None when that is neither an address, nor a plain name with a dot, nor `localhost`."""
     text = unquote(text)
     if not text.isascii():
         mapped = text.translate({ord(char): _map_character(char) for char in set(text) if not char.isascii()})
@@ -568,11 +570,13 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
         return None
     name = match.group(1).rstrip("._-")
     labels = name.split(".")
-    if labels[-1][:1].isdigit():  # as a client decides it
+    if name.startswith("[") or labels[-1][:1].isdigit():  # as a client decides it
         address = _literal_ip(name) or _loose_ipv4(name)
         if address is not None:
             return str(address), name
-    if len(name) > _MAX_HOST_LENGTH or not all(0 < len(label) < 64 for label in labels):
+    if len(name) > _MAX_HOST_LENGTH or (len(labels) == 1 and name != "localhost"):
+        return None
+    if not all(0 < len(label) < 64 for label in labels):
         return None
     ascii_labels = [label if label.isascii() else "xn--" + label.encode("punycode").decode() for label in labels]
     looked_up = ".".join(ascii_labels)
@@ -597,9 +601,9 @@ class _AddedHosts:
         address = _literal_ip(host)
         if address is not None and pattern and address in _THIS_NETWORK and written != "0.0.0.0":  # nosec B104 - compared
             return  # `https://{0}:{1}/` is a format string
-        if address is not None or _DENIED_NAME.fullmatch(host) or (several and "." in written):
+        if address is not None or _DENIED_NAME.fullmatch(host) or several:
             self.fixed[host] = written
-        elif "." in written and not pattern:
+        elif not pattern:
             self.names[host] = written
             if len(self.names) > _MAX_ADDED_LOOKUPS:
                 raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
@@ -612,17 +616,18 @@ class _AddedHosts:
             if authority in self.read or (not slashes if pattern else word):
                 continue  # curl wants a slash; `http:{` is an object in a script
             self.read.add(authority)
-            if pattern and _CURL_SEVERAL.search(authority):
-                for host in self._expand(authority):
-                    self.add(_client_name(host), True, True)
-            else:
-                self.add(_client_name(re.sub(r"[{}]|\\(?=.)", "", authority) if pattern else authority), pattern)
+            several, hosts = self._expand(authority) if pattern else (False, [authority])
+            for host in hosts:
+                self.add(_client_name(host), pattern, several)
 
-    def _expand(self, text: str) -> Iterable[str]:
-        """`text` with its `{a,b}` and `[1-9]` expanded as curl does. Counts before it builds."""
-        total = 1 if len(text) <= _MAX_HOST_LENGTH else _MAX_CURL_HOSTS + 1
+    def _expand(self, text: str) -> Tuple[bool, Iterable[str]]:
+        """Whether `text` is a list or a range, and its hosts as curl expands `{a,b}` and `[1-9]`. They
+        are counted before one is built. A single word in braces may have any length."""
+        several = _CURL_SEVERAL.search(text) is not None
+        total = _MAX_CURL_HOSTS + 1 if several and len(text) > _MAX_HOST_LENGTH else 1
+        parts = _CURL_PATTERN.findall(text[:_MAX_HOST_LENGTH]) if several else [("", "", "", re.sub(r"[{}]|\\(?=.)", "", text))]
         choices: List[Iterable[str]] = []
-        for items, first, last, plain in _CURL_PATTERN.findall(text[:_MAX_HOST_LENGTH]):
+        for items, first, last, plain in parts:
             if first:
                 numbers = range(int(first), int(last) + 1) if first.isdigit() else range(ord(first), ord(last) + 1)
                 total *= max(len(numbers), 1)
@@ -633,7 +638,7 @@ class _AddedHosts:
         self.curl_hosts += total
         if total > _MAX_CURL_HOSTS or self.curl_hosts > _MAX_CURL_HOSTS_IN_CALL:
             raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
-        return map("".join, itertools.product(*choices))
+        return several, map("".join, itertools.product(*choices))
 
 
 def _mapped_host(host: str) -> Optional[Tuple[str, str]]:

@@ -264,6 +264,7 @@ async def test_the_name_a_client_maps_counts_towards_the_same_bound():
         ("http://{a,b}[1-50]/", "http://{a,b}[1-51]/"),
         ("http://{a,%s}/" % ("b" * 249), "http://{a,%s}/" % ("b" * 250)),
         (" ".join(f"http://_{i}[1-100]!" for i in range(10)), " ".join(f"http://_{i}[1-100]!" for i in range(10)) + " http://{a,b}"),
+        (" ".join(f"http://{{a{i}}}" for i in range(1000)), " ".join(f"http://{{a{i}}}" for i in range(1001))),
         (["http://{a,b}/x"] * 2000, "http://_[1-9][9-1][0-999999999]"),
     ],
 )
@@ -286,7 +287,7 @@ def test_a_large_pattern_is_not_built(text):
 
 
 def test_a_range_keeps_its_leading_zeros():
-    assert list(egress_guard._AddedHosts()._expand("{x,y}[08-10][a-b]"))[:5] == ["x08a", "x08b", "x09a", "x09b", "x10a"]
+    assert list(egress_guard._AddedHosts()._expand("{x,y}[08-10][a-b]")[1])[:5] == ["x08a", "x08b", "x09a", "x09b", "x10a"]
 
 
 @pytest.mark.asyncio
