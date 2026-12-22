@@ -50,6 +50,8 @@ these keys: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes
 `allowed_tools`, `blocked_tools`, `allowed_resources`, `egress_mode`, `allowed_domains`,
 `additional_denied_cidrs`, `allowed_entities`, `blocked_entities` and `role_name`. Any other name
 stops the start, and so does one name written twice in different cases. Put notes in YAML comments.
+`allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
+use `REDACTION_DISABLED_TYPES`.
 
 A setting in a role takes the values the global setting takes: `MCP_EMPTY_ALLOWLIST_MODE: deny_all`
 is refused, because the value is `DENY_ALL`, and `"false"` in quotes is read as `false`. YAML reads
