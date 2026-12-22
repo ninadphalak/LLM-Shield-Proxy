@@ -322,7 +322,10 @@ async def evaluate_url(
         except Exception as exc:
             # Fail-closed: DNS timeout, NXDOMAIN, or any resolver error (default or
             # injected) blocks the request rather than letting an unresolved host through.
-            raise EgressPolicyViolationError(url=url, host=host, reason=f"dns_resolution_failed: {exc}") from exc
+            # The reason goes into the audit record: the error's type, never its text.
+            raise EgressPolicyViolationError(
+                url=url, host=host, reason=f"dns_resolution_failed: {type(exc).__name__}"
+            ) from exc
         if not candidate_ips:
             raise EgressPolicyViolationError(url=url, host=host, reason="dns_resolution_empty")
 
@@ -387,12 +390,12 @@ def pin_url_to_ip(url: str, ip: str) -> PinnedTarget:
     try:
         port = parsed.port
     except ValueError as exc:
-        raise EgressPolicyViolationError(url=url, host=host, reason=f"invalid_port: {exc}") from exc
+        raise EgressPolicyViolationError(url=url, host=host, reason="invalid_port") from exc
 
     try:
         ip_obj = ipaddress.ip_address(ip)
     except ValueError as exc:
-        raise EgressPolicyViolationError(url=url, host=host, reason=f"invalid_pinned_ip: {ip!r}") from exc
+        raise EgressPolicyViolationError(url=url, host=host, reason="invalid_pinned_ip") from exc
 
     ip_host = f"[{ip_obj}]" if ip_obj.version == 6 else str(ip_obj)
     new_hostport = f"{ip_host}:{port}" if port is not None else ip_host

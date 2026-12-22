@@ -29,6 +29,7 @@ under `opentelemetry-instrument` with the gRPC exporter, install
 ## Implementation Details & Edge Cases
 * **Queue Limits:** If your OTLP collector goes down or becomes slow, the proxy's internal span queue will fill up. Once full, the SDK will drop new spans to protect proxy memory and latency.
 * **Data Privacy:** Spans should never contain protected PII or raw prompt text. They are meant for system observability, not data recording.
+* **Errors:** A span that ends with an error has the status `ERROR` with the error's type name, and the type name in the `error.type` attribute. It holds no error message, no traceback and no exception event, because an error message can quote request text. The same holds for log lines, including the web server's own line for an unhandled error: it names the type and the place in the code (`file:line in function`).
 
 ## FAQ
 
@@ -42,4 +43,4 @@ A: The OTel SDK attempts a graceful shutdown flush, but in an abrupt termination
 This integration allows operators to observe proxy latency, errors, and security decisions in standard APM tools without tightly coupling proxy latency to telemetry collector performance.
 
 ## Related Tests
-Tests: [`tests/test_tracing.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_tracing.py).
+Tests: [`tests/test_tracing.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_tracing.py), [`tests/test_traces_and_logs_carry_error_types_only.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_traces_and_logs_carry_error_types_only.py).

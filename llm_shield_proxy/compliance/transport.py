@@ -51,7 +51,7 @@ class SidecarFileTransport(BaseGRCTransport):
                 await asyncio.to_thread(write_sync)
         except Exception as e:
             # Do not crash the data plane
-            logger.error(f"Failed to write OSCAL payload to {self.file_path}: {e}")
+            logger.error("Failed to write OSCAL payload to %s: %s", self.file_path, type(e).__name__)
 
 
 class AsyncWebhookTransport(BaseGRCTransport):
@@ -79,8 +79,10 @@ class AsyncWebhookTransport(BaseGRCTransport):
             )
         except httpx.RequestError:
             logger.warning("GRC webhook transport request failed; the event was not acknowledged")
-        except Exception:
-            logger.exception("Unexpected GRC webhook transport error; the event was not acknowledged")
+        except Exception as exc:
+            logger.error(
+                "Unexpected GRC webhook transport error (%s); the event was not acknowledged", type(exc).__name__
+            )
 
     async def aclose(self) -> None:
         """Gracefully close the underlying HTTP client connection pool."""
