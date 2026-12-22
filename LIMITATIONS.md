@@ -44,6 +44,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   digits before an underscore are mostly timestamps and ids (`20240611093015_add_index`). An
   email address right before a digit ends at `.com`, `.net`, `.org`, `.edu` or `.gov` only.
   These forms are read in text values and replies, not in JSON keys, headers or decoded text.
+  In a reply, a stand-in for an email address is restored where the detector would end the
+  address, so in `<stand-in>4u.net` the first part is restored although the model wrote a longer
+  address.
   A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary. A value that could
   also start on the escape letter, such as an email, is replaced together with the escape.
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
