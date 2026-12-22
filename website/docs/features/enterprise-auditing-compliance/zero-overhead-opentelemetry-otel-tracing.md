@@ -29,7 +29,7 @@ under `opentelemetry-instrument` with the gRPC exporter, install
 ## Implementation Details & Edge Cases
 * **Queue Limits:** If your OTLP collector goes down or becomes slow, the proxy's internal span queue will fill up. Once full, the SDK will drop new spans to protect proxy memory and latency.
 * **Data Privacy:** Spans should never contain protected PII or raw prompt text. They are meant for system observability, not data recording.
-* **The web framework's own telemetry is off:** Newer FastAPI releases can record every request by themselves, with the raw path and query in the span and the error message in a log record. The proxy turns this off, and `FASTAPI_OTEL_AUTO_CONFIGURE=true` does not turn it on. Only the proxy's own spans are exported.
+* **The web framework's own telemetry is off:** Newer FastAPI releases can record every request by themselves, with the raw path and query in the span and the error message in a log record. The proxy turns this off, and `FASTAPI_OTEL_AUTO_CONFIGURE=true` does not turn it on. Only the proxy's own spans are exported, unless you run the proxy under `opentelemetry-instrument` with a FastAPI instrumentation package: such a wrapper makes its own spans with the raw URL, and the proxy does not control them.
 * **Errors:** A span that ends with an error has the status `ERROR` with the error's type name, and the type name in the `error.type` attribute. It holds no error message, no traceback and no exception event, because an error message can quote request text. The same holds for log lines, including the web server's own line for an unhandled error: it names the type and the place in the code (`file:line in function`).
 
 ## FAQ
