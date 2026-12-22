@@ -495,14 +495,14 @@ def test_fail_open_sends_scanned_text_when_restoring_itself_fails(httpx_mock, mo
 
 def test_fail_open_sends_held_text_when_restoring_it_fails(httpx_mock, monkeypatch, redaction):
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
-    original = streaming.Vault.rehydrate
+    original = streaming.Vault.restore_prefix
 
-    def failing(self: Any, text: str, retention_length: int = 0, max_output_bytes: Any = None) -> str:
+    def failing(self: Any, text: str, retention_length: int = 0, *args: Any, **kwargs: Any) -> Any:
         if text and not retention_length:
             raise RuntimeError("engine failure")
-        return original(self, text, retention_length, max_output_bytes)
+        return original(self, text, retention_length, *args, **kwargs)
 
-    monkeypatch.setattr(streaming.Vault, "rehydrate", failing)
+    monkeypatch.setattr(streaming.Vault, "restore_prefix", failing)
 
     text = ask(httpx_mock, lambda tag: [frame(chunk(f"held {tag} {INVENTED}")), DONE])
 
