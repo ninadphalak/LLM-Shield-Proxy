@@ -457,9 +457,9 @@ class Settings(BaseSettings):
             "lets those fields reach the provider unredacted. Message text of every routed "
             "provider shape (OpenAI, Anthropic, Gemini contents and systemInstruction, Cohere "
             "message, chat_history, preamble and documents, Bedrock inputText), tool definitions "
-            "in tools and functions, and user are redacted either way, and so is a conversation (a list "
-            "of messages in messages, contents or chat_history) nested in one of those fields. Bedrock "
-            "Converse toolConfig is not."
+            "in tools, functions and Bedrock Converse toolConfig, Cohere tool_results, and user are "
+            "redacted either way, and so is a conversation (a list of messages in messages, contents "
+            "or chat_history) nested in one of those fields."
         ),
     )
     PAYLOAD_PROTECTED_KEYS: str = Field(

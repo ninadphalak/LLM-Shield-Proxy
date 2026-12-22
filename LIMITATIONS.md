@@ -34,10 +34,18 @@ reports may add narrower constraints; none should imply a broader assurance than
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
 - The variable names of a Responses `prompt` object are sent as written; their values are scanned.
-- A number in a tool call's input below a field named like a schema container (`parameters`,
-  `schema`) is not scanned.
-- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, Bedrock Converse `toolConfig` and Cohere v1
-  `tool_results` are not scanned.
+- UTF-16 text without a byte order mark, sent as a base64 file, is not recognised as text, so a value
+  in it is not found, whatever its file name.
+- `UNMAPPED_BLOB_POLICY=block` does not refuse every long file: one whose sampled bytes are mostly
+  printable, as in many PDFs, is not a blob and goes out when no value is found at its start or end.
+- An integer card number is not replaced in some places, also in a tool call's input, a tool result or
+  `metadata`: under a key named like a numeric setting (`seed`, `top_k`), under a structural key (`index`,
+  `type`) outside an Anthropic `tool_use` input, and below a field named like a schema keyword or container
+  (`parameters`, `schema`, `enum`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list
+  of numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or of
+  a document source.
+- With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
+  in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
   `4111111111111111abc`) or written back to back with another one is not found, because
   matching inside longer words and numbers is what turns hashes and ids into false positives.
@@ -55,7 +63,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
   without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
   (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
-  word is near it. `REDACT_LOOKALIKES=true` replaces them all, as 1.12.0 did.
+  word is near it. A card with other digits before or after it
+  is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
+  Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
+  it is written in one run, or in its usual groups (such as 4-4-4-4 or 4-6-5) joined by one space
+  or one hyphen; and the other digits are separate groups, or one to four digits glued to its start
+  or to its end, not to both. Any other card with digits next to it can be sent, in part or whole:
+  - a card of another network, such as UATP, which starts with 1;
+  - a card with digits glued to both ends, or with more than four digits glued to one end;
+  - a card whose own groups are not joined by one space or one hyphen: a space and a hyphen
+    together, two spaces, an en dash or another dash, a dot, a comma, a slash, a colon, a tab, a
+    line break or a no-break space. A card after a date, in groups joined by a dash other than the
+    hyphen, can be sent whole.
+
+  `REDACT_LOOKALIKES=true` replaces what 1.12.0 replaced. For a card with its groups joined
+  in one of these other ways, that can be a part of the card or nothing.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written
@@ -175,6 +197,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   service-mesh, and egress controls are required where bypass prevention matters.
 - “Zero egress” in project reports means that declared raw protected fixtures were absent at that
   tested boundary. It does not mean the proxy makes no network requests.
+- The names of the settings in a role of `policies.yaml` are checked at start-up, their values are
+  used as written. For a value that is not one of their words, `MCP_EMPTY_ALLOWLIST_MODE`, `DOCUMENT_SCAN`,
+  `REQUEST_HEADER_PII_POLICY`, `REQUEST_PATH_PII_POLICY` and `REQUEST_HEADER_FORWARD` take the
+  closed option. `UNMAPPED_BLOB_POLICY` acts as `warn`, `SHIELD_DEFAULT_MASKING_MODE` as `SYNTHETIC` and
+  `AUDIT_SESSION_ID` as `auto`. `SHIELD_FAILURE_MODE` in a role must be exactly `FAIL_CLOSED` or
+  `FAIL_OPEN`: any other spelling, lower case included, is read as `FAIL_OPEN` by most of the proxy.
 
 ## Storage and memory depend on mode and deployment
 
