@@ -51,6 +51,7 @@ roles:
   * When the whole value is the URL, every rule applies to that host: a denied address, a name that does not resolve, and `ALLOWLIST_ONLY`.
   * When the URL stands in longer text and no white space comes between it and the `@`, every rule applies as well.
   * When the URL stands in longer text and white space comes before the `@`, as in `see http://example.com and mail bob@example.org`, the part after the `@` is usually an e-mail address. It is not looked up and not held against the allowlist. The call is refused only when an address on the deny list is written there in full (four parts, or IPv6 in brackets), or the name is `localhost`, `metadata.google.internal` or `metadata.goog`.
+* **Signs in a Host Name:** A URL whose host starts with a sign, such as `http://_x.example.com/`, is checked like any other URL. A template such as `https://$HOST/path` passes when there is no such name; under `ALLOWLIST_ONLY` it has to match the list. When the whole value is a URL and a quote, `<` or `>` follows its host directly, the call is refused. In longer text such a sign ends the URL.
 * **Markdown Links:** Both URLs of `[https://example.com](https://example.com)` are checked, and a bracket after the host is not read as part of it. A URL that cannot be parsed refuses the call.
 
 ## Practical Effect

@@ -447,6 +447,19 @@ def test_a_host_that_starts_with_a_sign_and_cannot_be_read_is_refused(httpx_mock
     _refused(_call({"q": f"see {url}"}), httpx_mock)
 
 
+@pytest.mark.parametrize("sign", ['"', "'", "<", ">"])
+@pytest.mark.parametrize("url", ["http://ok.example{}.evil.internal/", "\u00a0HTTPS://ok.example:80{}x/", "http:_x{}y.ok.example"])
+def test_a_whole_value_with_a_quote_or_a_tag_after_the_host_is_refused(httpx_mock, sign, url):
+    _refused(_call({"url": url.format(sign)}), httpx_mock)
+    _refused(_call({url.format(sign): 1}), httpx_mock)
+
+
+@pytest.mark.parametrize("sign", ['"', "'", "<", ">"])
+def test_the_same_sign_is_ordinary_in_longer_text_and_in_a_path(httpx_mock, sign):
+    arguments = {"q": f"see http://ok.example{sign} and", "url": f"http://ok.example/a{sign}b"}
+    assert _forwarded(httpx_mock, arguments) == arguments
+
+
 # --- Markdown links ----------------------------------------------------------------------
 
 

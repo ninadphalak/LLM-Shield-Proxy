@@ -372,9 +372,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
   blocklist, and egress policy before routing tool calls.
-- The URL check on `/v1/mcp` reads a host name up to white space, a quote, `<` or `>`, and does not
-  read a host that starts with a sign such as `_`. Some HTTP clients go on past these characters, so
-  a host name that holds one can pass the check, and `ALLOWLIST_ONLY`, unread.
+- The URL check on `/v1/mcp` reads a host name up to white space. For a URL inside longer text it also
+  stops at a quote, `<` or `>`, and a URL with such a sign right after `//` is taken for a placeholder.
+  Some HTTP clients read on past these characters, so a host name that holds one can pass the check,
+  and `ALLOWLIST_ONLY`, unread.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
