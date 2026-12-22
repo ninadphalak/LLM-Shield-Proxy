@@ -74,9 +74,14 @@ BASELINE_DENIED_CIDRS: Sequence[str] = (
     "::1/128",  # loopback
     "64:ff9b::/96",  # NAT64 well-known prefix (can tunnel an IPv4 target above)
     "100::/64",  # discard-only
+    "100:0:0:1::/64",  # dummy prefix (RFC 9780)
+    "2001:2::/48",  # benchmarking
     "2001:db8::/32",  # documentation
+    "3fff::/20",  # documentation (RFC 9637)
+    "5f00::/16",  # segment routing identifiers (RFC 9602)
     "fc00::/7",  # unique local
     "fe80::/10",  # link-local
+    "fec0::/10",  # site-local, deprecated but still private (RFC 3879)
     "ff00::/8",  # multicast
 )
 
