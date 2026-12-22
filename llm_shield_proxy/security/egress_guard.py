@@ -125,8 +125,9 @@ _SPACE = re.compile(r"\s")
 _LINE_END = re.compile(r"[\r\n]")
 _BACKSLASH = re.compile(r"\\")  # ends the authority for WHATWG and urllib3, not for httpx
 _LEADING_BLANKS = re.compile(r"\A[\s\x00-\x1f\ufeff]+")  # what a caller or client trims
-# A whole value that is a URL and holds a quote, `<` or `>` right after its host: no host does.
-_SIGN_AFTER_HOST = re.compile(r"[\s\x00-\x1f\ufeff]*https?:[\\/]*[^\s\"'<>\\/?#]+[\"'<>]", re.IGNORECASE)
+# A whole value that is a URL and holds a quote, `<` or `>` right after its host, with no white
+# space from there to the end of the authority: a client reads one unbroken host through it.
+_SIGN_AFTER_HOST = re.compile(r"[\s\x00-\x1f\ufeff]*https?:[\\/]*[^\s\"'<>\\/?#]+[\"'<>][^\s\\/?#]*(?:[\\/?#]|\s*\Z)", re.IGNORECASE)
 # What closes a URL that starts right after this character: a quoted string, a tag.
 _CLOSERS = {opener: re.compile(closer) for opener, closer in ('""', "''", "<>", "><")}
 # A host some client dials: an address in brackets, or a name whose last label is a plain

@@ -337,6 +337,9 @@ ORDINARY = [
     "the scheme is https:) @all",
     '"http://example.com".length',
     "see http://example.com's home page",
+    "http://example.com's page",
+    'http://example.com" target="x"',
+    "http://example.com> quoted / text",
     "curl http://-flag https://$HOST/path https://$(hostname)/x https://{host}:{port}/",
     "re.match(r'https://([^/]+)/', u) or r'https://(www\\.)?example\\.com'",
     json.dumps("curl https://$HOST/x\nnext https://$HOST\n"),
@@ -468,7 +471,7 @@ def test_a_host_that_starts_with_a_sign_and_cannot_be_read_is_refused(httpx_mock
 
 
 @pytest.mark.parametrize("sign", ['"', "'", "<", ">"])
-@pytest.mark.parametrize("url", ["http://ok.example{}.evil.internal/", "\u00a0HTTPS://ok.example:80{}x/", "http:_x{}y.ok.example"])
+@pytest.mark.parametrize("url", ["http://ok.example{}.evil.internal/", "\u00a0HTTPS://ok.example:80{}x/", "http:_x{}y.ok.example", "http://ok.example{}x.evil.internal\n", "http://ok.example{}x\\ y", "http://ok.example{}"])
 def test_a_whole_value_with_a_quote_or_a_tag_after_the_host_is_refused(httpx_mock, sign, url):
     _refused(_call({"url": url.format(sign)}), httpx_mock)
     _refused(_call({url.format(sign): 1}), httpx_mock)
