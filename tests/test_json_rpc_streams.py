@@ -128,7 +128,8 @@ def test_the_protocol_version_stays_as_sent_with_response_redaction_on(httpx_moc
     assert INVENTED not in text
 
 
-@pytest.mark.parametrize("pieces", [["2.0", "10.1.", "2.3"], ["10.1", "2.0", ".3.4"], ["mail ab", "2.0", "@example.com"], ["2.0", "2.0", " 456-78", "-9012"]])
+@pytest.mark.parametrize("pieces", [["2.0", "10.1.", "2.3"], ["10.1", "2.0", ".3.4"], ["mail ab", "2.0", "@example.com"], ["2.0", "2.0", " 456-78", "-9012"],
+                                    ["10.1.", "2.0"], ["2.0", "2.0", ".3.4"]])
 @pytest.mark.parametrize("field", ["jsonrpc", "note"])
 def test_a_value_cut_across_events_of_a_field_is_still_caught(monkeypatch, field, pieces):
     """Only the constant alone is left out of the join: any other text in the field is joined with it."""
@@ -151,3 +152,13 @@ def test_the_version_of_many_nested_messages_keeps_the_memory_bounded(monkeypatc
         for _ in range(3):
             assert tails.scan(f".k{number}.jsonrpc", "2.0", vault) == "2.0"
     assert len(tails) == MAX_SIBLING_PATHS
+
+
+def test_equal_pieces_of_a_value_in_another_field_are_still_joined(monkeypatch):
+    from llm_shield_proxy.engines.vault import Vault
+    from llm_shield_proxy.streaming.streaming import _SiblingPathTails
+
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    vault, tails = Vault(synthetic=False), _SiblingPathTails()
+    assert "4242" * 4 not in "".join(tails.scan(".note", "4242", vault) for _ in range(4))
+    assert any("_REDACTED]" in tails.scan(".version", "2.0", vault) for _ in range(3))

@@ -201,3 +201,29 @@ def test_the_other_stream_formats_scan_neighbour_fields_too(httpx_mock, monkeypa
     text = client.post(path, headers=KEY, json={"model": "m", "stream": True, **body}).text
     assert INVENTED not in text and "-9012" not in text
     assert "mail [EMAIL_REDACTED]" in text and "ref 456-78" in text
+
+
+LONG = " and so on" * 20  # longer than the scan window, so the text before it leaves in the same event
+
+
+@pytest.mark.parametrize("kind, field", KINDS)
+def test_a_value_restored_in_a_messages_delta_is_not_scanned_with_the_fields_beside_it(httpx_mock, monkeypatch, kind, field):
+    def sent(stand_in: str) -> List[Any]:
+        return [message(kind, field, f"to {stand_in}{LONG}", note=INVENTED, logprobs=[{"token": "to"}])]
+
+    first = ask(httpx_mock, monkeypatch, MESSAGES, sent)[0]["delta"]
+    assert first[field].startswith(f"to {EMAIL} and so on")
+    assert first["note"] == "[EMAIL_REDACTED]" and not first["logprobs"]
+
+
+def test_a_value_restored_in_a_chat_delta_is_not_scanned_with_the_fields_beside_it(httpx_mock, monkeypatch):
+    def events(stand_in: str) -> List[Any]:
+        text = f"to {stand_in}{LONG}"
+        call = {"index": 0, "function": {"arguments": text, "text": INVENTED}}
+        return [chunk({"content": text, "reasoning_content": text, "tool_calls": [call], "note": INVENTED})]
+
+    delta = ask(httpx_mock, monkeypatch, CHAT, events)[0]["choices"][0]["delta"]
+    function = delta["tool_calls"][0]["function"]
+    for text in (delta["content"], delta["reasoning_content"], function["arguments"]):
+        assert text.startswith(f"to {EMAIL} and so on")
+    assert (delta["note"], function["text"]) == ("[EMAIL_REDACTED]", "[EMAIL_REDACTED]")
