@@ -1,21 +1,19 @@
-"""A start the proxy refuses exits with status 2 with any number of workers.
+"""A refusal the settings and the local files decide exits with status 2 with several workers.
 
 With one worker the app refuses in the command's own process. With several, uvicorn runs the
 app in worker processes, and its parent ended with status 0 (or restarted the worker without
-end) when they refused. The command now makes the same checks before it starts the workers.
+end) when they refused. The command now checks what it can before it starts the workers, without
+the detection engine, a model or a service. What only a worker can tell stays as it was.
 
 Each test starts the real command. No outside network is used.
 """
 
 from __future__ import annotations
 
-import ast
 import logging
 import os
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -74,12 +72,10 @@ REFUSED: Dict[str, Any] = {
     "custom pattern name Redis cannot hold": (
         {"CUSTOM_REGEX_PATH": "colon.yaml", "REDIS_URL": "redis://127.0.0.1:1/0"}, "has a ':' in its name"),
     "name model missing": ({"ENABLE_TIER3_ONNX_NER": "true", "ONNX_MODEL_PATH": "none.onnx"}, "ONNX_MODEL_PATH"),
-    "name model that does not load": ({"ENABLE_TIER3_ONNX_NER": "true", "ONNX_MODEL_PATH": "model.onnx"}, "ONNX_MODEL_PATH"),
     "name service URL not http": ({"NER_PLUGIN_URL": f"ftp://{MARKER}/x"}, "NER_PLUGIN_URL"),
     "name service outside the network": ({"NER_PLUGIN_URL": "http://8.8.8.8/x"}, "NER_PLUGIN_URL"),
+    "allow list entry with a wildcard inside": ({"REDACTION_ALLOW_VALUES": f"a*{MARKER}"}, "REDACTION_ALLOW_VALUES entry 1"),
     "query name that is a credential": ({"QUERY_FORWARD_ALLOW": "api_key"}, "QUERY_FORWARD_ALLOW"),
-    "allow list holds a key": ({"REDACTION_ALLOW_VALUES": "sk-proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1w"}, "REDACTION_ALLOW_VALUES entry 1"),
-    "unknown type turned off": ({"REDACTION_DISABLED_TYPES": MARKER}, "REDACTION_DISABLED_TYPES"),
     "documents without the reader": ({"DOCUMENT_SCAN": "block", "HIDE": "pypdf"}, "pypdf"),
     "Bedrock signing without botocore": ({"BEDROCK_AUTH": "sigv4", "HIDE": "botocore"}, "botocore"),
     "audit log without a path": ({"AUDIT_DURABILITY": "required"}, "AUDIT_DURABLE_PATH"),
@@ -90,18 +86,17 @@ REFUSED: Dict[str, Any] = {
     "Vault settings": (
         {"ENABLE_VAULT_SECRETS": "true", "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_SECRET_PATH": MARKER, "VAULT_AUTH_METHOD": "TOKEN"},
         "VAULT_TOKEN is required"),
-    "Vault does not answer": (
-        {"ENABLE_VAULT_SECRETS": "true", "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_SECRET_PATH": MARKER,
-         "VAULT_AUTH_METHOD": "TOKEN", "VAULT_TOKEN": MARKER},
-        "Could not load the secrets from Vault"),
     "certificate of the server missing": ({"TLS_CERT_FILE": "none.pem", "TLS_KEY_FILE": "none.pem"}, "TLS_CERT_FILE"),
     "CA file missing": ({"CA_BUNDLE_FILE": "none.pem"}, "CA_BUNDLE_FILE"),
     "client certificate not PEM": (
         {"OUTBOUND_CLIENT_CERT": "model.onnx", "OUTBOUND_CLIENT_KEY": "model.onnx"}, "OUTBOUND_CLIENT_CERT"),
     "weak encryption key": ({"SHIELD_ENCRYPTION_KEY": WEAK_KEY}, "SHIELD_ENCRYPTION_KEY"),
 }
-# api/main.py has these lines of its own, so the two must say the same.
-SAME_LINE = {"ext_proc without its library", "crypto self-test", "Vault settings", "Vault does not answer", "weak encryption key"}
+# The app has these lines of its own, or gets them another way, so the two must say the same.
+SAME_LINE = {
+    "ext_proc without its library", "crypto self-test", "Vault settings", "weak encryption key", "audit log without a path",
+    "custom patterns file missing", "custom pattern RE2 does not take", "documents without the reader",
+}
 
 
 def _site(folder: Path) -> str:
@@ -125,37 +120,43 @@ def test_a_refused_start_with_two_workers_exits_with_status_2(case, app_dir, tmp
     assert "Started parent process" not in output and "Traceback" not in output, output[-3000:]
     refusal = _lines_naming(output, named)
     assert len(refusal) == 1, output[-3000:]
-    for value in (MARKER, WEAK_KEY, CLIENT_KEY, "sk-proj-Ab3d"):
+    for value in (MARKER, WEAK_KEY, CLIENT_KEY):
         assert value not in output
     if case in SAME_LINE:
         one_worker, output = _refused(app_dir, **extra)
         assert one_worker == 2 and any(refusal[0] in line for line in output.splitlines()), output[-3000:]
 
 
-def test_every_refusal_in_the_code_is_known_here():
-    """A new `raise StartupRefusal` needs a row above, or it exits 0 with several workers."""
-    package = Path(startup_checks.__file__).resolve().parent.parent
-    found: Dict[str, int] = {}
-    for path in package.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and ast.unparse(node.exc.func) == "StartupRefusal":
-                name = path.relative_to(package).as_posix()
-                found[name] = found.get(name, 0) + 1
-    assert found == {"core/startup_checks.py": 21, "api/main.py": 4, "engines/crypto_vault.py": 1, "observability/audit.py": 1}
+# Settings only a worker can judge. Each reaches for the engine, a model or a service.
+WORKERS_DECIDE = {
+    "default": {},
+    "model that does not load": {"ENABLE_TIER3_ONNX_NER": "true", "ONNX_MODEL_PATH": "model.onnx"},
+    "custom patterns": {"CUSTOM_REGEX_PATH": "sound.yaml", "REDACTION_DISABLED_TYPES": "ACME"},
+    "services that do not answer": {
+        "ENABLE_VAULT_SECRETS": "true", "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_SECRET_PATH": "x", "VAULT_TOKEN": "made-up",
+        "REDIS_URL": "redis://127.0.0.1:1/0", "NER_PLUGIN_URL": "http://names.invalid/x", "OPA_URL": "http://127.0.0.1:1",
+    },
+}
 
 
-def test_a_default_configuration_does_not_load_the_engine_before_the_workers(app_dir):  # noqa: F811
-    """The engine takes seconds to import, so a plain start must not load it in the parent too."""
+@pytest.mark.parametrize("case", WORKERS_DECIDE)
+def test_the_check_opens_no_connection_and_loads_no_engine(case, app_dir):  # noqa: F811
+    """It runs before every start with several workers, so it must cost next to nothing."""
+    (app_dir / "model.onnx").write_text("not a model", encoding="utf-8")
+    (app_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (app_dir / "sound.yaml").write_text("custom_patterns:\n  - {name: ACME, pattern: 'ACME-[0-9]{6}'}\n", encoding="utf-8")
     script = (
-        "import sys\n"
+        "import socket, sys\n"
         "from llm_shield_proxy.core.config import settings\n"
         "from llm_shield_proxy.core.startup_checks import refusal_before_workers\n"
+        "def network(*args, **kwargs): raise SystemExit('used the network')\n"
+        "socket.getaddrinfo = socket.create_connection = socket.socket.connect = network\n"
         "assert refusal_before_workers(settings, 2) == ''\n"
-        "print([n for n in ('llm_shield_proxy.engines.pii_engine', 'llm_shield_proxy.api.main') if n in sys.modules])\n"
+        "heavy = ('llm_shield_proxy.engines.pii_engine', 'llm_shield_proxy.api.main', 'onnxruntime', 'redis', 'httpx')\n"
+        "print([n for n in heavy if n in sys.modules])\n"
     )
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=app_dir, env=_env(ENABLE_EXT_PROC="<unset>"), capture_output=True, text=True, timeout=90
-    )
+    env = _env(ENABLE_EXT_PROC="<unset>", **WORKERS_DECIDE[case])
+    done = subprocess.run([sys.executable, "-c", script], cwd=app_dir, env=env, capture_output=True, text=True, timeout=90)
     assert (done.stdout.strip(), done.stderr) == ("[]", "")
 
 
@@ -191,48 +192,6 @@ def _stop_workers(proc: subprocess.Popen) -> None:
 
 
 # --- Checks made in this process ----------------------------------------------------------
-
-
-@pytest.fixture
-def vault(monkeypatch):
-    """A local Vault that answers with `secrets` and counts the reads."""
-    state: Dict[str, Any] = {"secrets": "{}", "reads": 0}
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            state["reads"] += 1
-            body = ('{"data": {"data": %s}}' % state["secrets"]).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args: Any) -> None:
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(settings, "ENABLE_VAULT_SECRETS", True)
-    monkeypatch.setattr(settings, "VAULT_ADDR", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setattr(settings, "VAULT_SECRET_PATH", "secret/data/shield")
-    monkeypatch.setattr(settings, "VAULT_AUTH_METHOD", "TOKEN")
-    monkeypatch.setattr(settings, "VAULT_TOKEN", "made-up")
-    yield state
-    server.shutdown()
-    server.server_close()
-
-
-def test_a_key_from_vault_is_checked_and_not_kept(vault):
-    from llm_shield_proxy.security.vault_client import vault_provider
-
-    vault["secrets"] = '{"SHIELD_ENCRYPTION_KEY": "%s"}' % WEAK_KEY
-    line = startup_checks.refusal_before_workers(settings, 2)
-    assert line.startswith("SHIELD_ENCRYPTION_KEY is one byte repeated") and WEAK_KEY not in line
-    assert vault_provider.get_secret("SHIELD_ENCRYPTION_KEY") is None
-
-    vault["secrets"] = '{"SHIELD_ENCRYPTION_KEY": "%s"}' % ("0123456789abcdef" * 4)
-    assert startup_checks.refusal_before_workers(settings, 2) == ""
-    assert vault["reads"] == 2
 
 
 def test_the_ext_proc_listener_is_opened_once_per_worker_and_closed(tmp_path, monkeypatch):

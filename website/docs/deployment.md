@@ -80,16 +80,26 @@ Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
 audit signing key refusals and the audit-log one still print a traceback, because they
 happen while the app is loaded.
 
-With more than one worker (`--workers` or `WORKERS`), the command makes all of these checks once
-before it starts the workers, prints the same line and exits with status 2. No worker is started.
-A TLS certificate, key or CA file that cannot be used stops it the same way. With
-`ENABLE_VAULT_SECRETS=true` the check logs in to Vault and reads the secrets itself, so Vault sees
-one login more than there are workers. A configuration with custom patterns, a name model, a name service,
-`REDACTION_ALLOW_VALUES` or `REDACTION_DISABLED_TYPES` takes a few seconds longer to start with
-several workers, because the command loads the detection engine to check it. Plain
-`uvicorn llm_shield_proxy.api.main:app --workers 2` does not make these checks first: it exits with
-status 0 after a refusal, or starts the refused worker again, so use the `llm-shield-proxy` command
-where a process supervisor reads the exit status.
+With more than one worker (`--workers` or `WORKERS`), the command first checks what the settings
+and the local files decide. It prints one line, exits with status 2 and starts no worker for:
+
+- a setting that is not valid, a settings file it rejects, or a URL setting that is not usable
+- the policy file, the audit signing key, or the audit-log settings and the end of an existing audit file
+- a custom patterns file that is missing, or has a pattern or a form the proxy does not accept
+- a name model file or its `tokenizer.json` that is missing or cannot be read
+- an optional library that a setting needs and that is not installed
+- a `NER_PLUGIN_URL` that is not usable, or that holds a public IP address
+- a credential name in `QUERY_FORWARD_ALLOW`, or a `REDACTION_ALLOW_VALUES` list over its bounds
+- a weak `SHIELD_ENCRYPTION_KEY`, missing Vault login settings, or a failed FIPS self-test
+- a TLS certificate, key or CA file that cannot be used, or an ext_proc listener that cannot open
+
+Some refusals need the detection engine or a service, so only a worker can make them: a name model
+that does not load, a key in `REDACTION_ALLOW_VALUES`, an unknown type in
+`REDACTION_DISABLED_TYPES`, a `NER_PLUGIN_URL` host name outside your network, and Vault secrets
+that cannot be loaded or hold a weak encryption key. After one of these, a command with several
+workers prints the line and can exit with status 0, or start the worker again. Plain
+`uvicorn llm_shield_proxy.api.main:app --workers 2` does that after every refusal. Where a process
+supervisor reads the exit status, check `/readyz` as well, or run one worker per container.
 
 ## Settings files
 
