@@ -116,14 +116,14 @@ _AUTHORITY_END = re.compile(r"[/?#]")
 _SPACE = re.compile(r"\s")
 _LINE_END = re.compile(r"[\r\n]")
 _BACKSLASH = re.compile(r"\\")  # ends the authority for WHATWG and urllib3, not for httpx
-_NOT_A_PORT = re.compile(r":[0-9]*[^0-9/?#\s]")  # no host holds a colon, except before its port
-_LEADING_BLANKS = re.compile(r"[\s\x00-\x1f]*")
+_NOT_A_PORT = re.compile(r":[0-9]*[^0-9/?#\\\s]")  # no host holds a colon, except before its port
+_LEADING_BLANKS = re.compile(r"\A[\s\x00-\x1f\ufeff]+")  # what a caller or client trims
 # What closes a URL that starts right after this character: a quoted string, a tag.
 _CLOSERS = {opener: re.compile(closer) for opener, closer in ('""', "''", "<>", "><")}
 # A host some client dials: an address in brackets, or a name whose last label is a plain
 # one (no ASCII sign, no typographic quote). Other signs may stand in the labels before it.
 _NOT_IN_LABEL = r"\s\x00-,/:-@\[-^`{-\xbf\u2010-\u206f\u3001-\u303f"
-_DIALLED_HOST = re.compile(rf"(\[[^\[\]\s]*\]|(?:[^\s:\[\]]*\.)?[^.{_NOT_IN_LABEL}]+\.?)(?::[0-9]*)?")
+_DIALLED_HOST = re.compile(rf"(\[[^\[\]\s]*\]|(?:[^\s:]*\.)?[^.{_NOT_IN_LABEL}]+\.?)(?::[0-9]*)?")
 _PLAIN_HOST = re.compile(rf"\[[^\[\]\s]*\]|[^{_NOT_IN_LABEL}]+")
 _INVISIBLE = re.compile(r"[\u034f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 _IPV4_NUMBER = re.compile(r"0x0*([0-9a-f]{0,8})|0+([0-7]{0,11})|([1-9][0-9]{0,9})", re.ASCII | re.IGNORECASE)
@@ -501,11 +501,8 @@ def _client_hosts(text: str) -> List[Tuple[str, bool]]:
     Linear in the length of `text`: a position is searched for again only once a URL starts
     after it, and the last `@` before a position is looked up once.
     """
-    if not any(sign in text for sign in "@\"'<>_-"):
-        return []
     size = len(text)
-    blanks = _LEADING_BLANKS.match(text)
-    first = blanks.end() if blanks else 0
+    first = size - len(_LEADING_BLANKS.sub("", text, count=1))
     ahead: Dict[re.Pattern, int] = {}
     last_at: Dict[int, int] = {}
     seen: Set[Tuple[int, int, bool]] = set()
@@ -544,10 +541,10 @@ def _client_hosts(text: str) -> List[Tuple[str, bool]]:
             host = _as_client_reads(raw)
             dialled = _DIALLED_HOST.fullmatch(host)
             if at < begin and url.group(2) is None:
-                # `https://_name.example`, but not `https://*.example` or `https://${HOST}`.
-                if not dialled or "." not in host or not _PLAIN_HOST.fullmatch(dialled.group(1)):
+                # `https://_name.example`; also `https://*.example`, `https://${HOST}/`, `https://-`.
+                if dialled is None:
                     continue
-                certain = whole
+                certain = whole and "." in host and _PLAIN_HOST.fullmatch(dialled.group(1)) is not None
             if dialled is None:
                 certain = False
                 dialled = _PLAIN_HOST.match(host)
@@ -578,7 +575,7 @@ async def _check_client_host(
             return  # `node@20`, `left-pad@0.5.1`: unroutable, as for `_PROSE_PORT`
     if literal is not None:
         host = str(literal)
-    elif host.startswith("["):
+    elif host.startswith("[") and host.endswith("]"):
         return  # not an address, so no client calls it
     if not certain and compiled.mode != "DEFAULT_BLOCK":
         compiled = CompiledEgressPolicy("DEFAULT_BLOCK", compiled.denied_networks, ())
@@ -629,7 +626,7 @@ def _find_destinations(value: Any, max_depth: int = MAX_WALK_DEPTH) -> Tuple[Lis
             hosts.update(dict.fromkeys(_client_hosts(v)))
             # A whole value that WHATWG would read as one URL once tab/LF/CR are deleted
             # (`http://public.example\n@169.254.169.254/`) is evaluated in that form too.
-            trimmed = v.strip(_C0_OR_SPACE)
+            trimmed = _LEADING_BLANKS.sub("", v).strip(_C0_OR_SPACE)
             if _WHATWG_STRIPPED.search(trimmed):
                 collapsed = _WHATWG_STRIPPED.sub("", trimmed)
                 if re.match(r"https?:", collapsed, re.IGNORECASE):

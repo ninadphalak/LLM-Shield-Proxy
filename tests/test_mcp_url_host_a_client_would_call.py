@@ -108,7 +108,7 @@ def test_a_user_name_that_starts_with_a_sign_is_read(httpx_mock, user):
         "169\uff0e254\uff0e169\uff0e254", "169\u3002254\u3002169\u3002254", "169\uff61254\uff61169\uff61254",
         "\uff11\uff16\uff19.254.169.254", "169%2e254%2e169%2e254", "169%EF%BC%8E254.169.254",
         "169.254.169.2\u00ad54", "169.254.169.2\u200b54", "169.254.169.2\ufe0f54", "unknown.invalid",
-        "name\".evil.internal", f"x@{META}", f" {META}", f"{META} ", f"{META} trailing words",
+        "name\".evil.internal", "[x.evil.internal", f"x@{META}", f" {META}", f"{META} ", f"{META} trailing words",
     ],
 )
 def test_every_spelling_of_a_forbidden_target_is_refused(httpx_mock, target):
@@ -174,6 +174,10 @@ def test_a_sign_inside_the_host_name_does_not_hide_the_rest(httpx_mock):
     _refused(_call({"url": "http://_x.evil.internal/"}), httpx_mock)
     _refused(_call({"url": "http:_x.evil.internal/"}), httpx_mock)
     _refused(_call({"url": 'https:443".evil.internal/'}), httpx_mock)
+    _refused(_call({"url": "http://$x.evil.internal/"}), httpx_mock)
+    _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
+    _refused(_call({"url": f"https://\u00ad{META}:80\\@{PUBLIC}/"}), httpx_mock)
+    _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
 
 
 def test_the_role_rules_apply_to_the_host_after_the_at_sign(httpx_mock, role):
