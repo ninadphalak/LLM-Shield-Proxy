@@ -249,3 +249,40 @@ def test_many_numbers_are_judged_without_comparing_every_pair():
     spans = [Span((i * 20, i * 20 + 19, "CREDIT_CARD", number[:19])) for i in range(count)]
     assert pii_engine_module._without_lookalikes(number * count, spans) == []
     assert reads < 20 * count
+
+
+class _CountedText(str):
+    """A text that counts the characters the rules read from it."""
+
+    read = 0
+
+    def __getitem__(self, index):
+        part = super().__getitem__(index)
+        self.read += len(part)
+        return part
+
+    def find(self, sub, start=0, end=None):
+        end = len(self) if end is None else end
+        found = super().find(sub, start, end)
+        self.read += (end if found < 0 else found) - start
+        return found
+
+    def rfind(self, sub, start=0, end=None):
+        end = len(self) if end is None else end
+        found = super().rfind(sub, start, end)
+        self.read += end - (start if found < 0 else found)
+        return found
+
+
+@pytest.mark.parametrize(
+    "entity_type, number", [("CREDIT_CARD", "1234500000000000003, "), ("PHONE", "857436502, "), ("PHONE", "2023-0441, ")]
+)
+def test_the_text_read_for_each_number_does_not_grow_with_the_line(entity_type, number):
+    def read_per_number(count):
+        size, value = len(number), number[:-2]
+        text = _CountedText(number * count)
+        spans = [(i * size, i * size + size - 2, entity_type, value) for i in range(count)]
+        assert pii_engine_module._without_lookalikes(text, spans) == []
+        return text.read / count
+
+    assert read_per_number(1600) < 2 * read_per_number(100)

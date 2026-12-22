@@ -2079,12 +2079,8 @@ _DIGIT_NEXT_AFTER = re.compile(r"[ .\-_/]?[0-9]")
 
 def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
     """Whether one of `words` is within a few words of text[start:end], on the same line."""
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    if line_end < 0:
-        line_end = len(text)
-    before = text[max(line_start, start - _CONTEXT_BEFORE) : start]
-    after = text[end : min(line_end, end + _CONTEXT_AFTER)]
+    before = text[max(0, start - _CONTEXT_BEFORE) : start].rpartition("\n")[2]
+    after = text[end : end + _CONTEXT_AFTER].partition("\n")[0]
     return words.search(before) is not None or words.search(after) is not None
 
 
