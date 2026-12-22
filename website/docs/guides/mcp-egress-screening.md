@@ -2,7 +2,7 @@
 
 [⬅️ Back to MCP Tool Policy Configuration](/docs/guides/mcp-tool-governance) · [SSRF & DNS-Rebinding Egress Firewall](/docs/features/secure-infrastructure-service-mesh/ssrf-dns-rebinding-egress-firewall)
 
-This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 760 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
+This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 770 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
 
 **Scope.** The route is a JSON-RPC gateway for `tools/call`, `tools/list` and `resources/read` inside a controlled network boundary. It does not implement the Streamable HTTP lifecycle (no `initialize`, no sessions, no GET stream), so `Host` and `Origin` validation belong to whatever listens in front of it, not to this code. See [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md) for the maturity tier.
 
@@ -46,9 +46,9 @@ The host has to be the one a client would call. Clients take white space, quotes
 
 Tests: `test_the_host_after_the_at_sign_is_checked` and `test_a_whole_value_whose_host_cannot_be_read_is_refused` in [`tests/test_mcp_url_host_a_client_would_call.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_host_a_client_would_call.py).
 
-Some hosts are read by some clients only: one that starts with `_`, one that a browser reads after it drops or maps characters, one that curl expands from `{a,b}`. `_add_unfound_hosts` collects these next to what `find_urls` returns. They are only added to the check and never replace a URL that was found. A name that does not exist passes there, because such text often is a template.
+Some hosts are read by some clients only: one that starts with `_`, one that a browser reads after it drops or maps characters, one that curl expands from `{a,b}`. `_AddedHosts` collects these next to what `find_urls` returns. They are only added to the check and never replace a URL that was found. Only a name with a dot that starts with a sign, or that comes from mapped characters, is looked up, and it passes when it does not exist. Names from braces, from a range, or without a dot mostly are templates: they are never looked up, and only an address or a statically denied name such as `localhost` refuses the call.
 
-Tests: `test_a_forbidden_host_is_refused_as_a_value_a_key_and_in_text`, `test_a_character_that_clients_drop_does_not_hide_the_host` and `test_a_template_and_ordinary_text_are_forwarded` in [`tests/test_mcp_url_hosts_only_some_clients_read.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_hosts_only_some_clients_read.py).
+Tests: `test_a_forbidden_host_is_refused_as_a_value_a_key_and_in_text`, `test_a_character_that_clients_drop_does_not_hide_the_host` and `test_a_template_is_forwarded_without_a_lookup_whatever_the_resolver_says` in [`tests/test_mcp_url_hosts_only_some_clients_read.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_mcp_url_hosts_only_some_clients_read.py).
 
 ### 6. Check and pin in one step
 

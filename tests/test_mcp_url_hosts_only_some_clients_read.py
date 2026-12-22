@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import socket
 import time
+import tracemalloc
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +37,10 @@ async def _resolve(host):
     if host.endswith(".example"):
         return [PUBLIC]
     raise socket.gaierror(socket.EAI_NONAME, "no such name")
+
+
+async def _resolve_public(host):
+    return [PUBLIC]
 
 
 @pytest.fixture
@@ -86,7 +91,7 @@ FORBIDDEN = [
     "http://{127.0.0.1:8099/x,y}", "http://{127}.0.0.{1}/", "http://{127}.0.0.[1-1]/", "http://{l}[o-o]calhost/",
     "http://{127.0.0\\.1}/", "http://{%3127.0.0.1}/", "http://{[::1]}:80/", "http://{[fe80::1%25eth0]}/",
     "http://{2130706433}/", "http://{localhost}/", "http://{0.0.0.0}/", "http://{ y,127.0.0.1}/",
-    "http://_{x,y}.internal/", "http://{a,b}[0-9][0-9]/",
+    "http://{metadata.google.internal}/", "http://_.localhost/", "http://{a,b}[0-9][0-9]/",
 ]
 
 
@@ -163,7 +168,7 @@ async def test_an_allowlist_may_hold_the_name_as_it_is_written():
     await scan_arguments({"q": "https://stra\u00dfe.example/x"}, policy, resolver=_resolve)
 
 
-@pytest.mark.parametrize("url", ["http://_x.evil.example/", "http:\u24d4vil.example/", "http://{evil.example}/", "http://{evil.example,allowed.example}/", "http://{1.1.1.1}/", "http:\u180e1.1.1.1/", "http://-x.nowhere/"])
+@pytest.mark.parametrize("url", ["http://_x.evil.example/", "http:\u24d4vil.example/", "http://_x[1-2].evil.example/", "http://{evil.example,allowed.example}/", "http://{1.1.1.1}/", "http:\u180e1.1.1.1/", "http://-x.nowhere/"])
 def test_the_allowlist_applies(httpx_mock, role, url):
     role.update(ALLOWLIST)
     _refused(_send({"name": "fetch", "arguments": {"url": url}}), httpx_mock)
@@ -214,12 +219,11 @@ async def test_each_added_host_is_looked_up_once():
 @pytest.mark.asyncio
 async def test_what_the_first_check_let_pass_does_not_cover_another_reading_in_the_second():
     """The copy that is forwarded is checked against what was checked for the original."""
-    checked = await scan_arguments({"q": "https://_x.example/ https://{_a.nowhere}/"}, None, resolver=_resolve)
+    checked = await scan_arguments({"q": "https://_x.example/ https://_a.nowhere/"}, None, resolver=_resolve)
     with pytest.raises(EgressPolicyViolationError, match="ip_in_denied_cidr"):
         await scan_arguments({"q": "https://_x.internal/"}, None, resolver=_resolve, checked=checked)
-    checked = await scan_arguments({"q": "https://{_a.nowhere}/"}, ALLOWLIST, resolver=_resolve)
-    with pytest.raises(EgressPolicyViolationError, match="allowlist_only_denied"):
-        await scan_arguments({"q": "https://_a.nowhere/"}, ALLOWLIST, resolver=_resolve, checked=checked)
+    with pytest.raises(EgressPolicyViolationError, match="dns_resolution_failed"):
+        await scan_arguments({"q": 'https://x "@_a.nowhere/'}, None, resolver=_resolve, checked=checked)
 
 
 @pytest.mark.asyncio
@@ -230,30 +234,97 @@ async def test_a_user_name_is_not_taken_for_a_host(text):
 
 @pytest.mark.asyncio
 async def test_the_number_of_added_lookups_in_one_call_is_bounded():
-    def call(count):
-        return scan_arguments([f"https://_x{i}.nowhere/" for i in range(count)], None, resolver=_resolve)
+    def call(first, last, checked=()):
+        urls = [f"https://_x{i}.nowhere/ https://_x{i}.nowhere/again" for i in range(first, last)]
+        return scan_arguments(urls, None, resolver=_resolve, checked=checked)
 
-    await call(1000)
-    with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
-        await call(1001)
+    checked = await call(0, 32)
+    await call(0, 32, checked)
+    for start, end, before in ((0, 33, ()), (32, 33, checked)):
+        with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+            await call(start, end, before)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["https://{host}/x", "https://{0}:{1}/x", "http:{www.internal,x:1}"])
-async def test_a_template_is_not_looked_up(text):
-    async def resolve(host):
-        raise AssertionError("looked up")
+async def test_the_name_a_client_maps_counts_towards_the_same_bound():
+    urls = [f"https://stra\u00dfe{i}.example/" for i in range(33)]
+    await scan_arguments(urls[:32], None, resolver=_resolve_public)
+    with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+        await scan_arguments(urls, None, resolver=_resolve_public)
 
-    assert await scan_arguments({"q": text}, None, resolver=resolve) == set()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fits", "too_many"),
+    [
+        ("http://{%s}/" % ",".join("a" * 100), "http://{%s}/" % ",".join("a" * 101)),
+        ("http://_[1-100]/", "http://_[1-101]/"),
+        ("http://{a,b}[1-50]/", "http://{a,b}[1-51]/"),
+        ("http://{a,%s}/" % ("b" * 249), "http://{a,%s}/" % ("b" * 250)),
+        (" ".join(f"http://_{i}[1-100]!" for i in range(10)), " ".join(f"http://_{i}[1-100]!" for i in range(10)) + " http://{a,b}"),
+        (["http://{a,b}/x"] * 2000, "http://_[1-9][9-1][0-999999999]"),
+    ],
+)
+async def test_the_number_of_hosts_from_curl_patterns_is_bounded(fits, too_many):
+    """Counted before anything is built: a pattern, all patterns of a call, and a pattern longer than a host."""
+    await scan_arguments(fits, None, resolver=_resolve)
+    with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+        await scan_arguments(too_many, None, resolver=_resolve)
+
+
+@pytest.mark.parametrize("text", ["http://_[0-999999999]/", "http://_[0-99999999][9-1]/", "http://{%s}%s/" % (",".join("a" * 100), "b" * 2_000_000)], ids=["range", "reversed", "long"])
+def test_a_large_pattern_is_not_built(text):
+    tracemalloc.start()
+    try:
+        with pytest.raises(EgressPolicyViolationError, match="too_many_hosts"):
+            egress_guard.find_urls(text)
+        assert tracemalloc.get_traced_memory()[1] < 8_000_000 + 4 * len(text)
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_range_keeps_its_leading_zeros():
+    assert list(egress_guard._AddedHosts()._expand("{x,y}[08-10][a-b]"))[:5] == ["x08a", "x08b", "x09a", "x09b", "x10a"]
+
+
+@pytest.mark.asyncio
+async def test_one_host_in_braces_is_read_at_any_length():
+    with pytest.raises(EgressPolicyViolationError, match="ip_in_denied_cidr"):
+        await scan_arguments("http://{" + "\u00ad" * 5000 + "127.0.0.1}/", None, resolver=_resolve)
 
 
 @pytest.mark.asyncio
 async def test_prose_between_two_braces_is_no_list_of_hosts():
-    await scan_arguments("https://{ and then" + "".join(f", word {i}" for i in range(200)) + " }", None, resolver=_resolve)
+    await scan_arguments("https://{ and then, some more words, 127.0.0.1 or so }", ALLOWLIST, resolver=_resolve)
 
 
 def test_a_mapped_name_is_composed():
     assert egress_guard._client_name("mu\u0308nchen\u3002example") == ("xn--mnchen-3ya.example", "m\u00fcnchen.example")
+
+
+TEMPLATES = [
+    "https://__HOST__/x", "https://_/", "http://-flag", "https://{host}/x", "https://{0}:{1}/x", 'f"https://{env.host}/api"', "https://{request.host}/x",
+    "https://{self.host}/x", "https://{bucket}.s3.amazonaws.com/key", "https://{sub}.{domain.name}/", "http:{www.internal,x:1}", "https:\u201cquoted\u201d", "http:\u24dbost/",
+    "https://{a.example,b.example}/", "https://_db[1-3].example/",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [["10.0.0.7"], [PUBLIC], TimeoutError(), OSError("server failure")])
+@pytest.mark.parametrize("text", TEMPLATES)
+async def test_a_template_is_forwarded_without_a_lookup_whatever_the_resolver_says(text, answer):
+    seen = []
+
+    async def resolve(host):
+        seen.append(host)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    await scan_arguments({"q": text}, None, resolver=resolve)
+    if "example" not in text:  # a list or a range of names is held against the allowlist
+        await scan_arguments({"q": text}, ALLOWLIST, resolver=resolve)
+    assert seen == []
 
 
 @pytest.mark.asyncio
@@ -264,7 +335,7 @@ async def test_the_error_does_not_quote_a_name():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("part", ["http:_", "http:/_a", "http://{", "http://{a", "http:/{http:/_}", "http:/_[", "{a}", "a,", "\u24db", "http:/_a@", "http:\u24db", "http://_\u24db ", "http://{a,b} "])
+@pytest.mark.parametrize("part", ["http:_", "http:/_a", "http://{", "http://{a", "http:/{http:/_}", "http:/_[", "{a}", "a,", "\u24db", "http:/_a@", "http:\u24db", "http://_\u24db ", "http://{a,b} ", "http://_\u24db! "])
 async def test_the_cost_grows_with_the_length_only(part):
     def seconds(size):
         text = "http://{" + part * (size // len(part)) + "}"

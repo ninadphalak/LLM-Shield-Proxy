@@ -40,8 +40,8 @@ import logging
 import re
 import socket
 import unicodedata
-from dataclasses import dataclass, replace
-from typing import Any, Awaitable, Callable, Collection, Dict, List, Optional, Sequence, Set, Tuple, Union
+from dataclasses import dataclass, field, replace
+from typing import Any, Awaitable, Callable, Collection, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import idna
@@ -131,9 +131,9 @@ _PLAIN_HOST = re.compile(rf"(\[[^\[\]\s]*\]|[^{_NOT_IN_LABEL}]+)(?::[0-9]*)?")
 _INVISIBLE = re.compile(r"[\u00ad\u034f\u200b-\u200f\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0100-\U000e01ef]")
 _IPV4_NUMBER = re.compile(r"0x0*([0-9a-f]{0,8})|0+([0-7]{0,11})|([1-9][0-9]{0,9})", re.ASCII | re.IGNORECASE)
 
-# Where some client reads a host and `_URL_FINDER` finds no URL: the host starts with `_`, `-`, a
-# brace (curl expands `{a,b}` and `[1-9]`) or a character outside ASCII that is no letter. The
-# group is a lookahead, so a URL inside it is found too. A user name (an `@` follows) is no host.
+# Where some client reads a host and `_URL_FINDER` finds no URL: after `_`, `-`, a brace (curl expands
+# `{a,b}` and `[1-9]`) or a character outside ASCII that is no letter. The group is a lookahead, so a
+# URL inside it is found too. A user name (an `@` follows) is no host.
 _UNFOUND_HOST = re.compile(
     r""":(?:(?<=[hH][tT][tT][pP]:)|(?<=[hH][tT][tT][pP][sS]:))([\\/]*)(?=[_\-{]|[^\x00-\x7f\s\w])
     (?![^\s"'<>\\/?\#,;|)\]}]{0,100}@)
@@ -141,13 +141,16 @@ _UNFOUND_HOST = re.compile(
     re.VERBOSE,
 )
 _CURL_PATTERN = re.compile(r"\{([^{}]*)\}|\[(\w+)-(\w+)[^\]]*\]|([^{\[]+)")
-_CURL_ITEM = re.compile(r"[^\s\"'<>/?#]*(?:[/?#]|\Z)")
-_MAX_CURL_HOSTS = 100
-_MAX_UNFOUND_HOSTS = 1000  # in one call: each may cost a DNS lookup
-# A plain host at the start of a mapped authority, up to its end or to a sign that a reader of text
-# takes for the end of a URL.
+_CURL_SEVERAL = re.compile(r"\{[^{}]*,|\[\w+-")  # more than one host
+_MAX_HOST_LENGTH = 253
+_MAX_CURL_HOSTS = 100  # from one pattern
+_MAX_CURL_HOSTS_IN_CALL = 1000
+_MAX_ADDED_LOOKUPS = 32  # names in one call
+# Loopback and the metadata service of Google Cloud: refused without a lookup.
+_DENIED_NAME = re.compile(r"(?:.+\.)?localhost|metadata\.google\.internal|metadata\.goog")
+# A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
 _NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|(?:[0-9a-z._\-]|[^\x00-\x7f\s])++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
-# "No such name" and "no address for this name". The second constant is missing on some systems.
+# "No such name" and "no address for it"; some systems lack the second constant.
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
 
@@ -545,8 +548,8 @@ def _whole_value_host(value: str) -> Optional[str]:
 
 
 def _map_character(char: str) -> str:
-    """What a WHATWG client makes of `char` in a host: "" for one it drops, by the UTS 46 table.
-    One the table refuses is dropped too: a newer table may drop it."""
+    """What a WHATWG client makes of `char` in a host, by the UTS 46 table: "" for one it drops, and
+    for one the table refuses, because a newer table may drop it."""
     try:
         return idna.uts46_remap(char, std3_rules=False)
     except idna.IDNAError:
@@ -569,58 +572,68 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
         address = _literal_ip(name) or _loose_ipv4(name)
         if address is not None:
             return str(address), name
-    if len(name) > 253 or not all(0 < len(label) < 64 for label in labels):
+    if len(name) > _MAX_HOST_LENGTH or not all(0 < len(label) < 64 for label in labels):
         return None
     ascii_labels = [label if label.isascii() else "xn--" + label.encode("punycode").decode() for label in labels]
     looked_up = ".".join(ascii_labels)
-    return (looked_up, name) if len(looked_up) <= 253 and max(map(len, ascii_labels)) < 64 else None
+    return (looked_up, name) if len(looked_up) <= _MAX_HOST_LENGTH and max(map(len, ascii_labels)) < 64 else None
 
 
-def _curl_hosts(text: str) -> List[str]:
-    """`text` with its `{a,b}` and `[1-9]` expanded as curl does. Raises when there are too many."""
-    parts: List[Sequence[str]] = []
-    total = 1
-    for items, first, last, plain in _CURL_PATTERN.findall(text):
-        if plain:
-            parts.append([plain])
-            continue
-        if first:
-            numbers = first.isdigit()
-            values = range(int(first), int(last) + 1) if numbers else range(ord(first), ord(last) + 1)
-            total *= len(values)
-            options = [str(n).zfill(len(first)) if numbers else chr(n) for n in values[: _MAX_CURL_HOSTS + 1]]
-        else:
-            options = [re.sub(r"\\(.)", r"\1", item) for item in dict.fromkeys(items.split(",")) if _CURL_ITEM.match(item)]
-            total *= len(options)
-        if total > _MAX_CURL_HOSTS:
-            raise EgressPolicyViolationError(url="", host="", reason="ambiguous_host")
-        parts.append(options)
-    return ["".join(choice) for choice in itertools.product(*parts)]
+@dataclass
+class _AddedHosts:
+    """Hosts some client would call for a URL that `_URL_FINDER` does not find: name to look up -> name
+    as written. They only add to what is checked. Such text often is a template (`https://__HOST__/`,
+    `https://{self.host}/`), so only a name with a dot, from a sign or from mapped characters, is looked up."""
 
+    names: Dict[str, str] = field(default_factory=dict)  # looked up
+    fixed: Dict[str, str] = field(default_factory=dict)  # judged without a lookup
+    read: Set[str] = field(default_factory=set)
+    curl_hosts: int = 0
 
-def _add_unfound_hosts(text: str, hosts: Dict[Tuple[str, bool], str]) -> None:
-    """Adds hosts some client would call for a URL in `text` that `_URL_FINDER` does not find.
-
-    `(name to look up, from a curl pattern) -> name as written`. A pattern in braces mostly is a
-    template (`https://{host}/`, `https://{0}:{1}/`), so a single word and a small number are left out.
-    """
-    for slashes, authority in dict.fromkeys(_UNFOUND_HOST.findall(text)):
-        pattern = "{" in authority or "[" in authority
-        if pattern and not slashes:
-            continue  # curl wants a slash; `http:{` is an object in a script
-        for host in _curl_hosts(authority) if pattern else [authority]:
-            name = _client_name(host)
-            if name is None:
-                continue
-            looked_up, written = name
-            address = _literal_ip(looked_up) if pattern else None
-            if pattern and address is None and "." not in written and written != "localhost":
-                continue
-            if address is not None and address in _THIS_NETWORK and written != "0.0.0.0":  # nosec B104 - compared, not bound
-                continue
-            hosts[looked_up, pattern] = written
-            if len(hosts) > _MAX_UNFOUND_HOSTS:
+    def add(self, name: Optional[Tuple[str, str]], pattern: bool = False, several: bool = False) -> None:
+        if name is None:
+            return
+        host, written = name
+        address = _literal_ip(host)
+        if address is not None and pattern and address in _THIS_NETWORK and written != "0.0.0.0":  # nosec B104 - compared
+            return  # `https://{0}:{1}/` is a format string
+        if address is not None or _DENIED_NAME.fullmatch(host) or (several and "." in written):
+            self.fixed[host] = written
+        elif "." in written and not pattern:
+            self.names[host] = written
+            if len(self.names) > _MAX_ADDED_LOOKUPS:
                 raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
+
+    def read_text(self, text: str) -> None:
+        for found in _UNFOUND_HOST.finditer(text):
+            slashes, authority = found.groups()
+            pattern = "{" in authority or "[" in authority
+            word = "." not in authority and "%" not in authority and authority.isascii()  # after a sign: no host
+            if authority in self.read or (not slashes if pattern else word):
+                continue  # curl wants a slash; `http:{` is an object in a script
+            self.read.add(authority)
+            if pattern and _CURL_SEVERAL.search(authority):
+                for host in self._expand(authority):
+                    self.add(_client_name(host), True, True)
+            else:
+                self.add(_client_name(re.sub(r"[{}]|\\(?=.)", "", authority) if pattern else authority), pattern)
+
+    def _expand(self, text: str) -> Iterable[str]:
+        """`text` with its `{a,b}` and `[1-9]` expanded as curl does. Counts before it builds."""
+        total = 1 if len(text) <= _MAX_HOST_LENGTH else _MAX_CURL_HOSTS + 1
+        choices: List[Iterable[str]] = []
+        for items, first, last, plain in _CURL_PATTERN.findall(text[:_MAX_HOST_LENGTH]):
+            if first:
+                numbers = range(int(first), int(last) + 1) if first.isdigit() else range(ord(first), ord(last) + 1)
+                total *= max(len(numbers), 1)
+                choices.append(map(f"{{:0{len(first)}d}}".format if first.isdigit() else chr, numbers))
+            else:
+                choices.append([plain] if plain else [re.sub(r"\\(.)", r"\1", item) for item in items.split(",")])
+                total *= 1 if plain else items.count(",") + 1
+        self.curl_hosts += total
+        if total > _MAX_CURL_HOSTS or self.curl_hosts > _MAX_CURL_HOSTS_IN_CALL:
+            raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
+        return map("".join, itertools.product(*choices))
 
 
 def _mapped_host(host: str) -> Optional[Tuple[str, str]]:
@@ -643,14 +656,12 @@ def find_urls(value: Any, *, max_depth: int = MAX_WALK_DEPTH) -> List[str]:
     return _find_destinations(value, max_depth)[0]
 
 
-def _find_destinations(
-    value: Any, max_depth: int = MAX_WALK_DEPTH
-) -> Tuple[List[str], List[str], Dict[Tuple[str, bool], str]]:
-    """`find_urls`, and for the same strings the hosts from `_whole_value_host` and `_add_unfound_hosts`."""
+def _find_destinations(value: Any, max_depth: int = MAX_WALK_DEPTH) -> Tuple[List[str], List[str], _AddedHosts]:
+    """`find_urls`, and for the same strings the hosts from `_whole_value_host` and the added ones."""
     found: List[str] = []
     seen: set = set()
     hosts: Dict[str, None] = {}
-    unfound: Dict[Tuple[str, bool], str] = {}
+    added = _AddedHosts()
 
     def _add(candidate: str) -> None:
         if candidate not in seen:
@@ -677,7 +688,7 @@ def _find_destinations(
                     continue
                 bracket = _BRACKET_AFTER_HOST.fullmatch(match)
                 _add(bracket.group(1) if bracket else match)
-            _add_unfound_hosts(v, unfound)
+            added.read_text(v)
             # A whole value that WHATWG would read as one URL once tab/LF/CR are deleted
             # (`http://public.example\n@169.254.169.254/`) is evaluated in that form too.
             if _WHATWG_STRIPPED.search(trimmed):
@@ -693,7 +704,7 @@ def _find_destinations(
                 _walk(item, depth + 1)
 
     _walk(value, 0)
-    return found, list(hosts), unfound
+    return found, list(hosts), added
 
 
 async def scan_arguments(
@@ -710,49 +721,49 @@ async def scan_arguments(
     single entry point the MCP router calls before proxying a `tools/call` request. Returns
     what it checked; given back as `checked`, those destinations are not looked up again.
     """
-    urls, hosts, unfound = _find_destinations(arguments)
+    urls, hosts, added = _find_destinations(arguments)
     for url in urls:
         if url not in checked:
             await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
-            if not url.isascii() and (mapped := _mapped_host(extract_host(url))) is not None:
-                unfound[mapped[0], False] = mapped[1]
+            if not url.isascii():
+                added.add(_mapped_host(extract_host(url)))
     for host in hosts:
-        if (mapped := _mapped_host(host)) is not None:
-            unfound[mapped[0], False] = mapped[1]
-    if hosts or unfound:
+        added.add(_mapped_host(host))
+    names = {(host,) for host in added.names}  # a tuple: checked by looser rules than `hosts`
+    if len(names.union(seen for seen in checked if isinstance(seen, tuple))) > _MAX_ADDED_LOOKUPS:
+        raise EgressPolicyViolationError(url="", host="", reason="too_many_hosts")
+    if hosts or names or added.fixed:
         compiled = compile_policy(policy)
         try:
             for host in hosts:
                 if host not in checked:
                     await _check_host("", host, compiled, resolver, timeout)
             # The destinations above are checked as ever; these are added to them.
-            for (host, pattern), written in unfound.items():
-                if (host, pattern) not in checked:
-                    await _check_unfound_host(host, written, pattern, compiled, resolver, timeout)
+            for host, written in (added.fixed | added.names).items():
+                if (host,) not in checked:
+                    await _check_added_host(host, written, host in added.names, compiled, resolver, timeout)
         except EgressPolicyViolationError as exc:
             # A name is not quoted: the end of a sentence may be a person's handle.
             raise EgressPolicyViolationError(
                 url="", host=exc.host if _literal_ip(exc.host) else "", reason=exc.reason,
                 matched_ip=exc.matched_ip, matched_rule=exc.matched_rule,
             ) from None
-    return {*urls, *hosts, *unfound}
+    return {*urls, *hosts, *names}
 
 
-async def _check_unfound_host(
-    host: str, written: str, pattern: bool, compiled: CompiledEgressPolicy, resolver: Optional[AsyncResolver], timeout: float
+async def _check_added_host(
+    host: str, written: str, look_up: bool, compiled: CompiledEgressPolicy, resolver: Optional[AsyncResolver], timeout: float
 ) -> None:
-    """`_check_host` for a host only some clients read there. It may be a template, so a name that
-    does not exist passes. With an allowlist a name with a dot is refused without a lookup, except
-    from a curl pattern: `https://{self.host}/` is ordinary code."""
-    allowed = compiled.mode != "ALLOWLIST_ONLY" or any(_domain_allowed(h, compiled.allowed_domains) for h in (host, written))
-    denied = EgressPolicyViolationError(url="", host=host, reason="allowlist_only_denied")
-    if not allowed and (_literal_ip(host) or ("." in host and not pattern)):
-        raise denied
+    """`_check_host` for a host of `_AddedHosts`. A name that does not exist passes."""
+    reason = "denied_host_name" if _DENIED_NAME.fullmatch(host) else ""
+    if compiled.mode == "ALLOWLIST_ONLY" and not any(_domain_allowed(h, compiled.allowed_domains) for h in (host, written)):
+        reason = "allowlist_only_denied"
+    if reason:
+        raise EgressPolicyViolationError(url="", host=host, reason=reason)
+    if not look_up and _literal_ip(host) is None:
+        return
     try:
         await _check_host("", host, replace(compiled, mode="DEFAULT_BLOCK"), resolver, timeout)
     except EgressPolicyViolationError as exc:
-        if isinstance(exc.__cause__, socket.gaierror) and exc.__cause__.errno in _NO_SUCH_NAME:
-            return
-        raise
-    if not allowed:
-        raise denied
+        if not (isinstance(exc.__cause__, socket.gaierror) and exc.__cause__.errno in _NO_SUCH_NAME):
+            raise
