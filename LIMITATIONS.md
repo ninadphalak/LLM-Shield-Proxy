@@ -295,6 +295,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `output_text`. In a stream, values in other output items, such as the queries of a web or
   file search call, are passed on as the provider sent them. A streamed delta event with more than 65,536
   characters of text ends the stream with an error event, as on chat completions.
+- `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
+  step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,

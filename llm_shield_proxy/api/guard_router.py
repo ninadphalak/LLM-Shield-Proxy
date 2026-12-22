@@ -638,11 +638,14 @@ async def guard_rehydrate_stream(
 ) -> Response:
     """Rehydrates one SSE delta, returning the caller's next carry-over window.
 
-    The server holds no per-stream state. ``SSERehydrationBuffer``'s entire state
-    is its ``content_buffer`` string, so the caller round-trips it as ``carry``.
+    The server holds no per-stream state. The text ``SSERehydrationBuffer`` has not sent yet
+    (its ``content_buffer``) goes to the caller, who sends it back as ``carry``.
     That keeps this endpoint free of a stream registry, TTLs and eviction, and
     lets non-Python gateways (Portkey's TypeScript, Kong's Lua) reuse the same
     retention logic instead of reimplementing it.
+
+    The buffer also remembers the last characters it sent. Those are not returned, so a
+    stand-in at the very start of a step is read without the text before it.
 
     Request:
         ``{"text": str, "carry": str, "final": bool}``
