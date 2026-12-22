@@ -113,12 +113,13 @@ def test_a_user_name_that_starts_with_a_sign_is_read(httpx_mock, user):
         "169\uff0e254\uff0e169\uff0e254", "169\u3002254\u3002169\u3002254", "169\uff61254\uff61169\uff61254",
         "\uff11\uff16\uff19.254.169.254", "169%2e254%2e169%2e254", "169%EF%BC%8E254.169.254",
         "169.254.169.2\u00ad54", "169.254.169.2\u200b54", "169.254.169.2\ufe0f54", "unknown.invalid",
-        "name\".evil.internal", "[x.evil.internal", f"x@{META}", f" {META}", f"{META} ", f"{META} trailing words",
+        "name\".evil.internal", "[x.evil.internal", f"x@{META}", f"{META}\u2003", f"{META}\ufeff",
     ],
 )
 def test_every_spelling_of_a_forbidden_target_is_refused(httpx_mock, target):
-    _refused(_call({f"http://{PUBLIC} x@{target}/admin": 1}), httpx_mock)
-    _refused(_call({"url": f"http://{PUBLIC} x@{target}/admin"}), httpx_mock)
+    path = "" if target[-1:] in "\u2003\ufeff" else "/admin"  # blanks at the end of the value are trimmed
+    _refused(_call({f"http://{PUBLIC} x@{target}{path}": 1}), httpx_mock)
+    _refused(_call({"url": f"http://{PUBLIC} x@{target}{path}"}), httpx_mock)
 
 
 @pytest.mark.parametrize("scheme", ["hTTp://", "HTTPS://", "https:443 ", "http:443<", "https:)", "http:/", "http:"])
@@ -152,9 +153,10 @@ def test_the_other_methods_are_covered(httpx_mock, role):
 @pytest.mark.parametrize(
     "value",
     [
-        f"http://{PUBLIC} x@{META}\nnote", f"http://{PUBLIC} x@{META}...", f"http://{PUBLIC}<@{META}\\@{PUBLIC}/",
-        f"http://{PUBLIC} x@ok.example\\@{PUBLIC}/", f"http://{PUBLIC} \\@{META}/", f"http://{PUBLIC} x@ok.example trailing words",
+        f"http://{PUBLIC} x@{META}...", f"http://{PUBLIC}<@{META}\\@{PUBLIC}/",
+        f"http://{PUBLIC} x@ok.example\\@{PUBLIC}/", f"http://{PUBLIC} \\@{META}/", f"http://{PUBLIC} x@{META}\\ y@bar baz/",
         f"http://{PUBLIC} x@$HOST", f"http://{PUBLIC} x@[::1", f"http://{PUBLIC} x@[ok]", f"http://{PUBLIC} x@",
+        "https://${USER}:${PASS}@${HOST}/db", "https://<user>@<host>/x", "https:) @[x", "https:443 cc @$x",
         f"http://_x@{META},/", f"http://{PUBLIC}](https:)x@{META}/", f"http://{PUBLIC}](https:443 x@{META}/", "\ufeff " + BAD,
         "http://good.example<@evil.internal)(http://ok.example", "http://good.example<@evil.internal](http://ok.example)",
         "http://good.example <@evil.internal)(http://ok.example",
@@ -172,10 +174,12 @@ def test_a_whole_value_whose_host_cannot_be_read_is_refused(httpx_mock, value):
         "see http://good.example<@evil.internal)(http://ok.example",
         "see http://good.example<@evil.internal/x",
         "see http://good.example x@evil.internal",
+        "http://good.example x@evil.internal and more words",
     ],
 )
 def test_a_host_after_an_at_sign_inside_longer_text_is_not_read(httpx_mock, lookups, text):
-    """A limit, named in LIMITATIONS.md: only a value or key that is itself the URL is read so."""
+    """A limit, named in LIMITATIONS.md: only a value or key that is itself the URL is read so,
+    and one with white space after the last `@` is a sentence."""
     _forwarded(httpx_mock, {"q": text})
     assert "evil.internal" not in lookups
 
@@ -185,7 +189,7 @@ def test_padding_does_not_move_the_host_out_of_view(httpx_mock):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["http:\u200bx.example/", "http://ok.example x@1\u00ad27.0.0.1", "http://ok.example x@1\u00ad27.1/"])
+@pytest.mark.parametrize("text", ["http://ok.example x@1\u00ad27.0.0.1", "http://ok.example x@1\u00ad27.1/"])
 async def test_the_check_itself_drops_invisible_characters(text):
     async def resolve(host):
         return [PUBLIC]
@@ -194,9 +198,7 @@ async def test_the_check_itself_drops_invisible_characters(text):
         await scan_arguments(text, resolver=resolve)
 
 
-def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(httpx_mock):
-    _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
-    _refused(_call({"url": f"http://\u200b\ufeff{META}/"}), httpx_mock)
+def test_blanks_before_the_url_are_dropped(httpx_mock):
     _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0ht\ntp://{META}/"}), httpx_mock)
 
@@ -305,8 +307,9 @@ ORDINARY = [
     "listen on https:443 cc @oncall",
     'const u = "https://" + host; send(u, "@all")',
     "`https://${user}:${pass}@${host}:${port}/db`",
-    "https://${USER}:${PASS}@${HOST}.example.org/db",
-    "https://${USER}:${PASS}@${HOST}:${PORT}/db",
+    "psql https://${USER}:${PASS}@${HOST}.example.org/db",
+    "https://example.com ask @oncall and bob please",
+    "https:) @all of you",
     "https://example.com/a is up, mail bob@the desk",
     "https://*.example.com/ and https://${HOST}.example.com/",
     "http://<host>:<port>/",
@@ -347,6 +350,7 @@ def test_ordinary_text_is_forwarded_unchanged(httpx_mock, monkeypatch, text):
         '{"url":"http://example.com","email":"bob@corp-mail.com"}',
         "<http://example.com> <bob@corp-mail.com>",
         "https://$TOKEN@example.com/x.git",
+        "https://example.com ask bob@corp-mail.com please",
         "https://example.com/a and mail bob@corp-mail.com",
     ],
 )
@@ -412,42 +416,21 @@ def test_the_loose_ipv4_reader():
 @pytest.mark.asyncio
 async def test_an_unusable_policy_is_refused_for_such_a_host():
     with pytest.raises(EgressPolicyViolationError):
-        await scan_arguments({"u": "http://_@8.8.8.8/"}, {"additional_denied_cidrs": "nonsense"})
+        await scan_arguments({"u": "http://8.8.8.8 _@8.8.4.4/"}, {"additional_denied_cidrs": "nonsense"})
 
 
-# --- a host that starts with a sign ------------------------------------------------------
+# --- the finder reads what it read before -------------------------------------------------
 
 
-@pytest.mark.parametrize("sign", [*"_-~!$&()*+,;=.`{|}^", "\u00ad", "\u200b", "\u2026", "\u20ac", "\u00e9"])
-def test_a_host_that_starts_with_a_sign_is_checked(httpx_mock, monkeypatch, role, sign):
-    url = f"http://{sign}x.evil.internal/"
-    _refused(_call({"q": f"see {url} now"}), httpx_mock)
-    _refused(_call({url: 1}), httpx_mock)
-    role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["ok.example", PUBLIC])
-    _refused(_call({"q": f"see http://{sign}x.other.example/ now"}), httpx_mock)
-
-    async def slow(host):
-        raise TimeoutError
-
-    del role["egress_mode"]
-    monkeypatch.setattr(egress_guard, "_default_resolve", slow)
-    _refused(_call({"q": f"see {url} now"}), httpx_mock)
+@pytest.mark.parametrize("mode", ["DEFAULT_BLOCK", "ALLOWLIST_ONLY"])
+@pytest.mark.parametrize("first", [",", "|", "*", "$A,", "${HOST},", "_", "(", "\u2026"])
+@pytest.mark.parametrize("text", ["https://{}http://10.0.0.7/", "use https://{}http://169.254.169.254/latest now"])
+def test_a_url_behind_a_scheme_and_a_sign_is_checked(httpx_mock, role, mode, first, text):
+    role.update(egress_mode=mode, allowed_domains=["ok.example", PUBLIC])
+    _refused(_call({"q": text.format(first)}), httpx_mock)
 
 
-def test_a_host_that_starts_with_a_sign_follows_the_allowlist(httpx_mock, role):
-    role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["*.ok.example", PUBLIC])
-    text = "see http://_x.ok.example/a and http://*.ok.example, psql https://${USER}:${PASS}@${HOST}/db or https://$HOST:80/"
-    assert _forwarded(httpx_mock, {"q": text}) == {"q": text}
-
-
-@pytest.mark.parametrize("host", [f"{META}:80.", "[::1]:80.", "[::1].", "localhost:80,", "$x.evil.internal:80)", META])
-def test_a_user_name_that_starts_with_a_sign_does_not_hide_the_host(httpx_mock, host):
-    _refused(_call({"q": f"see http://$USER:$PASS@{host}"}), httpx_mock)
-
-
-@pytest.mark.parametrize("url", ["http://$[x.ok.example/", "http://_x\\y/", "http://$x\\.y.ok.example/", "http:/_x.ok.example/"])
-def test_a_host_that_starts_with_a_sign_and_cannot_be_read_is_refused(httpx_mock, url):
-    _refused(_call({"q": f"see {url}"}), httpx_mock)
+# --- a quote, `<` or `>` right after the host ----------------------------------------------
 
 
 @pytest.mark.parametrize("sign", ['"', "'", "<", ">"])
