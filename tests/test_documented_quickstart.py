@@ -29,6 +29,7 @@ CI_PAGE = REPO_ROOT / "website" / "docs" / "conformance" / "ci.mdx"
 FROM_SCRATCH_PAGE = REPO_ROOT / "website" / "docs" / "conformance" / "try-it-from-scratch.md"
 README = REPO_ROOT / "README.md"
 PROXY_PAGE = REPO_ROOT / "website" / "docs" / "proxy.md"
+LLM_GUARD_PAGE = REPO_ROOT / "website" / "docs" / "coming-from-llm-guard.md"
 
 _PROXY_MAIN = "import sys; from llm_shield_proxy.cli import main; sys.argv[0] = 'llm-shield-proxy'; sys.exit(main())"
 _BENCH_MAIN = "import sys; from pii_leak_benchmark.cli import main; sys.argv[0] = 'pii-leak-benchmark'; sys.exit(main())"
@@ -161,11 +162,17 @@ def _without_specimens(report: str) -> str:
 
 @pytest.mark.parametrize(
     "page, needle",
-    [(CI_PAGE, "llm-shield-proxy --port"), (README, "--target-api-key sk-demo"), (PROXY_PAGE, "--target-api-key sk-demo")],
-    ids=["ci.mdx", "README.md", "docs/proxy.md"],
+    [
+        (CI_PAGE, "llm-shield-proxy --port"),
+        (README, "--target-api-key sk-demo"),
+        (PROXY_PAGE, "--target-api-key sk-demo"),
+        (LLM_GUARD_PAGE, "--target-api-key sk-demo"),
+    ],
+    ids=["ci.mdx", "README.md", "docs/proxy.md", "docs/coming-from-llm-guard.md"],
 )
 def test_one_line_start_and_check_reports_clean(page, needle, tmp_path):
-    """The ci.mdx LLM-Shield-Proxy block, and "Try it in a minute" in the README and docs/proxy.md.
+    """The ci.mdx LLM-Shield-Proxy block, and the same trial in the README, docs/proxy.md
+    and docs/coming-from-llm-guard.md.
 
     The home page's block is the same text in src/pages/index.tsx; see the test below."""
     block = _block_with(page, "bash", needle)
@@ -212,10 +219,11 @@ FOR_AGENTS_PAGE = REPO_ROOT / "website" / "docs" / "for-agents.md"
         (PROXY_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
         (FOR_AGENTS_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
         (CI_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
+        (LLM_GUARD_PAGE, "pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1"),
         (README, _CONTAINER_CHECK),
         (PROXY_PAGE, _CONTAINER_CHECK),
     ],
-    ids=["README.md pip", "docs/proxy.md pip", "docs/for-agents.md", "ci.mdx", "README.md docker", "docs/proxy.md docker"],
+    ids=["README.md pip", "docs/proxy.md pip", "docs/for-agents.md", "ci.mdx", "docs/coming-from-llm-guard.md", "README.md docker", "docs/proxy.md docker"],
 )
 def test_trial_blocks_wait_for_the_proxy_before_the_check(page, check):
     """A block pasted whole runs its lines back to back.

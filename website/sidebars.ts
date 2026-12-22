@@ -45,6 +45,7 @@ const sidebars: SidebarsConfig = {
         'openwebui-langchain-recipe',
         'pluggable-rbac-engine',
         'migration-from-presidio',
+        'coming-from-llm-guard',
         'guides/mcp-tool-governance',
         'guides/mcp-egress-screening',
       ],
