@@ -754,8 +754,9 @@ class AuditLogger:
         """Emits a structured JSON audit event for FinOps chargeback telemetry.
 
         `model` is written as the metric's label is: a reply can echo text a client typed.
+        A count that is not a whole number from 0 to 100,000,000 is written as null.
         """
-        from llm_shield_proxy.observability.metrics import model_label
+        from llm_shield_proxy.observability.metrics import model_label, token_count
 
         log_entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -768,9 +769,9 @@ class AuditLogger:
             "severity": "INFO",
             "model": model_label(model),
             "applied_role_name": applied_role_name,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
+            "prompt_tokens": token_count(prompt_tokens),
+            "completion_tokens": token_count(completion_tokens),
+            "total_tokens": token_count(total_tokens),
         }
         AuditLogger._enqueue_log("INFO", log_entry)
 
