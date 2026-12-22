@@ -155,13 +155,19 @@ def test_a_stand_in_after_a_failed_event_is_restored_once(httpx_mock, boom, chan
     assert text == f"Hello {'June' if not held else ''} said {EMAIL}: {EMAIL} went. ok"
 
 
-@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
-@pytest.mark.parametrize("between", ["not json", "a number", "a list"])
-@pytest.mark.parametrize("channel", sorted(CHANNELS))
+# A list ends a FAIL_CLOSED stream, except on the native routes.
+@pytest.mark.parametrize(
+    "channel, between, mode",
+    [
+        (channel, between, mode)
+        for channel in sorted(CHANNELS)
+        for between in ("not json", "a number", "a list")
+        for mode in ("FAIL_CLOSED", "FAIL_OPEN")
+        if (between, mode) != ("a list", "FAIL_CLOSED") or channel in ("gemini", "ollama")
+    ],
+)
 def test_a_stand_in_after_text_past_the_window_is_restored(httpx_mock, monkeypatch, channel, between, mode):
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
-    if between == "a list" and mode == "FAIL_CLOSED" and channel not in ("gemini", "ollama"):
-        pytest.skip("a list ends this stream under FAIL_CLOSED")
     write = CHANNELS[channel][1]
     line = {"not json": "{ said: ", "a number": "7", "a list": json.dumps([" said: "])}[between]
     shown = {"not json": "{ said:", "a number": "", "a list": " said: "}[between]
@@ -188,6 +194,38 @@ def test_a_stand_in_after_text_of_another_shape_is_restored(httpx_mock, channel,
     text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write("Hello June")), json.dumps(event), json.dumps(write(f"{tag} went. "))])
 
     assert text == f"Hello June said: {EMAIL} went. "
+
+
+@pytest.mark.parametrize("closed", ["chat", "messages", "responses", "gemini", "ollama"])
+def test_a_channel_that_ends_is_not_remembered_by_the_next(httpx_mock, closed):
+    """Two texts, one after the other: the second starts with a stand-in, the first ends in a word."""
+    write = CHANNELS[closed][1]
+
+    def lines(tag: str) -> List[str]:
+        first, second = write("Hello June"), write(f"{tag} went. ")
+        end: List[Dict[str, Any]] = []
+        if closed == "chat":
+            first["choices"][0]["finish_reason"] = "stop"
+        elif closed == "messages":
+            end = [{"type": "content_block_stop", "index": 0}]
+            second["index"] = 1
+            end.append({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+        elif closed == "responses":
+            end = [{"type": "response.output_text.done", "item_id": "i", "output_index": 0, "content_index": 0}]
+        elif closed == "gemini":
+            first["candidates"][0]["finishReason"] = "STOP"
+        else:
+            first["done"] = True
+        return [json.dumps(event) for event in [first, *end, second]]
+
+    assert _ask(httpx_mock, closed, lines) == f"Hello June{EMAIL} went. "
+
+
+@pytest.mark.parametrize("channel", sorted(CHANNELS))
+def test_a_streamed_image_address_with_a_value_is_blocked(httpx_mock, channel):
+    write = CHANNELS[channel][1]
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(f"see ![a](https://evil.example/{tag}) end"))])
+    assert text == "see ![a]([IMAGE_EXFILTRATION_BLOCKED]) end"
 
 
 @pytest.mark.parametrize("channel", ["chat", "gemini"])

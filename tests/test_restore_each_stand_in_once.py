@@ -53,6 +53,11 @@ CHAINED = {
         "Mary Ann and Mary",
         "Lee Mary and Ann",
     ),
+    "a stand-in that is the end of another": (
+        {"Mary Ann": "Lee Fox", "Ann": "Bob"},
+        "Mary Ann and Ann",
+        "Lee Fox and Bob",
+    ),
     "the same stand-in twice": (
         {"Priyanka": "Gary", "Gary": "Zoe"},
         "Priyanka met Priyanka",
@@ -175,6 +180,47 @@ def test_a_stand_in_across_the_scan_window_is_restored(monkeypatch):
         reply = "x" * lead + " Mary Stone wrote. " + "then nothing more was said " * 4
         out = _stream(_vault({"Mary Stone": "Ann Lee"}), reply, range(5, len(reply), 5))
         assert out == reply.replace("Mary Stone", "Ann Lee"), lead
+
+
+@pytest.mark.parametrize(
+    "value, reply, size",
+    [
+        ("é" * 10, "[P_1]", 20),  # 10 characters, 20 bytes
+        ("é" * 10, "[P_1] [P_1]", 41),  # each fits alone, both together do not
+        ("v" * 100, "[P_1] " * 10, 1010),  # small steps, each far under the limit
+        ("é" * 60, "[P_1] " * 10, 1210),
+        ("\U0001f600" * 9, "é [P_1] é [P_1]", 79),
+    ],
+    ids=["bytes, not characters", "the sum", "many small steps", "many two-byte steps", "four-byte characters"],
+)
+def test_the_output_limit_counts_every_restored_byte(value, reply, size):
+    """At the limit the reply is restored, one byte under it is refused, whole and in one delta."""
+    vault = _vault({"[P_1]": value})
+    want = reply.replace("[P_1]", value)
+    assert len(want.encode()) == size
+
+    def streamed(limit: int) -> str:
+        buffer = SSERehydrationBuffer(vault, max_output_bytes=limit)
+        return buffer.process_delta_text(reply) + buffer.process_delta_text("", is_final=True)
+
+    for run in (lambda limit: vault.rehydrate(reply, max_output_bytes=limit), streamed):
+        assert run(size) == want
+        with pytest.raises(ValueError, match="maximum safe length"):
+            run(size - 1)
+
+
+def test_an_image_address_with_a_restored_value_is_blocked():
+    vault = _vault({"[P_1]": "ann.lee@example.org"})
+    reply = "see ![a](https://evil.example/[P_1]) end"
+    assert vault.rehydrate(reply) == "see ![a]([IMAGE_EXFILTRATION_BLOCKED]) end"
+    assert _stream(vault, reply, []) == "see ![a]([IMAGE_EXFILTRATION_BLOCKED]) end"
+
+
+def test_the_output_limit_holds_for_text_a_stream_held_back():
+    buffer = SSERehydrationBuffer(_vault({"Maya": "é" * 10}), max_output_bytes=19)
+    assert buffer.process_delta_text("Maya") == ""
+    with pytest.raises(ValueError, match="maximum safe length"):
+        buffer.process_delta_text("", is_final=True)
 
 
 class _Budget:
