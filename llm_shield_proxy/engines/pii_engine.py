@@ -190,6 +190,26 @@ _CARD_IIN_PREFIXES = (
     "6011", "62", "64", "65",                # Discover / UnionPay / Maestro
 )
 _CARD_MASTERCARD_2_SERIES = (222100, 272099)
+# The lengths each of these networks uses. A number inside a longer one, or a bare number in a
+# header or a URL, counts as a card only at one of them.
+_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
+    (("34", "37"), frozenset({15})),
+    (("4",), frozenset({13, 16, 19})),
+    (("51", "52", "53", "54", "55"), frozenset({16})),
+    (("2",), frozenset({16})),  # Mastercard 2-series; _is_payment_iin checks the range
+    (("6011", "64", "65", "62", "35"), frozenset({16, 17, 18, 19})),
+    (("30", "36", "38", "39"), frozenset({14, 15, 16, 17, 18, 19})),
+)
+# Other networks. A number of theirs counts as a card only by its length and its Luhn digit.
+_OTHER_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
+    (  # Maestro
+        ("5018", "5020", "5038", "5893", "6304", "6759", "6761", "6762", "6763"),
+        frozenset({13, 14, 15, 16, 17, 18, 19}),
+    ),
+    (("2200", "2201", "2202", "2203", "2204"), frozenset({16, 17, 18, 19})),  # Mir
+    (("60", "81", "82", "508"), frozenset({16})),  # RuPay
+    (("4903", "4905", "4911", "4936"), frozenset({18})),  # Switch
+)
 # ISO/IEC 7812-1 permits a PAN of up to 19 digits.
 _CARD_MIN_DIGITS = 13
 _CARD_MAX_DIGITS = 19
@@ -2135,25 +2155,15 @@ _DIGIT_GROUP = re.compile(r"[0-9]+")
 _MAX_STRAY_DIGITS = 4
 
 
-def _is_issued_card(digits: str) -> bool:
-    """Whether `digits` is a valid card number of a length its issuer uses.
+def _issued_lengths(digits: str) -> Set[int]:
+    """The lengths used by the card networks whose numbers start like `digits`.
 
-    Stricter than the check of a number that stands alone: a longer number holds several
-    shorter ones, and one of them passes the issuer and Luhn checks by chance in one batch
-    code or timestamp of fourteen.
+    Asked of a card inside a longer number. That number holds several shorter ones, and one of
+    them starts like a card and passes the Luhn check by chance in one batch code or timestamp
+    of fourteen.
     """
-    length = len(digits)
-    if digits.startswith("4"):  # Visa
-        usual = length in (13, 16, 19)
-    elif digits.startswith(("34", "37")):  # American Express
-        usual = length == 15
-    elif digits.startswith(("2", "5")):  # Mastercard
-        usual = length == 16
-    elif digits.startswith(("30", "36", "38", "39")):  # Diners Club
-        usual = length >= 14
-    else:  # JCB, Discover, UnionPay
-        usual = length >= 16
-    return usual and _is_payment_iin(digits) and _luhn_ok(digits)
+    networks = _OTHER_CARD_LENGTHS + (_CARD_LENGTHS if _is_payment_iin(digits) else ())
+    return {length for prefixes, lengths in networks if digits.startswith(prefixes) for length in lengths}
 
 
 # The digits that go on after a card shape, as the shape writes them. A card that starts in the
@@ -2199,8 +2209,12 @@ def _card_among(text: str, start: int, end: int, past: int) -> Optional[Tuple[in
     for card_start in range(min(before or len(digits), len(digits) - _CARD_MIN_DIGITS + 1)):
         first, at, _after = places[card_start]
         stray_before = at - groups[first][0]
-        if stray_before > _MAX_STRAY_DIGITS or not _is_payment_iin(digits[card_start:]):
+        if stray_before > _MAX_STRAY_DIGITS:
             continue
+        lengths = _issued_lengths(digits[card_start:])
+        if not lengths:
+            continue
+        known_issuer = _is_payment_iin(digits[card_start:])
         shortest = max(card_start + _CARD_MIN_DIGITS, before + 1)
         for card_end in range(shortest, min(card_start + _CARD_MAX_DIGITS, len(digits)) + 1):
             last, _at, stray_after = places[card_end - 1]
@@ -2208,9 +2222,11 @@ def _card_among(text: str, start: int, end: int, past: int) -> Optional[Tuple[in
                 continue
             if last == len(groups) - 1 and not whole:
                 continue
-            card = digits[card_start:card_end]
             glued = bool(stray_before or stray_after)
-            if _is_issued_card(card) if glued else first > 0 and _luhn_ok(card):
+            if glued or not known_issuer:
+                if card_end - card_start not in lengths:
+                    continue
+            if (glued or first > 0) and _luhn_ok(digits[card_start:card_end]):
                 # Whole groups before glued digits, then the earliest and the longest.
                 order = (glued, first, -last)
                 best = order if best is None else min(best, order)

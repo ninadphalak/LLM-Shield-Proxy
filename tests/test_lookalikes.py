@@ -160,6 +160,9 @@ def test_a_card_glued_to_stray_digits_is_replaced(text, sent, httpx_mock):
     [
         "4222222222222", "4111111111111111", "5555555555554444", "2223003122003222", "371449635398431",
         "30569309025904", "3530111333300000", "6011111111111117", "6200000000000005",
+        # Maestro at 13, 16 and 19 digits, Mir, RuPay, and Switch at 18.
+        "6759649826430", "6759649826438453", "6304000000000000000", "2200000000000004", "6070000000000002",
+        "8200000000000001", "490300000000000000",
     ],
 )
 def test_a_card_of_every_issuer_is_found_at_either_end(card, stray, httpx_mock):
@@ -198,12 +201,8 @@ def test_digit_groups_that_are_no_card_are_sent_unchanged(text, httpx_mock):
     assert _forwarded(text, httpx_mock) == text
 
 
-def test_an_issuer_uses_the_same_card_lengths_in_text_and_in_headers():
-    for prefix in ("4", "34", "37", "30", "36", "38", "39", "35", "51", "55", "2223", "6011", "62", "64", "65"):
-        for length in range(13, 20):
-            body = prefix.ljust(length - 1, "0")
-            digits = next(body + check for check in "0123456789" if pii_engine_module._luhn_ok(body + check))
-            assert pii_engine_module._is_issued_card(digits) == header_scan._card_shaped(digits), digits
+def test_text_and_headers_use_one_table_of_card_lengths():
+    assert header_scan._CARD_LENGTHS is pii_engine_module._CARD_LENGTHS
 
 
 @pytest.mark.parametrize("synthetic", [False, True])
