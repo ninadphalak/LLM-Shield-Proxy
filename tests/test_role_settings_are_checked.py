@@ -26,6 +26,7 @@ from llm_shield_proxy.core.policy_file import read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from tests.fault_harness import free_port
 from tests.test_first_hour_startup import (  # noqa: F401
@@ -179,6 +180,7 @@ def test_a_value_the_global_setting_refuses_stops_the_start(policies, line, reas
         ("REDACTION_ALLOW_VALUES: [a@b.test]", ["a@b.test"]),
         ("QUERY_FORWARD_ALLOW: [filter, orderBy]", "filter,orderBy"),
         ("ALLOWED_AUDIENCES: https://a.test", ["https://a.test"]),
+        ("ALLOWED_AUDIENCES: ''", []),
         # YAML reads these entries as numbers and dates; the readers of the settings take their text.
         ("REDACTION_ALLOW_VALUES: [a@b.test, 4155552671, 4.5, 2026-01-02]", ["a@b.test", "4155552671", "4.5", "2026-01-02"]),
         ("REDACTION_DISABLED_TYPES: [PHONE, 7]", ["PHONE", "7"]),
@@ -259,6 +261,14 @@ def test_the_published_resolver_uses_the_role_the_gateway_found(policies, monkey
 
 
 # --- What reads a role, given a value past the check of the file ------------------------------
+
+
+def test_an_unknown_path_policy_word_is_recorded_as_blocked(policies, monkeypatch, httpx_mock):  # noqa: F811
+    events: list = []
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", lambda _severity, entry: events.append(entry))
+    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: {"REQUEST_PATH_PII_POLICY": "Block"}})
+    assert client.get(f"/v1/files/{EMAIL}", headers={"Authorization": f"Bearer {KEY_ONE}"}).status_code == 400
+    assert [e["action"] for e in events if e.get("event") == "REQUEST_PATH_PII"] == ["BLOCKED"]
 
 
 @pytest.mark.parametrize(
