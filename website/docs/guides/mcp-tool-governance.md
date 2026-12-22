@@ -107,8 +107,6 @@ roles:
       - delete_customer_record
       - export_database
       - shell_exec
-    allowed_entities: ["EMAIL", "PHONE_NUMBER"]
-    blocked_entities: ["SSN", "CREDIT_CARD", "BANK_ACCOUNT"]
     SHIELD_DEFAULT_MASKING_MODE: STRUCTURAL_TAG
     ENABLE_TIER3_ONNX_NER: true
     RATE_LIMIT_RPM: 120
@@ -121,7 +119,6 @@ roles:
     blocked_tools:
       - shell_exec
       - modify_billing_account
-    allowed_entities: ["EMAIL", "PHONE_NUMBER", "SSN"]
     SHIELD_DEFAULT_MASKING_MODE: SYNTHETIC
     ENABLE_BLAST_RADIUS_LIMITS: true
     RATE_LIMIT_RPM: 300
@@ -131,7 +128,6 @@ roles:
     blocked_tools:
       - shell_exec
       - drop_database_table
-    allowed_entities: ["*"]
     SHIELD_DEFAULT_MASKING_MODE: SCRUB
     ENABLE_CANARY_TRIPWIRE: true
     RATE_LIMIT_RPM: 60
@@ -152,13 +148,13 @@ To connect your policy resolver to the `/v1/mcp` endpoint, implement the resolve
 ```python
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import request_policy_ctx
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 
 class YamlPolicyResolver(BasePolicyResolver):
     async def resolve_policy(self, virtual_key: str) -> dict:
-        policies = settings._flattened_policies
-        role = policies.get(virtual_key) or policies.get("default_role") or {}
+        # The role the gateway found for this request: by key, by fingerprint, else default_role.
+        role = request_policy_ctx.get()
         return {
             "allowed_tools": role.get("allowed_tools", []),
             "blocked_tools": role.get("blocked_tools", []),
@@ -170,6 +166,8 @@ class YamlPolicyResolver(BasePolicyResolver):
 
 app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 ```
+
+Do not look the role up again in the resolver. The gateway has already chosen it, and its other settings, such as the rate limit, come from the same role.
 
 ### Accepted values for the list keys
 
@@ -185,7 +183,7 @@ This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_d
 | Key present with no value (`null`) | `allowed_tools`, `blocked_tools`: refused, see below. The other three keys: an empty list. |
 | Anything else: a number, `true` / `false`, a mapping, or a list with an entry that is empty or not a string | Refused, see below. |
 
-An OPA `result` that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA answers](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
+An OPA `result`, or a policy stored in Vault or Redis, that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA, Vault and Redis policies](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
 
 A value that is refused is never read as an empty list. What the gateway does instead depends on the key:
 
