@@ -238,7 +238,8 @@ def test_a_structural_key_an_operator_listed_is_still_skipped(httpx_mock, vk, mo
 
 
 def test_a_structural_key_in_a_settings_object_is_not_data(httpx_mock, vk):
-    body = {**_message(), "generationConfig": {"index": CARD, "seed": CARD}}
+    tools = [{"name": "f", "index": CARD, "parameters": {"type": "object", "format": CARD}}]
+    body = {**_message(), "generationConfig": {"index": CARD, "seed": CARD}, "tools": tools}
     assert json.loads(_sent(httpx_mock, vk, body)) == body
 
 
@@ -327,6 +328,12 @@ def test_a_schema_is_told_by_any_of_its_keywords(httpx_mock, vk, schema):
 def test_a_property_named_like_a_setting_is_not_one(httpx_mock, vk):
     body = {**_message(), "generationConfig": {"properties": {"seed": CARD}}}
     assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+
+
+def test_tools_in_the_data_of_a_json_rpc_body_are_data(httpx_mock, vk):
+    data = {"tools": [{"parameters": {"card": CARD}}]}
+    body = {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": data}, "params": {"arguments": data}}
+    assert str(CARD) not in _sent(httpx_mock, vk, body)
 
 
 @pytest.mark.parametrize("batch", [False, True])

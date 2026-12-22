@@ -1472,7 +1472,6 @@ class RequestWalk:
 
         if isinstance(node, dict):
             redacted: Dict[str, Any] = {}
-            settings_here = place == SETTINGS and not keys_are_names
             file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
@@ -1484,7 +1483,7 @@ class RequestWalk:
                         if not structural or _is_named_structure(key, value)
                         else value
                     )
-                elif (settings_here and _is_numeric_setting(key, value)) or (
+                elif (place == SETTINGS and _is_numeric_setting(key, value)) or (
                     not keys_are_names and key in TOKEN_WEIGHT_KEYS and _is_token_weights(value)
                 ):
                     new_value = value
