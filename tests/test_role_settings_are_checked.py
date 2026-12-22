@@ -1,7 +1,7 @@
 """The settings inside a role of the policies file.
 
-* A setting is found in upper or lower case, as in config.yaml. A name that is not a setting or
-  a key a role can hold stops the start; on a reload the policy in force stays.
+* A name is written exactly as its reader looks it up. Any other name stops the start, one in another
+  case too; on a reload the policy in force stays. The message gives the exact name.
 * A value is not checked here. These settings take the closed option for a word they do not know:
   MCP_EMPTY_ALLOWLIST_MODE, DOCUMENT_SCAN, REQUEST_HEADER_PII_POLICY, REQUEST_PATH_PII_POLICY
   and REQUEST_HEADER_FORWARD.
@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import Settings, settings
-from llm_shield_proxy.core.policy_file import read_policies
+from llm_shield_proxy.core.policy_file import PolicyFileError, read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -84,11 +84,19 @@ def _shell_exec() -> dict:
 # --- Names -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["REDACTION_DISABLED_TYPES", "redaction_disabled_types", "Redaction_Disabled_Types"])
-def test_a_setting_in_a_role_applies_in_either_case(policies, monkeypatch, httpx_mock, name):  # noqa: F811
+def test_a_setting_in_a_role_applies_under_its_exact_name(policies, monkeypatch, httpx_mock):  # noqa: F811
     monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "EMAIL")
-    _load(policies, f"{name}: []")
+    _load(policies, "REDACTION_DISABLED_TYPES: []")
     assert EMAIL not in _sent_to_provider(httpx_mock, monkeypatch)
+
+
+@pytest.mark.parametrize("name", sorted(Settings.model_fields))
+def test_a_setting_name_in_another_case_stops_the_start_and_names_the_exact_one(tmp_path, name):
+    path = tmp_path / "policies.yaml"
+    path.write_text(yaml.safe_dump({"roles": {"r": {name.title(): "x"}}}), encoding="utf-8")
+    exact = "allowed_issuers" if name == "ALLOWED_ISSUERS" else name
+    with pytest.raises(PolicyFileError, match=re.escape(f"(did you mean {exact}?)")):
+        read_policies(str(path), fail_closed=True)
 
 
 @pytest.mark.parametrize(
@@ -100,12 +108,15 @@ def test_a_setting_in_a_role_applies_in_either_case(policies, monkeypatch, httpx
         ("7: 1", "name 1 in the role is not a setting"),
         ("? 0x" + "f" * 6000 + "\n: 1", "name 1 in the role is not a setting"),
         ("true: 1", "name 1 in the role is not a setting"),
-        ("rate_limit_rpm: 5\nRATE_LIMIT_RPM: 6", "RATE_LIMIT_RPM is set twice, in different spellings"),
-        ("upstream_api_key: a\nUPSTREAM_API_KEY: b", "UPSTREAM_API_KEY is set twice"),
-        ("Allowed_Tools: [a]\nallowed_tools: [b]", "allowed_tools is set twice"),
+        ("shield_failure_mode: fail_closed", "name 1 in the role is not a setting or a key that a role can hold (did you mean SHIELD_FAILURE_MODE?)"),
+        ("redaction_disabled_types: []", "name 1 in the role is not a setting or a key that a role can hold (did you mean REDACTION_DISABLED_TYPES?)"),
+        ("rate_limit_rpm: 5\nRATE_LIMIT_RPM: 6", "name 1 in the role is not a setting or a key that a role can hold (did you mean RATE_LIMIT_RPM?)"),
+        ("Allowed_Tools: [a]\nallowed_tools: [b]", "name 1 in the role is not a setting or a key that a role can hold (did you mean allowed_tools?)"),
+        ("PAYLOAD_SKIP_KEYS: [blob]", "name 1 in the role is not a setting or a key that a role can hold (did you mean payload_skip_keys?)"),
+        ("ALLOWED_ISSUERS: [https://i.test]", "name 1 in the role is not a setting or a key that a role can hold (did you mean allowed_issuers?)"),
     ],
 )
-def test_an_unknown_or_repeated_name_stops_the_start(policies, role, reason):  # noqa: F811
+def test_an_unknown_name_stops_the_start(policies, role, reason):  # noqa: F811
     policies.write_text(_file(role), encoding="utf-8")
     text = _refusal()
     assert f"{policies} was not applied: entry 2 under 'roles': {reason}" in text
@@ -122,14 +133,16 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
         "allowed_audiences": ["https://a.test"], "upstream_api_key": "k", "role_name": "r", "description": "Finance team",
     }  # fmt: skip
     assert _load(policies, yaml.safe_dump(role)) == role
-    assert _load(policies, "PAYLOAD_SKIP_KEYS: [blob]") == {"payload_skip_keys": ["blob"]}
+    # Read in both cases, or as a setting and as a role key: both spellings, together too, as they are.
+    both = {"UPSTREAM_API_KEY": "a", "upstream_api_key": "b", "ENFORCED_MASKING_MODE": "SCRUB", "ALLOWED_MASKING_MODES": ["SCRUB"]}
+    both.update(AGENT_IDENTITY_ENFORCER="off", ALLOWED_AUDIENCES=["https://a.test"])
+    assert _load(policies, yaml.safe_dump(both)) == both
 
 
 def test_every_setting_name_is_accepted_and_its_value_kept(policies):  # noqa: F811
     defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
-    held = _load(policies, yaml.safe_dump(defaults))
-    assert held.pop("allowed_issuers") == defaults.pop("ALLOWED_ISSUERS")  # read under this name only
-    assert held == defaults
+    del defaults["ALLOWED_ISSUERS"]  # refused in a role, above
+    assert _load(policies, yaml.safe_dump(defaults)) == defaults
 
 
 def test_a_close_name_is_looked_for_in_the_shown_problems_only(policies, monkeypatch):  # noqa: F811
@@ -165,13 +178,12 @@ def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
 # --- /v1/mcp ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["MCP_EMPTY_ALLOWLIST_MODE", "mcp_empty_allowlist_mode"])
 @pytest.mark.parametrize("mode, forwarded", [("DENY_ALL", False), ("deny_all", False), ("'DENY_ALL '", False), ("Deny_All", False), ("", False), ("BLOCKLIST_ONLY", True)])
-def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies, monkeypatch, httpx_mock, name, mode, forwarded):  # noqa: F811
+def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies, monkeypatch, httpx_mock, mode, forwarded):  # noqa: F811
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
     httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}, is_optional=True)
     monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", "DENY_ALL")
-    _load(policies, f"{name}: {mode}")
+    _load(policies, f"MCP_EMPTY_ALLOWLIST_MODE: {mode}")
     reply = _shell_exec()
     assert ("result" in reply) is forwarded and bool(httpx_mock.get_requests()) is forwarded
     assert forwarded or reply["error"]["code"] == -32003
@@ -282,7 +294,7 @@ def test_every_reader_of_the_setting_takes_the_closed_option(setting):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", ["MAX_PAYLOAD_SIZE_BYTE: 20", "mcp_empty_allowlist_mode: x\nMCP_EMPTY_ALLOWLIST_MODE: y"])
 async def test_a_reload_with_a_wrong_role_keeps_the_policy_in_force(policies, caplog, bad):  # noqa: F811
-    _load(policies, "max_payload_size_bytes: 20")
+    _load(policies, "MAX_PAYLOAD_SIZE_BYTES: 20")
     before = settings._flattened_policies
     policies.write_text(_file(bad), encoding="utf-8")
     for _ in range(3):
@@ -304,20 +316,7 @@ def test_a_wrong_role_is_refused_however_the_proxy_is_started(app_dir, how):  # 
     assert "Traceback" not in output and "Started parent process" not in output, output[-3000:]
     assert MARKER not in output and KEY_ONE not in output
     [line] = _lines_naming(output, str(path), "was not applied")
-    assert "name 1 in the role is not a setting" in line and "RATE_LIMIT_RPM is set twice" in line
-
-
-def test_a_lower_case_role_is_in_force_from_the_first_request(app_dir, stub):  # noqa: F811
-    (app_dir / "policies.yaml").write_text(_file("max_payload_size_bytes: 20"), encoding="utf-8")
-    port = free_port()
-    proc = _start(
-        app_dir, port, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="stub-key", VALID_VIRTUAL_KEYS=f"{KEY_ONE},{KEY_TWO}"
-    )
-    try:
-        assert _serving(proc, port)
-        assert [_chat(port, key) for key in (KEY_ONE, KEY_TWO)] == [413, 200]
-    finally:
-        _stop(proc)
+    assert "name 1 in the role is not a setting" in line and "did you mean RATE_LIMIT_RPM?" in line
 
 
 # --- The published examples ------------------------------------------------------------------

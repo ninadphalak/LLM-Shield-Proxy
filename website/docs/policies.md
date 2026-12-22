@@ -44,25 +44,23 @@ The following core security features can be overridden on a per-role basis:
 
 ### Names in a role
 
-A role can hold any setting listed in [Deployment](deployment.md), in upper or lower case, and
-these keys: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes`,
+A role can hold any setting listed in [Deployment](deployment.md) except `ALLOWED_ISSUERS`, under its exact
+upper-case name, and these keys in lower case: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes`,
 `upstream_api_key`, `agent_identity_enforcer`, `allowed_issuers`, `allowed_audiences`,
 `allowed_tools`, `blocked_tools`, `allowed_resources`, `egress_mode`, `allowed_domains`,
 `additional_denied_cidrs`, `allowed_entities`, `blocked_entities`, `role_name` and `description`. Any
-other name stops the start, and so does one name written twice in different cases. `description`
-holds a note and has no effect.
+other name stops the start, such as `rate_limit_rpm`, and the message gives the exact name when one is
+close. `description` holds a note and has no effect.
 `allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
 use `REDACTION_DISABLED_TYPES`.
 
-The names are checked, the values are not. Write a value exactly as [Deployment](deployment.md) shows
+The names are checked, the values are used as written. Write a value exactly as [Deployment](deployment.md) shows
 it, in the same case: the start does not stop for `UNMAPPED_BLOB_POLICY: Block`. Write true and false
 settings without quotes, because `"false"` in quotes counts as on.
 
 For a value that is not one of their words, or no value, five settings take the closed option:
 `MCP_EMPTY_ALLOWLIST_MODE` (as `DENY_ALL`), `DOCUMENT_SCAN`, `REQUEST_HEADER_PII_POLICY` and
 `REQUEST_PATH_PII_POLICY` (as `block`), and `REQUEST_HEADER_FORWARD` (as `allowlist`).
-`SHIELD_FAILURE_MODE` in a role is used as written. Write exactly `FAIL_CLOSED` or `FAIL_OPEN`: different
-parts of the proxy read any other value differently, so it must not be used.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
@@ -115,7 +113,7 @@ start stops when:
 - the file cannot be read, or is not valid YAML;
 - the top level, `roles`, `virtual_keys` or a role is not a mapping (a section or a role with
   nothing under it is fine);
-- a role holds an unknown name, or one name twice in different cases (see
+- a role holds an unknown name, or a setting name in the wrong case (see
   [names in a role](#names-in-a-role));
 - `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
   one (nothing in it, or only comments).
