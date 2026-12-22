@@ -182,6 +182,12 @@ STRADDLED = [
     ("2026-12-21 3782-822463-100051 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
     ("12 34 13782-822463-10005 ok", "12 34 [CREDIT_CARD_1] ok"),
     ("2026-12-21 3782 822463 10005\u00e9", "2026-12-21 [CREDIT_CARD_1]\u00e9"),
+    # The four dashes a card shape reads besides the ones of _DASH_1_8.
+    *(
+        (f"{before}3782{dash}822463{dash}10005{after}", f"{before}[CREDIT_CARD_1]{after}")
+        for dash in ("\u02d7", "\u2015", "\u2043", "\u30fc")
+        for before, after in (("2026-12-21 ", " ok"), ("12 34 56 78 ", ""))
+    ),
 ]
 
 
@@ -198,6 +204,7 @@ def test_a_card_after_digit_groups_that_fill_the_shape_is_replaced(text, sent, h
         "2026-12-21 3782 822463 10006 49.90",  # no Luhn check digit
         "2026-12-21 3782 822463 10005x",  # the last group is part of a word
         "2026-12-21 3782 822463, 10005",  # a comma ends the number
+        "2026-12-21 3782\u2015822463\u201510006",  # no Luhn check digit
     ],
 )
 def test_digit_groups_that_are_no_card_are_sent_unchanged(text, httpx_mock):
