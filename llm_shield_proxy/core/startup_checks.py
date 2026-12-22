@@ -203,17 +203,20 @@ def configured_audit_key(settings: Any) -> Any:
         ) from None
 
 
-def refusal_before_workers(settings: Any, workers: int = 1) -> str:
+def refusal_before_workers(settings: Any, workers: int = 1, inbound_tls: Tuple[Optional[str], ...] = ()) -> str:
     """The refusal line of the checks that would stop a worker process, or "".
 
     uvicorn runs several workers in processes of their own. When one refuses to start, the
     parent ends with exit status 0 or starts the worker again, so the command looks before it
-    starts them. The checks and their lines are those of the app's start-up."""
+    starts them. The checks and their lines are those of the app's start-up. ``inbound_tls``
+    is the certificate, key and client CA file the server will use, if it serves https."""
     import logging
 
     before = logging.root.manager.disable
     logging.disable(logging.WARNING)  # each worker logs its warnings itself
     try:
+        if inbound_tls:
+            _check_inbound_tls(*inbound_tls)
         _check_before_workers(settings, workers)
     except StartupRefusal as refused:
         return str(refused)
@@ -273,8 +276,72 @@ def _check_before_workers(settings: Any, workers: int) -> None:
                 "Reinstall the cryptography package and its OpenSSL, then start again."
             )
     _check_encryption_key(settings)
+    _check_outbound_tls(settings)
     if ext_proc_asked:
         _check_ext_proc_listener(settings.EXT_PROC_SOCK_PATH, workers)
+
+
+class _KeyHasAPassword(Exception):
+    """The server asks for the password itself; the check must not ask too."""
+
+
+def _load_pair(context: Any, cert: str, key: str) -> None:
+    def password() -> str:
+        raise _KeyHasAPassword
+
+    try:
+        context.load_cert_chain(cert, key, password)
+    except _KeyHasAPassword:
+        pass
+
+
+def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
+    import ssl
+
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        _load_pair(context, cert, key)
+        if client_ca:
+            context.load_verify_locations(client_ca)
+    except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
+        raise StartupRefusal(
+            f"The files for inbound TLS cannot be used ({type(exc).__name__}). "
+            "Fix TLS_CERT_FILE, TLS_KEY_FILE and CLIENT_CA_FILE, or the options that name them."
+        ) from exc
+
+
+def _check_outbound_tls(settings: Any) -> None:
+    """The CA and client certificate files for calls to the provider.
+
+    Read here first, because api.main takes seconds to import. The app's own client decides
+    about a file that does not load: it may not use that file."""
+    import os
+    import ssl
+
+    cas = (settings.CA_BUNDLE_FILE, settings.SSL_CA_BUNDLE_PATH, os.environ.get("SSL_CERT_FILE"))
+    pairs = (
+        (settings.OUTBOUND_CLIENT_CERT, settings.OUTBOUND_CLIENT_KEY),
+        (settings.SSL_CLIENT_CERT_PATH, settings.SSL_CLIENT_KEY_PATH),
+    )
+    try:
+        for ca in filter(None, cas):
+            if not os.path.isdir(ca):
+                ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(ca)
+        for cert, key in pairs:
+            if cert and key:
+                _load_pair(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), cert, key)
+        return
+    except (OSError, ValueError):
+        pass  # asked again below
+    from llm_shield_proxy.api.main import build_upstream_client
+
+    try:
+        build_upstream_client()
+    except (OSError, ValueError) as exc:
+        raise StartupRefusal(
+            f"The TLS files for calls to the provider cannot be used ({type(exc).__name__}). Fix "
+            "CA_BUNDLE_FILE, OUTBOUND_CLIENT_CERT and OUTBOUND_CLIENT_KEY, or with ENABLE_MTLS the SSL_ settings."
+        ) from exc
 
 
 def _check_encryption_key(settings: Any) -> None:

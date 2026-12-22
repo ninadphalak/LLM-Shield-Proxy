@@ -94,6 +94,10 @@ REFUSED: Dict[str, Any] = {
         {"ENABLE_VAULT_SECRETS": "true", "VAULT_ADDR": "http://127.0.0.1:1", "VAULT_SECRET_PATH": MARKER,
          "VAULT_AUTH_METHOD": "TOKEN", "VAULT_TOKEN": MARKER},
         "Could not load the secrets from Vault"),
+    "certificate of the server missing": ({"TLS_CERT_FILE": "none.pem", "TLS_KEY_FILE": "none.pem"}, "TLS_CERT_FILE"),
+    "CA file missing": ({"CA_BUNDLE_FILE": "none.pem"}, "CA_BUNDLE_FILE"),
+    "client certificate not PEM": (
+        {"OUTBOUND_CLIENT_CERT": "model.onnx", "OUTBOUND_CLIENT_KEY": "model.onnx"}, "OUTBOUND_CLIENT_CERT"),
     "weak encryption key": ({"SHIELD_ENCRYPTION_KEY": WEAK_KEY}, "SHIELD_ENCRYPTION_KEY"),
 }
 # api/main.py has these lines of its own, so the two must say the same.
@@ -137,7 +141,7 @@ def test_every_refusal_in_the_code_is_known_here():
             if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and ast.unparse(node.exc.func) == "StartupRefusal":
                 name = path.relative_to(package).as_posix()
                 found[name] = found.get(name, 0) + 1
-    assert found == {"core/startup_checks.py": 19, "api/main.py": 4, "engines/crypto_vault.py": 1, "observability/audit.py": 1}
+    assert found == {"core/startup_checks.py": 21, "api/main.py": 4, "engines/crypto_vault.py": 1, "observability/audit.py": 1}
 
 
 def test_a_default_configuration_does_not_load_the_engine_before_the_workers(app_dir):  # noqa: F811
@@ -257,6 +261,23 @@ def test_the_ext_proc_listener_is_opened_once_per_worker_and_closed(tmp_path, mo
     (tmp_path / "file").write_text("", encoding="utf-8")
     with pytest.raises(startup_checks.StartupRefusal, match="EXT_PROC_SOCK_PATH"):
         startup_checks._check_ext_proc_listener("file/ext_proc.sock", 2)
+
+
+def test_a_tls_file_the_app_does_not_use_or_must_ask_about_is_no_refusal(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    # With INSECURE_SKIP_VERIFY the CA file is not read, so a missing one never stopped the start.
+    monkeypatch.setattr(settings, "INSECURE_SKIP_VERIFY", True)
+    monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(tmp_path / "none.pem"))
+    assert startup_checks.refusal_before_workers(settings, 2) == ""
+    # A key with a password: the server asks for it. The check neither asks nor refuses.
+    key = tmp_path / "key.pem"
+    key.write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"made-up")))
+    import certifi
+
+    assert startup_checks.refusal_before_workers(settings, 2, (certifi.where(), str(key), None)) == ""
 
 
 def test_logging_is_as_before_after_the_check():
