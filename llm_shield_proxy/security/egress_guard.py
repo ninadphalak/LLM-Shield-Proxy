@@ -98,7 +98,7 @@ MAX_WALK_DEPTH = 20
 # is not a URL. After a slash any other character may start a host too: `_x.example` is a
 # name that resolvers and clients take (see `_check_url`).
 _INVISIBLE = r"\u00ad\u034f\u200b-\u200f\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0100-\U000e01ef"
-_HOST_START = r"(?:[^\W_]|[\[%@:]|(?<=[\\/])[^\s\"'<>\\/?#])"
+_HOST_START = rf"(?:[^\W_]|[\[%@:]|[{_INVISIBLE}]+[^\W_]|(?<=[\\/])[^\s\"'<>\\/?#])"
 _URL_FINDER = re.compile(rf"https?:(?=[\\/]*{_HOST_START})[^\s\"'<>]+", re.IGNORECASE)
 # A Markdown link whose text is a URL, and a URL without a path that ends with the bracket.
 _LINK_TARGET = re.compile(r"\]\((?=https?:)", re.IGNORECASE)
@@ -617,7 +617,7 @@ async def _check_url(
     authority = _AUTHORITY_END.split(url[url.find("//") + 2 :], maxsplit=1)[0]
     if not authority[:1].isalnum() and authority[:1] not in ("[", "%", "@", ":") and _CANONICAL_PREFIX.match(url):
         readings = (_as_client_reads(a.rpartition("@")[2]) for a in (authority, authority.partition("\\")[0]))
-        if not any(_DIALLED_HOST.fullmatch(host) for host in readings):
+        if not any(host[:1] == "[" or _DIALLED_HOST.fullmatch(host.partition(":")[0]) for host in readings):
             return
         host = extract_host(url)
         if not host[0].isalnum() and ":" not in host:

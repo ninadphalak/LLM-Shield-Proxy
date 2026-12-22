@@ -184,6 +184,7 @@ def test_padding_does_not_move_the_host_out_of_view(httpx_mock):
 def test_blanks_and_invisible_characters_before_the_host_or_the_url_are_dropped(httpx_mock):
     _refused(_call({"url": f"http://\u00ad{META}/"}), httpx_mock)
     _refused(_call({"url": f"http://\u200b\ufeff{META}/"}), httpx_mock)
+    _refused(_call({"url": f"http:\u200b{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0http://{PUBLIC}<\n@{META}/"}), httpx_mock)
     _refused(_call({"url": f"\u00a0ht\ntp://{META}/"}), httpx_mock)
 
@@ -442,6 +443,11 @@ def test_a_host_that_starts_with_a_sign_follows_the_allowlist(httpx_mock, role):
     role.update(egress_mode="ALLOWLIST_ONLY", allowed_domains=["*.ok.example", PUBLIC])
     text = "see http://_x.ok.example/a and http://*.ok.example, psql https://${USER}:${PASS}@${HOST}/db or https://$HOST:80/"
     assert _forwarded(httpx_mock, {"q": text}) == {"q": text}
+
+
+@pytest.mark.parametrize("host", [f"{META}:80.", "[::1]:80.", "[::1].", "localhost:80,", "$x.evil.internal:80)", META])
+def test_a_user_name_that_starts_with_a_sign_does_not_hide_the_host(httpx_mock, host):
+    _refused(_call({"q": f"see http://$USER:$PASS@{host}"}), httpx_mock)
 
 
 @pytest.mark.parametrize("url", ["http://$[x.ok.example/", "http://_x\\y/", "http://$x\\.y.ok.example/", "http:/_x.ok.example/"])
