@@ -1,6 +1,7 @@
 fastapi>=0.100.0
 uvicorn>=0.22.0
 httpx[http2]>=0.24.0
+idna>=3.0   # security/egress_guard.py (UTS 46 table); httpx installs it already
 pydantic>=2.0.0
 pydantic-settings>=2.0.0
 python-dotenv>=1.0.0
