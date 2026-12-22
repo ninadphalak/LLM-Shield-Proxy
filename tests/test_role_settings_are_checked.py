@@ -98,6 +98,8 @@ def test_a_setting_in_a_role_applies_in_either_case(policies, monkeypatch, httpx
         ("RATE_LIMIT_RPM: 5\nblocked_tool: [x]", "name 2 in the role is not a setting or a key that a role can hold (did you mean blocked_tools?)"),
         (f"{MARKER}: 1", "name 1 in the role is not a setting or a key that a role can hold"),
         ("7: 1", "name 1 in the role is not a setting"),
+        ("? 0x" + "f" * 6000 + "\n: 1", "name 1 in the role is not a setting"),
+        ("true: 1", "name 1 in the role is not a setting"),
         ("rate_limit_rpm: 5\nRATE_LIMIT_RPM: 6", "RATE_LIMIT_RPM is set twice, in different spellings"),
         ("upstream_api_key: a\nUPSTREAM_API_KEY: b", "UPSTREAM_API_KEY is set twice"),
         ("Allowed_Tools: [a]\nallowed_tools: [b]", "allowed_tools is set twice"),

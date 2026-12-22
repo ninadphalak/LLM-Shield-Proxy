@@ -102,7 +102,8 @@ def _role_settings() -> Tuple[Dict[str, Any], Any]:
 
 def _known_name(written: Any) -> str:
     """The name the readers of a role look up for a name in the file, or "" for none."""
-    written = str(written)
+    if not isinstance(written, str):
+        return ""
     lower, upper = written.lower(), written.upper()
     # identity.py reads a role's issuers under the lower-case name only.
     if written in ROLE_KEYS or lower == "allowed_issuers":
@@ -118,9 +119,9 @@ def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     from llm_shield_proxy.core.config import _SUGGESTION_CUTOFF
 
     hint = ""
-    if suggest:
+    if suggest and isinstance(written, str):
         names = sorted({*_role_settings()[0], *(key.upper() for key in ROLE_KEYS)})
-        close = difflib.get_close_matches(str(written).upper(), names, n=1, cutoff=_SUGGESTION_CUTOFF)
+        close = difflib.get_close_matches(written.upper(), names, n=1, cutoff=_SUGGESTION_CUTOFF)
         hint = f" (did you mean {_known_name(close[0])}?)" if close else ""
     return f"name {position} in the role is not a setting or a key that a role can hold{hint}"
 
