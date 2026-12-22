@@ -256,12 +256,24 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
+- The streamed reply to a `"jsonrpc": "2.0"` body on a provider route is read like any other
+  stream, line by line. A value is restored only when its ciphertext (`_ctx_hash_<name>`) comes back
+  in the same JSON object, in one event; a line that is not JSON leaves with the replacements. With
+  `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the
+  replacement or a `[..._REDACTED]` marker. A reply that is not streamed restores them.
+- Log probabilities repeat the reply's text token by token, so where the proxy restores or
+  redacts a text it removes the `logprobs` beside it (`logprobsResult` on Gemini), with every list in
+  it: `null`, or an empty list on the Responses and Ollama APIs. In a stream this is decided event by event: an event
+  whose text is changed, or partly held back, loses its token list and the others keep theirs. With
+  `ENABLE_RESPONSE_PII_REDACTION` on, a stream carries no token list at all, because its text is
+  always held back, and neither does a Gemini or Ollama reply. A reply on the other routes that is
+  not streamed keeps its token list when nothing in it was changed.
 - On the Gemini native routes (`:generateContent`, `:streamGenerateContent`) and the Ollama
   native routes (`/api/chat`, `/api/generate`), values are restored in Gemini candidate text and
   thought text, the strings in `functionCall.args` and `functionResponse.response`,
   `executableCode.code` and `codeExecutionResult.output`, and in Ollama `message.content`,
   `message.thinking`, `response`, `thinking` and the strings in `tool_calls[].function.arguments`.
-  In a stream, other fields, such as grounding data, citations and `logprobsResult`, are passed
+  In a stream, other fields, such as grounding data and citations, are passed
   on as the provider sent them, and so is a Gemini function call streamed in parts
   (`partialArgs`). In a reply that is not streamed, they are restored too. The format is chosen
   by the path the client called; a reply on such a path without that format's own fields is
@@ -300,6 +312,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   its own text can arrive twice.
   On the native Gemini and Ollama routes a list or string does not end the stream; it is scanned
   and restored by itself in both modes.
+- A stream request that the provider answers with content type `application/json` and a body that
+  opens a JSON object or array is handled as a reply that is not streamed: the client gets one body,
+  with the provider's status and content type, after the whole body has arrived, and
+  `MAX_UPSTREAM_RESPONSE_BYTES` applies to it. Newline-delimited JSON sent with that content type is
+  therefore delivered at once, at the end; give it `application/x-ndjson` to keep it streaming. The
+  Ollama routes always read line by line.
+- A line of a stream that is not a `data:` line (a comment, a field name SSE does not define, a line
+  of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
+  cut across two such lines stays cut, and a value cut across two loses at most its second part.
+  `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
 - NaN and Infinity, which JSON does not have, are sent as `null` when a stream event is rewritten.
 - With `ENABLE_CANARY_TRIPWIRE` on, the canary is added to chat completions and Messages
   requests only, not to a Responses API request.

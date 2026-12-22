@@ -27,7 +27,7 @@ import ssl
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple, Union
 from urllib.parse import ParseResult, urlparse
@@ -104,7 +104,10 @@ from llm_shield_proxy.security.tool_rbac import (
     build_policy_resolver,
 )
 from llm_shield_proxy.security.watermark import generate_watermark_text
+from llm_shield_proxy.streaming.json_rpc import json_rpc_restorer
+from llm_shield_proxy.streaming.logprobs import LOGPROB_KEYS, token_text
 from llm_shield_proxy.streaming.native_formats import (
+    OLLAMA,
     native_reply_format,
     native_reply_shaped,
     native_reply_streams,
@@ -2464,314 +2467,9 @@ async def _proxy_catch_all_internal(
                     applied_role_name=applied_role_name,
                 )
 
-            if is_streaming:
-                attempt = 0
-                current_target_url = target_url
-                current_headers = dict(headers)
-                current_sni_hostname = sni_hostname
-                upstream_res = None
-                upstream_error_body: Optional[bytes] = None
-                # The credentials that were on the wire for the attempt whose body was kept.
-                # A later fallback switch rewrites current_headers; scrubbing with those would
-                # miss the credential the first provider echoed.
-                upstream_error_headers: Dict[str, Any] = dict(current_headers)
-                # What the client is told when no attempt got a reply at all.
-                no_reply_message: Optional[str] = None
-                is_fallback = False
-
-                while True:
-                    req = http_client.build_request(
-                        method=request.method,
-                        url=_with_query(current_target_url, scanned.query),
-                        headers=current_headers,
-                        content=redacted_bytes,
-                        extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
-                    )
-                    # The start of an error reply's body, read within the attempt's time limit.
-                    attempt_error_body: Optional[bytes] = None
-                    try:
-                        await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
-                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
-                        )
-                        upstream_res.raise_for_status()
-                        break
-                    except upstream_io.ClientGone:
-                        audit_ended_by_proxy(499)
-                        return _client_gone_response()
-                    except upstream_io.UpstreamStreamStopped as stopped:
-                        audit_ended_by_proxy(503)
-                        return _exchange_stopped_response(client_api_format(path), stopped)
-                    except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        # Type, status and origin only: the path and query can hold a value.
-                        logger.warning(
-                            "Upstream streaming attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
-                        )
-                        if isinstance(err, httpx.RequestError):
-                            no_reply_message = upstream_io.message_for_request_error(err)
-
-                        if isinstance(err, httpx.HTTPStatusError):
-                            upstream_res = err.response
-                            # The provider's reason; send_stream_bounded read it, then closed the reply.
-                            upstream_error_body = attempt_error_body or None
-                            upstream_error_headers = dict(current_headers)
-                            # MUST explicitly close the leaked stream to free the HTTP/2 connection pool
-                            await upstream_res.aclose()
-
-                        status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
-                        if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
-                            break
-
-                        sleep_time = _retry_delay(err, attempt, max_retries)
-                        if sleep_time is not None:
-                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
-                            await asyncio.sleep(sleep_time)
-                            attempt += 1
-                            continue
-
-                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
-                            failover = await failover_target()
-                            if failover:
-                                fallback_url, fallback_host_header, current_sni_hostname = failover
-                                is_fallback = True
-                                attempt = 0
-                                current_target_url = _upstream_target(fallback_url, path, raw_path)
-                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
-                                if fallback_key:
-                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
-                                elif proxy_key_in_use:
-                                    # No FALLBACK_API_KEY: the fallback gets no proxy-held
-                                    # credential, never the first provider's key.
-                                    for credential_header in _CREDENTIAL_HEADERS:
-                                        current_headers.pop(credential_header, None)
-                                if fallback_host_header:
-                                    current_headers["host"] = fallback_host_header
-                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
-                                continue
-
-                        break
-
-                if upstream_res is None or upstream_res.is_error:
-                    status_code = upstream_res.status_code if upstream_res is not None else 503
-                    error_response = await _upstream_error_response(
-                        upstream_error_body,
-                        status_code,
-                        upstream_error_headers,
-                        client_api_format(path),
-                        no_reply_message if upstream_res is None else None,
-                        upstream_res.headers if upstream_res is not None else None,
-                    )
-                    if upstream_res is not None:
-                        try:
-                            await upstream_res.aclose()
-                        except Exception:  # nosec B110 noqa: S110
-                            # Security Note: Silently dropping upstream connection closure errors to prevent worker crashes
-                            pass
-                    AuditLogger.log_redaction_event(
-                        session_ref,
-                        vault.type_counters,
-                        path,
-                        virtual_key_id,
-                        status_code,
-                        request_id,
-                        applied_role_name=applied_role_name,
-                    )
-                    return error_response
-
-                AuditLogger.log_redaction_event(
-                    session_ref,
-                    vault.type_counters,
-                    path,
-                    virtual_key_id,
-                    upstream_res.status_code,
-                    request_id,
-                    applied_role_name=applied_role_name,
-                )
-
-                res_headers = _without_framing_headers(upstream_res.headers)
-
-                async def wrapped_stream() -> AsyncGenerator[bytes, None]:
-                    if upstream_res is None:
-                        raise RuntimeError("Expected upstream_res to be initialized")
-                    llm_shield_sse_active_streams.inc()
-                    client_format = native_format or client_api_format(path)
-                    try:
-                        if is_v3 and v3_cipher:
-                            from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import (
-                                StatelessStreamingLexer,
-                            )
-                            lexer = StatelessStreamingLexer(v3_cipher)
-                            try:
-                                async for chunk in upstream_io.guarded_stream(upstream_res.aiter_text()):
-                                    safe_chunk = lexer.feed_chunk(chunk)
-                                    if safe_chunk:
-                                        yield safe_chunk.encode("utf-8")
-                            except upstream_io.UpstreamStreamStopped:
-                                # Held text goes out on a failure too, as at a normal end,
-                                # and before the error event: nothing restored follows it.
-                                final_chunk = lexer.flush()
-                                if final_chunk:
-                                    yield final_chunk.encode("utf-8")
-                                raise
-                            final_chunk = lexer.flush()
-                            if final_chunk:
-                                yield final_chunk.encode("utf-8")
-                        elif native_format:
-                            async for b_chunk in rehydrate_native_stream(
-                                upstream_io.guarded_stream(upstream_res.aiter_bytes()), vault, native_format, path, request_id
-                            ):
-                                yield b_chunk
-                        else:
-                            async for b_chunk in rehydrate_sse_stream(
-                                upstream_io.guarded_stream(upstream_res.aiter_bytes()),
-                                vault,
-                                watermark_text=watermark_text,  # type: ignore
-                                path=path,
-                                request_id=request_id,
-                                client_format=client_format,
-                                hide_added_usage=hide_added_usage,
-                            ):
-                                yield b_chunk
-                    except upstream_io.UpstreamStreamStopped as stopped:
-                        # The provider failed or the stream ran out of time. The client gets
-                        # one error event and the end of the stream, not a cut connection.
-                        logger.warning("Upstream stream stopped early (%s)", stopped.code)
-                        yield upstream_io.stream_error_frames(client_format, stopped)
-                    except (GeneratorExit, asyncio.CancelledError):
-                        logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
-                        if x_session_id:
-                            try:
-                                if hasattr(vault_store, "clear_session_async"):
-                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
-                                else:
-                                    vault_store.clear_session(x_session_id, virtual_key_id)
-                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
-                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
-                        return
-                    finally:
-                        llm_shield_sse_active_streams.dec()
-                        await upstream_res.aclose()
-
-                return StreamingResponse(
-                    wrapped_stream(),
-                    status_code=upstream_res.status_code,
-                    headers=res_headers,
-                    media_type="application/x-ndjson" if native_format == "ollama" else "text/event-stream",
-                )
-            else:
-                attempt = 0
-                current_target_url = target_url
-                current_headers = dict(headers)
-                current_sni_hostname = sni_hostname
-                upstream_res = None
-                # The reply body, read with a size limit (an error body: its first 64 KiB).
-                upstream_body = b""
-                upstream_error_headers = dict(current_headers)
-                no_reply_message = None
-                is_fallback = False
-
-                while True:
-                    try:
-                        req = http_client.build_request(
-                            method=request.method,
-                            url=_with_query(current_target_url, scanned.query),
-                            headers=current_headers,
-                            content=redacted_bytes,
-                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
-                        )
-                        await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, upstream_body = await upstream_io.send_bounded(
-                            http_client,
-                            req,
-                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
-                            client_receive=request.receive,
-                        )
-                        upstream_res.raise_for_status()
-                        break
-                    except upstream_io.ClientGone:
-                        audit_ended_by_proxy(499)
-                        return _client_gone_response()
-                    except upstream_io.UpstreamStreamStopped as stopped:
-                        audit_ended_by_proxy(503)
-                        return _exchange_stopped_response(client_api_format(path), stopped)
-                    except upstream_io.UpstreamReplyTooLarge:
-                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
-                        audit_ended_by_proxy(502)
-                        return _upstream_reply_too_large_response(client_api_format(path))
-                    except (httpx.RequestError, httpx.HTTPStatusError) as err:
-                        logger.warning(
-                            "Upstream request attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
-                        )
-                        if isinstance(err, httpx.RequestError):
-                            no_reply_message = upstream_io.message_for_request_error(err)
-
-                        if isinstance(err, httpx.HTTPStatusError):
-                            upstream_res = err.response
-                            upstream_error_headers = dict(current_headers)
-
-                        status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
-                        if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
-                            break
-
-                        sleep_time = _retry_delay(err, attempt, max_retries)
-                        if sleep_time is not None:
-                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
-                            await asyncio.sleep(sleep_time)
-                            attempt += 1
-                            continue
-
-                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
-                            failover = await failover_target()
-                            if failover:
-                                fallback_url, fallback_host_header, current_sni_hostname = failover
-                                is_fallback = True
-                                attempt = 0
-                                current_target_url = _upstream_target(fallback_url, path, raw_path)
-                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
-                                if fallback_key:
-                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
-                                elif proxy_key_in_use:
-                                    # No FALLBACK_API_KEY: the fallback gets no proxy-held
-                                    # credential, never the first provider's key.
-                                    for credential_header in _CREDENTIAL_HEADERS:
-                                        current_headers.pop(credential_header, None)
-                                if fallback_host_header:
-                                    current_headers["host"] = fallback_host_header
-                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
-                                continue
-
-                        break
-
-                if upstream_res is None or upstream_res.is_error:
-                    status_code = upstream_res.status_code if upstream_res is not None else 503
-                    AuditLogger.log_redaction_event(
-                        session_ref,
-                        vault.type_counters,
-                        path,
-                        virtual_key_id,
-                        status_code,
-                        request_id,
-                        applied_role_name=applied_role_name,
-                    )
-                    return await _upstream_error_response(
-                        upstream_body if upstream_res is not None else None,
-                        status_code,
-                        upstream_error_headers,
-                        client_api_format(path),
-                        no_reply_message if upstream_res is None else None,
-                        upstream_res.headers if upstream_res is not None else None,
-                    )
-
-                AuditLogger.log_redaction_event(
-                    session_ref,
-                    vault.type_counters,
-                    path,
-                    virtual_key_id,
-                    upstream_res.status_code,
-                    request_id,
-                    applied_role_name=applied_role_name,
-                )
-
+            async def whole_reply(upstream_res: httpx.Response, upstream_body: bytes) -> Response:
+                """The client's reply to a whole body: of a request that asked for no stream, or of a
+                stream request the provider answered with one."""
                 res_headers = _without_framing_headers(upstream_res.headers)
                 upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
 
@@ -2924,12 +2622,330 @@ async def _proxy_catch_all_internal(
                         headers=res_headers,
                     )
 
+            if is_streaming:
+                attempt = 0
+                current_target_url = target_url
+                current_headers = dict(headers)
+                current_sni_hostname = sni_hostname
+                upstream_res = None
+                upstream_error_body: Optional[bytes] = None
+                # The credentials that were on the wire for the attempt whose body was kept.
+                # A later fallback switch rewrites current_headers; scrubbing with those would
+                # miss the credential the first provider echoed.
+                upstream_error_headers: Dict[str, Any] = dict(current_headers)
+                # What the client is told when no attempt got a reply at all.
+                no_reply_message: Optional[str] = None
+                is_fallback = False
+
+                while True:
+                    req = http_client.build_request(
+                        method=request.method,
+                        url=_with_query(current_target_url, scanned.query),
+                        headers=current_headers,
+                        content=redacted_bytes,
+                        extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                    )
+                    # The start of an error reply's body, read within the attempt's time limit.
+                    attempt_error_body: Optional[bytes] = None
+                    try:
+                        await _sign_for_bedrock(req, aws_sign)
+                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
+                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                        )
+                        upstream_res.raise_for_status()
+                        break
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
+                    except (httpx.RequestError, httpx.HTTPStatusError) as err:
+                        # Type, status and origin only: the path and query can hold a value.
+                        logger.warning(
+                            "Upstream streaming attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
+
+                        if isinstance(err, httpx.HTTPStatusError):
+                            upstream_res = err.response
+                            # The provider's reason; send_stream_bounded read it, then closed the reply.
+                            upstream_error_body = attempt_error_body or None
+                            upstream_error_headers = dict(current_headers)
+                            # MUST explicitly close the leaked stream to free the HTTP/2 connection pool
+                            await upstream_res.aclose()
+
+                        status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
+                        if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
+                            break
+
+                        sleep_time = _retry_delay(err, attempt, max_retries)
+                        if sleep_time is not None:
+                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
+                            await asyncio.sleep(sleep_time)
+                            attempt += 1
+                            continue
+
+                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
+                            failover = await failover_target()
+                            if failover:
+                                fallback_url, fallback_host_header, current_sni_hostname = failover
+                                is_fallback = True
+                                attempt = 0
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
+                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
+                                if fallback_key:
+                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
+                                elif proxy_key_in_use:
+                                    # No FALLBACK_API_KEY: the fallback gets no proxy-held
+                                    # credential, never the first provider's key.
+                                    for credential_header in _CREDENTIAL_HEADERS:
+                                        current_headers.pop(credential_header, None)
+                                if fallback_host_header:
+                                    current_headers["host"] = fallback_host_header
+                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
+                                continue
+
+                        break
+
+                if upstream_res is None or upstream_res.is_error:
+                    status_code = upstream_res.status_code if upstream_res is not None else 503
+                    error_response = await _upstream_error_response(
+                        upstream_error_body,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                        upstream_res.headers if upstream_res is not None else None,
+                    )
+                    if upstream_res is not None:
+                        try:
+                            await upstream_res.aclose()
+                        except Exception:  # nosec B110 noqa: S110
+                            # Security Note: Silently dropping upstream connection closure errors to prevent worker crashes
+                            pass
+                    AuditLogger.log_redaction_event(
+                        session_ref,
+                        vault.type_counters,
+                        path,
+                        virtual_key_id,
+                        status_code,
+                        request_id,
+                        applied_role_name=applied_role_name,
+                    )
+                    return error_response
+
+                provider_bytes = upstream_io.guarded_stream(upstream_res.aiter_bytes())
+                upstream_body = b""
+                one_reply = False
+                if native_format != OLLAMA and _is_json_type(upstream_res.headers.get("content-type")):
+                    # Not a stream, unless the provider gave its stream the wrong type.
+                    try:
+                        one_reply, upstream_body = await _read_one_reply(provider_bytes, request)
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
+                    except upstream_io.UpstreamReplyTooLarge:
+                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        audit_ended_by_proxy(502)
+                        return _upstream_reply_too_large_response(client_api_format(path))
+                    finally:
+                        if not upstream_body or one_reply:
+                            await upstream_res.aclose()
+                    provider_bytes = _with_start(upstream_body, provider_bytes)
+
+                AuditLogger.log_redaction_event(
+                    session_ref,
+                    vault.type_counters,
+                    path,
+                    virtual_key_id,
+                    upstream_res.status_code,
+                    request_id,
+                    applied_role_name=applied_role_name,
+                )
+
+                if one_reply:
+                    return await whole_reply(upstream_res, upstream_body)
+
+                res_headers = _without_framing_headers(upstream_res.headers)
+
+                async def wrapped_stream() -> AsyncGenerator[bytes, None]:
+                    if upstream_res is None:
+                        raise RuntimeError("Expected upstream_res to be initialized")
+                    llm_shield_sse_active_streams.inc()
+                    client_format = native_format or client_api_format(path)
+                    try:
+                        # The values of a JSON-RPC body travel in the body itself (see json_rpc).
+                        finish = json_rpc_restorer(v3_cipher) if is_v3 and v3_cipher else None
+                        if native_format:
+                            reader = rehydrate_native_stream(
+                                provider_bytes, vault, native_format, path, request_id, finish=finish
+                            )
+                        else:
+                            reader = rehydrate_sse_stream(
+                                provider_bytes,
+                                vault,
+                                # A JSON-RPC client reads no chat chunks: no watermark, as before.
+                                watermark_text=None if finish else watermark_text,
+                                path=path,
+                                request_id=request_id,
+                                client_format=client_format,
+                                hide_added_usage=hide_added_usage,
+                                finish=finish,
+                            )
+                        async for b_chunk in reader:
+                            yield b_chunk
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        # The provider failed or the stream ran out of time. The client gets
+                        # one error event and the end of the stream, not a cut connection.
+                        logger.warning("Upstream stream stopped early (%s)", stopped.code)
+                        yield upstream_io.stream_error_frames(client_format, stopped)
+                    except (GeneratorExit, asyncio.CancelledError):
+                        logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
+                        if x_session_id:
+                            try:
+                                if hasattr(vault_store, "clear_session_async"):
+                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
+                                else:
+                                    vault_store.clear_session(x_session_id, virtual_key_id)
+                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
+                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
+                        return
+                    finally:
+                        llm_shield_sse_active_streams.dec()
+                        await upstream_res.aclose()
+
+                return StreamingResponse(
+                    wrapped_stream(),
+                    status_code=upstream_res.status_code,
+                    headers=res_headers,
+                    media_type="application/x-ndjson" if native_format == OLLAMA else "text/event-stream",
+                )
+            else:
+                attempt = 0
+                current_target_url = target_url
+                current_headers = dict(headers)
+                current_sni_hostname = sni_hostname
+                upstream_res = None
+                # The reply body, read with a size limit (an error body: its first 64 KiB).
+                upstream_body = b""
+                upstream_error_headers = dict(current_headers)
+                no_reply_message = None
+                is_fallback = False
+
+                while True:
+                    try:
+                        req = http_client.build_request(
+                            method=request.method,
+                            url=_with_query(current_target_url, scanned.query),
+                            headers=current_headers,
+                            content=redacted_bytes,
+                            extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
+                        )
+                        await _sign_for_bedrock(req, aws_sign)
+                        upstream_res, upstream_body = await upstream_io.send_bounded(
+                            http_client,
+                            req,
+                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                            client_receive=request.receive,
+                        )
+                        upstream_res.raise_for_status()
+                        break
+                    except upstream_io.ClientGone:
+                        audit_ended_by_proxy(499)
+                        return _client_gone_response()
+                    except upstream_io.UpstreamStreamStopped as stopped:
+                        audit_ended_by_proxy(503)
+                        return _exchange_stopped_response(client_api_format(path), stopped)
+                    except upstream_io.UpstreamReplyTooLarge:
+                        logger.warning("Upstream reply passed MAX_UPSTREAM_RESPONSE_BYTES; returning 502")
+                        audit_ended_by_proxy(502)
+                        return _upstream_reply_too_large_response(client_api_format(path))
+                    except (httpx.RequestError, httpx.HTTPStatusError) as err:
+                        logger.warning(
+                            "Upstream request attempt failed (%s, %s)", _attempt_error(err), url_origin(current_target_url)
+                        )
+                        if isinstance(err, httpx.RequestError):
+                            no_reply_message = upstream_io.message_for_request_error(err)
+
+                        if isinstance(err, httpx.HTTPStatusError):
+                            upstream_res = err.response
+                            upstream_error_headers = dict(current_headers)
+
+                        status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
+                        if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
+                            break
+
+                        sleep_time = _retry_delay(err, attempt, max_retries)
+                        if sleep_time is not None:
+                            AuditLogger.log_upstream_retry_attempt(session_ref, request_id, virtual_key_id, attempt + 1, current_target_url, applied_role_name=applied_role_name)
+                            await asyncio.sleep(sleep_time)
+                            attempt += 1
+                            continue
+
+                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
+                            failover = await failover_target()
+                            if failover:
+                                fallback_url, fallback_host_header, current_sni_hostname = failover
+                                is_fallback = True
+                                attempt = 0
+                                current_target_url = _upstream_target(fallback_url, path, raw_path)
+                                fallback_host = current_sni_hostname or urlparse(fallback_url).hostname
+                                if fallback_key:
+                                    _replace_upstream_credential(current_headers, fallback_key, fallback_host, current_target_url)
+                                elif proxy_key_in_use:
+                                    # No FALLBACK_API_KEY: the fallback gets no proxy-held
+                                    # credential, never the first provider's key.
+                                    for credential_header in _CREDENTIAL_HEADERS:
+                                        current_headers.pop(credential_header, None)
+                                if fallback_host_header:
+                                    current_headers["host"] = fallback_host_header
+                                AuditLogger.log_provider_failover_triggered(session_ref, request_id, virtual_key_id, fallback_url, applied_role_name=applied_role_name)
+                                continue
+
+                        break
+
+                if upstream_res is None or upstream_res.is_error:
+                    status_code = upstream_res.status_code if upstream_res is not None else 503
+                    AuditLogger.log_redaction_event(
+                        session_ref,
+                        vault.type_counters,
+                        path,
+                        virtual_key_id,
+                        status_code,
+                        request_id,
+                        applied_role_name=applied_role_name,
+                    )
+                    return await _upstream_error_response(
+                        upstream_body if upstream_res is not None else None,
+                        status_code,
+                        upstream_error_headers,
+                        client_api_format(path),
+                        no_reply_message if upstream_res is None else None,
+                        upstream_res.headers if upstream_res is not None else None,
+                    )
+
+                AuditLogger.log_redaction_event(
+                    session_ref,
+                    vault.type_counters,
+                    path,
+                    virtual_key_id,
+                    upstream_res.status_code,
+                    request_id,
+                    applied_role_name=applied_role_name,
+                )
+
+                return await whole_reply(upstream_res, upstream_body)
+
     # Every other method, and a POST whose JSON root is not an object. Their bodies go out
     # with the proxy's key like any POST body, so they were scanned above (or refused);
     # body-less GET/DELETE/HEAD pass straight through. A POST here leaves the same
     # PROXY_TRAFFIC_EVENT as the same body sent with PUT (see _record_traffic).
     request.state.traffic_due = True
-    loop = asyncio.get_running_loop()
     body_bytes = scanned.content
     entities_detected = scanned.entities
     if enable_blast_radius_limits and entities_detected > 0:
@@ -3014,6 +3030,43 @@ async def _proxy_catch_all_internal(
         status_code=upstream_res.status_code,
         headers=_without_framing_headers(upstream_res.headers),
     )
+
+
+def _is_json_type(content_type: Optional[str]) -> bool:
+    return (content_type or "").partition(";")[0].strip().lower() == "application/json"
+
+
+async def _read_one_reply(source: AsyncIterator[bytes], request: Request) -> Tuple[bool, bytes]:
+    """(True, the whole body) when the body opens a JSON object or array, which no SSE stream does.
+
+    (False, what was read) otherwise; the rest is still in `source`. The body has the limits of a
+    reply that is not streamed: UpstreamReplyTooLarge past MAX_UPSTREAM_RESPONSE_BYTES, and
+    ClientGone when the client leaves.
+    """
+    limit = settings.MAX_UPSTREAM_RESPONSE_BYTES
+    pieces: List[bytes] = []
+    total = 0
+    is_json = False
+    async for piece in source:
+        pieces.append(piece)
+        total += len(piece)
+        if not is_json:
+            # Only the new piece: all before it was white space or a byte order mark.
+            start = piece.lstrip(b"\xef\xbb\xbf \t\r\n")[:1]
+            is_json = start in (b"{", b"[")
+            if start and not is_json or total > settings.MAX_SSE_LINE_LENGTH and not start:
+                break
+        if limit and 0 < limit < total:
+            raise upstream_io.UpstreamReplyTooLarge()
+        if await request.is_disconnected():
+            raise upstream_io.ClientGone()
+    return is_json, b"".join(pieces)
+
+
+async def _with_start(start: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    yield start
+    async for piece in rest:
+        yield piece
 
 
 async def _reply_holds_canary(check: Callable[[Any, str], bool], reply: Any) -> bool:
@@ -3232,6 +3285,8 @@ def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, ciph
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
+            elif key in LOGPROB_KEYS and (spelled := token_text(value)) and redact_model_originated_text(spelled, vault) != spelled:
+                out[key] = None  # tokens that spell a value no scan can match one by one
             elif key in sealed and isinstance(value, str):
                 out[key] = value  # a signature or encrypted reasoning the provider verifies
             elif key == "_shield_val" and authentic_pair:

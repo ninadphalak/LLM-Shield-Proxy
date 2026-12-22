@@ -13,6 +13,8 @@ follow a list of known shapes, so a field a provider adds is restored like the o
 - A string that is JSON text (`arguments` and `partial_json` by name, and any other string that
   starts with `{` or `[` and parses as JSON) is restored with the values escaped for a JSON
   string, so the client can still parse it. Every other string gets the values as they are.
+- Log probabilities repeat the text token by token: where a restore changes the text, the token
+  list beside it is dropped (see `logprobs.py`).
 - Every restore draws on one budget, so a reply that repeats one short stand-in cannot grow
   without bound. Past it the budget raises and the caller answers 502. A string that holds no
   stand-in is passed on as it is, without a call: a long base64 image or audio string is not
@@ -34,6 +36,7 @@ from typing import AbstractSet, Any, Dict, List, Optional, Protocol, Tuple
 
 import orjson
 
+from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.streaming import _is_sealed, _is_sealed_reasoning, json_escaped_vault, sealed_keys
 
 # Bounds the walk so a crafted reply cannot make it unbounded. The walk counts from the root:
@@ -194,6 +197,8 @@ class _Walk:
                 out[key] = self.string(value, key in _JSON_TEXT_KEYS)
             else:
                 out[key] = self.node(value, in_arguments or key in TOOL_ARGUMENT_KEYS, key)
+        if not in_arguments and (node.get("logprobs") or node.get("logprobsResult")):
+            match_text(out, out != node, lambda text: self.string(text, False))
         return out
 
 
