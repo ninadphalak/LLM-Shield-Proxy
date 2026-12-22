@@ -113,7 +113,8 @@ def test_no_character_beside_a_stand_in_stops_the_restore(token):
         for char in odd:
             text = f"a {char}{token}{char} b"
             want = view.rehydrate(text)
-            assert view.rehydrate(text, max_output_bytes=60) == want
+            for limit in (36, 60):  # the bytes are counted before, and at, the first restore
+                assert view.rehydrate(text, max_output_bytes=limit) == want
             buffer = SSERehydrationBuffer(view, max_output_bytes=60)
             at = 3 + len(token)
             got = [buffer.process_delta_text(part) for part in (text[:3], text[3:at], text[at:])]
