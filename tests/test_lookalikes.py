@@ -53,6 +53,7 @@ LOOKALIKES = [
     "Lot 2023-0441-B passed inspection.",
     "Batch code 6770657476441275 failed the checksum.",
     "ISBN 978-0-306-40615-7 for the citation.",
+    "Batch 12 6770657476441275 and lot 1 9900123456789015.",
 ]
 
 
@@ -99,6 +100,26 @@ STILL_REPLACED = {
 def test_the_real_value_of_the_same_shape_is_still_replaced(name, httpx_mock):
     text, value = STILL_REPLACED[name]
     assert value not in _forwarded(text, httpx_mock)
+
+
+CARDS = {
+    "Visa": ("4111111111111111", "4111 1111 1111 1111"),
+    "Mastercard": ("5555555555554444", "5555 5555 5555 4444"),
+    "Amex": ("378282246310005", "3782 822463 10005"),
+}
+
+
+@pytest.mark.parametrize("card", [form for forms in CARDS.values() for form in forms])
+@pytest.mark.parametrize("joint", [" ", "-"])
+@pytest.mark.parametrize("stray", ["1", "12", "123", "1 2"])
+def test_a_card_after_stray_digits_is_replaced(stray, joint, card, httpx_mock):
+    sent = _forwarded(f"qty {stray}{joint}{card} ok", httpx_mock)
+    assert card not in sent and card[-5:] not in sent, sent
+    assert sent.startswith("qty ") and sent.endswith(" ok"), sent
+
+
+def test_only_the_card_is_replaced(httpx_mock):
+    assert _forwarded("qty 1 4111111111111111 ok", httpx_mock) == "qty 1 [CREDIT_CARD_1] ok"
 
 
 def test_redact_lookalikes_replaces_them_as_before(httpx_mock, monkeypatch):
