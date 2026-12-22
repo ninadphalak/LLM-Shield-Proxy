@@ -65,8 +65,6 @@ from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
     PinnedTarget,
-    evaluate_url,
-    find_urls,
     resolve_pinned_target,
     scan_arguments,
 )
@@ -669,7 +667,7 @@ async def _process_single_call(
     # record could name the tool; it resolved every argument URL a second time, which
     # doubled outbound DNS on every allowed call. `tool_name` is in this record instead.
     try:
-        await scan_arguments(params, egress_policy)
+        checked = await scan_arguments(params, egress_policy)
     except EgressPolicyViolationError as exc:
         AuditLogger.log_security_event(
             event_type="mcp_egress_policy_violation",
@@ -717,8 +715,8 @@ async def _process_single_call(
     # Only the DIFFERENCE is evaluated, so a payload sanitization did not rewrite -- the
     # overwhelming majority -- costs no additional DNS at all.
     try:
-        for introduced in set(find_urls(forward_params)) - set(find_urls(params)):
-            await evaluate_url(introduced, egress_policy)
+        if forward_params != params:
+            await scan_arguments(forward_params, egress_policy, checked=checked)
     except EgressPolicyViolationError as exc:
         AuditLogger.log_security_event(
             event_type="mcp_egress_policy_violation",

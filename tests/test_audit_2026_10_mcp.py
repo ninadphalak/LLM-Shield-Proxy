@@ -394,3 +394,12 @@ def test_find_urls_reads_keys_at_every_depth_within_the_bound():
     assert find_urls(nested) == ["http://93.184.216.34/deep"]
     with pytest.raises(EgressPolicyViolationError):
         find_urls({"k": nested})
+
+
+@pytest.mark.parametrize("address", ["fec0::1", "feff::1", "2001:2::1", "100:0:0:1::1", "3fff:fff::1", "5f00::1"])
+def test_a_special_purpose_ipv6_address_is_refused(httpx_mock, address):
+    _override({"allowed_tools": ["fetch"]})
+    url = f"http://[{address}]/x"
+    for response in (_post(_call(arguments={"url": url})), _post(_call(), upstream=url)):
+        assert response.json()["error"]["code"] == -32003
+    assert httpx_mock.get_requests() == []
