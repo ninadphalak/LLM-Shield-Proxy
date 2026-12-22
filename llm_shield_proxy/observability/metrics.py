@@ -2,7 +2,7 @@
 
 import re
 import threading
-from typing import Any, FrozenSet, Set, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
 
 from prometheus_client import Counter, Gauge, Histogram
 
@@ -37,6 +37,16 @@ def model_label(model: Any) -> str:
     return name
 
 
+def token_count(value: Any) -> Optional[int]:
+    """`value` as it may be written to a metric, an audit record or telemetry: a whole number
+    from 0 up, or None. A provider's reply can hold any JSON value where a count belongs."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 class _TokensCounter(Counter):
     """llm_shield_tokens_total, with a limit on the series that requests can create.
 
@@ -63,6 +73,12 @@ class _TokensCounter(Counter):
             key, model = self._admit(str(labelkwargs["virtual_key_id"]), model_label(labelkwargs["model"]))
             labelkwargs.update(virtual_key_id=key, model=model)
         return super().labels(*labelvalues, **labelkwargs)
+
+    def inc(self, amount: Any = 1, exemplar: Optional[Dict[str, str]] = None) -> None:
+        """Adds `amount` when it is a token count (see `token_count`); nothing otherwise."""
+        count = token_count(amount)
+        if count is not None:
+            super().inc(count, exemplar)
 
     def _is_configured(self, key: str) -> bool:
         """Whether `key` is the fingerprint of a key in VALID_VIRTUAL_KEYS."""
