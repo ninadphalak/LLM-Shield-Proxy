@@ -98,10 +98,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them or in that question. A number that a word gave away is replaced in
-  every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in a later one is sent, unless it answers
-  a question as above. A phone or card
+  Two groups of four digits need the word near them or in that question. A number that a word gave
+  away is replaced in every text of the request and in later requests of the session, where it is
+  written the same and stands alone. With no session and no labelled place in the request, it is
+  sent, unless it answers a question as above. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
 
@@ -193,10 +193,20 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
-- A password, key, date of birth or address found after its label is also
-  replaced where the same value, 8 characters or longer, stands again without the label in
-  the same text (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). A repeat in another
-  field or message, a shorter value, or a repeat inside a longer word is NOT replaced.
+- A password, key, date of birth, address, phone, SSN or card number that is found by what
+  stands beside it (a label, a heading, the name of its JSON field) is also replaced where the
+  same value of 4 characters or more stands alone in any other text of the request, and in later
+  requests of the same session (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). The
+  other place must have the value exactly as it was found: `555 0132` is not `5550132`. NOT
+  replaced in other messages: a value of letters only, or of words of letters joined by one
+  space, dot, comma, apostrophe, slash or hyphen (`password: summer`), a day without a year, a
+  number of fewer than six digits (a year, or a PIN such as `4821` repeated without its label), and a
+  value inside a longer word or number. A number in a typed JSON field (`"id": 5550132` in an
+  Anthropic tool input) is checked for a card only. In JSON that is text, such as the arguments of
+  an OpenAI tool call, a known number is replaced like any other, and the text stays valid JSON. In the
+  same text a password, key, date or address of 8 characters or more is replaced also when it
+  is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
+  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
@@ -354,9 +364,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   a placeholder.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
   the values.
-- The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
-  apply this rule to a URL that goes on from one event to the next. Use the HTTP proxy for streamed
-  replies.
+- The Envoy `ext_proc` listener reads a streamed reply as events, with the same reader as the HTTP
+  proxy. An event in which a value is restored is written again, so the spaces in its JSON can
+  differ from the provider's. Any other reply, also a Gemini reply that arrives as one JSON array,
+  is held until it is complete and restored as a reply that is not streamed.
 - A URL is read within one text field. One that starts in one content block or field of a reply and
   goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
@@ -554,8 +565,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   tables of the installed `idna` package, so a character newer than those tables is not mapped.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
-- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
-  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
+- On Envoy `ext_proc` a request is refused with `HTTP 503` when the scan of its URL or body fails:
+  unlike the HTTP listener, `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there. When the
+  scan of the headers fails, `FAIL_CLOSED` refuses the request with `HTTP 503`, and `FAIL_OPEN` removes
+  the headers it could not scan and lets the request go on, as on the HTTP listener.
+- On Envoy `ext_proc` any other error in the listener, or an answer later than Envoy's
+  `message_timeout`, is left to Envoy's `failure_mode_allow`. With `false` Envoy answers `HTTP 500`, or
+  `504` for the late answer, and forwards nothing. With `true` it forwards the request unprocessed.
+- On Envoy `ext_proc` the listener sees only what Envoy sends it: with `request_body_mode: NONE` nothing
+  in the body is replaced, and with `request_header_mode: SKIP` nothing in the URL and the headers.
+- On Envoy `ext_proc` only text and JSON replies are read. A reply of another type, or one that is
+  compressed although the listener removes `accept-encoding`, passes through as it is.
+  That needs `response_header_mode: SEND`, as in the samples: without the headers of the reply the
+  listener cannot tell its type, and can change its bytes.
+- On Envoy `ext_proc` a reply that is not streamed and ends with HTTP trailers reaches the client as `200`
+  with an empty body. Envoy drops the trailers of an HTTP/1.1 provider unless `enable_trailers` is set.
 
 ## Audit and attestation evidence is bounded
 

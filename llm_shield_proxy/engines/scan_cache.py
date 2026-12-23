@@ -223,6 +223,11 @@ def _detector_state() -> Tuple[Any, ...]:
     )
 
 
+def state_digest(state: Tuple[Any, ...]) -> str:
+    """The same for the same `_detector_state` in every process."""
+    return hashlib.blake2b(repr((sorted(state[1]), *state[2:])).encode("utf-8", "surrogatepass"), digest_size=8).hexdigest()
+
+
 def _fingerprint(profile: Any, masking_mode: Any) -> bytes:
     """A digest of everything the detectors' result depends on, besides the text."""
     from llm_shield_proxy.engines.pii_engine import pii_engine
