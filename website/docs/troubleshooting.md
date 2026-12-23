@@ -49,4 +49,4 @@ The official Helm chart enforces `readOnlyRootFilesystem: true` in the pod's `se
 LLM-Shield-Proxy operates entirely in memory and logs to `stdout` by default, making it fully compatible with a read-only filesystem.
 
 **If you encounter "Read-only file system" errors:**
-You have likely configured the proxy to write files locally (e.g., setting a local `AUDIT_DURABLE_PATH` for audit logs). You must mount an `emptyDir` or Persistent Volume to that specific path in your Kubernetes deployment. Do not disable `readOnlyRootFilesystem`.
+You have likely configured the proxy to write files locally (e.g., setting a local `AUDIT_DURABLE_PATH` for audit logs). Mount a Persistent Volume at that folder with the chart's `extraVolumes` and `extraVolumeMounts`, as in [Files and disks](deployment.md#files-and-disks). An `emptyDir` works too, but its files are deleted with the pod. Do not disable `readOnlyRootFilesystem`.

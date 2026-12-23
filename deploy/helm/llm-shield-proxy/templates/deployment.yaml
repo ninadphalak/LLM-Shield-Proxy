@@ -75,7 +75,7 @@ spec:
             - "--host"
             - "0.0.0.0"
             - "--port"
-            - {{ .Values.service.httpPort | quote }}
+            - "8000"
             - "--tls-cert-file"
             - "/var/run/llm-shield-webhook/tls.crt"
             - "--tls-key-file"
@@ -83,10 +83,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.httpPort }}
-              protocol: TCP
-            - name: grpc
-              containerPort: {{ .Values.service.grpcPort }}
+              containerPort: 8000
               protocol: TCP
           env:
             - name: AUDIT_LOG_FORMAT
@@ -205,6 +202,9 @@ spec:
             - name: ext-proc-socket
               mountPath: /var/run/llm-shield
             {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -217,6 +217,9 @@ spec:
         {{- if .Values.extProc.enabled }}
         - name: ext-proc-socket
           emptyDir: {}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

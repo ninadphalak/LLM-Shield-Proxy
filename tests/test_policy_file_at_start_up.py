@@ -248,6 +248,33 @@ def test_a_link_at_the_default_path_whose_target_is_gone_stops_the_start(policie
     assert str(policies) in text and "could not be read" in text
 
 
+def test_a_configmap_update_is_applied(policies, monkeypatch):
+    """Kubernetes writes each version of a mounted ConfigMap to a folder of its own and moves a link to it."""
+    mount = policies.parent / "mount"
+    mount.mkdir()
+
+    def publish(version: str, text: str) -> None:
+        (mount / version).mkdir()
+        (mount / version / "policies.yaml").write_text(text, encoding="utf-8")
+        (mount / "..data_tmp").symlink_to(version, target_is_directory=True)
+        if os.name == "nt" and (mount / "..data").exists():
+            (mount / "..data").rmdir()  # Windows does not replace a link to a folder
+        os.replace(mount / "..data_tmp", mount / "..data")
+
+    try:
+        publish("..v1", SOUND)
+        (mount / "policies.yaml").symlink_to(Path("..data") / "policies.yaml")
+    except OSError:
+        pytest.skip("this user may not make symbolic links")
+    monkeypatch.setattr(settings, "POLICIES_FILE_PATH", str(mount / "policies.yaml"))
+    check_before_serving(settings)
+    assert settings._flattened_policies[KEY_ONE] == {"MAX_PAYLOAD_SIZE_BYTES": 20}
+
+    publish("..v2", SOUND.replace("20", "30"))
+    settings.reload_policies()
+    assert settings._flattened_policies[KEY_ONE] == {"MAX_PAYLOAD_SIZE_BYTES": 30}
+
+
 def test_an_unchanged_file_is_not_applied_or_reported_again(policies, monkeypatch, caplog):
     policies.write_text(f"{ROLES}virtual_keys:\n  {KEY_ONE}: smal\n  {KEY_TWO}: big\n", encoding="utf-8")
     assert len(_start_warnings(caplog, monkeypatch)) == 1
