@@ -2168,7 +2168,7 @@ def _issued_lengths(digits: str) -> Set[int]:
 
 # The digits that go on after a card shape, as the shape writes them. A card that starts in the
 # shape ends at most 18 digits after it, and has at most four stray digits after that.
-_DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH_1_8 + r"?[0-9]){1,23}")
+_DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
 _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 

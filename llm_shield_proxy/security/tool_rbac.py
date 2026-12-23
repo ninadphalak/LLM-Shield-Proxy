@@ -130,13 +130,24 @@ class RedisPolicyResolver(BasePolicyResolver):
     async def resolve_policy(self, virtual_key: str) -> dict:
         key = f"shield:rbac:{virtual_key}"
         data = await self.redis_client.get(key)
-        if data:
-            return orjson.loads(data)
-        return {"allowed_tools": [], "blocked_tools": []}
+        if not data:
+            return {"allowed_tools": [], "blocked_tools": []}
+        policy = orjson.loads(data)
+        try:
+            return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
+        except _NoPolicyInAnswer as e:
+            # Not cached: Redis is read again on the next call.
+            AuditLogger.log_security_event(
+                event_type="rbac_fetch_failure",
+                severity="WARNING",
+                details={"reason": e.reason, "error_type": type(e).__name__},
+                virtual_key_id=get_virtual_key_id(virtual_key)
+            )
+            return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
 
 
 class _NoPolicyInAnswer(ValueError):
-    """OPA answered, but with no policy. ``reason`` is a fixed string, safe to log."""
+    """The policy source answered, but with no policy. ``reason`` is a fixed string, safe to log."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -153,21 +164,26 @@ def _holds_a_policy_key(result: dict) -> bool:
     return any(key in result for key in _TOOL_KEYS) or any(result.get(key) is not None for key in _OTHER_POLICY_KEYS)
 
 
-def _policy_from_opa_answer(answer: Any) -> dict:
-    """The policy object in OPA's answer. OPA leaves ``result`` out when the decision is undefined.
+def _with_a_known_key(policy: dict, source: str) -> dict:
+    """``policy`` as it is. Every resolver that reads a stored or computed policy calls this.
 
     ``{}`` is a policy with empty lists. An object with keys, none of which the proxy reads (a
-    misspelled key, another rule's result), is not a policy.
+    misspelled key, another rule's result), is not a policy. ``source`` is a fixed string, for the log.
     """
+    if policy and not _holds_a_policy_key(policy):
+        known = ", ".join(_TOOL_KEYS + _OTHER_POLICY_KEYS)
+        raise _NoPolicyInAnswer(f"{source} has a value for none of the policy keys: {known}")
+    return policy
+
+
+def _policy_from_opa_answer(answer: Any) -> dict:
+    """The policy object in OPA's answer. OPA leaves ``result`` out when the decision is undefined."""
     if not isinstance(answer, dict) or "result" not in answer:
         raise _NoPolicyInAnswer("OPA answered without a result")
     policy = answer["result"]
     if not isinstance(policy, dict):
         raise _NoPolicyInAnswer("OPA result is not a policy object")
-    if policy and not _holds_a_policy_key(policy):
-        known = ", ".join(_TOOL_KEYS + _OTHER_POLICY_KEYS)
-        raise _NoPolicyInAnswer(f"OPA result has a value for none of the policy keys: {known}")
-    return policy
+    return _with_a_known_key(policy, "OPA result")
 
 
 class OPAPolicyResolver(AbstractCachingPolicyResolver):
@@ -236,6 +252,7 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
             policy = inner.get("policy") if isinstance(inner, dict) else None
             if not isinstance(policy, dict):
                 raise ValueError("Vault response has no policy object")
+            policy = _with_a_known_key(policy, "Vault policy")
 
             expiration = time.time() + settings.RBAC_CACHE_TTL_SECONDS
             async with self._cache_lock:
@@ -243,10 +260,11 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
                     self._cache.popitem(last=False)
                 self._cache[virtual_key] = (policy, expiration)
         except Exception as e:
+            reason = e.reason if isinstance(e, _NoPolicyInAnswer) else "Vault fetch failed"
             AuditLogger.log_security_event(
                 event_type="rbac_fetch_failure",
                 severity="WARNING",
-                details={"reason": "Vault fetch failed", "error_type": type(e).__name__},
+                details={"reason": reason, "error_type": type(e).__name__},
                 virtual_key_id=get_virtual_key_id(virtual_key)
             )
             policy = {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}

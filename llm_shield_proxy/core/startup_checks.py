@@ -203,16 +203,118 @@ def configured_audit_key(settings: Any) -> Any:
         ) from None
 
 
-def refusal_before_workers(settings: Any) -> str:
-    """The refusal line of the two checks that would stop every worker process, or "".
+def refusal_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...] = ()) -> str:
+    """The refusal line for what can be decided without the app, or "".
 
-    uvicorn runs several workers in processes of their own and starts a stopped one again, so
-    the command looks before it starts them."""
+    uvicorn runs several workers in processes of their own. When one refuses to start, the
+    parent ends with exit status 0 or starts the worker again, so the command looks before it
+    starts them. It must stay cheap: it does not import the detection engine or api.main, load
+    a model or contact a service. What only those can tell is left to the workers.
+    ``inbound_tls`` is the certificate, key and client CA file of a server that serves https."""
+    import logging
+
+    before = logging.root.manager.disable
+    logging.disable(logging.WARNING)  # each worker logs its warnings itself
     try:
-        configured_audit_key(settings)
+        _check_before_workers(settings, inbound_tls)
     except StartupRefusal as refused:
         return str(refused)
-    return settings.load_policies_at_start()[0]
+    finally:
+        logging.disable(before)
+    return ""
+
+
+def _check_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...]) -> None:
+    """Only rules a worker's own function decides, called here, and "the file can be read"."""
+    from importlib.util import find_spec
+
+    from llm_shield_proxy.engines.document_scan import reader_problem
+    from llm_shield_proxy.security.key_strength import weak_key_refusal
+
+    if inbound_tls:
+        _check_inbound_tls(*inbound_tls)
+    configured_audit_key(settings)
+    _check_audit_log(settings)
+    _check_files_are_readable(settings)
+    name_service_problem = ""
+    if (settings.NER_PLUGIN_URL or "").strip():
+        from llm_shield_proxy.engines.ner_plugin import url_problem
+
+        name_service_problem = url_problem(settings.NER_PLUGIN_URL.strip())
+    refusal = (
+        settings.load_policies_at_start()[0]
+        # The two libraries are looked up first: importing them takes time and memory.
+        or (reader_problem() if find_spec("pypdf") is None else "")
+        or (bedrock_sigv4_check(settings)[0] if find_spec("botocore") is None else "")
+        or name_service_problem
+        or query_forward_refusal(settings)
+        # With Vault on the key can come from there, so only a worker knows it.
+        or ("" if settings.ENABLE_VAULT_SECRETS else weak_key_refusal(settings.SHIELD_ENCRYPTION_KEY, settings.removed_settings_text()))
+    )
+    if refusal:
+        raise StartupRefusal(refusal)
+
+
+def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
+    """Load the files with the function uvicorn's workers use."""
+    import ssl
+
+    try:
+        with open(key, "rb") as stream:
+            if b"ENCRYPTED" in stream.read():
+                return  # the server asks for the password; asking here too would be one time more
+        from uvicorn.config import create_ssl_context
+
+        create_ssl_context(cert, key, None, ssl.PROTOCOL_TLS_SERVER, ssl.CERT_NONE, client_ca, None)
+    except (ImportError, TypeError):
+        return  # another uvicorn: its workers decide
+    except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
+        raise StartupRefusal(
+            f"The files for inbound TLS cannot be used ({type(exc).__name__}). "
+            "Fix TLS_CERT_FILE, TLS_KEY_FILE and CLIENT_CA_FILE, or the options that name them."
+        ) from exc
+
+
+def _check_audit_log(settings: Any) -> None:
+    from llm_shield_proxy.observability import audit_sink
+
+    path = settings.AUDIT_DURABLE_PATH or ""
+    before_placeholder, placeholder, _ = path.partition("{")
+    try:
+        if placeholder:
+            # {pid} or {instance_id}: each worker opens a file of its own, never this process. A
+            # sink makes the folder of its file and nothing else until the first record.
+            audit_sink.JSONLFileAuditSink(before_placeholder + "x")
+        else:
+            audit_sink.open_durable_sink(settings.AUDIT_DURABILITY, path)
+    except audit_sink.SINK_ERRORS as exc:
+        raise StartupRefusal(audit_sink.sink_refusal(exc)) from exc
+
+
+def _check_files_are_readable(settings: Any) -> None:
+    """The files a worker is sure to open with these settings. Their content is the worker's to judge."""
+    import os
+
+    client = ("OUTBOUND_CLIENT_CERT", "OUTBOUND_CLIENT_KEY")
+    client_used = all(getattr(settings, name) for name in client)
+    if settings.ENABLE_MTLS and not client_used:
+        client, client_used = ("SSL_CLIENT_CERT_PATH", "SSL_CLIENT_KEY_PATH"), True
+    for name, used in (
+        ("CUSTOM_REGEX_PATH", settings.CUSTOM_REGEX_ON_ERROR != "warn"),
+        ("ONNX_MODEL_PATH", settings.ENABLE_TIER3_ONNX_NER),
+        ("CA_BUNDLE_FILE", not settings.INSECURE_SKIP_VERIFY),  # a folder is allowed
+        *((name, client_used) for name in client),
+    ):
+        path = getattr(settings, name)
+        if not (used and path) or (name == "CA_BUNDLE_FILE" and os.path.isdir(path)):
+            continue
+        try:
+            with open(path, "rb") as stream:
+                stream.read(1)
+        except OSError as exc:
+            raise StartupRefusal(
+                f"The file {name} names cannot be read ({type(exc).__name__}). Fix the path or the file's permissions."
+            ) from exc
 
 
 def check_before_serving(settings: Any) -> None:
@@ -263,15 +365,9 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(ner_plugin_refusal)
     if ner_plugin_warning:
         server_log.warning("%s", ner_plugin_warning)
-    # A credential never travels in a forwarded query (a per-key value ignores such a name).
-    from llm_shield_proxy.core.config import credential_query_names
-
-    refused = credential_query_names(settings.QUERY_FORWARD_ALLOW)
-    if refused:
-        raise StartupRefusal(
-            f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
-            "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
-        )
+    refusal = query_forward_refusal(settings)
+    if refusal:
+        raise StartupRefusal(refusal)
     refusal, warning = redaction_choices_check(settings, pii_engine)
     if refusal:
         raise StartupRefusal(refusal)
@@ -293,6 +389,21 @@ def check_before_serving(settings: Any) -> None:
         server_log.warning("%s", problem)
     report_unknown_setting_names(settings, server_log)
     server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+def query_forward_refusal(settings: Any) -> str:
+    """The refusal line for a credential name in QUERY_FORWARD_ALLOW, or "".
+
+    A credential never travels in a forwarded query (a per-key value ignores such a name)."""
+    from llm_shield_proxy.core.config import credential_query_names
+
+    refused = credential_query_names(settings.QUERY_FORWARD_ALLOW)
+    if not refused:
+        return ""
+    return (
+        f"QUERY_FORWARD_ALLOW lists {', '.join(refused)}, which names a credential, and a credential "
+        "never travels in a forwarded query. Remove the name from QUERY_FORWARD_ALLOW."
+    )
 
 
 def custom_pattern_name_check(settings: Any, engine: Any) -> Tuple[str, str]:

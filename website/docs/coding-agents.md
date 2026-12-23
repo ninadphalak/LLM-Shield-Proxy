@@ -36,7 +36,9 @@ Options for the command itself go before the agent's name.
 What it does on each run:
 
 - **Starts the proxy on `127.0.0.1` only**, on a free port, with one worker and a client key made
-  for this run. Nothing else on the network can reach it.
+  for this run. Nothing else on the network can reach it. The agent reaches it over plain http, so
+  `TLS_CERT_FILE`, `TLS_KEY_FILE` and `CLIENT_CA_FILE` are not used for the run, and one line says so
+  when they are set in your environment. A proxy you start yourself still uses them.
 - **Points the agent at the proxy.** Claude Code gets `ANTHROPIC_BASE_URL` and
   `ANTHROPIC_AUTH_TOKEN`, in its environment and in a settings file passed with `--settings`, which
   wins over the `env` block of your own settings files. A `CLAUDE_CODE_USE_BEDROCK`,
