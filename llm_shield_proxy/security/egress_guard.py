@@ -58,8 +58,8 @@ AsyncResolver = Callable[[str], Awaitable[List[str]]]
 # Baseline denylist: RFC 1918 private space, loopback, link-local / cloud metadata
 # (169.254.169.254 lives here), CGNAT, IETF special-purpose/documentation ranges, and
 # their IPv6 equivalents. Applied on every policy regardless of mode -- no policy key
-# re-opens these ranges, `additional_denied_cidrs` only adds more. The one address they do
-# not apply to is the MCP server the operator configured (`resolve_pinned_target`).
+# re-opens these ranges, `additional_denied_cidrs` only adds more. The MCP server the
+# operator configured may be in OPERATOR_CIDRS, see `resolve_pinned_target`.
 BASELINE_DENIED_CIDRS: Sequence[str] = (
     "0.0.0.0/8",  # "this" network
     "10.0.0.0/8",  # RFC 1918
@@ -90,6 +90,13 @@ BASELINE_DENIED_CIDRS: Sequence[str] = (
     "fec0::/10",  # site-local, deprecated but still private (RFC 3879)
     "ff00::/8",  # multicast
 )
+# Where an operator may run the MCP server of UPSTREAM_MCP_BASE_URL. All other ranges above stay
+# denied for it, so a name whose DNS someone else controls cannot lead to link-local addresses.
+OPERATOR_CIDRS: Sequence[str] = (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "::1/128", "fc00::/7",
+)
+# Cloud metadata services inside those ranges: Alibaba Cloud, AWS, Google Cloud.
+_METADATA_CIDRS = ("100.100.100.200/32", "fd00:ec2::/32", "fd20:ce::254/128")
 
 DEFAULT_DNS_TIMEOUT_SECONDS = 2.0
 MAX_WALK_DEPTH = 20
@@ -149,7 +156,8 @@ _MAX_CURL_HOSTS = 100  # from one pattern
 _MAX_CURL_HOSTS_IN_CALL = 1000
 _MAX_ADDED_LOOKUPS = 32  # names in one call
 # Loopback and the metadata service of Google Cloud: refused without a lookup.
-_DENIED_NAME = re.compile(r"(?:.+\.)?localhost|metadata\.google\.internal|metadata\.goog")
+_METADATA_NAME = re.compile(r"metadata\.google\.internal|metadata\.goog")
+_DENIED_NAME = re.compile(rf"(?:.+\.)?localhost|{_METADATA_NAME.pattern}")
 # A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
 _NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|(?:[0-9a-z._\-]|[^\x00-\x7f\s])++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
 # "No such name" and "no address for it"; some systems lack the second constant.
@@ -173,6 +181,7 @@ class CompiledEgressPolicy:
     mode: str
     denied_networks: tuple
     allowed_domains: tuple
+    operator_set: bool = False  # the URL is the operator's own: OPERATOR_CIDRS are open
 
 
 def compile_policy(policy: Optional[dict]) -> CompiledEgressPolicy:
@@ -294,6 +303,19 @@ BASELINE_DENIED_NETWORKS: tuple = tuple(
 )
 
 
+_OPERATOR_NETWORKS = tuple(map(ipaddress.ip_network, OPERATOR_CIDRS))
+_METADATA_NETWORKS = tuple(map(ipaddress.ip_network, _METADATA_CIDRS))
+
+
+def _operator_may_use(ip_str: str) -> bool:
+    """Whether the address itself, not one it carries, is in OPERATOR_CIDRS and no metadata service."""
+    try:
+        ip = _normalize(ipaddress.ip_address(ip_str))
+    except ValueError:
+        return False
+    return any(ip in net for net in _OPERATOR_NETWORKS) and not any(ip in net for net in _METADATA_NETWORKS)
+
+
 def is_public_ip(ip_str: str) -> bool:
     """True when `ip_str` parses and falls outside every baseline-denied range.
 
@@ -390,7 +412,10 @@ async def _check_host(
     # DNS Rebinding Protection: inspect every resolved IP, not just the first -- a
     # rebinding attacker only needs one record to point at a blocked target.
     for ip_str in candidate_ips:
-        blocked_net = _blocking_network(ip_str, compiled.denied_networks)
+        denied = compiled.denied_networks
+        if compiled.operator_set and _operator_may_use(ip_str):
+            denied = denied[len(BASELINE_DENIED_NETWORKS) :]  # those of the policy remain
+        blocked_net = _blocking_network(ip_str, denied)
         if blocked_net is not None:
             raise EgressPolicyViolationError(
                 url=url,
@@ -482,13 +507,13 @@ async def resolve_pinned_target(
     open, which is the whole vulnerability the pin exists to close.
 
     `operator_set` is for a URL from the proxy's own configuration, never for one a client
-    sent. Like EGRESS_GATEWAY_URL it may name any address, so the baseline ranges do not
-    apply. The rules in `policy` do, and the pin.
+    sent. It may name an address in OPERATOR_CIDRS. The other baseline ranges, the rules in
+    `policy` and the pin hold for it too.
     """
-    compiled = compile_policy(policy)
-    if operator_set:
-        compiled = replace(compiled, denied_networks=compiled.denied_networks[len(BASELINE_DENIED_NETWORKS) :])
-    candidate_ips = await _check_host(url, extract_host(url), compiled, resolver, timeout)
+    compiled, host = replace(compile_policy(policy), operator_set=operator_set), extract_host(url)
+    if operator_set and _METADATA_NAME.fullmatch(host.rstrip(".")):
+        raise EgressPolicyViolationError(url=url, host=host, reason="denied_host_name")
+    candidate_ips = await _check_host(url, host, compiled, resolver, timeout)
     if not candidate_ips:
         raise EgressPolicyViolationError(url=url, host=extract_host(url), reason="dns_resolution_empty")
     return pin_url_to_ip(url, candidate_ips[0])

@@ -923,8 +923,8 @@ async def mcp_gateway(
     # SSRF / DNS-Rebinding Gate: a target the client named (X-Shield-Upstream-URL) is the
     # actual destination of the outbound request below -- it must clear the same egress
     # firewall applied to URLs found inside tool arguments, not just those. The operator's own
-    # (UPSTREAM_MCP_BASE_URL) may be on a private address, as EGRESS_GATEWAY_URL may; the rules
-    # of the caller's policy hold for both. Checked once per gateway call since upstream_url is
+    # (UPSTREAM_MCP_BASE_URL) may be on a private or loopback address, not on a link-local
+    # one; the rules of the caller's policy hold for both. Checked once per gateway call since upstream_url is
     # constant across an entire batch.
     #
     # `resolve_pinned_target` both checks and PINS: it returns the validated IP already

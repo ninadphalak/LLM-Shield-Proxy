@@ -1,4 +1,4 @@
-"""The MCP server in UPSTREAM_MCP_BASE_URL may be on a private address. One a caller names may not."""
+"""The MCP server in UPSTREAM_MCP_BASE_URL may be on a private or loopback address. One a caller names may not."""
 
 from __future__ import annotations
 
@@ -18,26 +18,31 @@ client = TestClient(app)
 
 KEY = "vk-mcp-operator-upstream"
 REPLY = {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
-# What EGRESS_GATEWAY_URL may name, UPSTREAM_MCP_BASE_URL may name.
-NOT_PUBLIC = [
-    "10.1.2.3",
-    "172.16.0.9",
+OPERATOR_MAY = [
+    "10.0.0.0", "10.1.2.3", "10.255.255.255",
+    "172.16.0.9", "172.31.255.255",
     "192.168.1.20",
-    "100.64.0.1",
-    "127.0.0.1",
-    "169.254.10.1",
-    "169.254.169.254",
-    "[fd00::12]",
-    "[::1]",
-    "[fe80::1]",
-    "[fec0::1]",
-    "[2001:2::1]",
-    "[100:0:0:1::1]",
-    "[3fff::1]",
-    "[5f00::1]",
-    "[::ffff:10.1.2.3]",
-    "[2002:0a01:0203::1]",
-]
+    "100.64.0.1", "100.127.255.255",
+    "127.0.0.1", "127.8.8.8", "::1",
+    "fc00::1", "fd00::12",
+    "::ffff:10.1.2.3",
+]  # fmt: skip
+OPERATOR_MAY_NOT = [
+    "169.254.10.1", "169.254.169.254", "169.254.170.2", "fe80::1",  # link-local, with the metadata services there
+    "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",  # metadata services in ranges that are open
+    "0.0.0.0", "0.1.2.3", "::",  # unspecified
+    "224.0.0.1", "239.1.1.1", "ff02::1",  # multicast
+    "192.0.0.192", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "255.255.255.255",
+    "fec0::1", "2001:2::1", "100:0:0:1::1", "3fff::1", "5f00::1",
+    "100::1", "2001:db8::1", "64:ff9b::a01:203",
+    "::ffff:169.254.169.254",
+    "2002:a01:203::1", "::a01:203", "::ffff:0:a01:203", "64:ff9b:1::a01:203",  # carry 10.1.2.3
+    "2002:a9fe:a9fe::1", "::a9fe:a9fe",  # carry 169.254.169.254
+]  # fmt: skip
+
+
+def _in_url(address):
+    return f"[{address}]" if ":" in address else address
 
 
 def _body(arguments=None):
@@ -118,9 +123,9 @@ def _post(chosen=None, key=KEY, arguments=None):
     return client.post("/v1/mcp", headers=headers, json=_body(arguments))
 
 
-@pytest.mark.parametrize("host", NOT_PUBLIC)
-def test_the_operators_server_may_be_on_any_address(sent, events, monkeypatch, air_gapped, host):
-    url = f"http://{host}:8080/mcp"
+@pytest.mark.parametrize("address", OPERATOR_MAY)
+def test_the_operators_server_may_be_on_a_private_or_loopback_address(sent, events, monkeypatch, air_gapped, address):
+    url = f"http://{_in_url(address)}:8080/mcp"
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", url)
     assert _post().json() == REPLY
     (request,) = sent
@@ -128,22 +133,29 @@ def test_the_operators_server_may_be_on_any_address(sent, events, monkeypatch, a
     assert events == []
 
 
-@pytest.mark.parametrize("host", ["10.1.2.3", "169.254.169.254", "[fd00::12]", "[5f00::1]"])
-def test_the_egress_gateway_may_be_on_the_same_addresses(sent, monkeypatch, host):
-    monkeypatch.setattr(settings, "AIR_GAPPED_MODE", True)
-    monkeypatch.setattr(settings, "EGRESS_GATEWAY_URL", f"http://{host}:8080")
-    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "dummy-provider-key")
-    r = client.post(
-        "/v1/chat/completions",
-        headers={"Authorization": f"Bearer {KEY}"},
-        json={"model": "m", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert [q.url.host for q in sent] == [host.strip("[]")], r.text
+@pytest.mark.parametrize("named", [False, True], ids=["address", "name"])
+@pytest.mark.parametrize("address", OPERATOR_MAY_NOT)
+def test_the_operators_server_may_not_be_on_the_other_special_addresses(
+    sent, dns, events, monkeypatch, air_gapped, address, named
+):
+    dns["mcp.corp.internal"] = [["10.1.2.3", address]]  # one bad answer is enough
+    host = "mcp.corp.internal" if named else _in_url(address)
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", f"http://{host}:8080/mcp")
+    r = _post()
+    assert r.status_code == 200 and r.json()["error"]["code"] == -32003 and sent == []
+    (event,) = events
+    assert event["details"]["reason"] == "ip_in_denied_cidr" and event["details"]["matched_rule"]
 
 
-@pytest.mark.parametrize("address", ["10.1.2.3", "127.0.0.1", "fd00::12", "169.254.169.254"])
+@pytest.mark.parametrize("host", ["metadata.google.internal", "METADATA.google.internal.", "metadata.goog"])
+def test_a_metadata_name_is_refused_for_the_operator_without_a_lookup(sent, dns, monkeypatch, air_gapped, host):
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", f"http://{host}/mcp")
+    assert _post().json()["error"]["code"] == -32003 and sent == [] and dns["lookups"] == []
+
+
+@pytest.mark.parametrize("address", [a for a in OPERATOR_MAY if a != "::ffff:10.1.2.3"])
 def test_the_operators_name_is_looked_up_once_and_the_answer_is_dialled(sent, dns, monkeypatch, air_gapped, address):
-    dns["mcp.corp.internal"] = [[address], ["10.66.66.66"]]
+    dns["mcp.corp.internal"] = [[address], ["169.254.169.254"]]
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", "https://user:pw@mcp.corp.internal:8443/mcp?tenant=a")
     assert _post().json() == REPLY
     (request,) = sent
@@ -193,9 +205,9 @@ def test_the_rules_of_the_role_still_hold_for_the_operators_server(sent, policy,
     assert _post().json()["error"]["code"] == -32003 and sent == []
 
 
-@pytest.mark.parametrize("host", NOT_PUBLIC)
-def test_a_server_the_caller_names_is_refused_there(sent, events, monkeypatch, air_gapped, host):
-    url = f"http://{host}:8080/mcp"
+@pytest.mark.parametrize("address", OPERATOR_MAY + OPERATOR_MAY_NOT)
+def test_a_server_the_caller_names_is_refused_there(sent, events, monkeypatch, air_gapped, address):
+    url = f"http://{_in_url(address)}:8080/mcp"
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", url)  # naming the operator's own server changes nothing
     r = _post(url)
     assert r.status_code == (403 if air_gapped else 200)
