@@ -15,7 +15,7 @@ import logging
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +100,42 @@ def _is_chain_anchor(record: Dict[str, Any]) -> bool:
     return bool(initial_hash) and previous_hash == initial_hash
 
 
-def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = None) -> Dict[str, Any]:
+class ChainLink(NamedTuple):
+    """The last record of an earlier file, or of the logs a checkpoint covers, and the keys it can be signed with."""
+
+    sequence: int
+    record_hash: str
+    fingerprints: Tuple[str, ...]
+
+
+def _load_public_keys(pubkey_pem: Union[None, str, Sequence[str]]) -> Dict[str, Any]:
+    """The Ed25519 public keys of the PEM texts, by fingerprint."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    keys: Dict[str, Any] = {}
+    for pem in [pubkey_pem] if isinstance(pubkey_pem, str) else pubkey_pem or ():
+        if not pem:
+            continue
+        key = serialization.load_pem_public_key(pem.encode("utf-8"))
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError("Audit verification requires an Ed25519 public key")
+        raw = key.public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+        keys[hashlib.sha256(raw).hexdigest()] = key
+    return keys
+
+
+def verify_worm_log(
+    audit_log_path: Optional[str],
+    pubkey_pem: Union[None, str, Sequence[str]] = None,
+    start: Optional[ChainLink] = None,
+    known_hashes: Optional[Mapping[int, str]] = None,
+) -> Dict[str, Any]:
     """Parse a hash-chained audit JSONL file, verifying SHA-256 continuity and,
-    when a public key is supplied, Ed25519 receipt signatures."""
+    when public keys are supplied, Ed25519 receipt signatures.
+
+    `start` is the record the file continues; without it the file must begin its chain.
+    `known_hashes` are the hashes a checkpoint gives for sequence numbers of this chain."""
     summary: Dict[str, Any] = {
         "source_path": audit_log_path,
         "total_events": 0,
@@ -123,6 +156,7 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
         "first_sequence": None,
         "last_sequence": None,
         "terminal_hash": None,
+        "signing_keys": [],
     }
 
     if not audit_log_path:
@@ -135,15 +169,8 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
         summary["error"] = f"Audit log not found: {audit_log_path}"
         return summary
 
-    verifier_key = None
-    if pubkey_pem:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        from cryptography.hazmat.primitives.serialization import load_pem_public_key
-
-        verifier_key = load_pem_public_key(pubkey_pem.encode("utf-8"))
-        if not isinstance(verifier_key, Ed25519PublicKey):
-            raise ValueError("Audit verification requires an Ed25519 public key")
-        summary["signature_checked"] = True
+    verifier_keys = _load_public_keys(pubkey_pem)
+    summary["signature_checked"] = bool(verifier_keys)
 
     fingerprints_seen: set = set()
     chain_ids_seen: set = set()
@@ -153,15 +180,7 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
     chain_prior_hash: Dict[str, str] = {}
     chain_prior_sequence: Dict[str, int] = {}
     prior_hash: Optional[str] = None
-    expected_fingerprint: Optional[str] = None
-    if verifier_key is not None:
-        from cryptography.hazmat.primitives import serialization
-
-        public_raw = verifier_key.public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
-        expected_fingerprint = hashlib.sha256(public_raw).hexdigest()
+    current_keys: Tuple[str, ...] = ()  # the keys the next record may be signed with
 
     with path.open("r", encoding="utf-8") as fh:
         for line_no, raw_line in enumerate(fh, start=1):
@@ -224,6 +243,10 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                 )
                 chain_key = f"__invalid_chain_at_line_{line_no}"
             else:
+                if start is not None and not chain_ids_seen:
+                    chain_prior_hash[chain_id] = start.record_hash
+                    chain_prior_sequence[chain_id] = start.sequence
+                    current_keys = start.fingerprints
                 chain_ids_seen.add(chain_id)
                 chain_key = chain_id
             chain_hash = chain_prior_hash.get(chain_key)
@@ -239,8 +262,8 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                 # chain seeds a random initial_hash, not a zero genesis). Without this
                 # a forger bypasses continuity entirely by giving every record its own
                 # chain_id, so no record ever has a predecessor to be checked against.
-                # Verifying a rotated segment in isolation also reports unanchored,
-                # which is correct: a segment cannot be verified on its own.
+                # A rotated file on its own also reports unanchored: what it continues has
+                # to come from the file before it or from a checkpoint (`start`).
                 summary["chain_valid"] = False
                 summary["chain_breaks"].append(
                     {"line": line_no, "reason": "unanchored_chain_start", "event": event_name}
@@ -265,12 +288,28 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                 if prior_sequence is not None and sequence_int != prior_sequence + 1:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {"line": line_no, "reason": "sequence_discontinuity", "event": event_name}
+                        {
+                            "line": line_no,
+                            "reason": "sequence_discontinuity",
+                            "event": event_name,
+                            "expected": prior_sequence + 1,
+                            "found": sequence_int,
+                        }
                     )
                 elif prior_sequence is None and sequence_int != 1:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {"line": line_no, "reason": "non_initial_sequence_start", "event": event_name}
+                        {
+                            "line": line_no,
+                            "reason": "non_initial_sequence_start",
+                            "event": event_name,
+                            "found": sequence_int,
+                        }
+                    )
+                if known_hashes and known_hashes.get(sequence_int, record_hash) != record_hash:
+                    summary["chain_valid"] = False
+                    summary["chain_breaks"].append(
+                        {"line": line_no, "reason": "checkpoint_mismatch", "event": event_name, "found": sequence_int}
                     )
                 chain_prior_sequence[chain_key] = sequence_int
             if record_hash:
@@ -303,11 +342,27 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                 )
             elif fingerprint_present:
                 fingerprints_seen.add(fingerprint)
-                if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+                if verifier_keys and fingerprint not in verifier_keys:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {"line": line_no, "reason": "public_key_fingerprint_mismatch", "event": event_name}
+                        {
+                            "line": line_no,
+                            "reason": "public_key_fingerprint_mismatch",
+                            "event": event_name,
+                            "fingerprint": fingerprint,
+                        }
                     )
+                # A process signs with one key from its start to its end, and its first record in
+                # a file it continues is PROXY_RESUME. Anywhere else, the holder of another
+                # listed key wrote into this chain.
+                if current_keys and fingerprint not in current_keys and event_name != "PROXY_RESUME":
+                    summary["chain_valid"] = False
+                    summary["chain_breaks"].append(
+                        {"line": line_no, "reason": "signing_key_changed_without_restart", "event": event_name}
+                    )
+                current_keys = (fingerprint,)
+                if not summary["signing_keys"] or summary["signing_keys"][-1]["fingerprint"] != fingerprint:
+                    summary["signing_keys"].append({"fingerprint": fingerprint, "first_line": line_no})
 
             if signature_present:
                 decoded_signature = None
@@ -326,6 +381,7 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                     summary["chain_breaks"].append(
                         {"line": line_no, "reason": "invalid_signature_encoding", "event": event_name}
                     )
+                verifier_key = verifier_keys.get(fingerprint) if isinstance(fingerprint, str) else None
                 if verifier_key is not None and decoded_signature is not None:
                     from cryptography.exceptions import InvalidSignature
 
@@ -341,7 +397,7 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
                         )
             else:
                 summary["unsigned_events"] += 1
-                if verifier_key is not None:
+                if verifier_keys:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
                         {"line": line_no, "reason": "unsigned_record", "event": event_name}
@@ -374,6 +430,79 @@ def verify_worm_log(audit_log_path: Optional[str], pubkey_pem: Optional[str] = N
         and summary["unsigned_events"] == 0
     )
     return summary
+
+
+def _chain_start(path: str) -> Tuple[str, int]:
+    """(chain_id, sequence) of a file's first record, or ("", 0) when it has none to read."""
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            record = json.loads(next(line for line in stream if line.strip()))
+        chain_id, sequence = record["chain_id"], record["sequence"]
+    except (OSError, ValueError, StopIteration, KeyError, TypeError):
+        return "", 0  # verify_worm_log says what is wrong with it
+    return (chain_id, sequence) if isinstance(chain_id, str) and type(sequence) is int else ("", 0)
+
+
+def verify_audit_logs(
+    paths: Iterable[str],
+    pubkey_pem: Union[None, str, Sequence[str]] = None,
+    checkpoint_links: Optional[Mapping[str, Mapping[int, ChainLink]]] = None,
+) -> List[Dict[str, Any]]:
+    """`verify_worm_log` for the files of one or more chains, each chain's files in their order.
+
+    `checkpoint_links` holds, by chain_id and sequence, the records signed checkpoints name. The
+    first file of a chain may start after one of them. Each other file must continue the file
+    before it, so a file missing in between is a gap even when a checkpoint names its end. The
+    last file must reach the last record a checkpoint names."""
+    chains: Dict[Tuple[str, str], List[Tuple[int, str]]] = {}
+    for path in paths:
+        chain_id, sequence = _chain_start(path)
+        chains.setdefault((chain_id, "" if chain_id else path), []).append((sequence, path))
+    summaries: List[Dict[str, Any]] = []
+    for (chain_id, _), files in chains.items():
+        links = (checkpoint_links or {}).get(chain_id, {})
+        known_hashes = {sequence: link.record_hash for sequence, link in links.items()}
+        files.sort()
+        start = links.get(files[0][0] - 1)
+        for _, path in files:
+            summary = verify_worm_log(path, pubkey_pem, start, known_hashes)
+            summaries.append(summary)
+            last_key = tuple(key["fingerprint"] for key in summary["signing_keys"][-1:])
+            start = ChainLink(summary["last_sequence"] or 0, summary["terminal_hash"] or "", last_key)
+        if links and start is not None and start.sequence < max(links):
+            summary = summaries[-1]
+            summary["chain_valid"] = summary["authenticity_verified"] = False
+            summary["chain_breaks"].append(
+                {"line": 0, "reason": "ends_before_checkpoint", "expected": max(links), "found": start.sequence}
+            )
+    return summaries
+
+
+# What a break means, in words. The numbers come from the log's own sequence and from line counts;
+# no other content of a record is printed.
+_BREAK_TEXTS = {
+    "unanchored_chain_start": "the file does not start its chain, and what it continues was not given",
+    "non_initial_sequence_start": "the first record is number {found} of its chain; the records before it were not given",
+    "sequence_discontinuity": "record {expected} expected, record {found} found",
+    "chain_discontinuity": "the record does not follow the record before it",
+    "checkpoint_mismatch": "record {found} is not the record the checkpoint names",
+    "ends_before_checkpoint": "the checkpoint names record {expected} of this chain, but the logs end at record {found}",
+    "public_key_fingerprint_mismatch": "signed by key {fingerprint}, and no public key with that fingerprint was given",
+    "signing_key_changed_without_restart": "another key signs from here on, but no PROXY_RESUME record starts here",
+}
+
+
+def describe_chain_breaks(audit_summary: Dict[str, Any], limit: int = 10) -> List[str]:
+    """One line per kind of break: where it is first seen and how often."""
+    seen: Dict[str, List[int]] = {}
+    for item in audit_summary["chain_breaks"]:
+        text = _BREAK_TEXTS.get(item["reason"], item["reason"].replace("_", " ")).format(**item)
+        seen.setdefault(text, []).append(item["line"])
+    lines = []
+    for text, places in list(seen.items())[:limit]:
+        more = f" (and {len(places) - 1} more)" if len(places) > 1 else ""
+        lines.append(f"{f'line {places[0]}: ' if places[0] else ''}{text}{more}")
+    return lines
 
 
 def summarize_oscal(oscal_file_path: Optional[str]) -> Dict[str, Any]:
@@ -454,6 +583,8 @@ CHAIN_VERIFIED = "verified"
 CHAIN_CONTINUITY_ONLY = "continuity_only"
 CHAIN_BROKEN = "broken"
 CHAIN_NOT_CHECKED = "not_checked"
+# Breaks that say something was not supplied, not that something was changed.
+_NOT_GIVEN = {"unanchored_chain_start", "non_initial_sequence_start", "public_key_fingerprint_mismatch"}
 
 
 def audit_chain_status(audit_summary: Dict[str, Any]) -> str:
@@ -484,6 +615,11 @@ def describe_audit_chain(audit_summary: Dict[str, Any]) -> str:
     status = audit_summary["chain_status"]
     if status == CHAIN_VERIFIED:
         return "VALID (hash chain and Ed25519 signatures verified with the supplied public key)"
+    reasons = {item["reason"] for item in audit_summary["chain_breaks"]}
+    # A chain that starts with no link at record 1 is not a rotated file.
+    rotated = "non_initial_sequence_start" in reasons or "unanchored_chain_start" not in reasons
+    if status == CHAIN_BROKEN and reasons <= _NOT_GIVEN and rotated:
+        return "NOT VERIFIED: earlier records of the chain, or a public key, were not given"
     if status == CHAIN_BROKEN:
         return "TAMPER / DISCONTINUITY DETECTED"
     if status == CHAIN_NOT_CHECKED:

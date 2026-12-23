@@ -189,6 +189,8 @@ class AuditLogger:
     _chain_id: str = str(uuid.uuid4())
     _sequence: int = 0
     _recovered: bool = False
+    # The key the recovered chain was signed with so far, when it is not this process's key.
+    _previous_fingerprint: Optional[str] = None
     _durability: str = "best_effort"
     _durable_sink: Optional[JSONLFileAuditSink] = None
     # Bounded: see _enqueue_log for the drop policy applied when this fills up.
@@ -226,6 +228,8 @@ class AuditLogger:
             cls._sequence = int(previous.get("sequence", 0))
             cls._chain_id = str(previous.get("chain_id") or uuid.uuid4())
             cls._recovered = True
+            fingerprint = previous.get("public_key_fingerprint")
+            cls._previous_fingerprint = fingerprint if fingerprint != _AUDIT_PUBLIC_KEY_FINGERPRINT else None
 
     @classmethod
     def _start_worker_if_needed(cls):
@@ -422,6 +426,10 @@ class AuditLogger:
             "initial_hash": initial_hash,
             "audit_durability": cls._durability,
         }
+        if cls._recovered and cls._previous_fingerprint:
+            # The signing key changed at this restart. The record is signed with the new key: a
+            # process never holds the earlier one.
+            log_entry["previous_public_key_fingerprint"] = cls._previous_fingerprint
         cls._enqueue_log("INFO", log_entry)
 
     @staticmethod

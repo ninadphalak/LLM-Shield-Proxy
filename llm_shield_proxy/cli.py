@@ -13,7 +13,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlencode, urlsplit
 
 
@@ -188,13 +188,29 @@ def assess_main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
+def _add_files(parser: argparse.ArgumentParser, name: str, text: str, required: bool = False) -> None:
+    """An option that takes one or more files, and can be given again."""
+    parser.add_argument(name, nargs="+", action="extend", required=required, help=text)
+
+
 def build_audit_verify_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="llm-shield-proxy audit-verify",
         description="Verify a hash-chained, Ed25519-signed audit JSONL file.",
     )
-    parser.add_argument("--audit-log", required=True, help="Audit JSONL path.")
-    parser.add_argument("--pubkey-file", default=None, help="Ed25519 public-key PEM path.")
+    _add_files(
+        parser,
+        "--audit-log",
+        "Audit JSONL path. Give all files of a rotated log together, in any order.",
+        required=True,
+    )
+    _add_files(parser, "--pubkey-file", "Ed25519 public-key PEM path. Give one per key when the signing key changed.")
+    _add_files(
+        parser,
+        "--checkpoint",
+        "Signed checkpoint the logs must continue from, or contain. Needs --checkpoint-pubkey-file.",
+    )
+    _add_files(parser, "--checkpoint-pubkey-file", "Checkpoint-signing public-key PEM path.")
     parser.add_argument("--json-out", default=None, help="Optional path for the machine-readable verification summary.")
     parser.add_argument(
         "--allow-unsigned",
@@ -208,30 +224,19 @@ def build_audit_verify_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_audit_verify_parser().parse_args(argv)
-    from llm_shield_proxy.compliance.report import describe_audit_chain, set_audit_chain_status, verify_worm_log
+def _read_texts(paths: Optional[Sequence[str]]) -> List[str]:
+    return [Path(path).read_text(encoding="utf-8") for path in paths or ()]
 
-    try:
-        pubkey = Path(args.pubkey_file).read_text(encoding="utf-8") if args.pubkey_file else None
-        result = verify_worm_log(args.audit_log, pubkey)
-    except (OSError, ValueError) as exc:
-        print(f"Audit verification failed: {exc}", file=sys.stderr)
-        return 2
-    continuous = result["chain_valid"] is True
-    set_audit_chain_status(result)
 
-    if args.json_out:
-        import json
-
-        destination = Path(args.json_out)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _print_audit_summary(result: Dict[str, Any]) -> None:
+    from llm_shield_proxy.compliance.report import describe_audit_chain, describe_chain_breaks
 
     print(f"Audit events:       {result['total_events']}")
     print(f"Audit chain:        {describe_audit_chain(result)}")
     print(f"Authenticity:       {'verified' if result['authenticity_verified'] else 'NOT VERIFIED'}")
     print(f"Integrity issues:   {len(result['chain_breaks'])}")
+    for line in describe_chain_breaks(result):
+        print(f"  {line}")
     print(f"Unsigned events:    {result['unsigned_events']}")
     if result["signature_checked"]:
         print(f"Valid signatures:   {result['signatures_valid']}")
@@ -242,23 +247,61 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Terminal sequence:  {result['last_sequence']}")
     print(f"Terminal hash:      {result['terminal_hash']}")
     print(f"Chain ids:          {', '.join(result['chain_ids_seen']) or '(none)'}")
+    if len(result["signing_keys"]) > 1:
+        for key in result["signing_keys"][:10]:
+            print(f"Signing key:        {key['fingerprint']} from line {key['first_line']}")
+    if result["unsigned_events"] and result["signature_checked"]:
+        print(
+            f"WARNING: {result['unsigned_events']} record(s) carry no signature.",
+            file=sys.stderr,
+        )
 
-    if not result["signature_checked"]:
+
+def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_audit_verify_parser()
+    args = parser.parse_args(argv)
+    if args.checkpoint and not args.checkpoint_pubkey_file:
+        parser.error("--checkpoint needs --checkpoint-pubkey-file")
+    from llm_shield_proxy.compliance.evidence import load_checkpoint_links
+    from llm_shield_proxy.compliance.report import set_audit_chain_status, verify_audit_logs
+
+    try:
+        links = load_checkpoint_links(args.checkpoint or (), _read_texts(args.checkpoint_pubkey_file))
+        results = verify_audit_logs(args.audit_log, _read_texts(args.pubkey_file), links)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"Audit verification failed: {exc}", file=sys.stderr)
+        return 2
+    continuous = all(result["chain_valid"] is True for result in results)
+    authentic = all(result["authenticity_verified"] for result in results)
+    for result in results:
+        set_audit_chain_status(result)
+
+    if args.json_out:
+        import json
+
+        destination = Path(args.json_out)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        summary = results[0] if len(results) == 1 else {"files": results}
+        destination.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    for result in results:
+        if len(results) > 1:
+            print(f"File:               {Path(result['source_path']).name}")
+        _print_audit_summary(result)
+    unnamed = set(links) - {chain for result in results for chain in result["chain_ids_seen"]}
+    if unnamed:
+        print(f"NOTE: no file was given for {len(unnamed)} other chain(s) the checkpoint names.", file=sys.stderr)
+    if not args.pubkey_file:
         print(
             "WARNING: no --pubkey-file supplied. Hash continuity alone is not evidence of "
             "authenticity; anyone can recompute an unkeyed hash chain over records they "
             "wrote themselves. This result attests internal consistency only.",
             file=sys.stderr,
         )
-    if result["unsigned_events"] and result["signature_checked"]:
-        print(
-            f"WARNING: {result['unsigned_events']} record(s) carry no signature.",
-            file=sys.stderr,
-        )
     print(
         "NOTE: records deleted from the END of a chain leave a shorter chain that is still continuous. "
         "Compare the terminal sequence and hash above against an independently held "
-        "anchor to detect truncation.",
+        "anchor to detect truncation, or give a signed checkpoint with --checkpoint.",
         file=sys.stderr,
     )
 
@@ -266,7 +309,7 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     # Exit 0 is what automation reads. It must mean the log was verified against a
     # key, not merely that it is self-consistent.
-    if result["authenticity_verified"] or args.allow_unsigned:
+    if authentic or args.allow_unsigned:
         return 0
     print(
         "FAILED: continuity holds but authenticity was not established. Supply "
@@ -282,16 +325,27 @@ def build_audit_checkpoint_parser() -> argparse.ArgumentParser:
         prog="llm-shield-proxy audit-checkpoint",
         description="Verify worker audit chains and create one signed terminal-state checkpoint.",
     )
-    parser.add_argument(
+    _add_files(
+        parser,
         "--audit-log",
+        "Audit JSONL path. Give every closed file of every worker chain, in any order.",
         required=True,
-        action="append",
-        help="Audit JSONL path. Repeat once per worker chain.",
     )
-    parser.add_argument(
+    _add_files(
+        parser,
         "--audit-pubkey-file",
+        "Ed25519 public-key PEM of the audit signing key. Give one per key when the key changed.",
         required=True,
-        help="Ed25519 public-key PEM used to verify every supplied worker chain.",
+    )
+    _add_files(
+        parser,
+        "--previous-checkpoint",
+        "Earlier signed checkpoint. Needed when a file continues one that is not given here.",
+    )
+    _add_files(
+        parser,
+        "--checkpoint-pubkey-file",
+        "Public key of the earlier checkpoints. Default: the public key of --signing-key-file.",
     )
     parser.add_argument(
         "--signing-key-file",
@@ -306,14 +360,18 @@ def audit_checkpoint_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_audit_checkpoint_parser().parse_args(argv)
     from llm_shield_proxy.compliance.evidence import (
         build_audit_checkpoint,
+        load_checkpoint_links,
         load_ed25519_private_key_file,
+        public_key_pem,
         write_audit_checkpoint,
     )
 
     try:
-        audit_public_key = Path(args.audit_pubkey_file).read_text(encoding="utf-8")
+        audit_public_keys = _read_texts(args.audit_pubkey_file)
         checkpoint_key = load_ed25519_private_key_file(args.signing_key_file)
-        checkpoint = build_audit_checkpoint(args.audit_log, audit_public_key, checkpoint_key)
+        checkpoint_public_keys = _read_texts(args.checkpoint_pubkey_file) or [public_key_pem(checkpoint_key)]
+        links = load_checkpoint_links(args.previous_checkpoint or (), checkpoint_public_keys)
+        checkpoint = build_audit_checkpoint(args.audit_log, audit_public_keys, checkpoint_key, links)
         destination = write_audit_checkpoint(checkpoint, args.out)
     except (OSError, TypeError, ValueError) as exc:
         print(f"Audit checkpoint failed: {exc}", file=sys.stderr)
@@ -333,26 +391,44 @@ def build_checkpoint_verify_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint", required=True, help="Checkpoint JSON path.")
     parser.add_argument("--pubkey-file", required=True, help="Checkpoint-signing public-key PEM path.")
+    _add_files(
+        parser,
+        "--audit-log",
+        "The audit files this checkpoint covers. A missing, changed or extra file makes the exit code 1.",
+    )
     return parser
 
 
 def checkpoint_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_checkpoint_verify_parser().parse_args(argv)
-    from llm_shield_proxy.compliance.evidence import verify_audit_checkpoint
+    from llm_shield_proxy.compliance.evidence import (
+        compare_logs_with_checkpoint,
+        read_audit_checkpoint,
+        verify_audit_checkpoint,
+    )
 
+    problems: List[str] = []
     try:
-        import json
-
-        checkpoint = json.loads(Path(args.checkpoint).read_text(encoding="utf-8"))
+        checkpoint = read_audit_checkpoint(args.checkpoint)
         public_key = Path(args.pubkey_file).read_text(encoding="utf-8")
         result = verify_audit_checkpoint(checkpoint, public_key)
+        if result["valid"] and args.audit_log:
+            problems = compare_logs_with_checkpoint(checkpoint, args.audit_log)
     except (OSError, TypeError, ValueError) as exc:
         print(f"Checkpoint verification failed: {exc}", file=sys.stderr)
         return 2
 
     print(f"Checkpoint valid: {result['valid']}")
     print(f"Worker chains:    {result['chains']}")
-    return 0 if result["valid"] else 1
+    for problem in problems:
+        print(f"  {problem}")
+    if not result["valid"]:
+        return 1
+    if not args.audit_log:
+        print("NOTE: the log files were not compared. Give them with --audit-log.", file=sys.stderr)
+        return 0
+    print(f"Log files:        {'do not match' if problems else 'match'} the checkpoint")
+    return 1 if problems else 0
 
 
 def build_benchmark_parser() -> argparse.ArgumentParser:

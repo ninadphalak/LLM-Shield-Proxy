@@ -13,11 +13,14 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, Union
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+if TYPE_CHECKING:
+    from llm_shield_proxy.compliance.report import ChainLink
 
 
 def load_ed25519_private_key_material(raw: str) -> ed25519.Ed25519PrivateKey:
@@ -53,6 +56,12 @@ def _public_key_fingerprint(public_key: ed25519.Ed25519PublicKey) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def public_key_pem(private_key: ed25519.Ed25519PrivateKey) -> str:
+    return private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+
+
 def _canonical_bytes(value: dict[str, Any]) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
@@ -65,26 +74,65 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def read_audit_checkpoint(path: str | Path) -> dict[str, Any]:
+    checkpoint = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(checkpoint, dict):
+        raise ValueError(f"Not an audit checkpoint: {Path(path).name}")
+    return checkpoint
+
+
+def load_checkpoint_links(
+    paths: Iterable[str | Path], public_key_pems: Sequence[str]
+) -> "dict[str, dict[int, ChainLink]]":
+    """The records signed checkpoints name, by chain_id and sequence (see verify_audit_logs).
+    A checkpoint that none of the keys signed is refused."""
+    from llm_shield_proxy.compliance.report import ChainLink
+
+    links: dict[str, dict[int, ChainLink]] = {}
+    for path in paths:
+        checkpoint = read_audit_checkpoint(path)
+        if not any(verify_audit_checkpoint(checkpoint, pem)["valid"] for pem in public_key_pems):
+            raise ValueError(f"Checkpoint signature not verified with the given key: {Path(path).name}")
+        for item in checkpoint["chains"]:
+            link = ChainLink(item["last_sequence"], item["terminal_hash"], tuple(item["audit_key_fingerprints"]))
+            known = links.setdefault(item["chain_id"], {}).setdefault(link.sequence, link)
+            if known.record_hash != link.record_hash:
+                raise ValueError(f"Two checkpoints disagree on record {link.sequence} of chain {item['chain_id']}")
+    return links
+
+
+def compare_logs_with_checkpoint(checkpoint: dict[str, Any], audit_log_paths: Iterable[str | Path]) -> list[str]:
+    """What differs between a verified checkpoint and the files, by content: file names do not matter."""
+    covered = {item["source_sha256"]: str(item["source_name"]) for item in checkpoint["chains"]}
+    given = {_sha256_file(Path(path)): Path(path).name for path in audit_log_paths}
+    problems = [f"{name}: missing or changed" for digest, name in covered.items() if digest not in given]
+    return problems + [f"{name}: not in this checkpoint" for digest, name in given.items() if digest not in covered]
+
+
 def build_audit_checkpoint(
     audit_log_paths: Sequence[str | Path],
-    audit_public_key_pem: str,
+    audit_public_key_pem: Union[str, Sequence[str]],
     checkpoint_signing_key: ed25519.Ed25519PrivateKey,
+    previous_links: "Optional[dict[str, dict[int, ChainLink]]]" = None,
 ) -> dict[str, Any]:
     """Verify one or more worker chains and sign their terminal state.
 
     The result provides a common checkpoint for independently ordered worker
-    chains. It intentionally does not invent a global event order.
+    chains, one entry per file. It intentionally does not invent a global event order.
+    `previous_links` are the ends of earlier files (load_checkpoint_links).
     """
-    from llm_shield_proxy.compliance.report import verify_worm_log
+    from llm_shield_proxy.compliance.report import describe_chain_breaks, verify_audit_logs
 
     if not audit_log_paths:
         raise ValueError("At least one audit log is required")
 
     chains: list[dict[str, Any]] = []
-    for raw_path in sorted((Path(item) for item in audit_log_paths), key=lambda item: item.name):
-        summary = verify_worm_log(str(raw_path), audit_public_key_pem)
+    summaries = verify_audit_logs([str(item) for item in audit_log_paths], audit_public_key_pem, previous_links)
+    for summary in sorted(summaries, key=lambda item: Path(item["source_path"]).name):
+        raw_path = Path(summary["source_path"])
         if summary["chain_valid"] is not True:
-            raise ValueError(f"Audit chain failed verification: {raw_path.name}")
+            reasons = "; ".join(describe_chain_breaks(summary)) or "file not found"
+            raise ValueError(f"Audit chain failed verification: {raw_path.name}: {reasons}")
         if summary["total_events"] < 1 or summary["signatures_valid"] != summary["total_events"]:
             raise ValueError(f"Audit chain is empty or not fully signed: {raw_path.name}")
         if len(summary["chain_ids_seen"]) != 1:
@@ -111,7 +159,7 @@ def build_audit_checkpoint(
         "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "ordering": "independent per-worker chains; no global event order asserted",
         "chains": chains,
-        "total_chains": len(chains),
+        "total_chains": len({item["chain_id"] for item in chains}),
         "total_events": sum(item["total_events"] for item in chains),
     }
     canonical = _canonical_bytes(unsigned)
@@ -133,8 +181,10 @@ def verify_audit_checkpoint(checkpoint: dict[str, Any], public_key_pem: str) -> 
         "hash_valid": False,
         "signature_valid": False,
         "fingerprint_valid": False,
-        "chains": len(checkpoint.get("chains", [])) if isinstance(checkpoint.get("chains"), list) else 0,
+        "chains": 0,
     }
+    if isinstance(checkpoint.get("chains"), list):  # one entry per file, and a chain can have several
+        result["chains"] = len({str(item.get("chain_id")) for item in checkpoint["chains"] if isinstance(item, dict)})
     signature = checkpoint.get("signature")
     declared_hash = checkpoint.get("manifest_hash")
     declared_fingerprint = checkpoint.get("signing_key_fingerprint")
