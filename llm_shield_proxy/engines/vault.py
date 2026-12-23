@@ -1054,11 +1054,11 @@ class Vault:
         """Whether `address` contains a value of four characters or more.
 
         The cost depends on the length of the address, not on how many values the vault holds:
-        no more values than the address has characters are looked for one by one.
+        only a few values are looked for one by one.
         """
         with self._lock:
             values = self.original_to_token
-            if len(values) <= len(address):
+            if len(values) <= 200:
                 return any(len(value) >= 4 and value in address for value in values)
             if values is not self._values_map or len(values) < self._values_seen:
                 self._value_lengths, self._values_map, self._values_seen = {}, values, 0

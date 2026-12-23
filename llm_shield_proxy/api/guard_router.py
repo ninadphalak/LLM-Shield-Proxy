@@ -738,7 +738,10 @@ async def guard_rehydrate_stream(
         if len(carry) + len(text) <= MAX_HELD_IMAGE:
             emitted, kept = "", carry + text
         else:
-            emitted += buffer.held[1]
+            _text, image, mark = buffer.held
+            emitted += image
+            if mark and not image:  # sent already, but its "[" is still held
+                emitted, kept = emitted[: -len(mark)], mark + kept
     return JSONResponse(content={"text": emitted, "carry": kept})
 
 
