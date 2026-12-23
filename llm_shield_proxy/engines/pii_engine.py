@@ -3976,18 +3976,22 @@ class PIIEngine:
                 for pair in _URL_QUERY_PAIR.finditer(working)
                 if pair.group(2) is not None and unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
             ]
+            # The values are in order and apart: only the last that starts before the span ends can meet it.
+            starts = [start for start, _end in signed]
             spans = [
                 span
                 for span in spans
                 if span[2] not in URL_CREDENTIAL_ENTITIES
-                and not any(start < span[1] and span[0] < end for start, end in signed)
+                and not ((before := bisect.bisect_left(starts, span[1])) and signed[before - 1][1] > span[0])
             ]
         result = value
         if spans:
             mint = _token_minter(vault, restorable)
-            result = working
+            pieces, rest = [], len(working)
             for start, end, entity_type, matched_text in reversed(spans):
-                result = result[:start] + mint(matched_text, entity_type) + result[end:]
+                pieces += [working[end:rest], mint(matched_text, entity_type)]
+                rest = start
+            result = working[:rest] + "".join(reversed(pieces))
         if memo is not None:
             memo[(value, restorable, url)] = result
         return result
