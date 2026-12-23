@@ -1127,11 +1127,11 @@ class Settings(BaseSettings):
     ENABLE_AGENT_BREAKER: bool = Field(
         default=True,
         description=(
-            "Answer 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a "
-            "row. Settable per role in policies.yaml. False keeps no breaker state at all."
+            "Answer 429 when one session sends the same agent step AGENT_BREAKER_THRESHOLD times "
+            "in a row and the provider answered the ones before. Settable per role in policies.yaml. False keeps no breaker state at all."
         ),
     )
-    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="Consecutive duplicate turns before tripping")
+    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="How many times in a row a step may be sent before it is refused")
     AGENT_BREAKER_ALLOW_CLIENT_BYPASS: bool = Field(
         default=False,
         description=(
