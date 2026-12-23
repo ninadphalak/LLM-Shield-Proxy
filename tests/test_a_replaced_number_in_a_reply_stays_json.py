@@ -7,15 +7,20 @@ from __future__ import annotations
 
 import json
 import random
+import uuid
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import scan_cache, sent_values
 from llm_shield_proxy.engines.json_text import JsonReader
+from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, redact_model_originated_text
 
 client = TestClient(app)
@@ -116,7 +121,7 @@ APIS = {
 }
 
 
-def _at_the_client(api: str, text: str, tool: bool, size, httpx_mock, mode: str = "SYNTHETIC") -> list:
+def _at_the_client(api: str, text: str, tool: bool, size, httpx_mock, sent: str = "Go on.", session: str = "") -> list:
     path, reply, read = APIS[api]
     made = reply(text, tool, size)
     if size is None:
@@ -125,8 +130,8 @@ def _at_the_client(api: str, text: str, tool: bool, size, httpx_mock, mode: str 
         lines = [(f"event: {event['type']}\n" if "type" in event else "") + f"data: {json.dumps(event)}\n\n" for event in made]
         httpx_mock.add_response(headers={"content-type": "text/event-stream"}, stream=httpx.ByteStream("".join(lines).encode()))
     body = {"model": "m", "max_tokens": 50, "stream": size is not None}
-    body["input" if api == "responses" else "messages"] = [{"role": "user", "content": "Go on."}]
-    headers = {"Authorization": "Bearer sk-proj-abc123", "X-Shield-Masking-Mode": mode}
+    body["input" if api == "responses" else "messages"] = [{"role": "user", "content": sent}]
+    headers = {"Authorization": "Bearer sk-proj-abc123", **({"X-Session-ID": session} if session else {})}
     response = client.post(path, headers=headers, json=body)
     assert response.status_code == 200, response.text
     if size is None:
@@ -247,3 +252,116 @@ def test_the_caller_s_number_in_brackets_is_restored(size):
     else:
         assert _streamed(answer, vault, lambda: size) == text
     assert redact_model_originated_text("Cy (212-555-0111) called.", vault) == "Cy [PHONE_REDACTED]) called."
+
+
+HASH = "9f2c4be17d03a85e6c1b7f40d9e8325a61cb07f4"
+SENT = f"Order 857436502 broke after commit {HASH} was deployed. Lot 2023-0441."
+REPEATED = {
+    "number": f"Order 857436502 is late (857436502), lot 2023-0441 is not. {'It is on its way. ' * 9}Ask for 857436502.",
+    "hash": f"The commit {HASH} broke it.",
+    "tool": '{"order_id": 857436502, "action": "track"}',
+    "json": '{"order_id": 857436502, "lot": "2023-0441"}',
+}
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("api", sorted(APIS))
+@pytest.mark.parametrize("kind", sorted(REPEATED))
+def test_what_the_request_sent_as_written_stays_in_the_reply(kind, api, size, httpx_mock):
+    text = REPEATED[kind]
+    copies = _at_the_client(api, text, kind == "tool", size, httpx_mock, SENT)
+    body = httpx_mock.get_requests()[-1].content.decode()
+    assert "857436502" in body and HASH in body
+    for copy in copies:
+        assert (json.loads(copy) == json.loads(text)) if kind in ("tool", "json") else copy == text
+
+
+@pytest.mark.parametrize("size", [None, 1, 30])
+@pytest.mark.parametrize(
+    "sent, answer, expected",
+    [
+        # Another value than the one that was sent.
+        ("Order 857436502 is late.", "Order 857436503 is late.", "Order [PHONE_REDACTED] is late."),
+        # The same digits in another spelling.
+        ("Order 857436502 is late.", "It is 857-43-6502 there.", "It is [SSN_REDACTED] there."),
+        # A later text says what the number is, so the request replaced it everywhere.
+        ("Is 857436502 there? My SSN is 857436502.", "It is 857436502 there.", "It is [PHONE_REDACTED] there."),
+        # Values the request always replaces.
+        ("Write to ana@example.com.", "Write to bo@example.com.", "Write to [EMAIL_REDACTED]."),
+        ("Build 1204500 is out.\nPay 4111 1111 1111 1111.", "Build 1204500: 4242 4242 4242 4242.", "Build 1204500: [CREDIT_CARD_REDACTED]."),
+    ],
+)
+def test_every_other_value_is_still_replaced(sent, answer, expected, size, httpx_mock):
+    assert _at_the_client("chat", answer, False, size, httpx_mock, sent) == [expected]
+
+
+def test_a_number_that_a_later_message_explains_is_replaced(httpx_mock):
+    httpx_mock.add_response(json=_chat("It is 857436502 there.", False, None))
+    messages = [{"role": "user", "content": "Is 857436502 there?"}, {"role": "user", "content": "My SSN is 857436502."}]
+    client.post("/v1/chat/completions", headers={"Authorization": "Bearer sk-proj-abc123"}, json={"model": "m", "messages": messages})
+    assert "857436502" not in httpx_mock.get_requests()[-1].content.decode()
+    with sent_values.request_values():
+        vault = Vault()
+        pii_engine.redact_payload({"messages": messages}, vault)
+        assert "857436502" not in sent_values.current()
+
+
+def test_only_this_request_counts_and_a_cached_scan_gives_the_same(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    session, answer = f"s-{uuid.uuid4()}", REPEATED["number"]
+    hits = scan_cache.cache.hits
+    for _ in range(2):
+        assert _at_the_client("chat", answer, False, None, httpx_mock, SENT, session) == [answer]
+    assert scan_cache.cache.hits > hits
+    # A turn that does not hold the number: it is replaced, in the same session too.
+    [copy] = _at_the_client("chat", answer, False, None, httpx_mock, "And now?", session)
+    assert "857436502" not in copy
+
+
+def test_nothing_is_added_past_the_limits(monkeypatch):
+    def span(at, value):
+        return (at, at + len(value), "PHONE", value)
+
+    values = sent_values.SentValues()
+    monkeypatch.setattr(sent_values, "MAX_VALUES", 2)
+    values.add([span(at * 20, f"120450{at}") for at in range(5)], [])
+    assert [f"120450{at}" in values for at in range(5)] == [True, True, False, False, False]
+    values = sent_values.SentValues()
+    monkeypatch.setattr(sent_values, "MAX_CHARS", 10)
+    values.add([span(0, "1204500"), span(20, "1204501")], [])
+    assert "1204500" in values and "1204501" not in values
+    values = sent_values.SentValues()
+    values.add([span(0, "1204500"), span(20, "1204")], [(5, 30, "SSN", "")])
+    assert "1204500" not in values and "1204" not in values
+    assert "1204500" not in repr(values)
+
+
+def test_with_the_wide_request_rule_the_number_is_replaced_and_restored(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
+    monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
+    [copy] = _at_the_client("chat", REPEATED["number"], False, None, httpx_mock, SENT)
+    assert "857436502" not in httpx_mock.get_requests()[-1].content.decode()
+    assert "857436502" not in copy  # this stub writes the number itself, which the request did not send
+
+
+def test_a_number_in_the_json_of_an_mcp_answer_leaves_json(monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"test-key"}))
+    app.dependency_overrides[get_mcp_policy_resolver] = lambda: _Policy()
+    text = '{"order_id": 857436502, "contact": "ana@example.com", "limit": 3}'
+    httpx_mock.add_response(json={"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}})
+    try:
+        response = client.post(
+            "/v1/mcp",
+            headers={"X-Shield-Virtual-Key": "test-key", "X-Shield-Upstream-URL": "http://93.184.216.34/mcp"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "find", "arguments": {}}},
+        )
+    finally:
+        app.dependency_overrides.pop(get_mcp_policy_resolver)
+    got = json.loads(response.json()["result"]["content"][0]["text"])
+    assert got == {"order_id": "[REDACTED]", "contact": "[REDACTED]", "limit": 3}
+
+
+class _Policy(BasePolicyResolver):
+    async def resolve_policy(self, virtual_key: str) -> dict:
+        return {"allowed_tools": ["find"], "blocked_tools": []}

@@ -123,3 +123,26 @@ async def test_content_length_is_removed_because_the_body_may_change(field):
     responses = await _run([_headers(field, {"content-type": "application/json", "content-length": "42"})])
     mutation = getattr(responses[0], field).response.header_mutation
     assert "content-length" in [name.lower() for name in mutation.remove_headers]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_number_the_request_sent_as_written_stays_in_a_scanned_reply(streamed, monkeypatch):
+    from llm_shield_proxy.core.config import settings
+
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    asked = {"stream": streamed, "messages": [{"role": "user", "content": "Where is order 857436502?"}]}
+    said = "Order 857436502 is late, order 857436503 is not."
+    message = {"delta" if streamed else "message": {"role": "assistant", "content": said}, "index": 0}
+    reply = json.dumps({"choices": [message]}).encode()
+    if streamed:
+        reply = b"data: " + reply + b"\n\ndata: [DONE]\n\n"
+    kind = "text/event-stream" if streamed else "application/json"
+    responses = await _run([
+        _headers("request_headers", {":path": "/v1/chat/completions"}),
+        _body("request_body", json.dumps(asked).encode(), True),
+        _headers("response_headers", {"content-type": kind}),
+        _body("response_body", reply, True),
+    ])
+    text = _body_text(responses[-1], "response_body", reply).decode()
+    assert "857436502" in text and "857436503" not in text
