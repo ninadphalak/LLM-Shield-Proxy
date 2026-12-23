@@ -82,7 +82,10 @@ def test_a_stand_in_beside_a_sign_is_restored(httpx_mock, sign, style, how):
 def test_a_stand_in_glued_to_a_letter_reads_the_same_streamed_and_whole(httpx_mock, letter, side, how):
     before, after = (f"see {letter}", " ok") if side == "before" else ("see ", f"{letter} ok")
     text, tag = _reply(httpx_mock, "SYNTHETIC", before, after, how)
-    assert text == f"{before}{tag}{after}"  # part of a longer word, as after "x"
+    # Part of a longer word, as beside "x". "\u0149" is an apostrophe and an "n" in NFKC, so after
+    # an address it is the apostrophe that touches it: the detectors find an address there.
+    restored = side == "after" and letter == "\u0149"
+    assert text == f"{before}{EMAIL if restored else tag}{after}"
 
 
 @pytest.mark.parametrize("letter", LETTERS, ids=ascii)
@@ -122,5 +125,8 @@ def test_no_character_beside_a_stand_in_stops_the_restore(token):
             if token not in ("Maya", "[P_1]"):
                 continue
             folded = unicodedata.normalize("NFKC", char)
-            word = folded.isalnum() and char.isalnum() and not 0x3040 <= ord(char) <= 0x30FF
+            # A name is part of a longer word beside a Latin letter or a digit, not beside a
+            # letter of another script (test_restore_beside_letters_of_other_scripts.py).
+            latin = folded.isascii() or unicodedata.name(char, "").startswith("LATIN")
+            word = folded.isalnum() and char.isalnum() and latin
             assert (token not in want) == (token == "[P_1]" or not word), ascii(char)
