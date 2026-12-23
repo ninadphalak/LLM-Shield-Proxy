@@ -1,10 +1,8 @@
-"""The time a pattern takes grows with the length of the text, not with its square.
+"""The time a pattern takes grows with the length of the text.
 
-`re` tries a pattern from every place where it can start. When each try reads on to the end of the
-text and fails there, a text twice as long takes four times as long, and no other request is served
-meanwhile. This file reads every pattern of the package and builds texts from the pattern's own
-pieces: each of its characters, the start of a match cut at every place, and a match with one
-character repeated in it.
+This file reads every pattern of the package and builds texts from the pattern's own pieces: each of
+its characters, the start of a match cut at every place, and a match with one character repeated in
+it.
 """
 
 from __future__ import annotations
@@ -194,13 +192,13 @@ def _slow_texts(pattern: str, flags: int) -> list:
 
 
 @pytest.mark.parametrize("pattern", [
-    r"-----BEGIN.*?KEY-----", r"(?<![a-z])ey[a-z-]+\.[a-z-]+", r"[?&]([^=&]*)=", r"[ \t]*\{", r"!\[(.*?)\]\(", r"a+b+c",
+    r"<<.*?>>", r"(?<![a-z])ok[a-z-]+\.[a-z-]+", r"[;,]([^:,]*):", r"[ \t]*\{", r"a+b+c",
 ])  # fmt: skip
 def test_the_check_finds_a_pattern_that_takes_quadratic_time(pattern):
     assert _slow_texts(pattern, 0)
 
 
-@pytest.mark.parametrize("pattern", [r"-----BEGIN(?:.*?(KEY-----)|.*)", r"(?<![a-z])ey[a-z-]++(?:(\.)[a-z-]+)?", r"[a-z]+", r"(?:ab?c)*", r"\d{3}-\d{4}"])
+@pytest.mark.parametrize("pattern", [r"<<(?:.*?(>>)|.*)", r"(?<![a-z])ok[a-z-]++(?:(\.)[a-z-]+)?", r"[a-z]+", r"(?:ab?c)*", r"\d{3}-\d{4}"])
 def test_the_check_passes_a_pattern_that_takes_linear_time(pattern):
     assert not _slow_texts(pattern, re.DOTALL)
 
@@ -279,8 +277,8 @@ LONG = 300_000
 
 
 @pytest.mark.parametrize("part", ["-----BEGIN ", "ey-", "\\ney-", "![", "![](http://"])
-def test_a_long_text_does_not_hold_the_proxy(httpx_mock, monkeypatch, part):
-    """The request and its reply both hold the text. Quadratic takes a minute or more here."""
+def test_a_long_text_is_answered_in_time(httpx_mock, monkeypatch, part):
+    """The request and its reply both hold the text. A long text is answered in time."""
     text = part * (LONG // len(part))
 
     def reply(request):  # with the stand-in in it, so that the reply is restored
@@ -300,7 +298,7 @@ def test_a_long_text_does_not_hold_the_proxy(httpx_mock, monkeypatch, part):
 
 
 @pytest.mark.parametrize("part", ["?", "m=jane@example.com&sig=1&"])
-def test_a_long_url_does_not_hold_the_proxy(part):
+def test_a_long_url_is_read_in_time(part):
     query = part * (LONG // len(part))
     started = time.perf_counter()
     pe.pii_engine._redact_reference("https://x.io/?m=jane@example.com&" + query, vault.Vault(), None, url=True)

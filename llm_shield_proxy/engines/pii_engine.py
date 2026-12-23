@@ -316,10 +316,10 @@ _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
 class _Linear:
-    """A pattern scanned in time that grows with the text, not with its square.
+    """A pattern that reads each part of the text once.
 
-    Where no match can start before a certain place, `regex` takes the text up to there, so it
-    is not read again from the next possible start. Such a match has no group 1 and is dropped.
+    `regex` also takes a part of the text in which no match can start. Such a match has no
+    group 1 and is dropped.
     Acts as the compiled pattern for the calls the engine makes.
     """
 
