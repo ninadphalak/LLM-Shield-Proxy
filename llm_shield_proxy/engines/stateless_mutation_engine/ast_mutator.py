@@ -1,15 +1,15 @@
 
 import asyncio
-from typing import Any, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
-    NO_NUMBER_SCAN_KEYS,
     _is_structural_key,
     _token_minter,
     pii_engine,
 )
+from llm_shield_proxy.engines.request_walk import RPC_PLACES, Place, field_place, item_place, leaves_numbers
 
 from .crypto import StatelessPIICipher
 
@@ -86,12 +86,13 @@ class StatelessASTVisitor:
         data = jsonio.loads(payload)
         entities = 0
 
-        # Iterative stack tracking (node, path, depth, numbers). `numbers` is False below
-        # a JSON Schema keyword or schema container: bounds and enums are not identifiers.
-        stack = [(data, "$", 0, True)]
+        # Iterative stack tracking (node, path, depth, numbers, place). `numbers` is False below a
+        # keyword of a JSON schema: bounds and enums are not identifiers. `place` tells a schema, by
+        # its full path from the envelope (request_walk.RPC_PLACES), never by the name of a key.
+        stack: List[Tuple[Any, str, int, bool, Optional[Place]]] = [(data, "$", 0, True, None)]
 
         while stack:
-            node, path, depth, numbers = stack.pop()
+            node, path, depth, numbers, place = stack.pop()
 
             if depth >= self.max_depth:
                 raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}")
@@ -102,8 +103,15 @@ class StatelessASTVisitor:
                 # batch. Deeper down, a key called `id` or `method` is a tool argument
                 # like any other, and skipping it by name forwarded its value in clear.
                 is_envelope = depth == 0 or (depth == 1 and isinstance(data, list))
+                if is_envelope:
+                    method = node.get("method")
+                    place = RPC_PLACES.get(method) if method is None or isinstance(method, str) else None
                 for k, v in list(node.items()):
-                    if is_envelope and k in ("jsonrpc", "method", "id"):
+                    # The protocol makes them plain values. An object or a list there is data.
+                    if is_envelope and (
+                        (k in ("jsonrpc", "method") and isinstance(v, str))
+                        or (k == "id" and not isinstance(v, (dict, list)))
+                    ):
                         continue
 
                     # A key is forwarded like a value: an identifier used as a property
@@ -119,11 +127,11 @@ class StatelessASTVisitor:
                             node[new_k] = v
                             k = new_k
 
-                    child_numbers = numbers and k not in NO_NUMBER_SCAN_KEYS
+                    child_numbers = numbers and not leaves_numbers(place, k, v)
                     if isinstance(v, (dict, list)):
                         if depth + 1 >= self.max_depth:
                             raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}.{k}")
-                        stack.append((v, f"{path}.{k}", depth + 1, child_numbers))
+                        stack.append((v, f"{path}.{k}", depth + 1, child_numbers, field_place(place, k)))
                         continue
 
                     scanned = self._scan_leaf(v, child_numbers)
@@ -144,7 +152,7 @@ class StatelessASTVisitor:
                     if isinstance(v, (dict, list)):
                         if depth + 1 >= self.max_depth:
                             raise ASTDepthExceededException(f"Depth exceeded {self.max_depth} at {path}[{i}]")
-                        stack.append((v, f"{path}[{i}]", depth + 1, numbers))
+                        stack.append((v, f"{path}[{i}]", depth + 1, numbers, item_place(place, v)))
                         continue
                     scanned = self._scan_leaf(v, numbers)
                     if scanned:
