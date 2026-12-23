@@ -62,7 +62,7 @@ const PACKAGES: Package[] = [
 ];
 
 const STEPS = [
-  {title: 'Your app sends a request', body: 'Same OpenAI client, pointed at the proxy.'},
+  {title: 'Your app sends a request', body: 'Same OpenAI or Anthropic SDK, pointed at the proxy.'},
   {title: 'The provider sees made-up values', body: 'Emails, card numbers, SSNs and keys are replaced with made-up values of the same kind before the request leaves.'},
   {title: 'Your app gets real values back', body: 'The streamed reply is restored as it arrives, even when a made-up value is split across events.'},
 ];
@@ -185,6 +185,7 @@ function HowItWorks(): ReactNode {
         </ol>
         <p className={styles.note}>
           <Link to="/docs/architecture">Architecture</Link> ·{' '}
+          <Link to="/docs/what-is-tested">What is tested, and how</Link> ·{' '}
           <Link to="/docs/limitations">What it does not do</Link> ·{' '}
           <Link to="/docs/conformance/results">Published test results</Link>
         </p>

@@ -32,7 +32,9 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
+from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -580,6 +582,10 @@ class Vault:
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
         self._next_start: Optional[re.Pattern[str]] = None
+        # The values found by a label or a heading, looked for in every text of the session.
+        self.known_values = KnownValues()
+        # Those a shared store holds: value -> "<digest of the detector settings>:<type>".
+        self.stored_known: Dict[str, str] = {}
         # The first four characters of every value that long, with the lengths of the values that
         # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
         self._value_lengths: Dict[str, set[int]] = {}
@@ -842,6 +848,9 @@ class Vault:
         self._saved()
         return token
 
+    def save_known(self, values: Dict[str, str], state: Tuple[Any, ...]) -> None:
+        """Called after each request with the known values. A vault in this process keeps them itself."""
+
     def dump_state(self) -> Dict[str, Any]:
         """The vault's mappings as JSON-serialisable data, for a persistent store."""
         with self._lock:
@@ -864,6 +873,7 @@ class Vault:
             self.type_counters = state.get("type_counters", {})
             self._token_types = state.get("token_types", {})
             self.max_token_length = state.get("max_token_length", 0)
+            self.stored_known = state.get("stored_known", {})
 
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         """The caller sent URLs not remembered before. For a store that shares vaults."""
@@ -1073,6 +1083,12 @@ class Vault:
                     break
                 if host is False and not self.own_urls.holds(address):
                     original = self._in_a_url(token)
+                    if original != token and any(map(str.isspace, token)):
+                        # A made-up name with a space ended the URL there. The marker does it too.
+                        if more and match_end == length:
+                            stop = pos
+                            break
+                        original += "" if text[match_end : match_end + 1].strip() == "" else " "
 
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)
@@ -1416,6 +1432,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     different values is restored by neither and never handed out again.
     """
     claimed: Dict[str, Tuple[str, str]] = {}
+    stored_known: Dict[str, str] = {}
     token_types: Dict[str, str] = {}
     minted: Dict[str, int] = {}
     numbering: Dict[str, int] = {}
@@ -1432,6 +1449,8 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                     claimed[rest] = (parts[0], parts[2])
                     token_types[rest] = parts[1]
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
+            elif prefix == "k" and rest:
+                stored_known[rest] = value
             elif prefix == "c":
                 try:
                     numbering[rest] = int(value)
@@ -1489,6 +1508,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
         "type_counters": type_counters,
         "token_types": token_types,
         "max_token_length": max((len(t) for t in token_to_original), default=0),
+        "stored_known": stored_known,
     }
     seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
     # One-way tokens are taken too, and a second token for a value stays taken.
@@ -1590,6 +1610,19 @@ class RedisVault(Vault):
             return "existing"
         self._reserved_tokens.add(token)
         return None
+
+    def save_known(self, values: Dict[str, str], state: Tuple[Any, ...]) -> None:
+        """Stores the values that are new or found with other settings, in one round trip."""
+        digest = state_digest(state)
+        records = {"k:" + value: f"{digest}:{entity_type}" for value, entity_type in list(values.items())}
+        new = {field: record for field, record in records.items() if self.stored_known.get(field[2:]) != record}
+        if new:
+            with self._client.pipeline(transaction=False) as pipe:
+                for field, record in new.items():
+                    pipe.hset(self._redis_key, field, record)
+                pipe.expire(self._redis_key, self._ttl)
+                pipe.execute()
+            self.stored_known.update({field[2:]: record for field, record in new.items()})
 
     def _reserve_entry(self) -> None:
         """Counts one more entry in the session, atomically; refuses past max_entries.

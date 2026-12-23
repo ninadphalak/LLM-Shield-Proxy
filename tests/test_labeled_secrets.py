@@ -277,11 +277,11 @@ def test_a_string_in_a_json_field_named_like_a_password_is_replaced_whole(httpx_
 
 def test_each_string_in_a_list_under_a_password_field_is_replaced(httpx_mock, monkeypatch):
     first, second = "hunt" "er2horse", "s3cr" "3tpw9876"
-    tool_input = {"password": [first, second], "notes": [first]}
+    tool_input = {"password": [first, second], "notes": [first, "other1horse"]}
 
     sent = _sent_tool_input(tool_input, httpx_mock, monkeypatch)
 
-    assert sent == {"password": ["[PASSWORD_1]", "[PASSWORD_2]"], "notes": [first]}, sent
+    assert sent == {"password": ["[PASSWORD_1]", "[PASSWORD_2]"], "notes": ["[PASSWORD_1]", "other1horse"]}, sent
 
 
 def test_a_json_field_with_a_placeholder_or_another_label_is_forwarded(httpx_mock, monkeypatch):
@@ -291,7 +291,7 @@ def test_a_json_field_with_a_placeholder_or_another_label_is_forwarded(httpx_moc
 
 
 def test_a_field_value_is_not_reused_from_the_scan_cache_for_other_text(httpx_mock, monkeypatch):
-    # The same string under "password" and under "note": replaced only under the label.
+    # The same string under "password" and under "note": ordinary words are replaced only under the label.
     value = "plain words, " * 3
     tool_input = {"note": value, "password": value, "other": value}
 
