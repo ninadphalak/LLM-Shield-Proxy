@@ -55,8 +55,9 @@ def key(monkeypatch):
 class _Streaming(_Stream):
     """One exchange whose reply is a stream: `events(stand-in)` is its messages from the provider."""
 
-    def __init__(self, path, events, kind="text/event-stream", value=EMAIL):
-        request = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": f"mail {value} end"}]})
+    def __init__(self, path, events, kind="text/event-stream", value=EMAIL, body=None):
+        message = {"role": "user", "content": f"mail {value} end"}
+        request = json.dumps({"model": "m", "messages": [message], **({"stream": True} if body is None else body)})
         super().__init__([_headers("request_headers", {":path": path}), _body("request_body", request.encode(), True)])
         self.events, self.kind, self.sent = events, kind, []
 
@@ -68,6 +69,19 @@ class _Streaming(_Stream):
             self.requests = [_headers("response_headers", {":status": "200", "content-type": self.kind})]
             self.requests += [_body("response_body", piece, piece == b"") for piece in self.sent]
         return await super().recv_message()
+
+    async def run_without_response_headers(self) -> bytes:
+        """The same exchange when Envoy is told to send no response headers."""
+        receive = self.recv_message
+
+        async def recv_message():
+            message = await receive()
+            return await receive() if message and betterproto.which_one_of(message, "request")[0] == "response_headers" else message
+
+        self.recv_message = recv_message  # type: ignore[method-assign]
+        await ExtProcService().process(self)  # type: ignore[arg-type]
+        assert len(self.responses) == 2 + len(self.sent)
+        return b"".join(_body_text(a, "response_body", s) for a, s in zip(self.responses[2:], self.sent))
 
     async def run(self) -> bytes:
         await ExtProcService().process(self)  # type: ignore[arg-type]
@@ -158,16 +172,27 @@ async def test_a_whole_json_reply_to_a_request_for_a_stream_is_restored(indent):
 @pytest.mark.asyncio
 async def test_a_stream_is_read_as_events_without_the_response_headers():
     stream = _Streaming("/v1/chat/completions", lambda tag: _frames("chat", _cut(f"https://e.example/{tag} {tag}", 7)))
-    receive = stream.recv_message
-
-    async def no_headers():
-        message = await receive()
-        return await receive() if message and "response_headers" in str(betterproto.which_one_of(message, "request")[0]) else message
-
-    stream.recv_message = no_headers  # type: ignore[method-assign]
-    await ExtProcService().process(stream)  # type: ignore[arg-type]
-    body = b"".join(_body_text(a, "response_body", s) for a, s in zip(stream.responses[2:], stream.sent))
+    body = await stream.run_without_response_headers()
     assert _said(body) == f"https://e.example/{stream.tag} {EMAIL}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["responses", "chat"])
+async def test_the_last_text_of_a_responses_stream_leaves_in_an_event_the_client_reads(channel):
+    """`channel`: a server that takes Responses calls can answer in chat events."""
+    events = lambda tag: [*_frames("responses", [f"to {tag}"]), *_frames(channel, ["bye " + tag[:12]])]  # noqa: E731
+    stream = _Streaming("/v1/responses", events)
+    body = await stream.run()
+    assert _said(body) == f"to {EMAIL}bye {stream.tag[:12]}" and b"content_block" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/projects/p/locations/l/publishers/anthropic/models/m:streamRawPredict", "/claude", ""])
+async def test_messages_events_keep_their_shape_on_any_path(path):
+    start = b'event: message_start\ndata: {"type":"message_start","message":{"id":"i"}}\n\n'
+    events = lambda tag: [b": wait\n\n", start, *_frames("messages", [f"to {tag} "])]  # noqa: E731
+    stream = _Streaming(path, events)
+    assert await stream.run() == b": wait\n\n" + start + _frames("messages", [f"to {EMAIL} "])[0]
 
 
 @pytest.mark.asyncio

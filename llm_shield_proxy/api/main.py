@@ -50,6 +50,7 @@ from llm_shield_proxy.api.upstream_credential import (
     provider_key_header,
     put_provider_key,
 )
+from llm_shield_proxy.api.upstream_io import client_api_format
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
@@ -1198,16 +1199,6 @@ def _check_client_path(path: str) -> None:
             raise UnsafeUpstreamPath(path)
     if any(ch in unquote(path) for ch in "?#"):
         raise UnsafeUpstreamPath(path)
-
-
-def client_api_format(path: str) -> str:
-    """The API the client spoke, read from the path it called: "anthropic" or "openai".
-
-    A reply is shaped for the client that will parse it. The upstream's own format, or
-    the provider the request was routed to, does not decide it: an Anthropic SDK client
-    can reach any upstream through the proxy and still reads Anthropic events.
-    """
-    return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
 def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:

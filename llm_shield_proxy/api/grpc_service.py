@@ -7,7 +7,8 @@ import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, AsyncIterator, List, Optional
+from typing import Any, AsyncIterator, List, Optional, Tuple
+from urllib.parse import unquote
 
 import betterproto
 import grpclib
@@ -32,6 +33,7 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ProcessingResponse,
     TrailersResponse,
 )
+from llm_shield_proxy.api.upstream_io import client_api_format
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
@@ -60,20 +62,25 @@ class _StreamedReply:
     """
 
     def __init__(self, vault: Any, path: Optional[str]) -> None:
-        route = (path or "").partition("?")[0]
-        native = native_reply_format(route)
+        self._vault = vault
+        self._route = unquote((path or "").partition("?")[0])
         self._lines: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
         self._asks = asyncio.Event()
         self._written: List[bytes] = []
         self._unread = b""
+        self._reader: "Optional[asyncio.Task[None]]" = None
+
+    def _start(self, lines: bytes) -> "asyncio.Task[None]":
+        """Starts the reader. `lines` hold the first event of the reply."""
+        native = native_reply_format(self._route)
         if native:
-            reader = rehydrate_native_stream(self._source(), vault, native, route)
+            reader = rehydrate_native_stream(self._source(), self._vault, native, self._route)
         else:
-            # The reply is for the client of the provider, so its events keep their format.
-            chat = not route or route.rstrip("/").endswith("completions")
-            client_format = "openai" if chat else "anthropic"
-            reader = rehydrate_sse_stream(self._source(), vault, path=route, client_format=client_format)
-        self._reader = asyncio.create_task(self._read(reader))
+            # The listener converts no request, so Messages events are for a client that reads
+            # them, whatever path Envoy gave the route.
+            client_format = "anthropic" if _messages_event(lines) else client_api_format(self._route)
+            reader = rehydrate_sse_stream(self._source(), self._vault, path=self._route, client_format=client_format)
+        return asyncio.create_task(self._read(reader))
 
     async def _source(self) -> AsyncIterator[bytes]:
         while True:
@@ -103,6 +110,10 @@ class _StreamedReply:
                     break
                 end = start
         lines, self._unread = self._unread[:end], self._unread[end:]
+        if self._reader is None:
+            if not is_final and all(line[:1] in (b"", b":", b"\r") for line in lines.split(b"\n")):
+                return lines  # comments that keep the connection open, before the first event
+            self._reader = self._start(lines)
         if self._reader.done():
             self._reader.result()
             return b""  # the reader ended the stream: nothing after its last event is sent
@@ -125,7 +136,18 @@ class _StreamedReply:
         return lines if _same_events(lines + ending, written) else written
 
     def close(self) -> None:
-        self._reader.cancel()
+        if self._reader is not None:
+            self._reader.cancel()
+
+
+def _messages_event(lines: bytes) -> bool:
+    """Whether the first event in `lines` is one of the Messages API."""
+    data = next((line for line in lines.split(b"\n") if line.startswith(b"data:")), b"")
+    try:
+        event = json.loads(data.removeprefix(b"data:"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and str(event.get("type")).startswith(("message_", "content_block_"))
 
 
 def _same_events(lines: bytes, written: bytes) -> bool:
