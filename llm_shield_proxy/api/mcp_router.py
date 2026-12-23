@@ -70,7 +70,12 @@ from llm_shield_proxy.security.egress_guard import (
 )
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
-from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver, role_tool_sets
+from llm_shield_proxy.security.tool_rbac import (
+    BasePolicyResolver,
+    build_policy_resolver,
+    role_or_denial,
+    role_tool_sets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +211,8 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
             resolver = provider()
             if inspect.isawaitable(resolver):
                 resolver = await resolver
-        policy = await resolver.resolve_policy("__mcp_startup_probe__")
+        probe = "__mcp_startup_probe__"
+        policy = role_or_denial(await resolver.resolve_policy(probe), probe)
     except Exception as exc:
         logger.warning(
             "The MCP route is enabled, but its resolver could not be inspected at startup (%s). "
@@ -824,7 +830,7 @@ async def _process_single_call(
 async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -> Tuple[set, set, Dict[str, Any]]:
     from llm_shield_proxy.core.config import settings
 
-    policy = await policy_resolver.resolve_policy(virtual_key)
+    policy = role_or_denial(await policy_resolver.resolve_policy(virtual_key), virtual_key)
     allowed, blocked = role_tool_sets(policy)
     if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":
         allowed.add(FAIL_CLOSED_SENTINEL)
@@ -910,20 +916,22 @@ async def mcp_gateway(
     upstream_url = _resolve_upstream_url(x_shield_upstream_url, authenticated=authenticated)
     allowed, blocked, egress_policy = await _resolve_role(policy_resolver, virtual_key)
 
-    # SSRF / DNS-Rebinding Gate: the upstream routing target itself is client-controlled
-    # (X-Shield-Upstream-URL / UPSTREAM_MCP_BASE_URL) and is the actual destination of the
-    # outbound request below -- it must clear the same egress firewall applied to URLs found
-    # inside tool arguments, not just those. Checked once per gateway call since upstream_url
-    # is constant across an entire batch.
+    # SSRF / DNS-Rebinding Gate: a target the client named (X-Shield-Upstream-URL) is the
+    # actual destination of the outbound request below -- it must clear the same egress
+    # firewall applied to URLs found inside tool arguments, not just those. The operator's own
+    # (UPSTREAM_MCP_BASE_URL) may be on a private or loopback address, not on a link-local
+    # one; the rules of the caller's policy hold for both. Checked once per gateway call since upstream_url is
+    # constant across an entire batch.
     #
     # `resolve_pinned_target` both checks and PINS: it returns the validated IP already
     # substituted into the URL. Validating here and then handing the hostname to httpx would
     # let it resolve a second time at connect, so a low-TTL attacker zone could answer public
     # to this check and 169.254.169.254 to the connection. The pin is what closes that window.
     upstream: Optional[PinnedTarget] = None
+    operator_set = not _names_upstream(x_shield_upstream_url, authenticated)
     if upstream_url:
         try:
-            upstream = await resolve_pinned_target(upstream_url, egress_policy)
+            upstream = await resolve_pinned_target(upstream_url, egress_policy, operator_set=operator_set)
         except EgressPolicyViolationError as exc:
             AuditLogger.log_security_event(
                 event_type="mcp_egress_policy_violation",
@@ -939,6 +947,13 @@ async def mcp_gateway(
                 },
                 virtual_key_id=audit_id,
             )
+            if operator_set and exc.reason.startswith("dns_resolution_"):  # as for EGRESS_GATEWAY_URL
+                return _jsonrpc_error_response(
+                    None,
+                    JSONRPC_UPSTREAM_ERROR,
+                    "The proxy could not resolve the host name in UPSTREAM_MCP_BASE_URL.",
+                    status_code=503,
+                )
             return _jsonrpc_error_response(
                 None, JSONRPC_EGRESS_FORBIDDEN, "SSRF Policy Violation: Upstream target forbidden by egress policy"
             )
