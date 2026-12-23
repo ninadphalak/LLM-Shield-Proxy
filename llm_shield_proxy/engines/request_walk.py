@@ -73,7 +73,8 @@ INJECTION_FILTER_MARK = "[SYSTEM_OVERRIDE_BLOCKED]"
 
 # Turns the application writes, not the caller. Their values are redacted one-way, like a
 # tool description: a caller who gets the model to echo the placeholder must receive the
-# placeholder, not the application's value.
+# placeholder, not the application's value. SYSTEM_PROMPT_VALUES=restore turns this off for the
+# system prompt: these turns, the `one_way` rows and ONE_WAY_PROVIDER_TEXT_KEYS (_one_way_prompt).
 PRIVILEGED_ROLES: frozenset[str] = frozenset({"system", "developer"})
 
 # The request fields the rows of REQUEST below walk by shape. The rest of the request (and
@@ -568,9 +569,10 @@ class ByType(Step):
 class Field:
     """One field of a shape: its key, a step per JSON type, and two flags.
 
-    `one_way`: everything found under it is one-way. `unless_protected`: skipped when the
-    key is protected (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`, as read at the
-    shape's READ_SETTINGS row).
+    `one_way`: a system prompt, everything found under it is one-way unless SYSTEM_PROMPT_VALUES
+    says otherwise (_one_way_prompt). `unless_protected`: skipped when the key is protected
+    (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`, as read at the shape's
+    READ_SETTINGS row).
     """
 
     __slots__ = ("key", "steps", "one_way", "unless_protected")
@@ -968,9 +970,15 @@ def _is_schema_container(key: Any, value: Any) -> bool:
     return isinstance(value.get("properties"), dict) or (isinstance(kind, str) and kind.lower() in _SCHEMA_TYPES)
 
 
-def _is_privileged_role(role: Any) -> bool:
+def _one_way_prompt() -> bool:
+    """True unless SYSTEM_PROMPT_VALUES (the role's value) says the reply gets the values of the
+    system prompt back. Tool descriptions and end-user ids are one-way whatever it says."""
+    return settings.SYSTEM_PROMPT_VALUES != "restore"
+
+
+def _is_one_way_turn(role: Any) -> bool:
     """Type-safe membership: a client can send `role` as a list, which is unhashable."""
-    return isinstance(role, str) and role in PRIVILEGED_ROLES
+    return isinstance(role, str) and role in PRIVILEGED_ROLES and _one_way_prompt()
 
 
 def _policy_skip_keys() -> frozenset[str]:
@@ -1184,7 +1192,7 @@ class RequestWalk:
                 continue
             node[key] = self._tree(
                 value, vault, profile, protected, ceiling, depth + 1, max_depth, key,
-                restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
+                restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS or not _one_way_prompt(),
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
                 place=below,
                 # An Ollama generate request's images. `node` is a request here, not a message.
@@ -1228,7 +1236,8 @@ class RequestWalk:
                 continue
             node[key] = self._do(
                 step, value, vault, profile, depth, max_depth,
-                f"{path}.{key}" if path else key, restorable and not row.one_way, role, field_place(place, key), read,
+                f"{path}.{key}" if path else key, restorable and not (row.one_way and _one_way_prompt()), role,
+                field_place(place, key), read,
             )
         return read
 
@@ -1292,9 +1301,9 @@ class RequestWalk:
             restorable = True
         elif mode == "role":
             role = value.get("role", "")
-            restorable = not _is_privileged_role(role)
+            restorable = not _is_one_way_turn(role)
         elif mode == "inherit and role":
-            restorable = restorable and not _is_privileged_role(value.get("role"))
+            restorable = restorable and not _is_one_way_turn(value.get("role"))
         node = value.copy()
         self._fill(node, shape, vault, profile, depth, max_depth, path, restorable, role, place)
         return node

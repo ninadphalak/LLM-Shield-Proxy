@@ -1031,6 +1031,17 @@ class Settings(BaseSettings):
             "start-up. At most 1,000 entries of at most 256 characters. Settable per role."
         ),
     )
+    SYSTEM_PROMPT_VALUES: Literal["one_way", "restore"] = Field(
+        default="one_way",
+        description=(
+            "What the reply holds when the model repeats a value of the system prompt (Anthropic "
+            "system, Responses instructions, Gemini systemInstruction, Cohere preamble, a system or "
+            "developer message). The provider gets a stand-in either way. 'one_way': the stand-in "
+            "stays in the reply. 'restore': the value is put back, like one from a user message. "
+            "Whoever reads the reply can then get any value of the system prompt, so use it only "
+            "when the prompt holds no other person's data. Settable per role."
+        ),
+    )
     REDACTION_DISABLED_TYPES: str | list[str] = Field(
         default="",
         description=(
