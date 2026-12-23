@@ -275,6 +275,34 @@ def test_a_record_that_cannot_be_written_refuses_the_request(records, httpx_mock
 
 
 @pytest.mark.parametrize("mode", ["required"], indirect=True)
+@pytest.mark.parametrize("second, sent", [("search", 2), ("shell", 2)])
+def test_in_a_batch_only_the_call_without_a_record_fails(records, httpx_mock, monkeypatch, second, sent):
+    """The disk is full for the second record only."""
+    httpx_mock.add_response(url=SERVER, json={"result": {"ran": True}}, is_reusable=True)
+    AuditLogger.wait_for_pending_output(5)
+    sink = AuditLogger._durable_sink
+    real_append, calls = sink.append, []
+
+    def append(line: str) -> None:
+        calls.append(line)
+        if len(calls) == 2:
+            raise AuditPersistenceError("disk full")
+        real_append(line)
+
+    monkeypatch.setattr(sink, "append", append)
+    batch = [{**_call(tool), "id": number} for number, tool in enumerate(("search", second, "search"), 1)]
+    answer = client.post("/v1/mcp", headers={"Authorization": f"Bearer {KEY}"}, json=batch)
+    assert answer.status_code == 200
+    message = "The audit record of this call could not be written"
+    assert answer.json() == [
+        {"id": 1, "result": {"ran": True}},
+        {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": message}},
+        {"id": 3, "result": {"ran": True}},
+    ]
+    assert len(httpx_mock.get_requests()) == sent
+
+
+@pytest.mark.parametrize("mode", ["required"], indirect=True)
 def test_a_policy_change_that_cannot_be_recorded_still_applies(records, tmp_path, monkeypatch, caplog):
     def full(_line: str) -> None:
         raise AuditPersistenceError("disk full")

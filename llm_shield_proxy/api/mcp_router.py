@@ -62,6 +62,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.observability.audit_sink import AuditPersistenceError
 from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
@@ -1030,10 +1031,20 @@ async def mcp_gateway(
         responses = []
         try:
             for item in req_data:
-                resp = await _process_single_call(
-                    item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
-                )
+                try:
+                    resp = await _process_single_call(
+                        item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+                        client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
+                    )
+                except AuditPersistenceError:
+                    # Only this call fails: an HTTP 500 for the batch would lose the results of
+                    # the calls that ran, and the client would send those again.
+                    logger.error("MCP batch: the audit record of a call was not written, so the call failed")
+                    resp = None
+                    if isinstance(item, dict) and "id" in item:
+                        resp = _jsonrpc_error(
+                            item["id"], JSONRPC_UPSTREAM_ERROR, "The audit record of this call could not be written"
+                        )
                 if resp is not None:
                     responses.append(resp)
         except ScanBudgetExceeded as budget_error:
