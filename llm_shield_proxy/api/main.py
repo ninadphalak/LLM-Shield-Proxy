@@ -1613,20 +1613,27 @@ def _role_with_normalized_keys(role: Any) -> Optional[Dict[str, Any]]:
     return role
 
 
+def written_role_name(name: Any, virtual_key_id: str) -> str:
+    """`name` as an audit record may hold it, or the key's fingerprint: an operator can put a
+    key into a role's name."""
+    if not isinstance(name, (str, int)):
+        return virtual_key_id
+    name = str(name)
+    is_key = name != "default_role" and name in (settings._flattened_policies or {})
+    may_write = not is_key and request_scan.may_name_role(name, settings.valid_virtual_keys_set)
+    return name if may_write else virtual_key_id
+
+
 def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
     """The name audit records give the role a key is mapped to: its `role_name`, or else its
-    name under `roles`. The key's fingerprint when that name may not be written (an operator
-    can use a key as a role's name) or is not known."""
+    name under `roles`. The key's fingerprint when that name may not be written or is not
+    known."""
     named_role, name = settings._policy_role_names.get(key, (None, None))
     if named_role is not role:
         name = None  # the maps are of two loads of the file
     if isinstance(role, dict) and isinstance(role.get("role_name"), str):
         name = role["role_name"] or name
-    if not isinstance(name, (str, int)):
-        return virtual_key_id
-    name = str(name)
-    is_key = name in settings.valid_virtual_keys_set or (name in settings._flattened_policies and name != "default_role")
-    return virtual_key_id if is_key or not request_scan.may_name_role(name) else name
+    return written_role_name(name, virtual_key_id)
 
 
 async def enforce_key_policy(
