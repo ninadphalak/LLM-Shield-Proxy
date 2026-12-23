@@ -6,6 +6,10 @@ request body. When a request holds `The contact is <e-mail> today`, it answers w
 it received, cut into pieces of three characters. So a test can check both halves: the stub got
 a stand-in, and the tool showed the real value.
 
+When the request offers tools and its text holds `Use every tool in turn`, the stub plays a model
+that works through them: one call per tool, in order, with the last e-mail it read as the argument,
+and then the answer.
+
 It also runs by itself, to try a recipe by hand:
 
     python tests/recipe_harness.py --port 9100 --log requests.jsonl
@@ -32,6 +36,10 @@ from typing import Any, Iterator
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EMAIL = "maria.lopez@example.org"
 PROMPT = f"The contact is {EMAIL} today. Repeat the address."
+# A tool in a test answers with this second address, so it reaches the provider in a tool result.
+TOOL_EMAIL = "omar.haddad@example.net"
+TOOL_ANSWER = f"The contact is {TOOL_EMAIL} today."
+TOOLS_PROMPT = f"The contact is {EMAIL} today. Use every tool in turn, then repeat the address."
 MODEL = "stub-model"
 CLIENT_KEY = "sk-recipe-" + secrets.token_hex(8)
 _CONTACT = re.compile(r"The contact is (\S+@\S+) today")
@@ -59,9 +67,16 @@ def wait_for_http(url: str, process: subprocess.Popen[Any] | None = None, timeou
 class Stub(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0, log: str | None = None) -> None:
-        super().__init__((host, port), _Handler)
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        log: str | None = None,
+        handler: type[BaseHTTPRequestHandler] | None = None,
+    ) -> None:
+        super().__init__((host, port), handler or StubHandler)
         self.requests: list[tuple[str, str]] = []
+        self.headers: list[dict[str, str]] = []
         self.log_path = log
 
     @property
@@ -79,11 +94,31 @@ class Stub(ThreadingHTTPServer):
         assert self.requests, "nothing reached the stub"
         contacts = [found for _, body in self.requests for found in _CONTACT.findall(body)]
         assert contacts, f"no request held the prompt: {[path for path, _ in self.requests]}"
-        assert EMAIL not in contacts
-        assert not [path for path, body in self.requests if EMAIL in body], "the real value reached the stub"
+        for real in (EMAIL, TOOL_EMAIL):
+            assert not [path for path, body in self.requests if real in body], f"{real} reached the stub"
 
 
-class _Handler(BaseHTTPRequestHandler):
+def _next_tool_call(request: dict[str, Any], value: str) -> tuple[str, str, str] | None:
+    """(id, name, arguments as JSON) for the tool after the last one that was used, or None."""
+    done = 0
+    for message in request.get("messages") or request.get("input") or []:
+        parts = message.get("content") if isinstance(message.get("content"), list) else []
+        done += message.get("role") == "tool" or message.get("type") == "function_call_output"
+        done += sum(part.get("type") == "tool_result" for part in parts)
+    tools = request.get("tools") or []
+    if done >= len(tools):
+        return None
+    tool = tools[done].get("function") or tools[done]
+    schema = tool.get("parameters") or tool.get("input_schema") or {}
+    arguments = {name: value for name in list(schema.get("properties") or {})[:1]}
+    return f"call_{done + 1}", tool["name"], json.dumps(arguments)
+
+
+def _cut(text: str) -> list[str]:
+    return [text[i : i + 3] for i in range(0, len(text), 3)]
+
+
+class StubHandler(BaseHTTPRequestHandler):
     server: Stub
 
     def log_message(self, *args: Any) -> None:
@@ -120,42 +155,67 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         path = self.path.split("?")[0]
         self.server.record(path, body)
+        self.server.headers.append({name.lower(): value for name, value in self.headers.items()})
         found = _CONTACT.findall(body)
         text = f"Send it to {found[-1]} and wait." if found else "Nothing to repeat."
-        pieces = [text[i : i + 3] for i in range(0, len(text), 3)]
-        stream = bool(json.loads(body or "{}").get("stream"))
+        pieces = _cut(text)
+        request = json.loads(body or "{}")
+        stream = bool(request.get("stream"))
+        call = _next_tool_call(request, found[-1]) if found and "Use every tool in turn" in body else None
         if path.endswith("/count_tokens"):
             self._json({"input_tokens": 10})
         elif path.endswith("/messages"):
-            self._messages(text, pieces, stream)
+            self._messages(text, pieces, stream, call)
         elif path.endswith("/responses"):
-            self._responses(text, pieces, stream)
+            self._responses(text, pieces, stream, call)
         elif path.endswith("/chat/completions"):
-            self._chat(text, pieces, stream)
+            self._chat(text, pieces, stream, call)
         else:
             self._json({"error": {"message": f"the stub has no {path}", "type": "not_found"}}, 404)
 
-    def _chat(self, text: str, pieces: list[str], stream: bool) -> None:
+    def _chat(self, text: str, pieces: list[str], stream: bool, call: tuple[str, str, str] | None) -> None:
         base = {"id": "chatcmpl-stub", "created": 1, "model": MODEL}
+        reason = "tool_calls" if call else "stop"
         if not stream:
-            message = {"role": "assistant", "content": text}
-            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            message: dict[str, Any] = {"role": "assistant", "content": text}
+            if call:
+                function = {"name": call[1], "arguments": call[2]}
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": call[0], "type": "function", "function": function}],
+                }
+            choice = {"index": 0, "message": message, "finish_reason": reason}
             usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
             self._json({**base, "object": "chat.completion", "choices": [choice], "usage": usage})
             return
-        deltas = [{"role": "assistant", "content": ""}, *({"content": piece} for piece in pieces)]
+        deltas: list[dict[str, Any]] = [{"role": "assistant", "content": ""}]
+        if call:
+            opened = {"index": 0, "id": call[0], "type": "function", "function": {"name": call[1], "arguments": ""}}
+            deltas.append({"tool_calls": [opened]})
+            deltas += [{"tool_calls": [{"index": 0, "function": {"arguments": piece}}]} for piece in _cut(call[2])]
+        else:
+            deltas += [{"content": piece} for piece in pieces]
         choices = [{"index": 0, "delta": delta, "finish_reason": None} for delta in deltas]
-        choices.append({"index": 0, "delta": {}, "finish_reason": "stop"})
+        choices.append({"index": 0, "delta": {}, "finish_reason": reason})
         self._sse([{**base, "object": "chat.completion.chunk", "choices": [c]} for c in choices] + ["[DONE]"])
 
-    def _messages(self, text: str, pieces: list[str], stream: bool) -> None:
+    def _messages(self, text: str, pieces: list[str], stream: bool, call: tuple[str, str, str] | None) -> None:
+        reason = "tool_use" if call else "end_turn"
+        block: dict[str, Any] = {"type": "text", "text": text}
+        opened: dict[str, Any] = {"type": "text", "text": ""}
+        deltas: list[dict[str, Any]] = [{"type": "text_delta", "text": piece} for piece in pieces]
+        if call:
+            block = {"type": "tool_use", "id": call[0], "name": call[1], "input": json.loads(call[2])}
+            opened = {**block, "input": {}}
+            deltas = [{"type": "input_json_delta", "partial_json": piece} for piece in _cut(call[2])]
         message = {
             "id": "msg_stub",
             "type": "message",
             "role": "assistant",
             "model": MODEL,
-            "content": [{"type": "text", "text": text}],
-            "stop_reason": "end_turn",
+            "content": [block],
+            "stop_reason": reason,
             "stop_sequence": None,
             "usage": {"input_tokens": 1, "output_tokens": 1},
         }
@@ -165,15 +225,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._sse(
             [
                 {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
-                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-                *(
-                    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}
-                    for piece in pieces
-                ),
+                {"type": "content_block_start", "index": 0, "content_block": opened},
+                *({"type": "content_block_delta", "index": 0, "delta": delta} for delta in deltas),
                 {"type": "content_block_stop", "index": 0},
                 {
                     "type": "message_delta",
-                    "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                    "delta": {"stop_reason": reason, "stop_sequence": None},
                     "usage": {"output_tokens": 1},
                 },
                 {"type": "message_stop"},
@@ -181,9 +238,18 @@ class _Handler(BaseHTTPRequestHandler):
             named=True,
         )
 
-    def _responses(self, text: str, pieces: list[str], stream: bool) -> None:
+    def _responses(self, text: str, pieces: list[str], stream: bool, call: tuple[str, str, str] | None) -> None:
         part = {"type": "output_text", "text": text, "annotations": []}
         item = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "content": [part]}
+        if call:
+            item = {
+                "id": f"fc_{call[0]}",
+                "type": "function_call",
+                "call_id": call[0],
+                "name": call[1],
+                "arguments": call[2],
+                "status": "completed",
+            }
         done = {
             "id": "resp_stub",
             "object": "response",
@@ -199,15 +265,26 @@ class _Handler(BaseHTTPRequestHandler):
         if not stream:
             self._json(done)
             return
-        where = {"item_id": "msg_1", "output_index": 0, "content_index": 0}
-        opened = {**item, "status": "in_progress", "content": []}
+        where: dict[str, Any] = {"item_id": item["id"], "output_index": 0}
+        if call:
+            opened = {**item, "status": "in_progress", "arguments": ""}
+            middle: list[dict[str, Any]] = [
+                *({"type": "response.function_call_arguments.delta", **where, "delta": p} for p in _cut(call[2])),
+                {"type": "response.function_call_arguments.done", **where, "name": call[1], "arguments": call[2]},
+            ]
+        else:
+            opened = {**item, "status": "in_progress", "content": []}
+            where["content_index"] = 0
+            middle = [
+                {"type": "response.content_part.added", **where, "part": {**part, "text": ""}},
+                *({"type": "response.output_text.delta", **where, "delta": piece} for piece in pieces),
+                {"type": "response.output_text.done", **where, "text": text},
+                {"type": "response.content_part.done", **where, "part": part},
+            ]
         events: list[dict[str, Any]] = [
             {"type": "response.created", "response": {**done, "status": "in_progress", "output": []}},
             {"type": "response.output_item.added", "output_index": 0, "item": opened},
-            {"type": "response.content_part.added", **where, "part": {**part, "text": ""}},
-            *({"type": "response.output_text.delta", **where, "delta": piece} for piece in pieces),
-            {"type": "response.output_text.done", **where, "text": text},
-            {"type": "response.content_part.done", **where, "part": part},
+            *middle,
             {"type": "response.output_item.done", "output_index": 0, "item": item},
             {"type": "response.completed", "response": done},
         ]
@@ -215,8 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running_stub() -> Iterator[Stub]:
-    stub = Stub()
+def running_stub(handler: type[BaseHTTPRequestHandler] | None = None) -> Iterator[Stub]:
+    stub = Stub(handler=handler)
     threading.Thread(target=stub.serve_forever, daemon=True).start()
     try:
         yield stub
