@@ -21,7 +21,8 @@ framework.
   [tests and static checks](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml)
   and for the
   [dependency and image check](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/dependency-check.yml),
-  and see their [runs](https://github.com/ninadphalak/LLM-Shield-Proxy/actions).
+  and see their [runs](https://github.com/ninadphalak/LLM-Shield-Proxy/actions). One of the jobs
+  installs the Helm chart on a test cluster and sends requests through its Service.
 - **Change control.** [How this project controls its changes](change-control.md) says what is
   required before a merge and what is not.
 - **Published advisories.** They are on the
@@ -219,7 +220,7 @@ automated paths that no one reviews.
 
 A pull request runs the test suite with a real Redis server, the Bandit security scanner, GitHub
 CodeQL and a type checker. The suite includes tests with random hostile input. The image is built
-and started in a test as well.
+and started in a test, and the Helm chart is installed on a test cluster.
 
 ### Do you scan dependencies and the container image for known weaknesses?
 
@@ -238,14 +239,15 @@ are not signed.
 
 ### How do we report a vulnerability?
 
-Privately, with GitHub private vulnerability reporting, as
-[SECURITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md) describes.
-Please do not open a public issue.
+Use GitHub private vulnerability reporting, as
+[SECURITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md) describes. The
+report stays private until a fix is published. Please do not open a public issue.
 
 ### How fast are vulnerabilities fixed?
 
-No time is promised. It depends on the severity and on the maintainer's time. Only the latest
-minor release line gets fixes, so plan to stay on it.
+This is a single-maintainer project. There is no staffed response rota and no guaranteed
+turnaround. Reports are read and acknowledged; a fix timeline depends on severity and on the
+maintainer's availability. Only the latest minor release line gets fixes, so plan to stay on it.
 
 ### How will we hear about vulnerabilities?
 
