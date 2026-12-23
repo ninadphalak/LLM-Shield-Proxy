@@ -13,7 +13,7 @@ row silently changes what the harness can and cannot see.
 
 Usage::
 
-    python scripts/build_confusables.py                 # fetch the current table
+    python scripts/build_confusables.py                 # fetch the table
     python scripts/build_confusables.py path/to/confusables.txt
 
 Fetching is an explicit, developer-initiated step; nothing in the installed package
@@ -28,7 +28,12 @@ import unicodedata
 import urllib.request
 from pathlib import Path
 
-SOURCE_URL = "https://www.unicode.org/Public/security/latest/confusables.txt"
+SOURCE_URL = "https://www.unicode.org/Public/17.0.0/security/confusables.txt"
+# The character database of the same Unicode version. Python's own `unicodedata` is as old as
+# the Python that runs this script: Python 3.14 has Unicode 16, where U+11DE0 and U+11DE1 are
+# not assigned, so the Unicode 17 rows for them (TOLONG SIKI DIGIT ZERO and ONE) were kept.
+# Python 3.15 has Unicode 17, reads them as digits first, and never reached those rows.
+CHARACTERS_URL = "https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt"
 # Two copies, deliberately. `pii-leak-benchmark` is a standalone distribution carrying
 # httpx and otherwise only the stdlib, so the proxy cannot import from it and it cannot
 # import from the proxy. Both are written here, from one source, so the tables cannot
@@ -40,14 +45,20 @@ OUTPUTS = (
 )
 
 
-def load(argument: str | None) -> bytes:
+def load(url: str, argument: str | None = None) -> bytes:
     if argument:
         return Path(argument).read_bytes()
-    with urllib.request.urlopen(SOURCE_URL, timeout=60) as response:  # noqa: S310
+    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
         return response.read()
 
 
-def derive(raw: bytes) -> tuple[dict[str, str], int]:
+def decimal_digits(characters: bytes) -> set[str]:
+    """Every character with a decimal value (field 6) in a UnicodeData.txt file."""
+    rows = (line.split(";") for line in characters.decode("utf-8").splitlines())
+    return {chr(int(row[0], 16)) for row in rows if len(row) > 6 and row[6]}
+
+
+def derive(raw: bytes, digits: set[str]) -> tuple[dict[str, str], int]:
     """Rows the harness needs, and how many single-to-single rows were considered.
 
     Three filters, in this order. Each one exists to keep the table as small as it can
@@ -107,11 +118,11 @@ def derive(raw: bytes) -> tuple[dict[str, str], int]:
         # reasoning about it. SCRIPT CAPITAL I decomposes to ASCII `I`, so the fold
         # takes its ASCII fast path and the row never fires; BENGALI DIGIT FOUR is
         # listed as confusable with `8`, and shipping that would have made a needle
-        # of digits read a four as an eight. `unicodedata.decimal` is the authority
+        # of digits read a four as an eight. The Unicode decimal value is the authority
         # on what a digit IS, whatever it resembles.
         if unicodedata.normalize("NFKD", source) != source:
             continue
-        if unicodedata.decimal(source, None) is not None:
+        if source in digits:
             continue
         table[source] = folded
     return table, considered
@@ -201,9 +212,9 @@ CONFUSABLE_TO_DIGIT: dict[str, str] = {{
 
 
 def main() -> int:
-    raw = load(sys.argv[1] if len(sys.argv) > 1 else None)
+    raw = load(SOURCE_URL, sys.argv[1] if len(sys.argv) > 1 else None)
     digest = hashlib.sha256(raw).hexdigest()
-    table, considered = derive(raw)
+    table, considered = derive(raw, decimal_digits(load(CHARACTERS_URL)))
     rendered = render(table, considered, digest)
     for output in OUTPUTS:
         output.write_text(rendered, encoding="utf-8", newline="\n")
