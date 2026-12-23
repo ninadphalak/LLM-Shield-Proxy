@@ -13,7 +13,6 @@ spec:
   ingress:
     - ports:
         - port: http
-        - port: grpc
       {{- with .Values.networkPolicy.ingressNamespaceSelector }}
       from:
         - namespaceSelector:
