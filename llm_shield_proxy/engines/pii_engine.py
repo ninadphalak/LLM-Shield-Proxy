@@ -190,6 +190,26 @@ _CARD_IIN_PREFIXES = (
     "6011", "62", "64", "65",                # Discover / UnionPay / Maestro
 )
 _CARD_MASTERCARD_2_SERIES = (222100, 272099)
+# The lengths each of these networks uses. A number inside a longer one, or a bare number in a
+# header or a URL, counts as a card only at one of them.
+_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
+    (("34", "37"), frozenset({15})),
+    (("4",), frozenset({13, 16, 19})),
+    (("51", "52", "53", "54", "55"), frozenset({16})),
+    (("2",), frozenset({16})),  # Mastercard 2-series; _is_payment_iin checks the range
+    (("6011", "64", "65", "62", "35"), frozenset({16, 17, 18, 19})),
+    (("30", "36", "38", "39"), frozenset({14, 15, 16, 17, 18, 19})),
+)
+# Other networks. A number of theirs counts as a card only by its length and its Luhn digit.
+_OTHER_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
+    (  # Maestro
+        ("5018", "5020", "5038", "5893", "6304", "6759", "6761", "6762", "6763"),
+        frozenset({13, 14, 15, 16, 17, 18, 19}),
+    ),
+    (("2200", "2201", "2202", "2203", "2204"), frozenset({16, 17, 18, 19})),  # Mir
+    (("60", "81", "82", "508"), frozenset({16})),  # RuPay
+    (("4903", "4905", "4911", "4936"), frozenset({18})),  # Switch
+)
 # ISO/IEC 7812-1 permits a PAN of up to 19 digits.
 _CARD_MIN_DIGITS = 13
 _CARD_MAX_DIGITS = 19
@@ -2079,12 +2099,8 @@ _DIGIT_NEXT_AFTER = re.compile(r"[ .\-_/]?[0-9]")
 
 def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
     """Whether one of `words` is within a few words of text[start:end], on the same line."""
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    if line_end < 0:
-        line_end = len(text)
-    before = text[max(line_start, start - _CONTEXT_BEFORE) : start]
-    after = text[end : min(line_end, end + _CONTEXT_AFTER)]
+    before = text[max(0, start - _CONTEXT_BEFORE) : start].rpartition("\n")[2]
+    after = text[end : end + _CONTEXT_AFTER].partition("\n")[0]
     return words.search(before) is not None or words.search(after) is not None
 
 
@@ -2135,24 +2151,75 @@ def _lookalike(text: str, span: _Span) -> bool:
 
 
 _DIGIT_GROUP = re.compile(r"[0-9]+")
+# Most stray digits read as glued to a card. More would read a card into more timestamps and codes.
+_MAX_STRAY_DIGITS = 4
 
 
-def _card_inside(span: _Span) -> Optional[_Span]:
-    """The card number that starts after the first digit group of a card-shaped `span`, or None.
+def _issued_lengths(digits: str) -> Set[int]:
+    """The lengths used by the card networks whose numbers start like `digits`.
 
-    "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole.
+    Asked of a card inside a longer number. That number holds several shorter ones, and one of
+    them starts like a card and passes the Luhn check by chance in one batch code or timestamp
+    of fourteen.
     """
-    start, _end, entity_type, matched = span
+    networks = _OTHER_CARD_LENGTHS + (_CARD_LENGTHS if _is_payment_iin(digits) else ())
+    return {length for prefixes, lengths in networks if digits.startswith(prefixes) for length in lengths}
+
+
+# The digits that go on after a card shape, as the shape writes them. A card that starts in the
+# shape ends at most 18 digits after it, and has at most four stray digits after that.
+_DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
+_NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
+
+
+def _card_inside(text: str, span: _Span) -> Optional[_Span]:
+    """The card number inside a card-shaped `span` that is no card as a whole, or None.
+
+    "qty 1 4111111111111111" is card-shaped from the "1" on and fails the checks as a whole. A
+    card with stray digits glued to its first or its last group ("14111111111111111",
+    "13782 822463 10005") is returned with them: a stand-in right after a digit could not be told
+    from a longer number. The shape takes at most 19 digits, so digits before a card can make it
+    end inside the card ("2026-12-21 3782 822463 10005"): the digits after it are read too.
+
+    Where the digits can be read as more than one card, all of them are returned as one, since
+    one of the readings may be there by chance. A card has 13 to 19 digits, so only a few pieces
+    are read, however many groups there are.
+    """
+    start, end, entity_type, _matched = span
     if entity_type != "CREDIT_CARD":
         return None
-    groups = [group.span() for group in _DIGIT_GROUP.finditer(matched)]
-    for first in range(1, len(groups)):
-        for last in range(len(groups) - 1, first - 1, -1):
-            card = matched[groups[first][0] : groups[last][1]]
-            digits = "".join(_DIGIT_GROUP.findall(card))
-            if _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS and _is_payment_iin(digits) and _luhn_ok(digits):
-                return start + groups[first][0], start + groups[last][1], entity_type, card
-    return None
+    after = _DIGITS_AFTER.match(text, end)
+    stop = after.end() if after is not None else end
+    groups = [group.span() for group in _DIGIT_GROUP.finditer(text, start, stop)]
+    # For each digit: its group, its position, and how many digits of the group come after it.
+    places = [(group, at, last - at - 1) for group, (first, last) in enumerate(groups) for at in range(first, last)]
+    digits = "".join(text[first:last] for first, last in groups)
+    whole = _NOT_IN_A_WORD.match(text, stop) is not None
+    found: List[int] = []
+    for card_start in range(len(digits) - _CARD_MIN_DIGITS + 1):
+        first, at, _after = places[card_start]
+        if at >= end:
+            break
+        stray_before = at - groups[first][0]
+        if stray_before > _MAX_STRAY_DIGITS:
+            continue
+        lengths = _issued_lengths(digits[card_start:])
+        if not lengths:
+            continue
+        known_issuer = _is_payment_iin(digits[card_start:])
+        for card_end in range(card_start + _CARD_MIN_DIGITS, min(card_start + _CARD_MAX_DIGITS, len(digits)) + 1):
+            last, _at, stray_after = places[card_end - 1]
+            if stray_after > _MAX_STRAY_DIGITS or (stray_before and stray_after):
+                continue
+            if last == len(groups) - 1 and not whole:
+                continue
+            # A card with nothing glued to it counts at any length, as one that stands alone does.
+            alone = known_issuer and not stray_before and not stray_after
+            if (alone or card_end - card_start in lengths) and _luhn_ok(digits[card_start:card_end]):
+                found += (groups[first][0], groups[last][1])
+    if not found:
+        return None
+    return min(found), max(found), entity_type, text[min(found) : max(found)]
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
@@ -2163,17 +2230,33 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
+    lookalikes = [_lookalike(text, span) for span in raw_spans]
+    if not any(lookalikes):
+        return raw_spans
+    # For the spans that start before a position: the largest end, with its type, and the
+    # largest end among the other types. So each span is checked without reading all the others.
+    by_start = sorted(raw_spans)
+    starts = [span[0] for span in by_start]
+    reach = [("", -1, -1)]
+    for _start, end, entity_type, _matched in by_start:
+        top_type, top, other = reach[-1]
+        if entity_type == top_type:
+            top = max(top, end)
+        elif end > top:
+            top_type, top, other = entity_type, end, top
+        else:
+            other = max(other, end)
+        reach.append((top_type, top, other))
+
     def overlapped(span: _Span) -> bool:
         # A shape that another detection also touches ("219-09-1000-219-09-1001", two SSNs
         # and the card shape over both) is judged with that detection, so it stays.
-        return any(
-            other is not span and other[2] != span[2] and other[0] < span[1] and span[0] < other[1]
-            for other in raw_spans
-        )
+        top_type, top, other = reach[bisect.bisect_left(starts, span[1])]
+        return (other if top_type == span[2] else top) > span[0]
 
     kept = []
-    for span in raw_spans:
-        found = _card_inside(span) if _lookalike(text, span) and not overlapped(span) else span
+    for span, lookalike in zip(raw_spans, lookalikes):
+        found = _card_inside(text, span) if lookalike and not overlapped(span) else span
         if found is not None:
             kept.append(found)
     return kept

@@ -477,8 +477,9 @@ def test_a_word_part_larger_than_its_directory_says_is_not_read_past_the_limit(s
 # --- Block ---------------------------------------------------------------------------------------
 
 
-def test_block_refuses_a_document_with_personal_data_and_names_types_not_values(scan):
-    scan.setattr(settings, "DOCUMENT_SCAN", "block")
+@pytest.mark.parametrize("mode", ["block", "Block"])  # an unknown word refuses too
+def test_block_refuses_a_document_with_personal_data_and_names_types_not_values(scan, mode):
+    scan.setattr(settings, "DOCUMENT_SCAN", mode)
     with pytest.raises(DocumentRefused) as caught:
         _redact(_anthropic(_pdf([[f"Contact {EMAIL}", f"SSN {SSN}"]])))
     error = caught.value

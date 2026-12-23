@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
+    _CARD_LENGTHS,
     CompiledProfile,
     _decode_base64_candidate,
     _is_payment_iin,
@@ -188,14 +189,6 @@ NAME_REDACTED = "[redacted header name]"
 # A bare digit run is acted on as a card number only with a length its issuer uses, a valid
 # Luhn check digit, and either the whole value to itself or a header name about payment.
 # Numeric ids (snowflakes, epoch milliseconds, decimal span ids) are bare digit runs too.
-_CARD_LENGTHS: Tuple[Tuple[Tuple[str, ...], frozenset[int]], ...] = (
-    (("34", "37"), frozenset({15})),
-    (("4",), frozenset({13, 16, 19})),
-    (("51", "52", "53", "54", "55"), frozenset({16})),
-    (("2",), frozenset({16})),  # Mastercard 2-series; the IIN range is checked separately
-    (("6011", "64", "65", "62", "35"), frozenset({16, 17, 18, 19})),
-    (("30", "36", "38", "39"), frozenset({14, 15, 16, 17, 18, 19})),
-)
 _PAYMENT_NAME = re.compile(r"(?:^|-)(?:card|cc|pan|payment|credit)(?:-|$)")
 
 logger = logging.getLogger(__name__)
@@ -684,7 +677,7 @@ def scan_request_headers(
     signed = _signed_headers(headers)
     result = HeaderScanResult(headers={})
     hop_by_hop = HOP_BY_HOP_HEADERS | _connection_named(headers)
-    allowlist = settings.REQUEST_HEADER_FORWARD == "allowlist"
+    allowlist = settings.REQUEST_HEADER_FORWARD != "scan"
     allowed = _exempt_names(settings.REQUEST_HEADER_FORWARD_ALLOW)
 
     for name, value in headers.items():
@@ -713,7 +706,7 @@ def scan_request_headers(
         name_types = _name_has_pii(name, profile)
         if name_types:
             finding = HeaderFinding(header=NAME_REDACTED, entity_types=name_types, action="DROPPED")
-            if policy == "block":
+            if policy != "redact":
                 finding.action = "BLOCKED"
                 _record(result, finding)
                 result.refusal = finding
@@ -735,7 +728,7 @@ def scan_request_headers(
             result.refusal = finding
             result.refusal_reason = "signed"
             return result
-        if policy == "block":
+        if policy != "redact":
             finding = HeaderFinding(header=name, entity_types=types, action="BLOCKED")
             _record(result, finding)
             result.refusal = finding

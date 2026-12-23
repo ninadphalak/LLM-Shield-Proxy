@@ -18,7 +18,8 @@ Two groups are handled differently:
 - **Other providers' message text**, walked generically but always: Gemini `contents`,
   `systemInstruction` (or `system_instruction`), embedding `content` and `requests`; Cohere
   `message`, `chat_history`, `preamble`, `documents`, `texts` and `query`; Bedrock's native
-  `inputText`. Gemini `inlineData` parts are media: see
+  `inputText`. Bedrock Converse's tool definitions in `toolConfig` and Cohere v1's `tool_results`
+  are walked the same way. Gemini `inlineData` parts are media: see
   [Identifiers, type tags and media](#identifiers-type-tags-and-media).
 - **Everything else**, walked generically: `metadata`, `user`, `response_format`,
   and any provider-specific or unrecognised field.
@@ -111,11 +112,11 @@ Smaller changes that come with the single scan, with no setting:
 
 A tool's `description`, and the `description` and `title` of every schema inside it,
 are text the caller wrote once and sends with every request. Callers do put names and
-addresses in them. In `tools` and `functions` they are redacted on every request, whatever
-`ENABLE_DEEP_PAYLOAD_REDACTION` says. Bedrock Converse's `toolConfig` is an unrecognised field: it
-is redacted unless that setting is `false`.
+addresses in them. In `tools`, `functions` and Bedrock Converse's `toolConfig` they are redacted
+with `ENABLE_DEEP_PAYLOAD_REDACTION` on or off (`toolConfig` since 1.13.0; before, only with that
+setting on), unless an operator listed the field in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`.
 
-Values redacted out of that text are **not restored** into the reply. If the model
+Values redacted out of that text in `tools` and `functions` are **not restored** into the reply. If the model
 repeats the placeholder, the client receives the placeholder. The exception is a value
 the caller also sent on a restorable path, such as their own message: restoring it
 discloses nothing the caller did not send, and it keeps a single placeholder for a
@@ -184,6 +185,11 @@ These are forwarded as sent, and only when the value has the shape the provider'
 - a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
   `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
 - `logit_bias` as a flat map of token ids to weights from -100 to 100.
+
+A key counts here by its name, wherever it is in the request. So an integer card number under one of these
+names is not replaced, nor is one under a built-in structural key (`index`, `type`, `model`) outside an
+Anthropic `tool_use` input, or below a JSON Schema keyword or container (`parameters`, `schema`, `enum`,
+`default`). That holds in a tool call's input, a tool result and `metadata` too.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
@@ -282,11 +288,54 @@ turns out not to be valid UTF-8 or UTF-16 elsewhere. If a sample is not valid te
 a quarter of the sampled bytes are not printable ASCII, it is binary and goes out as sent.
 Samples that are mostly printable ASCII make it text, as before.
 
+A file is also read this way, since 1.13.0, when it is sent as base64 without a `data:` prefix in one
+of these places:
+
+- `file_data` of a Responses `input_file` part, also in a tool output or a prompt variable;
+- `file_data` of an OpenAI file part whose `file` has a field besides `file_data`, `file_id` and
+  `filename`;
+- `images` of an Ollama message or generate request;
+- `data` of a Gemini `inlineData` part with a field besides `mimeType` and `data`;
+- `result` of a replayed Responses `image_generation_call`.
+
+Elsewhere, such as in a tool call's input or in `metadata`, a field named `file_data`, `images` or
+`result` gets no such reading: it follows the rules for any other field there. With
+`ENABLE_DEEP_PAYLOAD_REDACTION=false` the top-level `images` of an Ollama generate request is sent
+unscanned.
+
+UTF-8 text in these places, and UTF-16 text with a byte order mark, is decoded and scanned. Base64 shorter
+than 128 characters that is neither text nor a known file format is scanned as it stands, and a stand-in
+can be written into it. For any other binary file only the start and the end are checked: the readable text
+in the first and last 4 KB of a known file format, or the first and last 256 base64 characters of any other.
+`UNMAPPED_BLOB_POLICY` decides:
+
+| Value | A binary file in one of these places |
+| :--- | :--- |
+| `skip` | Goes out byte for byte. No check and no audit record. |
+| `warn` (default) | Goes out byte for byte with an `UNMAPPED_BLOB_FORWARDED` audit record. If the check finds a value, the whole file is replaced by `[UNMAPPED_BLOB_PII_REDACTED]`. |
+| `block` | Refused with `HTTP 413` and an audit record when the check finds a value, whatever the file's length, or when the file is a blob: longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` and meeting the conditions above. Otherwise it goes out byte for byte, with no audit record. |
+
+A long file whose sampled bytes are mostly printable is not a blob, so `block` sends it when the check finds
+nothing. Many PDFs are like that: of 600 real PDFs past the limit, 535 went out under `block`. A value in the
+middle of such a file is not found.
+
+The check can be wrong: it replaced 2 to 5 of 4,000 small files of random bytes, and 2 of 1,500 real
+PDFs, of which one held a real email address. Checking a large file of an unknown format takes about twice
+as long as before 1.13.0: 105 to 150 ms for a 5 MB one, against 50 to 75 ms.
+
+UTF-16 text without a byte order mark is not recognised as text in these places, so a value in it is not
+found, also when the file name ends in `.txt`. Of 160 such test files in five languages, each with an email
+address, all 160 went out as sent. With 1.12.0 it was 112: the others, mostly Japanese and Arabic, were
+changed because their base64 looked like a key. Send such text as UTF-8 or with a byte order mark.
+
 Up to 1.12.0, text of 96 bytes or more that was mostly not ASCII (Russian, Japanese,
 Arabic) was taken as binary in the Anthropic, OpenAI and Gemini fields and sent unscanned.
 
-In a Converse block, `UNMAPPED_BLOB_POLICY=block` still refuses a binary file longer than the
-ceiling, as before. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
+In a Converse block, `UNMAPPED_BLOB_POLICY=block` refuses a binary file that is a blob, as before, and
+since 1.13.0 also one of any length in which the check of its start and end finds a value. A long, mostly
+printable file, as many PDFs are, is not a blob there either. `warn` and `skip` send a binary Converse file
+without that check. To send a Converse file unchecked, list `source` in `PAYLOAD_PROTECTED_KEYS`; `bytes`
+has no effect. Up to 1.12.0 the proxy did not know a Converse file as media. With the default
 `UNMAPPED_BLOB_POLICY=warn` it changed the bytes of PDF, `docx`, `txt`, `csv`, `html` and `md`
 documents and of small PNG images, so they arrived broken. Large images, audio and video arrived
 intact.
@@ -715,8 +764,9 @@ detection in it is written as `[key]`.
 - Only text is redacted. Images, audio and other binary parts pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
   lets unrecognised fields reach the provider unredacted. Message text of every shape
-  listed above, tool definitions in `tools` and `functions`, and `user` are still redacted.
-  Bedrock Converse `toolConfig` and Cohere v1 `tool_results` are not. Since 1.13.0 an object
+  listed above, tool definitions in `tools`, `functions` and Bedrock Converse `toolConfig`, Cohere v1
+  `tool_results`, and `user` are still redacted. Tool definitions in Converse
+  `additionalModelRequestFields` are not. Since 1.13.0 an object
   inside an unrecognised field whose `messages`, `contents` or `chat_history` is a list of
   messages is walked as a request of its own, at any depth, and one below the nesting limit is
   refused. A property of that name in a JSON schema is not a conversation.

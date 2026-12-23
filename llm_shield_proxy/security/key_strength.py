@@ -87,3 +87,11 @@ def weak_key_message(reason: str) -> str:
         f"Generate a key with: {KEY_GENERATION_COMMAND} and set SHIELD_ENCRYPTION_KEY to "
         "its output on every replica at once. Tokens made with the old key stop decrypting."
     )
+
+
+def weak_key_refusal(key_src: Optional[str], leftovers: str) -> str:
+    """The start-up refusal line for a key that must never be used, or "".
+
+    ``leftovers`` names the removed settings that are still set."""
+    reason = encryption_key_problem(key_src)
+    return f"{weak_key_message(reason)} {leftovers}".rstrip() if reason else ""

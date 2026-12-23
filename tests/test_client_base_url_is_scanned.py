@@ -284,3 +284,11 @@ def test_the_role_of_the_key_is_used_for_the_profile(httpx_mock, monkeypatch, he
 def test_only_the_path_of_the_base_url_is_sent(httpx_mock, header, tail):
     _provider(httpx_mock, header, f"{PINNED}/team/v1/chat/completions")
     assert _send(header, f"{HOST}/team/v1{tail}").status_code == 200
+
+
+@each_header
+@pytest.mark.parametrize("address", ["fec0::1", "2001:2::1", "100:0:0:1::1", "3fff::1", "5f00::1"])
+def test_a_special_purpose_ipv6_address_is_refused(httpx_mock, monkeypatch, header, address):
+    monkeypatch.setattr(main, "_resolve_and_validate_hostname", RESOLVE)
+    assert _send(header, f"http://[{address}]/v1").status_code == 403
+    assert httpx_mock.get_requests() == []
