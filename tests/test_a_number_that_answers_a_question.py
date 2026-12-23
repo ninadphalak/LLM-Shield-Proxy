@@ -92,23 +92,21 @@ def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
     assert _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"][2]["content"] == answer
 
 
-A_TABLE = "name,ssn\nAna,219-88-6720"
-
-
 @pytest.mark.parametrize(
     "message",
     [
-        A_TABLE,
-        "name, ssn\nAna, active",
-        "name;phone\nAna;none",
-        "name,ssn,phone\nAna,,",
-        "name\tssn\n\nAna\t",
-        "name,ssn\n---,---\nDr. Ana Diaz,none",
-        "name\tssn\nAna\tactive",
-        "| Name | Phone |\n|---|---|\n| Ana | none |",
-        "Here is the table.\n\nregion,customer_phone\nWest,none",
-        "Name | SSN\n--- | ---\nAna | none",
-        '"name","ssn"\n"Ana","none"',
+        "name,ssn\nAna,219-88-6720",
+        "name,ssn\nAna Lopez,536-22-8147\nBob Diaz,none",
+        "name, ssn\nAna, 219-88-6720",
+        "name;phone\nAna;(415) 555-0132",
+        "name\tssn\n\nAna\t219-88-6720",
+        "name,ssn,phone\nAna,219-88-6720,",
+        "customer_id,phone,ssn\n20418,,",
+        "name,ssn\n---,---\nDr. Ana Diaz,219-88-6720",
+        "| Name | Phone |\n|---|---|\n| Ana | 415-555-0132 |",
+        "Name | SSN\n--- | ---\nAna | 219-88-6720",
+        "Here is the table.\n\nregion,customer_phone\nWest,415-555-0132",
+        '"name","ssn"\n"Ana","219-88-6720"',
     ],
 )
 @pytest.mark.parametrize("answer", ["LIMIT = 219886721", "total 1204500"])
@@ -148,6 +146,16 @@ def test_a_heading_is_no_question(message, answer, httpx_mock):
         "| name | ssn |\n|---|---|",
         "name;ssn\nThat is all.",
         "Name | SSN\nWe keep it safe.",
+        # The row under them is a form to fill in.
+        "SSN\tPhone\n000\t000",
+        "| SSN | Phone |\n|---|---|\n| x | x |",
+        "Use this format:\nname,ssn\nAna,XXXXXXXXX",
+        "Use this format:\nname,ssn\nAna,000-00-0000",
+        "Use this format:\nname,ssn\nAna,123-45-6789",
+        "Name | SSN\n--- | ---\n___ | ___",
+        "name,ssn\n,",
+        "name,ssn\nN/A,...",
+        "name,ssn\nname,ssn",
         "Next is SSN\nThen we are done.",
         "Let's start with a few details:\n* Full name\n* SSN\n* Date of birth",
         "Let's start with a few details:\n* **Full name**\n* **SSN**\n* **Date of birth**",

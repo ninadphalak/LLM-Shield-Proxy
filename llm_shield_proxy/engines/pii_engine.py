@@ -2401,10 +2401,16 @@ _LABEL_CELL = re.compile(r"[^\W\d][\w'#/-]*(?: [\w'#/-]+){0,2}")
 _TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua|uw)\b")
 
 
+def _is_filled_in(cell: str) -> bool:
+    """Whether a cell holds a value, and no example of one: "000-00-0000", "123-45-6789"."""
+    digits = re.sub(r"\D", "", cell)
+    return _HOLDS_A_VALUE.search(cell) is not None and len(set(digits)) > 1 and digits not in "01234567890"
+
+
 def _is_heading(line: str, below: List[str]) -> bool:
     """Whether `line` is the heading of a table of two or more columns ("name,ssn"): the first of the
-    lines `below` it, or the next one after a line of dashes, is a row with as many cells. With a
-    colon or a question mark at its end it asks."""
+    lines `below` it, or the next one after a line of dashes, is a row with as many cells and a value
+    in one. Over a row to fill in ("x,000"), or with a colon or a question mark at its end, it asks."""
     if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
         return False
     joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
@@ -2413,7 +2419,8 @@ def _is_heading(line: str, below: List[str]) -> bool:
     if len(cells) < 2 or (joint in ",;" and not all(map(_LABEL_CELL.fullmatch, cells))):
         return False
     row = next((row for row in below if row.strip(" -+:=|,;\t")), "")
-    return len(_cells(row, joint)) == len(spans)
+    values = _cells(row, joint)
+    return len(values) == len(spans) and any(_is_filled_in(row[first:last]) for first, last in values)
 
 
 def _asking(text: str) -> str:
