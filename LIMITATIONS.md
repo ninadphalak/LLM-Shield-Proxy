@@ -364,9 +364,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   a placeholder.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
   the values.
-- The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
-  apply this rule to a URL that goes on from one event to the next. Use the HTTP proxy for streamed
-  replies.
+- The Envoy `ext_proc` listener reads a streamed reply as events, with the same reader as the HTTP
+  proxy. An event in which a value is restored is written again, so the spaces in its JSON can
+  differ from the provider's. Any other reply, also a Gemini reply that arrives as one JSON array,
+  is held until it is complete and restored as a reply that is not streamed.
 - A URL is read within one text field. One that starts in one content block or field of a reply and
   goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
@@ -450,14 +451,16 @@ reports may add narrower constraints; none should imply a broader assurance than
 - `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
   step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a reply, the `http://` or `https://` address of an inline Markdown image is replaced with
-  `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a `?`, the word `leak` or a value of the session of
-  four characters or more, because a client that shows the image fetches the address. This needs a
-  session that holds a value. A stream holds the text back from the `![` until the address is
-  complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
-  counted with the values restored, is not checked in a stream. Other written forms of an image and
-  replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a placeholder in the
-  address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for an image cut between
-  its `!` and its `[`.
+  `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a value of the session of four characters or more, or
+  its stand-in, because a client that shows the image fetches the address. The address is read as
+  written and in the usual encodings. An address that holds no value is shown, also with a query
+  (a chart, a resized photo, a signed storage link). A short number of the session that turns up
+  inside a long signature or id does not count. A stream holds the text back from the `![` until
+  the address is complete, the line ends or 2,048 characters are held. An image longer than 2,048
+  characters, counted with the values restored, is not checked in a stream. Other written forms of
+  an image and replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a
+  placeholder in the address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for
+  an image cut between its `!` and its `[`.
 - `/v1/guard/rehydrate/stream` returns the text of an open image or URL as `carry` until it ends. In
   a step whose `text` and `carry` together have more than 2,048 characters it sends the text, and what
   comes in a later step is not seen as part of that URL.
@@ -562,8 +565,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   tables of the installed `idna` package, so a character newer than those tables is not mapped.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
-- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
-  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
+- On Envoy `ext_proc` a request is refused with `HTTP 503` when the scan of its URL or body fails:
+  unlike the HTTP listener, `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there. When the
+  scan of the headers fails, `FAIL_CLOSED` refuses the request with `HTTP 503`, and `FAIL_OPEN` removes
+  the headers it could not scan and lets the request go on, as on the HTTP listener.
+- On Envoy `ext_proc` any other error in the listener, or an answer later than Envoy's
+  `message_timeout`, is left to Envoy's `failure_mode_allow`. With `false` Envoy answers `HTTP 500`, or
+  `504` for the late answer, and forwards nothing. With `true` it forwards the request unprocessed.
+- On Envoy `ext_proc` the listener sees only what Envoy sends it: with `request_body_mode: NONE` nothing
+  in the body is replaced, and with `request_header_mode: SKIP` nothing in the URL and the headers.
+- On Envoy `ext_proc` only text and JSON replies are read. A reply of another type, or one that is
+  compressed although the listener removes `accept-encoding`, passes through as it is.
+  That needs `response_header_mode: SEND`, as in the samples: without the headers of the reply the
+  listener cannot tell its type, and can change its bytes.
+- On Envoy `ext_proc` a reply that is not streamed and ends with HTTP trailers reaches the client as `200`
+  with an empty body. Envoy drops the trailers of an HTTP/1.1 provider unless `enable_trailers` is set.
 
 ## Audit and attestation evidence is bounded
 
