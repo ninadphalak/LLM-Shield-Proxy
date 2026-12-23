@@ -1261,7 +1261,7 @@ def labeled_field_kind(label: Any) -> Optional[str]:
 # The label of the JSON field whose string value the engine is scanning (request_walk), or None.
 _FIELD_LABEL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("labeled_field", default=None)
 # True while the engine scans the string value of a JSON field whose name says what a bare number
-# is ("phone", "contactMobile", "national_id"; see _says_what_it_is).
+# is ("phone", "contactMobile", "national_id"; see _lookalike).
 _FIELD_NAMES_A_NUMBER: contextvars.ContextVar[bool] = contextvars.ContextVar("number_field", default=False)
 
 
@@ -1269,7 +1269,7 @@ _FIELD_NAMES_A_NUMBER: contextvars.ContextVar[bool] = contextvars.ContextVar("nu
 def field_label(label: Any) -> Iterator[None]:
     """Scan the string value of a JSON field named `label`: when the label names a password or
     a key, the whole value is replaced as one (see _field_label_span). A label that names a phone
-    or an identity number is remembered for _says_what_it_is."""
+    or an identity number is remembered for _lookalike."""
     if labeled_field_kind(label) is None:
         if isinstance(label, str) and len(label) <= _LABEL_MAX_CHARS and _names_a_number(label):
             number = _FIELD_NAMES_A_NUMBER.set(True)
@@ -2107,12 +2107,14 @@ _CARD_WORDS = re.compile(
 # The words that say a bare number is an identity, account or card number whatever its length. Tax
 # and payment words are not among them: "Tax 1204500" is an amount.
 _NUMBER_WORDS = re.compile(
-    r"(?i)(?<![a-z])(?:ssn|ssns|social[ _]?security|sin|tin|itin|ein|taxpayer|tax[ _]?(?:id|number)|national[ _]?id|"
+    r"(?i)(?<![a-z])(?:ssn|ssns|social[ _]?security(?:[ _]?(?:number|num|no))?|sin|tin|itin|ein|taxpayer|"
+    r"tax[ _]?(?:id|number)|national[ _]?id|"
     r"id[ _]?number|identity|national insurance|nhs (?:number|no)|aadhaar|aadhar|cpf|cnpj|pesel|dni|nif|bsn|curp|"
     r"personal[ _]?number|passport|licen[cs]e[ _]?(?:number|no)|driver'?s licen[cs]e|medicare|medicaid|mrn|"
     r"(?:patient|member|employee)[ _]?(?:id|number)|(?:policy|insurance|routing)[ _]?number|acct|bank account|"
     r"account[ _]?(?:number|no|id)|account(?=[ \"':#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![a-z])"
+    r"|(?-i:(?<=[a-z])SSN(?![a-z]))"  # "employeeSSN"
 )
 # In lower case, a part of every word of a set: finds in a long table, much faster than the words
 # themselves, where one of them can be.
@@ -2249,6 +2251,11 @@ class _WordsAbout:
                 return True
         return False
 
+    def say(self, start: int, end: int) -> bool:
+        """Whether a word near text[start:end] or the heading over it says it is a phone, identity,
+        account or card number."""
+        return any(self.near(start, end, words) or self.over(start, words) for words in (_PHONE_WORDS, _NUMBER_WORDS))
+
     def over(self, start: int, words: "re.Pattern[str]") -> bool:
         """Whether text[start] is under a heading that holds one of `words`. For after `near`."""
         if not self.present.get(words):
@@ -2377,14 +2384,6 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
 
 
-def _says_what_it_is(start: int, end: int, about: _WordsAbout) -> bool:
-    """Whether a word near text[start:end], the heading over it or the name of its JSON field says
-    it is a phone, identity or card number."""
-    return _FIELD_NAMES_A_NUMBER.get() or any(
-        about.near(start, end, words) or about.over(start, words) for words in (_PHONE_WORDS, _NUMBER_WORDS)
-    )
-
-
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
@@ -2394,9 +2393,9 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
             if len(matched.strip("(")) != 9 or not matched.strip("(").isdigit():
-                return not _says_what_it_is(start, end, about)
-            # Nine digits may be an SSN, so more words count, such as tax.
-            return not about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS)
+                return not (_FIELD_NAMES_A_NUMBER.get() or about.say(start, end))
+            # Nine digits may be an SSN, so more words near them count, such as tax.
+            return not (about.near(start, end, _IDENTITY_WORDS, _CARD_WORDS) or about.say(start, end))
         if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False
         before = text[max(0, start - 2) : start]
