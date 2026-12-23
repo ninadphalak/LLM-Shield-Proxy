@@ -67,12 +67,41 @@ reports may add narrower constraints; none should imply a broader assurance than
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
   unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
-  the default): a bare run of nine digits, two groups of four digits standing alone, and a
-  card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
-  without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
-  (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
-  word is near it. A card with other digits before or after it
-  is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
+  the default): an ordinary number of 7 to 13 digits (`1204500`, `200 1534`, `Order 857436502`),
+  two groups of four digits standing alone, and a card-shaped number that starts no known issuer
+  prefix and fails Luhn. So these reach the provider when no SSN, tax, phone or card word is near
+  them: an SSN written without dashes (`536228147`), a phone number of seven, eight or nine
+  digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
+  in one run with no `+` (`31612345678`), and a mistyped store card. Mobile numbers in one run with
+  the country code of India, the United Kingdom, Germany (12 digits), France, Spain, Italy or China
+  are replaced with no word.
+
+  Where a word counts, for a number that is not two groups of four digits:
+  - near it: on the same line, in the 48 characters before it or the 24 after it;
+  - as the heading of its column, in a CSV, a tab-separated or a Markdown table. Columns lined up
+    with spaces have no heading;
+  - as a short label on the line above, for the number that starts the next line, and with a colon
+    at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
+  - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
+    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone.
+
+  Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
+  like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
+  nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
+
+  Two groups of four digits need the word near them. A number that a word gave away is replaced in
+  every place of the same text. It is not looked up in later messages: a number that was replaced
+  after `phone` in one message and stands without a word in the next one is sent. A phone or card
+  number split over a line break, or a card split over table cells, is sent when no word is near.
+  `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
+
+  In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
+  fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
+  counts under a word of the lists (a `Mobile` column of visits, a `customer_id` column); a number
+  right after `M:`, `T:`, `P:` or `F:`, which are read as labels in a signature (`T: 1700000000`);
+  and some numbers separated by single spaces, which together have the shape of a card.
+
+  A card with other digits before or after it is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
   Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
   it is written in one run, or in its usual groups (such as 4-4-4-4 or 4-6-5) joined by one space
   or one hyphen; and the other digits are separate groups, or one to four digits glued to its start
