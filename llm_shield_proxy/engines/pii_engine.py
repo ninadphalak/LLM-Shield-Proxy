@@ -41,6 +41,7 @@ from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
+from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
@@ -3747,7 +3748,10 @@ class PIIEngine:
             pieces.append(token)
             cursor = end
         pieces.append(working_text[cursor:])
-        return "".join(pieces), len(spans)
+        redacted = "".join(pieces)
+        if metered and restorable:
+            note_own_urls(vault, working_text, redacted)
+        return redacted, len(spans)
 
     def _request_text_spans(
         self, text: str, active_profile: Optional[CompiledProfile]
@@ -3962,6 +3966,8 @@ class PIIEngine:
             result = working
             for start, end, entity_type, matched_text in reversed(spans):
                 result = result[:start] + mint(matched_text, entity_type) + result[end:]
+            if restorable:
+                note_own_urls(vault, working, result)
         if memo is not None:
             memo[(value, restorable, url)] = result
         return result

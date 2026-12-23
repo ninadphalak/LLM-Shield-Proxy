@@ -60,6 +60,7 @@ class ExtProcService(ExternalProcessorBase):
         # ext_proc carries no principal, so the vault gets a random per-stream context:
         # tokens decrypt only on the stream that minted them.
         vault: "Vault" = StatelessCryptoVault()  # type: ignore
+        vault.json_text = True  # the reply is restored in its raw body
         sse_buffer = SSERehydrationBuffer(vault)
         # Stateful decoder to prevent multibyte UTF-8 character splitting across chunk boundaries
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")

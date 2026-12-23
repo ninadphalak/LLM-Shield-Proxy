@@ -86,7 +86,7 @@ MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
 # The carry-over is bounded by what a stream holds back: the start of a stand-in, the reply scan's
-# window, and an open Markdown image (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
+# window, and an open Markdown image or URL (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
 # hostile; either way it must not become an unbounded server-side allocation.
 MAX_CARRY_CHARS = 64 * 1024
 
@@ -733,8 +733,8 @@ async def guard_rehydrate_stream(
         return _error(500, "Rehydration failed", "rehydration_error")
 
     kept = buffer.content_buffer
-    if buffer.image_is_open:
-        # The carry is the model's own text, so the step that opens an image is kept whole.
+    if buffer.image_is_open or buffer.url_is_open:
+        # The carry is the model's own text, so the step that opens an image or a URL is kept whole.
         if len(carry) + len(text) <= MAX_HELD_IMAGE:
             emitted, kept = "", carry + text
         else:

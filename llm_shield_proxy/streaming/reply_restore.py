@@ -147,6 +147,9 @@ class _Walk:
     def __init__(self, vault: Any, budget: RestoreBudget, handled: Handled, stand_ins: Optional[Tuple[str, ...]]) -> None:
         self.vault = vault
         self.json_vault = json_escaped_vault(vault)
+        # A field that only happens to hold JSON: a client may show it as text, so its URLs are
+        # read as in text.
+        self.escaping_vault = json_escaped_vault(vault, json_text=False)
         self.budget = budget
         self.handled = handled
         # A vault with no restorable value restores nothing: no string is parsed as JSON.
@@ -164,8 +167,10 @@ class _Walk:
         stand_ins = self.stand_ins
         if stand_ins is not None and not any(token in value for token in stand_ins):
             return value
-        json_text = json_text or (self.escapable and _is_json_text(value))
-        vault = self.json_vault if json_text else self.vault
+        if json_text:
+            vault = self.json_vault
+        else:
+            vault = self.escaping_vault if self.escapable and _is_json_text(value) else self.vault
         return self.budget.rehydrate(vault, value)
 
     def node(self, node: Any, in_arguments: bool = False, parent: Any = None) -> Any:

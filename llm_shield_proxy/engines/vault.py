@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -484,6 +485,9 @@ class Vault:
     Thread-safe and supports multi-tenant namespace isolation.
     """
 
+    # Whether the text this restores is JSON text, where an escape or a quote can end a URL.
+    json_text: bool = False
+
     def __init__(
         self,
         tenant_id: str = "default",
@@ -529,6 +533,8 @@ class Vault:
         self._value_lengths: Dict[str, set[int]] = {}
         self._values_map: Optional[Dict[str, str]] = None
         self._values_seen: int = 0
+        # The caller's URLs, inside which a reply gets its values (see reply_urls).
+        self.own_urls = OwnUrls()
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -891,6 +897,8 @@ class Vault:
         retention_length: int = 0,
         max_output_bytes: Optional[int] = None,
         preceding: str = "",
+        more: bool = False,
+        in_urls: bool = False,
     ) -> Tuple[str, int]:
         """Restores the start of `text` and says how much of it was read.
 
@@ -906,6 +914,11 @@ class Vault:
         A stand-in that would end inside the trailing `retention_length` characters stops
         the read where it starts, so a stream never emits part of a stand-in; without one,
         the read stops where those characters begin.
+
+        A stand-in inside a URL is kept, unless the caller sent that URL (see `reply_urls`).
+        `more` says that text can follow. Then the read also stops at a stand-in in a URL that
+        is not complete and can still be one the caller sent. `in_urls` restores in every URL, to
+        look at the result.
 
         The cost is the length of `text` times at most the length of the longest stand-in,
         whatever the number of stand-ins the vault holds.
@@ -946,6 +959,7 @@ class Vault:
         stop += skipped
         pieces: list[str] = []
         last = skipped  # text[skipped:last] is covered by pieces
+        urls = ReplyUrls(text, self.json_text)
         for pos in starts:
             if pos < last:
                 continue  # inside the stand-in just replaced
@@ -976,6 +990,14 @@ class Vault:
                 # Reaches into the held end: leave it, and all after it, for later.
                 stop = pos
                 break
+            if not in_urls and (url := urls.around(pos)):
+                if more and url[1] == length and self.own_urls.may_hold(text[slice(*url)]):
+                    stop = pos
+                    break
+                if not self.own_urls.holds(text[slice(*url)]):
+                    pieces.append(text[last:match_end])
+                    last = match_end
+                    continue
 
             token = text[pos:match_end]
             original = tokens[token]
@@ -1004,11 +1026,12 @@ class Vault:
         return "".join(pieces), end - skipped
 
     def _holds_a_value(self, address: str) -> bool:
-        """Whether `address` contains a value of four characters or more.
+        """Whether `address` contains a value of four characters or more, or the stand-in of one.
 
         The cost depends on the length of the address, not on how many values the vault holds:
         no more values than the address has characters are looked for one by one.
         """
+        address = self.restore_prefix(address, in_urls=True)[0]
         with self._lock:
             values = self.original_to_token
             if len(values) <= len(address):

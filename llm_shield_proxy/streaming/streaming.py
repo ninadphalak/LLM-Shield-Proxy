@@ -21,6 +21,7 @@ import orjson as json
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
+from llm_shield_proxy.engines.reply_urls import after_a_gap, shortened, text_to_keep
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
@@ -215,8 +216,9 @@ class _JsonStringVaultView:
     rehydrate = Vault.rehydrate
     restore_prefix = Vault.restore_prefix
 
-    def __init__(self, vault: Any) -> None:
+    def __init__(self, vault: Any, json_text: bool = True) -> None:
         self._vault = vault
+        self.json_text = json_text
         self._escaped: Dict[str, str] = {}
         self._escaped_from = -1
 
@@ -235,9 +237,10 @@ class _JsonStringVaultView:
         return self._escaped
 
 
-def json_escaped_vault(vault: Any) -> Any:
-    """A vault whose restored values are escaped for a JSON string context."""
-    return _JsonStringVaultView(vault)
+def json_escaped_vault(vault: Any, json_text: bool = True) -> Any:
+    """A vault whose restored values are escaped for a JSON string context. `json_text` says
+    whether the URLs of the text are read as in JSON text too (see `reply_urls`)."""
+    return _JsonStringVaultView(vault, json_text)
 
 
 def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
@@ -764,7 +767,7 @@ def restore_unread_event(
     # Text that opens a JSON object or array gets the values escaped for a JSON string.
     as_json = (is_json or data.lstrip()[:1] in ("{", "[")) and hasattr(vault, "token_to_original")
     try:
-        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault) if as_json else vault, text)
+        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault, is_json) if as_json else vault, text)
     except StreamCapacityExceeded:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -867,8 +870,9 @@ class SSERehydrationBuffer:
         self._mark: str = ""
         # The model's text not sent yet, as it came: nothing restored is kept here.
         self.content_buffer: str = ""
-        # The end of the model's text already sent. A stand-in at the start of the buffer is
-        # read with what came before it, as in a whole reply.
+        # The end of the model's text already sent, from the start of a URL that is not complete.
+        # A stand-in at the start of the buffer is read with what came before it, as in a whole
+        # reply.
         self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
@@ -889,6 +893,12 @@ class SSERehydrationBuffer:
         return bool(self._image or (self._mark and self.content_buffer.startswith("[")))
 
     @property
+    def url_is_open(self) -> bool:
+        """Whether the text sent so far ends in a URL, or in what can be the start of one."""
+        sent = self._sent_end
+        return bool(sent) and bool(sent.endswith((":", "/", "\\")) or after_a_gap(sent, self.vault.json_text))
+
+    @property
     def held(self) -> Tuple[str, str, str]:
         """The text not sent yet, to put back after an event that failed and is sent whole."""
         return self.content_buffer, self._image, self._mark
@@ -900,8 +910,9 @@ class SSERehydrationBuffer:
 
     def forget_sent(self) -> None:
         """For text that reached the client past this buffer: what the buffer sent last is no
-        longer what stands before its next text, which is read as the start of a text."""
-        self._sent_end = ""
+        longer what stands before its next text, which is read as the start of a text. A URL that
+        is not complete stays open."""
+        self._sent_end = after_a_gap(self._sent_end, getattr(self.vault, "json_text", False))
 
     def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
         """`restored` after the text held before it, with its images checked as in a whole reply,
@@ -926,10 +937,14 @@ class SSERehydrationBuffer:
             retention_length=retention_length,
             max_output_bytes=self.max_output_bytes,
             preceding=self._sent_end,
+            more=not is_final,
         )
-        if self.vault.token_to_original:
+        # A vault without a token map (STATELESS_CRYPTO) has no image check of its own.
+        if tokens := getattr(self.vault, "token_to_original", None):
             restored = self._hold_unfinished_image(restored, is_final)
-            self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
+        if tokens or tokens is None:
+            sent = self._sent_end + self.content_buffer[:consumed]
+            self._sent_end = shortened(sent[text_to_keep(sent, self.vault.json_text) :], text_before_next(sent))
         self.content_buffer = self.content_buffer[consumed:]
         return restored
 
@@ -1045,7 +1060,8 @@ class SSERehydrationBuffer:
         emitted_parts = []
         # A vault of another kind has its own `rehydrate`, which may take two arguments only:
         # it has no byte ceiling, and its output is checked before it is queued.
-        one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
+        stateless = type(self.vault).__name__ == "StatelessCryptoVault"
+        one_pass = stateless or getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
             self.content_buffer += delta_text

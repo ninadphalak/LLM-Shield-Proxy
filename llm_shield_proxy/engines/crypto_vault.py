@@ -9,12 +9,13 @@ import base64
 import logging
 import os
 import re
-from typing import Optional
+from typing import Optional, Tuple
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
+from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls
 from llm_shield_proxy.engines.vault import note_value_seen
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
@@ -178,6 +179,9 @@ class StatelessCryptoVault:
         # Provide type_counters attribute to satisfy AuditLogger
         self.type_counters: dict[str, int] = {}
         self._one_way: dict[str, str] = {}
+        self.own_urls = OwnUrls()
+        # Whether the text this restores is JSON text, as in a body Envoy hands over.
+        self.json_text = False
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Encrypts the original value to a token."""
@@ -201,20 +205,31 @@ class StatelessCryptoVault:
         Regex Safety: strictly matches r'\\[ENC_v2_[A-Za-z0-9\\-_=]+\\]'.
         Respects retention boundary if provided.
         """
-        if not text:
-            return text
+        restored, consumed = self.restore_prefix(text, retention_length)
+        return restored + text[consumed:]
 
-        def repl(match: re.Match[str]) -> str:
-            token = match.group(0)
-            end_idx = match.end()
-
-            # Check if token crosses into trailing retention window
-            if retention_length > 0 and end_idx > len(text) - retention_length:
-                # Defer replacement
-                return token
-
-            decrypted = decrypt_from_token(token, self._context)
-            return decrypted
-
-        result = self.TOKEN_REGEX.sub(repl, text)
-        return result
+    def restore_prefix(
+        self,
+        text: str,
+        retention_length: int = 0,
+        max_output_bytes: Optional[int] = None,
+        preceding: str = "",
+        more: bool = False,
+    ) -> Tuple[str, int]:
+        """As `Vault.restore_prefix`. No byte ceiling: a token is longer than its value."""
+        text = preceding + text
+        stop = max(len(text) - max(retention_length, 0), len(preceding))
+        urls = ReplyUrls(text, self.json_text)
+        pieces: list[str] = []
+        last = len(preceding)
+        for token in self.TOKEN_REGEX.finditer(text, last):
+            url = urls.around(token.start())
+            address = text[slice(*url)] if url else ""
+            if token.end() > stop or (url and more and url[1] == len(text) and self.own_urls.may_hold(address)):
+                stop = min(stop, token.start())
+                break
+            if not url or self.own_urls.holds(address):
+                pieces += text[last : token.start()], decrypt_from_token(token[0], self._context)
+                last = token.end()
+        pieces.append(text[last:stop])
+        return "".join(pieces), stop - len(preceding)
