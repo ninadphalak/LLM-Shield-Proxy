@@ -50,8 +50,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `/v1/mcp` does not check numbers at all.
 - About 3.3% of random ids of 13 to 19 digits pass the card check. Such an id sent as a number is replaced by a
   string anywhere else, also a `seed` under another provider's path (`options.seed` on the chat route).
-- In a JSON-RPC body on a provider route, a plain `id` and the `method` name are sent as written, whatever they
-  hold: the reply has to carry the same id.
+- In a [JSON-RPC message](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#json-rpc-messages-on-the-provider-routes)
+  on a provider route, the `id` and the `method` name are sent as written in the restorable masking modes, whatever they
+  hold: the reply has to carry the same id. The scan of a message does not read files or documents, does not know a
+  password or a key by the name of its field, does not look for the names of participants in a conversation, and
+  does not use a role's own detection profile.
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
@@ -337,7 +340,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
-- The streamed reply to a `"jsonrpc": "2.0"` body on a provider route is read like any other
+- The streamed reply to a JSON-RPC message on a provider route is read like any other
   stream, line by line. A value is restored only when its ciphertext (`_ctx_hash_<name>`) comes back
   in the same JSON object, in one event; a line that is not JSON leaves with the replacements. With
   `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the

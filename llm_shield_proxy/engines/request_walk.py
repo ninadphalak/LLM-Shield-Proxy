@@ -30,10 +30,11 @@ whole (kept on purpose).
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Pattern, Tuple, Union
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Pattern, Tuple, Union
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines import document_scan
@@ -902,6 +903,20 @@ _request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = conte
     "pii_request_explicit_keys", default=None
 )
 
+# True while a body is read as if ENABLE_DEEP_PAYLOAD_REDACTION were on, whatever it says (every_field_scope).
+_every_field: contextvars.ContextVar[bool] = contextvars.ContextVar("pii_every_field", default=False)
+
+
+@contextlib.contextmanager
+def every_field_scope(on: bool) -> Iterator[None]:
+    """With `on`, the walk reads every field of a body, also with ENABLE_DEEP_PAYLOAD_REDACTION off, and
+    those of its `extra_body` and of the conversations in it. What the walk finds without it, it finds too."""
+    token = _every_field.set(on)
+    try:
+        yield
+    finally:
+        _every_field.reset(token)
+
 
 @dataclass(frozen=True)
 class _Settings:
@@ -1196,12 +1211,13 @@ class RequestWalk:
         The other providers' message text and tool fields (PROVIDER_TEXT_KEYS, PROVIDER_TOOL_KEYS)
         always, everything else unless ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then
         too). With it off, a conversation nested in one of the others is still walked
-        (_conversations). A string under a built-in structural key gets the reference scan (deep
-        walk on); end-user keys are left alone, and a number is left as sent where its place says so
-        (leaves_numbers).
+        (_conversations), and in an every_field_scope the rest of that field as well. A string under a
+        built-in structural key gets the reference scan (deep walk on); end-user keys are left alone,
+        and a number is left as sent where its place says so (leaves_numbers).
         """
         engine = self.engine
-        deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        known_only = not (every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION)
+        deep = not known_only or _every_field.get()
         for key in list(node):
             value = node[key]
             below = field_place(place, key)
@@ -1217,8 +1233,10 @@ class RequestWalk:
                 continue
             if key in END_USER_ID_KEYS:
                 continue
-            if not deep and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS:
-                if not _is_schema_container(key, value):
+            unknown = known_only and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS
+            conversations = unknown and not _is_schema_container(key, value)
+            if unknown and not deep:
+                if conversations:
                     node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth, below)
                 continue
             node[key] = self._tree(
@@ -1230,6 +1248,7 @@ class RequestWalk:
                 label=key if names_a_number(key) and labeled_field_kind(key) is None else None,
                 # An Ollama generate request's images. `node` is a request here, not a message.
                 file_text=False if key == "images" and "messages" not in node and "model" in node else None,
+                conversations=conversations,
             )
         if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.
@@ -1662,6 +1681,7 @@ class RequestWalk:
         label: Optional[str] = None,
         file_text: Optional[bool] = None,
         place: Optional[Place] = None,
+        conversations: bool = False,
     ) -> Any:
         """Every string beneath `node`, skipping structure and opaque blobs.
 
@@ -1680,7 +1700,8 @@ class RequestWalk:
         (leaves_numbers). `label` is the key `node` is the value of: a string under a key
         that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
         string here is a file in base64, or an object here holds one in its `file_data` or `data`,
-        and whether it is said to be text.
+        and whether it is said to be text. `conversations`: an object that holds a conversation is
+        walked as a request (see _conversations).
         """
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -1701,6 +1722,8 @@ class RequestWalk:
                 return engine.redact_text(node, vault, profile, restorable=False)
 
         if isinstance(node, dict):
+            if conversations and _holds_conversation(node):
+                return self._request(node, vault, profile, depth, max_depth, place)
             redacted: Dict[str, Any] = {}
             file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():
@@ -1762,6 +1785,7 @@ class RequestWalk:
                         else _says_text(value)
                         if key in INLINE_MEDIA_KEYS and isinstance(value, dict) and GEMINI_PART.fullmatch(json_path)
                         else None,
+                        conversations=conversations and not _is_schema_container(key, value),
                     )
                 # A key is forwarded like a value: an email or card number used as a key (or as
                 # a schema property name) is scanned. Structural keywords are not.
@@ -1781,6 +1805,7 @@ class RequestWalk:
                     reference_keys=reference_keys, scan_numbers=scan_numbers, label=label,
                     file_text=file_text if isinstance(item, str) else None,
                     place=item_place(place, item),
+                    conversations=conversations,
                 )
                 for index, item in enumerate(node)
             ]
