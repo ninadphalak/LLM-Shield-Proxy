@@ -1,0 +1,144 @@
+"""A bare number typed as the answer to a question is judged by the words of the question.
+
+A support, HR or intake bot asks "What is your Social Security number?" and the user types nine
+digits. The word that says what they are is in the message before. Only a short answer is read this way.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+
+BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def default_settings(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", False)
+
+
+def _sent(path: str, body: dict, httpx_mock, **headers: str) -> dict:
+    httpx_mock.add_response(method="POST", json={"choices": []}, is_reusable=True)
+    response = client.post(path, headers={**BYOK, **headers}, json=body)
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)
+
+
+def _chat(question: str, answer: str) -> dict:
+    messages = [("user", "Hi"), ("assistant", question), ("user", answer)]
+    return {"model": "gpt-4o", "messages": [{"role": role, "content": text} for role, text in messages]}
+
+
+# (the question, the answer, the number)
+ANSWERS = [
+    ("What is your Social Security number?", "536228147", "536228147"),
+    ("Thanks. I need your SSN to go on.", "It's 536228147", "536228147"),
+    ("Please enter your tax ID.", "123456789", "123456789"),
+    ("And your taxpayer identification number (TIN)?", "123456789.", "123456789"),
+    ("What's the best phone number to reach you?", "5550132", "5550132"),
+    ("What's the best phone number to reach you?", "555 0132", "555 0132"),
+    ("Your mobile number, please", "2345 6789", "2345 6789"),
+    ("Which number can we call?", "4155550132", "4155550132"),
+    ("Can I have your mobile number with the country code?", "31612345678", "31612345678"),
+    ("What is your account number?", "12345678", "12345678"),
+    ("What is your member ID?", "Sure, 12345678", "12345678"),
+    ("What is your passport number?", "536228147", "536228147"),
+    ("What are the last eight digits of your card?", "1234 5678", "1234 5678"),
+    ("What is the number on the card?", "9900123456789015", "9900123456789015"),
+    ("\u00bfCu\u00e1l es su n\u00famero de tel\u00e9fono?", "612345678", "612345678"),
+    ("I can help with that.\n\nFirst, what is your SSN?\nWe keep it safe.", "536228147\n", "536228147"),
+]
+
+
+@pytest.mark.parametrize("question, answer, number", ANSWERS)
+def test_the_answer_to_a_question_about_a_person_is_replaced(question, answer, number, httpx_mock):
+    sent = _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"]
+    assert number not in sent[2]["content"] and sent[1]["content"] == question
+
+
+@pytest.mark.parametrize(
+    "question, answer",
+    [
+        ("How many units?", "1204500"),
+        ("What is the order total?", "536228147"),
+        ("Which port?", "8080"),
+        ("What was the tax?", "1204500"),
+        ("Which order is it about?", "857436502"),
+        # A longer message says itself what its numbers are.
+        ("What is your phone number?", "Let us do that later. First tell me why order 857436502 is not here yet."),
+    ],
+)
+def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
+    body = _chat(question, answer)
+    assert _sent("/v1/chat/completions", body, httpx_mock)["messages"] == body["messages"]
+
+
+def test_only_the_message_right_before_counts(httpx_mock):
+    body = _chat("What is your SSN?", "Why do you need it?")
+    body["messages"] += [{"role": "assistant", "content": "Never mind. How many units?"}, {"role": "user", "content": "1204500"}]
+    assert _sent("/v1/chat/completions", body, httpx_mock)["messages"] == body["messages"]
+
+
+def test_the_result_of_a_tool_is_no_answer(httpx_mock):
+    call = {"type": "tool_use", "id": "t", "name": "f", "input": {}}
+    body = {"model": "c", "max_tokens": 9, "messages": [
+        {"role": "assistant", "content": [{"type": "text", "text": "I look for the phone number."}, call]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "1204500"}]},
+    ]}
+    assert _sent("/v1/messages", body, httpx_mock)["messages"] == body["messages"]
+
+
+Q, A = "What is your Social Security number?", "536228147"
+FORMATS = {
+    "chat, parts": ("/v1/chat/completions", {"model": "m", "messages": [
+        {"role": "assistant", "content": [{"type": "text", "text": Q}]}, {"role": "user", "content": [{"type": "text", "text": A}]}]}),
+    "anthropic": ("/v1/messages", {"model": "m", "max_tokens": 9, "messages": [
+        {"role": "assistant", "content": Q}, {"role": "user", "content": [{"type": "text", "text": A}]}]}),
+    "responses": ("/v1/responses", {"model": "m", "input": [
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": Q}]},
+        {"role": "user", "content": [{"type": "input_text", "text": A}]}]}),
+    "gemini": ("/v1beta/models/g:generateContent", {"contents": [
+        {"role": "model", "parts": [{"text": Q}]}, {"role": "user", "parts": [{"text": A}]}]}),
+    "converse": ("/model/us.anthropic.claude-v1:0/converse", {"messages": [
+        {"role": "assistant", "content": [{"text": Q}]}, {"role": "user", "content": [{"text": A}]}]}),
+    "cohere v1": ("/v1/chat", {"message": A, "chat_history": [{"role": "USER", "message": "Hi"}, {"role": "CHATBOT", "message": Q}]}),
+    "cohere v1, earlier": ("/v1/chat", {"message": "Hi", "chat_history": [
+        {"role": "CHATBOT", "message": Q}, {"role": "USER", "message": A}]}),
+    "cohere v2": ("/v2/chat", {"model": "m", "messages": [{"role": "assistant", "content": Q}, {"role": "user", "content": A}]}),
+    "ollama": ("/api/chat", {"model": "m", "messages": [{"role": "assistant", "content": Q}, {"role": "user", "content": A}]}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FORMATS))
+def test_the_question_counts_in_every_format(name, httpx_mock):
+    path, body = FORMATS[name]
+    sent = json.dumps(_sent(path, body, httpx_mock))
+    assert A not in sent and Q in sent
+
+
+def test_the_scan_cache_does_not_answer_for_an_answer(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    answer = "Here you are, the number is 536228147"
+    for question, replaced in (("Which order?", False), ("What is your SSN?", True), ("Which order?", False)):
+        sent = _sent("/v1/chat/completions", _chat(question, answer), httpx_mock, **{"X-Session-ID": "answers"})
+        assert (A not in sent["messages"][2]["content"]) == replaced
+
+
+def test_the_answer_is_restored_in_the_reply(httpx_mock):
+    def reply(request):
+        content = json.loads(request.content)["messages"][2]["content"]
+        assert A not in content
+        message = {"role": "assistant", "content": f"You wrote {content}."}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": message}]})
+
+    httpx_mock.add_callback(reply, method="POST")
+    response = client.post("/v1/chat/completions", headers=BYOK, json=_chat(Q, A))
+    assert response.json()["choices"][0]["message"]["content"] == f"You wrote {A}."

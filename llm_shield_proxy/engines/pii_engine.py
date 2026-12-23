@@ -2267,12 +2267,47 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
     return found
 
 
+# A short message that answers a question ("What is your SSN?" - "536228147"), as the detectors read
+# it -> the word sets of which the question holds a word. Set for a request (answers_in).
+_ANSWERS: contextvars.ContextVar[Dict[str, frozenset[Any]]] = contextvars.ContextVar("answers", default={})
+# Longer than this, a message says itself what its numbers are.
+_MAX_ANSWER_CHARS = 60
+_SEVEN_DIGITS = re.compile(r"(?:\d\D*){7}")
+# The end of a question that is read. The question of a long message stands near its end.
+_MAX_QUESTION_CHARS = 2_000
+
+
+@contextmanager
+def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
+    """Read the (question, answer) `turns` of a request together: a number that is most of a short
+    answer is judged by the words of the question too."""
+    found: Dict[str, frozenset[Any]] = {}
+    for question, answer in turns:
+        if sum(len(text.strip()) for text in answer) > _MAX_ANSWER_CHARS or not any(map(_SEVEN_DIGITS.search, answer)):
+            continue
+        question = normalize_and_desmuggle(question[-_MAX_QUESTION_CHARS:])
+        if _WORD_PART.search(question.lower()) is None:
+            continue
+        sets = {words for words in (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if words.search(question)}
+        for text in map(normalize_and_desmuggle, answer if sets else ()):
+            found[text] = found.get(text, frozenset()) | sets
+    if not found:
+        yield
+        return
+    reset = _ANSWERS.set({**_ANSWERS.get(), **found})
+    try:
+        yield
+    finally:
+        _ANSWERS.reset(reset)
+
+
 class _WordsAbout:
     """The words of one text that say what its numbers are. What is asked of the whole text (where
     such a word can be, and what is under a heading) is asked once, by the first number."""
 
     def __init__(self, text: str) -> None:
         self.text = text
+        self.asked = _ANSWERS.get().get(text, frozenset())
         # Where a word can be (_WORD_PART), in text order.
         self.places: Optional[List[int]] = None
         # _labeled_columns, for a number of nine digits and for any other.
@@ -2287,7 +2322,10 @@ class _WordsAbout:
         return self.places
 
     def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
-        """Whether a word of one of the sets is near text[start:end] (_near)."""
+        """Whether a word of one of the sets is near text[start:end] (_near), or in the question
+        that the text answers."""
+        if not self.asked.isdisjoint(word_sets):
+            return True
         places = self._places()
         at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
         if at == len(places) or places[at] >= end + _CONTEXT_AFTER:
@@ -4142,9 +4180,9 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        # The value of a field named like a password or a phone is read with its label, which the key
-        # of a cached scan does not hold.
-        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get():
+        # The value of a field named like a password or a phone is read with its label, and an answer
+        # with its question, which the key of a cached scan does not hold.
+        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or text in _ANSWERS.get():
             return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)
