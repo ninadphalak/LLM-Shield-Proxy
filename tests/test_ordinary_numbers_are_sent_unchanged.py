@@ -286,3 +286,29 @@ def test_the_scan_cache_does_not_answer_for_a_field_named_as_a_phone(fields, htt
         assert response.status_code == 200, response.text
         sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"][field]
         assert ("5550132" in sent) == (field == "note"), (field, sent)
+
+
+NATIONAL = {
+    "France": "01 42 68 53 07", "France, dots": "01.42.68.53.07", "Germany": "030 901820", "Germany, slash": "030/901820",
+    "Germany, mobile": "0151 23456789", "Australia": "0412 345 678", "Belgium": "0475 12 34 56", "Switzerland": "079 123 45 67",
+    "Sweden": "070-123 45 67",
+}
+
+
+@pytest.mark.parametrize("country", sorted(NATIONAL))
+@pytest.mark.parametrize("form", ["Tel: {}", "Tel. {}, office 12", "Mobile: {}", "Call me on {}.", "Nom;T\u00e9l\u00e9phone\nAna;{}\n"])
+def test_a_national_number_in_groups_after_its_label_is_replaced(form, country, httpx_mock):
+    assert _forwarded(form.format(NATIONAL[country]), httpx_mock) == form.format("[PHONE_1]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Row 01 42 68 53 07, lot 030 901820 and 0412 345 678",
+        "a\t01 42 68\t53 07\n02 11 22 33 44\n",
+        "Call on 01.02.2026 at 10:30, or on 03 04 2026",
+        "Mobile traffic 0.412 345",
+    ],
+)
+def test_groups_of_digits_with_no_label_or_no_trunk_zero_are_sent_unchanged(text, httpx_mock):
+    assert _forwarded(text, httpx_mock) == text

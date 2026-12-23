@@ -89,6 +89,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
+  With such a word, a national number in groups is found too when it starts with 0 and has 9 to 12
+  digits (`Tel: 01 42 68 53 07`, `Tel. 030 901820`, `Mobile: 0412 345 678`). In groups of other
+  sizes than a US number's it is sent when no word goes with it.
+
   Two groups of four digits need the word near them. A number that a word gave away is replaced in
   every place of the same text. It is not looked up in later messages: a number that was replaced
   after `phone` in one message and stands without a word in the next one is sent. A phone or card
