@@ -38,7 +38,7 @@ The lexer is integrated directly into the streaming path and cannot be toggled o
 A: In an `asyncio` architecture, CPU-heavy tasks like JSON parsing can block the event loop, stalling all other concurrent requests. Python's `json` module holds the GIL while it parses. Events are small, so each one blocks the loop only briefly; run more worker processes for more concurrency.
 
 **Q: How strict is the JSON reader?**
-A: A request body must be standard JSON in UTF-8. `NaN`, `Infinity` and a byte order mark are refused with a `400`.
+A: A request body must be standard JSON in UTF-8. `NaN`, `Infinity` and a byte order mark are refused.
 
 **Q: Does this completely protect against Denial of Service (DoS)?**
 A: No. While it mitigates one vector of memory exhaustion, the proxy is still susceptible to overload. You must deploy the proxy with strict payload limits and concurrency controls.
