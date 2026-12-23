@@ -1,9 +1,9 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {readdirSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {hasPublishedArticle, readAdopters, securityListFormAction} from './scripts/site-fields.mjs';
+import {hasPublishedArticle, readAdopters, readArticles, securityListFormAction} from './scripts/site-fields.mjs';
 
 /**
  * The security announcement list's signup form posts to this URL. Empty means the list is not
@@ -26,10 +26,7 @@ const adopters = readAdopters(readFileSync(join(__dirname, '..', 'ADOPTERS.md'),
  * links to that page appear only when it has something to list: a production build leaves drafts
  * out, while `npm start` shows them.
  */
-const ARTICLES_DIR = join(__dirname, 'blog');
-const articles = readdirSync(ARTICLES_DIR)
-  .filter((name) => /\.mdx?$/.test(name))
-  .map((name) => readFileSync(join(ARTICLES_DIR, name), 'utf8'));
+const articles = readArticles(join(__dirname, 'blog'));
 const showArticles =
   process.env.NODE_ENV === 'development' ? articles.length > 0 : hasPublishedArticle(articles);
 
