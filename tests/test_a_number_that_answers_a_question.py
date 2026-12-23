@@ -146,7 +146,7 @@ def test_a_heading_is_no_question(message, answer, httpx_mock):
         "name\tssn",
         "| name | ssn |",
         "| name | ssn |\n|---|---|",
-        "name;ssn\nThat is all we need.",
+        "name;ssn\nThat is all.",
         "Name | SSN\nWe keep it safe.",
         "Next is SSN\nThen we are done.",
         "Let's start with a few details:\n* Full name\n* SSN\n* Date of birth",
