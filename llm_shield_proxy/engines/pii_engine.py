@@ -2301,8 +2301,8 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
         return False
     number = shape.group(1)
     groups = re.split("[ .]", number)
-    if matched[-1].isdigit() and len(shape.group(0)) > len(number) + 1 and len(groups) > 1 and " x " not in matched.lower():
-        return False  # "555 0132 x204" is a phone with its extension
+    if "x" in matched.lower() and " x " not in matched.lower():
+        return False  # "5550132x204" is a phone with its extension, "1500000 x 12" a product
     before = text[max(0, start - 24) : start]
     if before.endswith((" ", ")", "-", "/", ".")) and _PHONE_BEFORE.search(before) is not None:
         return False

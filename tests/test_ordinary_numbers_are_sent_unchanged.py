@@ -100,6 +100,7 @@ PHONES = {
     "after a line break": ("120\n415 555 0132\n200", "415 555 0132"),
     "wrapped after a plus": ("Ana +1 415 555\n0132", "0132"),
     "wrapped after a phone word": ("call 415 555\n0132", "0132"),
+    "an extension": ("Ana 5550132x204", "5550132"),
     "seven digits after 'phone'": ("phone 5550132", "5550132"),
     "seven digits after 'call'": ("Call me at 5550132", "5550132"),
     "seven digits after 'tel'": ("tel:5550132", "5550132"),
