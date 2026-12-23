@@ -1,5 +1,34 @@
 # Guardrails AI 0.10.2 v2 profile
 
+## Current run: 0.11.0 with its own PII validator, 2026-12-23
+
+`guardrails-ai` 0.11.0 and `guardrails-ai-detect-pii` 0.0.6 from PyPI, which need no account.
+`gateway_detect_pii.py` passes each request to one `Guard` and sends its `validated_output` on.
+
+- User and system messages were masked, for good. A tool description and an unknown key were sent on raw: the
+  guard checks messages.
+- In the reply, one URL-encoded email address in 16 was not caught, whole and split alike. Splitting changed
+  nothing.
+- The library's usage metrics are switched off in the image. Without internet access they were retried, and
+  one of 32 requests timed out in the first attempt.
+
+```bash
+# The stand-in provider sends no `finish_reason`; this completes its stream (port 8798 -> 8799).
+python benchmarks/openai_stream_shim.py &
+
+docker build -t guardrails-detect-pii -f benchmarks/guardrails-v2-profile/Dockerfile.detect-pii \
+  benchmarks/guardrails-v2-profile
+docker run -d -p 127.0.0.1:8791:8000 --add-host=host.docker.internal:host-gateway guardrails-detect-pii
+# Wait for "ready" in the container's log.
+export PYTHONPATH=pii-leak-benchmark V2_REQUEST_PATH_REDACTION=configured
+python -m pii_leak_benchmark.v2_emitter --validate --only guardrails-ai-0.11.0-detect-pii \
+  --gateway-url http://127.0.0.1:8791/v1/chat/completions --upstream-port 8799 --model capture \
+  --seed a1b2c3d4e5f60001 --out benchmarks/results/v2-response-split
+```
+
+Everything below is the earlier study of the library's stream handling, with **this project's own patterns**. It
+says nothing about Guardrails AI's PII detection.
+
 **Read this before reading the row.** Guardrails AI **does not claim rehydration**. There is
 no `reidentify`, `deanonymize` or `unredact` anywhere in its 178 modules. It is not scored
 for failing to do a thing it never offered, and its FidelityRate must not be read as a

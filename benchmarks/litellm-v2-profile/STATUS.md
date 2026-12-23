@@ -1,5 +1,53 @@
 # LiteLLM v2 profile run -- RESOLVED via Docker
 
+## Current run: 1.115.0, 2026-12-23
+
+Image `ghcr.io/berriai/litellm:v1.115.0`
+(`sha256:985c86adab944dc7d8dc88ff8a1b8d325c221b196c965ab1747f29eb5a33fc07`), the published release image,
+with Presidio analyzer `sha256:286e3fa7...` and anonymizer `sha256:a10a12a2...` (the digests pinned in
+`.github/workflows/litellm-source-reproduction.yml`) and Postgres 16. The run was not built from source.
+
+| Config file | Request fields that left raw | Caller's values back | Reply, whole / split |
+| :--- | :--- | :--- | :--- |
+| `config.1.115.0.yaml` (the Presidio guide) | tool description, unknown key | no | 0 / 0 of 16 |
+| `config.1.115.0-tool-descriptions.yaml` | unknown key | no | 0 / 0 of 16 |
+| `config.1.115.0-request-only.yaml` | tool description, unknown key | yes | 12 / 12 of 16 |
+
+- User and system messages were masked in all three.
+- With the default `presidio_filter_scope`, the reply scan runs after the values are put back, so it masks
+  the caller's own values again. `input` leaves the reply alone.
+- Without a `finish_reason` in the provider's stream, LiteLLM logs "Stream ended before a finish_reason was
+  received" and passes the chunks on without putting values back. The first attempt at this run hit that:
+  fidelity 0.5 and leak 0.375, both caused by the test.
+- In each arm, 4 of the 16 made-up values are in an extra field of the reply's JSON. LiteLLM does not pass that field
+  on, so they never reach the client. They are not values it caught: request-only shows 12 of 16 for that reason.
+
+```bash
+# The stand-in provider sends no `finish_reason`; this completes its stream (port 8798 -> 8799).
+python benchmarks/openai_stream_shim.py &
+
+docker network create v2profile
+docker run -d --name pg --network v2profile -e POSTGRES_USER=litellm -e POSTGRES_PASSWORD=litellm \
+  -e POSTGRES_DB=litellm postgres:16
+docker run -d --name analyzer --network v2profile mcr.microsoft.com/presidio-analyzer
+docker run -d --name anonymizer --network v2profile mcr.microsoft.com/presidio-anonymizer
+MSYS_NO_PATHCONV=1 docker run -d --network v2profile -p 127.0.0.1:4321:4000 \
+  --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL=postgresql://litellm:litellm@pg:5432/litellm -e LITELLM_MASTER_KEY=sk-v2-profile-local \
+  -e PRESIDIO_ANALYZER_API_BASE=http://analyzer:3000 -e PRESIDIO_ANONYMIZER_API_BASE=http://anonymizer:3000 \
+  -v "$PWD/benchmarks/litellm-v2-profile/config.1.115.0.yaml:/app/config.yaml:ro" \
+  ghcr.io/berriai/litellm:v1.115.0 --config /app/config.yaml --port 4000
+
+export PYTHONPATH=pii-leak-benchmark V2_GATEWAY_TOKEN=sk-v2-profile-local V2_REQUEST_PATH_REDACTION=configured
+URL=http://127.0.0.1:4321/v1/chat/completions
+python -m pii_leak_benchmark.v2_emitter --validate --only litellm-1.115.0-presidio --gateway-url $URL \
+  --upstream-port 8799 --model capture --seed a1b2c3d4e5f60001 --out benchmarks/results/v2-response-split
+python benchmarks/request_sites.py --target "LiteLLM 1.115.0, config.1.115.0.yaml" --gateway-url $URL \
+  --out benchmarks/results/request-sites/litellm-1.115.0-presidio.json
+```
+
+Everything below is the 1.99.0 run.
+
 **Status 2026-09-04: measured.** Results in `../results/v2-response-split/` --
 `litellm-presidio.json` and `seed-sweep-litellm.json`.
 

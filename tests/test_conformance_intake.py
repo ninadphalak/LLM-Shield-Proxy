@@ -374,6 +374,49 @@ def test_the_leak_columns_come_from_the_response_split_report_as_counts():
     assert derived["leakSplit"] == "16 of 16"
 
 
+@pytest.mark.parametrize(
+    ("claim", "expected"), [("not-configured", "off"), ("configured", None), ("unknown", None)]
+)
+def test_a_run_that_never_asked_for_request_masking_is_not_a_failed_one(claim, expected):
+    split = {**_split_report(), "redaction_claim": {"request_path_redaction_configured": claim}}
+    derived = intake.derive_measurements({"current.json": _operator_run(), "v2.json": split})
+    assert derived.get("requestRedaction") == expected
+    assert derived["sentN"] == 1, "the measured count stays on the row"
+
+
+def _edited(issue: int, run_url: str) -> dict:
+    """The row an edit of `issue` writes: read again from the report, with nothing kept from before."""
+    fields = {"gateway": "Portkey", "version": "1", "license": "MIT",
+              "architecture": "not-stated", "run_url": run_url}
+    return intake.build_row(
+        fields, "submitted-fork",
+        intake.derive_measurements({"current.json": _operator_run(), "v2.json": _split_report(1.0, 1.0)}),
+        issue_number=issue, submitter="s", date="2026-09-26", evidence="e",
+    )
+
+
+def test_an_edited_issue_keeps_what_its_run_did_not_switch_on():
+    """The run's own report does not say it, so reading the issue again must not bring "leaked" back."""
+    published = {row["_submission"]["issue"]: row
+                 for row in json.loads(intake.ROWS_FILE.read_text(encoding="utf-8"))["entries"]}
+    overrides = json.loads(intake.OVERRIDES_FILE.read_text(encoding="utf-8"))["overrides"]
+    assert {"101", "107", "108", "125", "129", "176"} <= set(overrides)
+    for issue, entry in overrides.items():
+        assert set(entry["set"]) <= set(intake.OVERRIDE_FIELDS)
+        row = published.get(int(issue)) or {}
+        if not str(row.get("runUrl")).endswith(entry["run"]):
+            continue  # its author has since linked another run
+        edited = _edited(int(issue), row["runUrl"])
+        for name in intake.OVERRIDE_FIELDS:
+            assert row.get(name) == edited.get(name) == entry["set"].get(name), (issue, name)
+        assert edited["leakWhole"] == "16 of 16", "the measured count stays on the row"
+
+
+def test_an_override_is_only_for_the_run_it_was_checked_for():
+    other = _edited(101, "https://github.com/someone/gateway/actions/runs/1")
+    assert not set(intake.OVERRIDE_FIELDS) & set(other)
+
+
 def _source_pair():
     on = _split_report(0.0, 0.0)
     off = _split_report(1.0, 1.0)

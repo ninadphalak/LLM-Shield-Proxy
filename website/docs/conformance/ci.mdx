@@ -316,13 +316,16 @@ pii-leak-benchmark 0.9.0 or later, which the Action pinned below installs.
 
 ### Run the response-split profile as well
 
-`profiles: operator` is the default and runs the request-path check above. `profiles: both`
-adds the response-split profile from the same job: the action starts its own capture on
+The Action above has no `profiles` input. The input belongs to the nested research Action,
+`ninadphalak/LLM-Shield-Proxy/.github/actions/pii-leak-benchmark@benchmark-v0.8.0`, which does
+not start your gateway: start it in an earlier step.
+
+On that Action, `profiles: operator` is the default and checks the request path.
+`profiles: both` adds the response-split profile from the same job: it starts its own capture on
 `response-capture-port` (8799 by default), your gateway must send upstream traffic there
 while it runs, and the step summary gains a table with FidelityRate, the leak rate with the
-value whole and split across two chunks, and DeltaFrag. The raw report is uploaded next to
-the operator report and validates against the published schema. `profiles: response` runs
-only that profile. The seed is `response-seed`, the published one by default. This needs a
+value whole and split across two chunks, and DeltaFrag. The raw report is uploaded and
+validates against the published schema. `profiles: response` runs only that profile. The seed is `response-seed`, the published one by default. This needs a
 harness with the `pii-leak-benchmark-v2` command, so `source: ./pii-leak-benchmark` from a
 current checkout, or a release later than 0.4.1.
 

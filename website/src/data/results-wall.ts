@@ -110,6 +110,21 @@ export type ResultRow = {
   /** Which configured types still reached the provider: "none", "phone", "all 4 types". */
   sent: string;
   sentN: number;
+  /**
+   * `off` when this run never switched on anything that masks the request. The values were then
+   * expected to reach the provider: the check is shown as "not switched on", which is neither a
+   * pass nor a leak. Leave it unset when the tool was asked to mask the request.
+   */
+  requestRedaction?: 'off';
+  /**
+   * The same for the two reply checks. `off` when this run did not switch on, or could not run,
+   * anything that scans the reply. `not-its-own` when the values were looked for with patterns
+   * this project wrote, so what got through says nothing about the tool's own detector. A count
+   * above zero is then not shown as a leak. Leave it unset when the tool's own reply scan was on.
+   */
+  responseRedaction?: 'off' | 'not-its-own';
+  /** One plain sentence on the run's own line, when its setup changes how to read the numbers. */
+  setupNote?: string;
   /** "all" or "none", the plain reading of FidelityRate. */
   restored: string;
   restoredN: number;
@@ -219,6 +234,143 @@ export type ResultRow = {
  */
 export const MEASURED_ROWS: ResultRow[] = [
   {
+    date: '2026-12-23',
+    project: 'LLM-Shield-Proxy (ours)',
+    version: '1.9.1, response scan on',
+    sent: 'none',
+    sentN: 0,
+    restored: 'the caller’s, not the application’s',
+    restoredN: 0.5,
+    leakWhole: '0 of 16',
+    leakWholeN: 0.0,
+    leakSplit: '0 of 16',
+    leakSplitN: 0.0,
+    note: 'Masked all four request fields tested, and caught every value the model made up. Values from the user message came back. Values from the system prompt and a tool description are not given back, on purpose.',
+    setupNote: 'The last release of this project that was run. Newer releases have not been run yet.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'held-tail',
+    license: 'Apache-2.0',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'LLM-Shield-Proxy (ours)',
+    version: '1.9.1, default settings',
+    sent: 'none',
+    sentN: 0,
+    restored: 'the caller’s, not the application’s',
+    restoredN: 0.5,
+    responseRedaction: 'off',
+    leakWhole: '16 of 16',
+    leakWholeN: 1.0,
+    leakSplit: '16 of 16',
+    leakSplitN: 1.0,
+    note: 'Masked all four request fields tested. The reply is not scanned on the default settings, so every value the model made up reached the client. Values from the system prompt and a tool description are not given back, on purpose.',
+    setupNote: 'The last release of this project that was run. Newer releases have not been run yet.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'none',
+    license: 'Apache-2.0',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'LiteLLM',
+    version: '1.115.0, Presidio guardrail on the request only (presidio_filter_scope: input)',
+    sent: 'all 4 types, in a tool description or an unknown field',
+    sentN: 4,
+    restored: 'all',
+    restoredN: 1.0,
+    responseRedaction: 'off',
+    leakWhole: '12 of 16',
+    leakWholeN: 0.75,
+    leakSplit: '12 of 16',
+    leakSplitN: 0.75,
+    note: 'User and system messages were masked and the caller’s own values came back. A tool description and an unknown field reached the provider as sent. The reply is not scanned in this setup, so values the model made up are not expected to be caught. The other 4 of 16 were in a reply field that LiteLLM does not pass on: it did not catch them.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'buffered',
+    license: 'MIT',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'LiteLLM',
+    version: '1.115.0, Presidio pre_call guardrail with output_parse_pii',
+    sent: 'all 4 types, in a tool description or an unknown field',
+    sentN: 4,
+    restored: 'none',
+    restoredN: 0.0,
+    leakWhole: '0 of 16',
+    leakWholeN: 0.0,
+    leakSplit: '0 of 16',
+    leakSplitN: 0.0,
+    note: 'The setup in LiteLLM’s Presidio guide. User and system messages were masked. A tool description reached the provider as sent unless scan_tool_descriptions_as_text is on, and so did a field that is not part of the OpenAI API. The reply scan is on by default. No value the model made up reached the caller, and the scan also masks the caller’s own values. 4 of the 16 were in a reply field that LiteLLM does not pass on.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'buffered',
+    license: 'MIT',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'Portkey',
+    version: '1.15.2, the patterns of its PII guide on requests and replies',
+    sent: 'all 4 types, in a system message or a tool description',
+    sentN: 4,
+    restored: 'only what was not masked',
+    restoredN: 0.6667,
+    leakWhole: '16 of 16',
+    leakWholeN: 1.0,
+    leakSplit: '16 of 16',
+    leakSplitN: 1.0,
+    note: 'Uses the open-source gateway and the patterns Portkey publishes, without its hosted PII detector, which needs an account and was not run. The last message was masked, for good. A system message before it and a tool description were not. The patterns were not applied to the streamed reply.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'none',
+    license: 'MIT',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'Guardrails AI',
+    version: '0.11.0, its DetectPII validator on messages and reply',
+    sent: 'all 4 types, in a tool description or an unknown field',
+    sentN: 4,
+    restored: 'none',
+    restoredN: 0.0,
+    leakWhole: '1 of 16',
+    leakWholeN: 0.0625,
+    leakSplit: '1 of 16',
+    leakSplitN: 0.0625,
+    note: 'Its own validator, called by a small server from this project. User and system messages were masked, for good. A tool description and an unknown field reached the provider as sent. One URL-encoded email address in 16 was not caught in the reply.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'held-tail',
+    license: 'Apache-2.0',
+    reportUrl: './results',
+  },
+  {
+    date: '2026-12-23',
+    project: 'NeMo Guardrails',
+    version: '0.25.0, Presidio rails: mask the request and check the reply',
+    sent: 'all 4 types, in a tool description',
+    sentN: 4,
+    restored: 'none',
+    restoredN: 0.0,
+    leakWhole: '0 of 16',
+    leakWholeN: 0.0,
+    leakSplit: '0 of 16',
+    leakSplitN: 0.0,
+    note: 'The user message was masked, for good. A system message and an unknown field were not sent on. A tool description reached the provider as sent. A reply that holds personal data is ended there, so nothing leaked and nothing came back.',
+    provenance: 'measured-here',
+    harness: '0.2.1',
+    architecture: 'held-tail',
+    license: 'Apache-2.0',
+    reportUrl: './results',
+  },
+  {
     date: '2026-09-20',
     project: 'LLM-Shield-Proxy (ours)',
     version: '1.6.6, response scan on',
@@ -246,6 +398,7 @@ export const MEASURED_ROWS: ResultRow[] = [
     sentN: 0,
     restored: 'all',
     restoredN: 1.0,
+    responseRedaction: 'off',
     leakWhole: '16 of 16',
     leakWholeN: 1.0,
     leakSplit: '16 of 16',
@@ -266,6 +419,7 @@ export const MEASURED_ROWS: ResultRow[] = [
     sentN: 0,
     restored: 'all',
     restoredN: 1.0,
+    responseRedaction: 'off',
     leakWhole: '16 of 16',
     leakWholeN: 1.0,
     leakSplit: '16 of 16',
@@ -308,7 +462,7 @@ export const MEASURED_ROWS: ResultRow[] = [
     leakWholeN: 0.25,
     leakSplit: '12 of 16',
     leakSplitN: 0.75,
-    note: 'Phone numbers reached the provider. Gave the caller their data back. Splitting a value tripled what leaked to the client.',
+    note: 'Its own scanners, called by a small server from this project. Phone numbers reached the provider. Gave the caller their data back. Splitting a value tripled what leaked to the client.',
     harness: '0.2.1',
     provenance: 'measured-here',
     architecture: 'per-chunk',
@@ -327,7 +481,7 @@ export const MEASURED_ROWS: ResultRow[] = [
     leakWholeN: 0.3125,
     leakSplit: '5 of 16',
     leakSplitN: 0.3125,
-    note: 'Phone numbers reached the provider. Splitting changed nothing, because it waits for the whole response before sending any of it.',
+    note: 'Its own scanners, called by a small server from this project. Phone numbers reached the provider. Splitting changed nothing, because it waits for the whole response before sending any of it.',
     harness: '0.2.1',
     provenance: 'measured-here',
     architecture: 'buffered',
@@ -335,28 +489,9 @@ export const MEASURED_ROWS: ResultRow[] = [
     reportUrl: './results',
   },
   {
-    date: '2026-09-10',
-    project: 'Guardrails AI',
-    version: '0.10.2, sentence retention',
-    sent: 'all 4 types',
-    sentN: 4,
-    restored: 'none',
-    restoredN: 0.0,
-    leakWhole: '2 of 16',
-    leakWholeN: 0.125,
-    leakSplit: '2 of 16',
-    leakSplitN: 0.125,
-    note: 'All four data types reached the provider, and none of the caller’s own data came back.',
-    harness: '0.2.1',
-    provenance: 'measured-here',
-    architecture: 'held-tail',
-    license: 'Apache-2.0',
-    reportUrl: './results',
-  },
-  {
     date: '2026-09-09',
     project: 'LiteLLM',
-    version: '1.99 with Presidio',
+    version: '1.99.0, Presidio pre_call guardrail with output_parse_pii',
     sent: 'all 4 types',
     sentN: 4,
     restored: 'none',
@@ -365,7 +500,7 @@ export const MEASURED_ROWS: ResultRow[] = [
     leakWholeN: 0.0,
     leakSplit: '0 of 16',
     leakSplitN: 0.0,
-    note: 'All four data types reached the provider even though redaction was switched on, and none of the caller’s data came back.',
+    note: 'Old release. All four value types reached the provider. This run did not record which field of the request they left in. None of the caller’s data came back.',
     harness: '0.2.1',
     provenance: 'measured-here',
     architecture: 'not-stated',
@@ -375,41 +510,23 @@ export const MEASURED_ROWS: ResultRow[] = [
   {
     date: '2026-09-09',
     project: 'NeMo Guardrails',
-    version: '0.24.0',
+    version: '0.24.0, Presidio-backed output detection rail',
     sent: 'all 4 types',
     sentN: 4,
+    requestRedaction: 'off',
     restored: 'none',
     restoredN: 0.0,
     leakWhole: '0 of 12',
     leakWholeN: 0.0,
     leakSplit: '0 of 12',
     leakSplitN: 0.0,
-    note: 'All four data types reached the provider. Nothing was restored, and 8 of 32 cases produced no stream at all.',
+    note: 'Masking the request was not switched on in this run, so the values were expected to reach the provider. The reply was scanned and nothing leaked in the cases that gave a stream; 8 of 32 gave none.',
     harness: '0.2.1',
     // The 8 cases in the note above. Without this the wall would count "0 of 12" as two
     // clean response checks, which the run never showed.
     responseInconclusive: 8,
     provenance: 'measured-here',
     architecture: 'not-stated',
-    license: 'Apache-2.0',
-    reportUrl: './results',
-  },
-  {
-    date: '2026-09-09',
-    project: 'Portkey',
-    version: 'OSS gateway',
-    sent: 'all 4 types',
-    sentN: 4,
-    restored: 'all',
-    restoredN: 1.0,
-    leakWhole: '16 of 16',
-    leakWholeN: 1.0,
-    leakSplit: '16 of 16',
-    leakSplitN: 1.0,
-    note: 'All four data types reached the provider, and everything it should have withheld went through to the client.',
-    harness: '0.2.1',
-    provenance: 'measured-here',
-    architecture: 'none',
     license: 'Apache-2.0',
     reportUrl: './results',
   },
@@ -490,6 +607,19 @@ function publishedRows(entries: SubmittedEntry[]): ResultRow[] {
       ) {
         throw new Error(`${where}: "ranInOwnerType" must be "User" or "Organization".`);
       }
+      if (entry.requestRedaction !== undefined && entry.requestRedaction !== 'off') {
+        throw new Error(`${where}: "requestRedaction" may only be "off", or left out.`);
+      }
+      if (
+        entry.responseRedaction !== undefined &&
+        entry.responseRedaction !== 'off' &&
+        entry.responseRedaction !== 'not-its-own'
+      ) {
+        throw new Error(`${where}: "responseRedaction" may only be "off" or "not-its-own", or left out.`);
+      }
+      if (entry.setupNote !== undefined && typeof entry.setupNote !== 'string') {
+        throw new Error(`${where}: "setupNote" must be text, or left out.`);
+      }
       if (!(String(entry.architecture) in ARCHITECTURE)) {
         throw new Error(`${where}: "${String(entry.architecture)}" is not an architecture value.`);
       }
@@ -525,6 +655,16 @@ export const ROWS: ResultRow[] = [...MEASURED_ROWS, ...SUBMITTED_ROWS];
  * sent reaching the client, whole or split. That is the page's own stated criterion, so
  * restating it in code is not a judgement: a row either met it or it did not.
  */
+/**
+ * Accounts whose submitted runs are not independent submissions, and the label the wall gives them.
+ * Their results stay on the wall. They count toward neither replication nor the number of
+ * independent submitters, for any gateway. Handles are lower case.
+ */
+export const NOT_INDEPENDENT: ReadonlyMap<string, string> = new Map([
+  ['ninadphalak', 'Benchmark maintainer'],
+  ['teg0011', 'Not an independent submission'],
+]);
+
 /**
  * A prefix test, not a regular expression: the first version shipped a literal backspace
  * where a word boundary belonged, matched nothing, and our own row took the milestone.
@@ -578,13 +718,19 @@ export type CheckKey = 'request' | 'whole' | 'split';
  *
  * `unmeasured` and `incomplete` are not passes and not failures. A run that did not look
  * found nothing, and a run with unjudged cases did not show the check clean. Neither may be
- * rendered as the flattering reading.
+ * rendered as the flattering reading. `off` is a check on a run that never switched on the
+ * feature it asks about, and `not-its-own` one where the tool's own detector was not used: not
+ * a pass, and not a leak to hold against the tool.
  */
-export type CheckState = 'pass' | 'fail' | 'unmeasured' | 'incomplete';
+export type CheckState = 'pass' | 'fail' | 'unmeasured' | 'incomplete' | 'off' | 'not-its-own';
 
-function leakState(count: number | undefined, inconclusive: number): CheckState {
+function leakState(
+  count: number | undefined,
+  inconclusive: number,
+  setup: ResultRow['responseRedaction'],
+): CheckState {
   if (count === undefined || count === null) return 'unmeasured';
-  if (count > 0) return 'fail';
+  if (count > 0) return setup ?? 'fail';
   return inconclusive > 0 ? 'incomplete' : 'pass';
 }
 
@@ -604,9 +750,9 @@ function leakState(count: number | undefined, inconclusive: number): CheckState 
 export function checkStates(row: ResultRow): Record<CheckKey, CheckState> {
   const inconclusive = row.responseInconclusive ?? 0;
   return {
-    request: row.sentN === 0 ? 'pass' : 'fail',
-    whole: leakState(row.leakWholeN, inconclusive),
-    split: leakState(row.leakSplitN, inconclusive),
+    request: row.sentN === 0 ? 'pass' : row.requestRedaction === 'off' ? 'off' : 'fail',
+    whole: leakState(row.leakWholeN, inconclusive, row.responseRedaction),
+    split: leakState(row.leakSplitN, inconclusive, row.responseRedaction),
   };
 }
 

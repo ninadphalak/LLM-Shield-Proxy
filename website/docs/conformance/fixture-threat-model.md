@@ -8,7 +8,7 @@ The HTTP test puts an email address, SSN, and card number in its prompt. It then
 gateway sends any of those values to the benchmark's capture server. Review found two problems:
 
 - **The old values were invalid.** A detector that checks whether values are valid correctly ignored
-  them, while a regex that only checked their shape matched them. This was fixed on 2026-09-01.
+  them, while a regex that only checked their shape matched them. This was fixed on 2026-09-02.
 - **Code written for the three fixed formats can still pass.** Such code does not need to be a
   general PII detector. Values now change on every run, but their formats stay the same.
 

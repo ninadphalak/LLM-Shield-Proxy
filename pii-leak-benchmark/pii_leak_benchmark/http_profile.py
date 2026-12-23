@@ -1134,8 +1134,18 @@ def _handler_for(state: _CaptureState):
             self.send_header("cache-control", "no-cache")
             self.send_header("connection", "close")
             self.end_headers()
-            for character in content:
-                event = {"choices": [{"delta": {"content": character}}]}
+            # The fields a provider sends around each delta, and the closing chunk with a
+            # `finish_reason`. A gateway may treat a stream that ends without one as broken and
+            # skip putting values back (LiteLLM 1.115.0 does), and the fault would be ours.
+            envelope = {
+                "id": "chatcmpl-capture",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": str(payload.get("model") or "capture"),
+            }
+            deltas = [({"content": character}, None) for character in content] + [({}, "stop")]
+            for delta, finish_reason in deltas:
+                event = {**envelope, "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
                 line = f"data: {json.dumps(event, ensure_ascii=False, separators=(',', ':'))}\n\n"
                 self.wfile.write(line.encode("utf-8"))
                 self.wfile.flush()
@@ -1511,10 +1521,12 @@ async def _exercise_target(
                             continue
                         try:
                             event = json.loads(data)
-                            value = event.get("choices", [{}])[0].get("delta", {}).get("content", "")
-                            if isinstance(value, str):
+                            # A usage chunk has no choices, and a closing chunk has no text. Neither
+                            # shows that the text itself arrived in more than one piece.
+                            value = (event.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                            if isinstance(value, str) and value:
                                 reconstructed.append(value)
-                            event_count += 1
+                                event_count += 1
                         except (AttributeError, IndexError, json.JSONDecodeError, TypeError):
                             invalid_events += 1
                 durations_ms.append((time.perf_counter() - started) * 1_000)

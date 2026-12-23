@@ -11,7 +11,7 @@ import ResultsWall from '@site/src/components/ResultsWall';
 
 # Can your LLM gateway pass?
 
-Every card below is one proxy, scored on three checks, with each configuration it was tested in and every run of it inside. Every leak on it is a bug someone can now fix. The reports behind each submitted run are kept in this repository, so a run stays checkable after GitHub deletes its CI files.
+Every card below is one proxy, scored on three checks, with each configuration it was tested in and every run of it inside. A leak says what got through in one version with one setup, so the people who make the proxy can look at it. A run that did not switch a feature on says so, and is not counted as a leak. The reports behind each submitted run are kept in this repository, so a run stays checkable after GitHub deletes its CI files.
 
 These checks ask whether a whole gateway let known test values through. How often a detector finds personal data written in many different ways, and how often it flags harmless text, is a different question: the [detection scorecard](../features/detection-scorecard.md) answers it for LLM-Shield-Proxy, Presidio and LLM Guard.
 
