@@ -562,6 +562,10 @@ async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: A
     }
     if name_types:
         details["tool_name_entity_types"] = name_types
+    elif named is None:
+        # Too long to write, or the check failed: which tool ran can still be told.
+        details["tool_name_fingerprint"] = get_virtual_key_id(tool_name)
+        details["tool_name_length"] = len(tool_name)
     await AuditLogger.write_off_loop(
         functools.partial(
             AuditLogger.log_security_event,

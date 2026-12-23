@@ -36,6 +36,10 @@ class _Resolver:
         return {"allowed_tools": ["search"]}
 
 
+async def _allows(tools: List[str]) -> Dict[str, Any]:
+    return {"allowed_tools": tools}
+
+
 class Records(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
@@ -213,6 +217,18 @@ def test_an_allowed_tool_call_is_recorded_without_its_arguments(records, httpx_m
             "tool_name": "search", "method": "tools/call", "applied_role_name": "readers", "request_id": "tool-1"}
     text = "\n".join(records.lines)
     assert "private" not in text and KEY not in text
+
+
+def test_a_tool_name_too_long_to_write_is_recorded_by_its_fingerprint(records, httpx_mock, monkeypatch):
+    name = "report_" + "x" * 250
+    monkeypatch.setattr(_Resolver, "resolve_policy", lambda self, key: _allows([name]))
+    httpx_mock.add_response(url=SERVER, json={"result": {}})
+    client.post("/v1/mcp", headers={"Authorization": f"Bearer {KEY}"}, json=_call(name))
+    (record,) = records.of("mcp_tool_allowed")
+    assert record["details"]["tool_name"] is None
+    assert record["details"]["tool_name_fingerprint"] == get_virtual_key_id(name)
+    assert record["details"]["tool_name_length"] == 257
+    assert name not in "\n".join(records.lines)
 
 
 def test_a_known_tool_name_is_checked_once(records, httpx_mock, monkeypatch):

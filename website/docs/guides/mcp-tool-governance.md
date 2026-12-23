@@ -405,7 +405,7 @@ async def call_shielded_tool(tool_name: str, arguments: dict) -> dict:
 | The call would pass the limit on replaced values. | `BLAST_RADIUS_EXCEEDED` |
 | The key is not known, or has no role. | `ACCESS_REFUSED`, at most 60 a minute per process and 5 per key |
 
-An allowed `tools/list` or `resources/read` has no record. A record never holds the arguments or the result of a call. `mcp_tool_allowed` has the tool's name, the role, the request id and the key's fingerprint.
+An allowed `tools/list` or `resources/read` has no record. A record never holds the arguments or the result of a call. `mcp_tool_allowed` has the tool's name, the role, the request id and the key's fingerprint. A tool name longer than 256 characters is not written: `tool_name` is `null`, and `tool_name_fingerprint` and `tool_name_length` say which tool it was.
 
 **Example Signed Audit Record:**
 ```jsonc
