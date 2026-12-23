@@ -18,7 +18,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Optional, Set, cast
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,11 @@ def credential_query_names(configured: Any) -> list[str]:
         for name in query_allow_names(configured)
         if name not in BUILTIN_QUERY_PARAMETERS and is_credential_query_name(name)
     ]
+
+
+# The words SHIELD_DEFAULT_MASKING_MODE takes, in any case: those of engines/masking.py MaskingMode,
+# which reads the live settings and so cannot be imported here.
+MASKING_MODES: tuple[str, ...] = ("SYNTHETIC", "STRUCTURAL_TAG", "SCRUB", "STATELESS_CRYPTO", "HMAC")
 
 
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
@@ -970,7 +976,8 @@ class Settings(BaseSettings):
         ),
     )
     SHIELD_DEFAULT_MASKING_MODE: str = Field(
-        default="SYNTHETIC", description="Default masking mode (SYNTHETIC, STRUCTURAL_TAG, SCRUB, STATELESS_CRYPTO)"
+        default="SYNTHETIC",
+        description="Default masking mode (SYNTHETIC, STRUCTURAL_TAG, SCRUB, STATELESS_CRYPTO, HMAC), in any case",
     )
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
@@ -1431,6 +1438,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("SHIELD_DEFAULT_MASKING_MODE")
+    @classmethod
+    def masking_mode_exists(cls, value: str) -> str:
+        # Reported as a Literal setting is: with the words, never the value.
+        if value.upper() not in MASKING_MODES:
+            words = ", ".join(f"'{mode}'" for mode in MASKING_MODES[:-1])
+            raise PydanticCustomError("literal_error", f"Input should be {words} or '{MASKING_MODES[-1]}'")  # type: ignore[arg-type]
+        return value
 
     @model_validator(mode="after")
     def compute_valid_virtual_keys_set(self) -> "Settings":
