@@ -89,9 +89,9 @@ needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` f
 | :--- | :--- | :--- |
 | `benchmark` | Runs the local in-process conformance profile. | [Conformance](conformance/index.md) |
 | `assess` | Offline, aggregate-only pilot assessment of a traffic file. | [Pilot assessment](guides/pilot-assessment.md) |
-| `audit-verify` | Verifies a WORM audit log. | [Immutable retention](immutable-retention.md) |
+| `audit-verify` | Verifies an audit log: one file, or all files of a rotated log. | [Immutable retention](immutable-retention.md) |
 | `audit-checkpoint` | Checkpoints and signs closed audit chains. | [Immutable retention](immutable-retention.md) |
-| `audit-checkpoint-verify` | Verifies a signed checkpoint. | [Immutable retention](immutable-retention.md) |
+| `audit-checkpoint-verify` | Verifies a signed checkpoint, and the log files it covers. | [Immutable retention](immutable-retention.md) |
 | `compliance-report` | Builds a compliance evidence pack. | [Compliance pack](features/enterprise-auditing-compliance/compliance-pack-cli-export.md) |
 | `subscribe` | Signs up for security announcements. It asks first. | [Security announcements](security-announcements.md) |
 | `adopters` | Says how to add yourself to the list of users. | [Who runs it](adopters.md) |
