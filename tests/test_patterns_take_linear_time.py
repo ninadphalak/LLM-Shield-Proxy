@@ -39,7 +39,6 @@ FROM_ONE_PLACE = {
     for pattern in (
         canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME, json_text._JSON_START,
         metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
-        json_text._JSON_START,
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
