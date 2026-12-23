@@ -334,13 +334,9 @@ def verify_worm_log(
                 fingerprints_seen.add(fingerprint)
                 if verifier_keys and fingerprint not in verifier_keys:
                     summary["chain_valid"] = False
+                    signer = {"event": event_name, "fingerprint": fingerprint}
                     summary["chain_breaks"].append(
-                        {
-                            "line": line_no,
-                            "reason": "public_key_fingerprint_mismatch",
-                            "event": event_name,
-                            "fingerprint": fingerprint,
-                        }
+                        {"line": line_no, "reason": "public_key_fingerprint_mismatch", **signer}
                     )
                 # A process signs with one key from its start to its end, and its first record in
                 # a file it continues is PROXY_RESUME. Anywhere else, the holder of another

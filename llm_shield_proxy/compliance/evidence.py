@@ -13,14 +13,11 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, Union
+from typing import Any, Iterable, Optional, Sequence, Union
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
-
-if TYPE_CHECKING:
-    from llm_shield_proxy.compliance.report import ChainLink
 
 
 def load_ed25519_private_key_material(raw: str) -> ed25519.Ed25519PrivateKey:
@@ -81,9 +78,7 @@ def read_audit_checkpoint(path: str | Path) -> dict[str, Any]:
     return checkpoint
 
 
-def load_checkpoint_links(
-    paths: Iterable[str | Path], public_key_pems: Sequence[str]
-) -> "dict[str, dict[int, ChainLink]]":
+def load_checkpoint_links(paths: Iterable[str | Path], public_key_pems: Sequence[str]) -> dict[str, dict[int, Any]]:
     """The records signed checkpoints name, by chain_id and sequence (see verify_audit_logs).
     A checkpoint that none of the keys signed is refused."""
     from llm_shield_proxy.compliance.report import ChainLink
@@ -113,7 +108,7 @@ def build_audit_checkpoint(
     audit_log_paths: Sequence[str | Path],
     audit_public_key_pem: Union[str, Sequence[str]],
     checkpoint_signing_key: ed25519.Ed25519PrivateKey,
-    previous_links: "Optional[dict[str, dict[int, ChainLink]]]" = None,
+    previous_links: Optional[dict[str, dict[int, Any]]] = None,
 ) -> dict[str, Any]:
     """Verify one or more worker chains and sign their terminal state.
 

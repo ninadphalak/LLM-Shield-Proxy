@@ -1,0 +1,353 @@
+"""Rotated audit logs: the steps of website/docs/immutable-retention.md, a changed signing key,
+and what each command says when a file was removed, cut, reordered or mixed."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from llm_shield_proxy import cli, demo
+from llm_shield_proxy.observability import audit
+from llm_shield_proxy.observability.audit import AuditLogger
+
+SAMPLE = Path(__file__).parent / "fixtures" / "audit_1_12_0"
+MARKER = "marker-path-that-no-message-may-show"
+STATE = ("_durability", "_durable_sink", "_last_hash", "_sequence", "_chain_id", "_recovered", "_previous_fingerprint")
+
+
+@pytest.fixture(autouse=True)
+def _in_tmp_with_audit_state(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(demo, "_quiet_logging", lambda *a, **k: None)
+    for name in STATE:
+        monkeypatch.setattr(AuditLogger, name, getattr(AuditLogger, name))
+    for name in ("_AUDIT_SIGNING_KEY", "_AUDIT_PUBLIC_KEY_FINGERPRINT"):
+        monkeypatch.setattr(audit, name, getattr(audit, name))
+    yield
+    AuditLogger._log_queue.join()
+
+
+def _key(name: str) -> ed25519.Ed25519PrivateKey:
+    path = Path(f"{name}-private.pem")
+    if not path.exists():
+        key = ed25519.Ed25519PrivateKey.generate()
+        path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+        Path(f"{name}-public.pem").write_bytes(
+            key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        )
+    key = serialization.load_pem_private_key(path.read_bytes(), None)
+    assert isinstance(key, ed25519.Ed25519PrivateKey)
+    return key
+
+
+def _fingerprint(key: ed25519.Ed25519PrivateKey) -> str:
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _start(path: str, key: str = "audit", mode: str = "required") -> None:
+    """What a worker does when it starts: load the key, open the file, write the start record."""
+    AuditLogger._log_queue.join()
+    audit._AUDIT_SIGNING_KEY = _key(key)
+    audit._AUDIT_PUBLIC_KEY_FINGERPRINT = _fingerprint(audit._AUDIT_SIGNING_KEY)
+    AuditLogger._chain_id = os.urandom(8).hex()
+    AuditLogger._sequence = 0
+    AuditLogger.configure_durability(mode, path, fsync=False)
+    AuditLogger.log_startup_event()
+
+
+def _write(count: int = 3) -> None:
+    for number in range(count):
+        AuditLogger.log_proxy_event("s", MARKER, "POST", request_id=f"r-{number}")
+
+
+def _three_files(name: str = "a") -> list[str]:
+    _start(f"{name}.jsonl")
+    for part in (1, 2):
+        _write()
+        os.replace(f"{name}.jsonl", f"{name}-{part}.jsonl")
+    _write()
+    return [f"{name}-1.jsonl", f"{name}-2.jsonl", f"{name}.jsonl"]
+
+
+def _records(path: str) -> list[dict]:
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+
+
+def _verify(*files: str, keys=("audit",), extra=()) -> int:
+    return cli.audit_verify_main(
+        ["--audit-log", *files, "--pubkey-file", *(f"{key}-public.pem" for key in keys), *extra]
+    )
+
+
+def _checkpoint(out: str, *files: str, keys=("audit",), extra=()) -> int:
+    _key("checkpoint")
+    return cli.audit_checkpoint_main(
+        ["--audit-log", *files, "--audit-pubkey-file", *(f"{key}-public.pem" for key in keys)]
+        + ["--signing-key-file", "checkpoint-private.pem", "--out", out, *extra]
+    )
+
+
+def _checkpoint_verify(checkpoint: str, *files: str) -> int:
+    argv = ["--checkpoint", checkpoint, "--pubkey-file", "checkpoint-public.pem"]
+    return cli.checkpoint_verify_main(argv + (["--audit-log", *files] if files else []))
+
+
+def _from(*checkpoints: str) -> tuple:
+    return ("--checkpoint", *checkpoints, "--checkpoint-pubkey-file", "checkpoint-public.pem")
+
+
+def _said(capsys) -> str:
+    out = "".join(capsys.readouterr())
+    assert MARKER not in out
+    return out
+
+
+def test_two_rotations_verify_together_and_one_by_one(capsys):
+    """The page: rotate, checkpoint the closed file, rotate, checkpoint again, verify."""
+    first, second, current = _three_files()
+
+    assert _verify(current, second, first) == 0  # in any order
+    assert _checkpoint("cp1.json", first) == 0
+    assert _checkpoint("cp2.json", second, extra=("--previous-checkpoint", "cp1.json")) == 0
+    assert _checkpoint("all.json", first, second) == 0
+    assert _verify(second, extra=_from("cp1.json")) == 0
+    assert _verify(current, extra=_from("cp1.json", "cp2.json")) == 0
+    assert _checkpoint_verify("cp2.json", second) == 0
+    assert _checkpoint_verify("all.json", second, first) == 0
+    assert json.loads(Path("all.json").read_text())["total_chains"] == 1
+    assert "match the checkpoint" in _said(capsys)
+
+
+def test_copytruncate_keeps_the_chain():
+    _start("a.jsonl")
+    _write()
+    shutil.copy("a.jsonl", "a-1.jsonl")
+    with open("a.jsonl", "r+") as stream:
+        stream.truncate(0)
+    _write()
+    assert _verify("a-1.jsonl", "a.jsonl") == 0
+
+
+def test_a_rotated_file_alone_is_not_verified_and_the_reason_is_named(capsys):
+    _, second, _ = _three_files()
+    assert _verify(second) == 1
+    out = _said(capsys)
+    assert "NOT VERIFIED: the log continues records" in out and "TAMPER" not in out
+    assert "the first record is number 5 of its chain" in out
+    assert _checkpoint("cp.json", second) == 2
+    assert "number 5 of its chain" in _said(capsys)
+    assert not Path("cp.json").exists()
+
+
+def test_a_file_missing_in_the_middle_is_a_gap_even_with_its_checkpoint(capsys):
+    first, second, current = _three_files()
+    assert _checkpoint("cp.json", first, second) == 0
+    assert _verify(first, current, extra=_from("cp.json")) == 1
+    assert "record 5 expected, record 8 found" in _said(capsys)
+    assert _checkpoint("cp2.json", first, current) == 2
+
+
+def test_a_cut_file_and_a_missing_last_file_are_found_with_the_checkpoint(capsys):
+    first, second, current = _three_files()
+    assert _checkpoint("cp.json", first, second, current) == 0
+    assert _verify(first, second, extra=_from("cp.json")) == 1
+    assert "names record 10 of this chain, but the logs end at record 7" in _said(capsys)
+
+    lines = Path(current).read_text(encoding="utf-8").splitlines(keepends=True)
+    Path(current).write_text("".join(lines[:-1]), encoding="utf-8", newline="\n")
+    assert _verify(first, second, current) == 0  # nothing in the files shows it
+    assert _verify(first, second, current, extra=_from("cp.json")) == 1
+    _said(capsys)
+    assert _checkpoint_verify("cp.json", first, second, current) == 1
+    assert "a.jsonl: missing or changed" in _said(capsys)
+
+    lines = Path(second).read_text(encoding="utf-8").splitlines(keepends=True)
+    Path(second).write_text("".join(lines[:-1]), encoding="utf-8", newline="\n")
+    assert _verify(first, second, current) == 1  # cut before a later file: the next file shows it
+
+
+def test_a_cut_tail_that_the_proxy_continued_does_not_match_the_checkpoint(capsys):
+    _start("a.jsonl")
+    _write()
+    assert _checkpoint("cp.json", "a.jsonl") == 0
+    lines = Path("a.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    Path("a.jsonl").write_text("".join(lines[:2]), encoding="utf-8", newline="\n")
+    _start("a.jsonl")
+    _write()
+    assert _verify("a.jsonl") == 0
+    assert _verify("a.jsonl", extra=_from("cp.json")) == 1
+    assert "record 4 is not the record the checkpoint names" in _said(capsys)
+
+
+def test_checkpoint_of_a_growing_file_still_holds_later():
+    _start("a.jsonl")
+    _write()
+    shutil.copy("a.jsonl", "copy.jsonl")
+    assert _checkpoint("cp.json", "copy.jsonl") == 0
+    _write()
+    assert _verify("a.jsonl", extra=_from("cp.json")) == 0
+
+
+def test_reordered_and_mixed_records_fail(capsys):
+    first, second, _ = _three_files()
+    _start("b.jsonl")
+    _write()
+    lines = Path(first).read_text(encoding="utf-8").splitlines(keepends=True)
+    Path("swapped.jsonl").write_text("".join([lines[0], lines[2], lines[1], lines[3]]), encoding="utf-8", newline="\n")
+    assert _verify("swapped.jsonl") == 1
+    other = Path("b.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    Path("mixed.jsonl").write_text("".join(lines + other[1:2]), encoding="utf-8", newline="\n")
+    _said(capsys)
+    assert _verify("mixed.jsonl") == 1
+    assert "multiple chains in one file" in _said(capsys)
+    assert _verify(first, first) == 1
+
+
+def test_several_workers_and_a_worker_file_that_is_missing(capsys):
+    files = _three_files("w1") + _three_files("w2")
+    assert _verify(*files) == 0
+    assert _checkpoint("cp.json", *files) == 0
+    assert json.loads(Path("cp.json").read_text())["total_chains"] == 2
+    assert _checkpoint_verify("cp.json", *files) == 0
+    _said(capsys)
+    assert _verify(*files[:3], extra=_from("cp.json")) == 0
+    assert "no file was given for 1 other chain(s)" in _said(capsys)
+    assert _checkpoint_verify("cp.json", *files[:3]) == 1
+    assert _said(capsys).count("missing or changed") == 3
+    _start("new.jsonl")
+    assert _checkpoint_verify("cp.json", *files, "new.jsonl") == 1
+    assert "new.jsonl: not in this checkpoint" in _said(capsys)
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_new_signing_key_needs_both_public_keys(rotated, capsys):
+    _start("a.jsonl", "old")
+    _write()
+    if rotated:
+        os.replace("a.jsonl", "a-1.jsonl")
+        _write()
+    _start("a.jsonl", "new")
+    _write()
+    files = ["a-1.jsonl", "a.jsonl"] if rotated else ["a.jsonl"]
+
+    assert _verify(*files, keys=("old", "new")) == 0
+    assert _checkpoint("cp.json", *files, keys=("new", "old")) == 0
+    _said(capsys)
+    for given, missing in (("old", "new"), ("new", "old")):
+        assert _verify(*files, keys=(given,)) == 1
+        out = _said(capsys)
+        assert f"signed by key {_fingerprint(_key(missing))}, and no public key" in out
+        assert f"signed by key {_fingerprint(_key(given))}" not in out
+        assert _checkpoint("no.json", *files, keys=(given,)) == 2
+        assert _fingerprint(_key(missing)) in _said(capsys)
+    change = next(record for record in _records("a.jsonl") if record["event"] == "PROXY_RESUME")
+    assert change["previous_public_key_fingerprint"] == _fingerprint(_key("old"))
+    assert change["public_key_fingerprint"] == _fingerprint(_key("new"))
+
+
+def test_a_new_key_and_a_new_file_are_two_chains():
+    _start("a.jsonl", "old")
+    _write()
+    os.replace("a.jsonl", "a-1.jsonl")
+    _start("a.jsonl", "new")
+    _write()
+    assert _verify("a-1.jsonl", "a.jsonl", keys=("old", "new")) == 0
+
+
+def test_a_restart_with_the_same_key_names_no_earlier_key():
+    _start("a.jsonl")
+    _start("a.jsonl")
+    assert [record["event"] for record in _records("a.jsonl")] == ["PROXY_STARTUP", "PROXY_RESUME"]
+    assert "previous_public_key_fingerprint" not in _records("a.jsonl")[1]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_another_listed_key_cannot_write_into_a_chain(split, capsys):
+    """Both keys are given, but the second one signs on without a restart record."""
+    _start("a.jsonl")
+    _write()
+    if split:
+        os.replace("a.jsonl", "a-1.jsonl")
+    audit._AUDIT_SIGNING_KEY = _key("other")
+    audit._AUDIT_PUBLIC_KEY_FINGERPRINT = _fingerprint(_key("other"))
+    _write(1)
+    files = ["a-1.jsonl", "a.jsonl"] if split else ["a.jsonl"]
+    assert _verify(*files, keys=("audit", "other")) == 1
+    assert "another key signs from here on" in _said(capsys)
+    if split:
+        assert _checkpoint("cp.json", "a-1.jsonl") == 0
+        assert _verify("a.jsonl", keys=("audit", "other"), extra=_from("cp.json")) == 1
+
+
+def test_a_record_must_verify_with_the_key_it_names(capsys):
+    _start("a.jsonl")
+    record = _records("a.jsonl")[0]
+    record["public_key_fingerprint"] = _fingerprint(_key("other"))
+    Path("a.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert _verify("a.jsonl", keys=("audit", "other")) == 1
+    assert "invalid signature" in _said(capsys)
+
+
+def test_an_unsigned_or_foreign_checkpoint_is_refused(capsys):
+    first, second, _ = _three_files()
+    assert _checkpoint("cp.json", first) == 0
+    checkpoint = json.loads(Path("cp.json").read_text())
+    checkpoint["chains"][0]["last_sequence"] = 3
+    Path("changed.json").write_text(json.dumps(checkpoint))
+    Path("list.json").write_text("[]")
+    _key("other")
+    for name in ("changed.json", "list.json"):
+        assert _verify(second, extra=_from(name)) == 2
+        assert _checkpoint("no.json", second, extra=("--previous-checkpoint", name)) == 2
+    foreign = ("--checkpoint", "cp.json", "--checkpoint-pubkey-file", "other-public.pem")
+    assert _verify(second, extra=foreign) == 2
+    assert "signature not verified with the given key: cp.json" in _said(capsys)
+    with pytest.raises(SystemExit):
+        _verify(second, extra=("--checkpoint", "cp.json"))
+
+
+def test_a_changed_checkpoint_key_is_given_by_name():
+    first, second, _ = _three_files()
+    assert _checkpoint("cp.json", first) == 0
+    os.replace("checkpoint-private.pem", "old-checkpoint-private.pem")
+    os.replace("checkpoint-public.pem", "old-checkpoint-public.pem")
+    previous = ("--previous-checkpoint", "cp.json")
+    assert _checkpoint("cp2.json", second, extra=previous) == 2
+    named = (*previous, "--checkpoint-pubkey-file", "old-checkpoint-public.pem")
+    assert _checkpoint("cp2.json", second, extra=named) == 0
+
+
+def test_an_empty_or_absent_file_is_named(capsys):
+    first, *_ = _three_files()
+    Path("empty.jsonl").touch()
+    for name in ("empty.jsonl", "absent.jsonl"):
+        assert _verify(first, name) == 1
+        assert _checkpoint("no.json", first, name) == 2
+        assert name in _said(capsys)
+
+
+def test_logs_of_1_12_0_verify(capsys):
+    """Written by 1.12.0: one rotation, then a restart with a new key."""
+    logs = [str(SAMPLE / name) for name in ("audit-1.jsonl", "audit-2.jsonl")]
+    keys = [str(SAMPLE / name) for name in ("key-a-public.pem", "key-b-public.pem")]
+    assert cli.audit_verify_main(["--audit-log", *logs, "--pubkey-file", *keys]) == 0
+    repeated = ["--audit-log", logs[0], "--audit-log", logs[1], "--pubkey-file", keys[0], "--pubkey-file", keys[1]]
+    assert cli.audit_verify_main([*repeated, "--json-out", "out.json"]) == 0
+    assert [item["chain_status"] for item in json.loads(Path("out.json").read_text())["files"]] == ["verified"] * 2
+    assert cli.audit_verify_main(["--audit-log", logs[0], "--pubkey-file", keys[0], "--json-out", "one.json"]) == 0
+    assert json.loads(Path("one.json").read_text())["chain_status"] == "verified"
+    assert cli.audit_verify_main(["--audit-log", *logs, "--pubkey-file", keys[0]]) == 1
