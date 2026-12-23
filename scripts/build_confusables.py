@@ -13,7 +13,7 @@ row silently changes what the harness can and cannot see.
 
 Usage::
 
-    python scripts/build_confusables.py                 # fetch the current table
+    python scripts/build_confusables.py                 # fetch the table
     python scripts/build_confusables.py path/to/confusables.txt
 
 Fetching is an explicit, developer-initiated step; nothing in the installed package
@@ -28,26 +28,50 @@ import unicodedata
 import urllib.request
 from pathlib import Path
 
-SOURCE_URL = "https://www.unicode.org/Public/security/latest/confusables.txt"
+SOURCE_URL = "https://www.unicode.org/Public/17.0.0/security/confusables.txt"
+# The character database of the same Unicode version. Python's own `unicodedata` is as old as
+# the Python that runs this script: Python 3.14 has Unicode 16, where U+11DE0 and U+11DE1 are
+# not assigned, so the Unicode 17 rows for them (TOLONG SIKI DIGIT ZERO and ONE) were kept.
+# Python 3.15 has Unicode 17, so there the benchmark's fold read them as digits first and
+# never reached those rows.
+CHARACTERS_URL = "https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt"
 # Two copies, deliberately. `pii-leak-benchmark` is a standalone distribution carrying
 # httpx and otherwise only the stdlib, so the proxy cannot import from it and it cannot
 # import from the proxy. Both are written here, from one source, so the tables cannot
-# drift apart unnoticed; `tests/test_homoglyph_domains.py` asserts they stay identical.
+# drift apart unnoticed; `tests/test_homoglyph_domains.py` asserts that they differ in
+# PROXY_ROWS and nothing else.
 _ROOT = Path(__file__).resolve().parents[1]
-OUTPUTS = (
-    _ROOT / "pii-leak-benchmark" / "pii_leak_benchmark" / "confusables.py",
-    _ROOT / "llm_shield_proxy" / "engines" / "confusables.py",
-)
+BENCHMARK_COPY = _ROOT / "pii-leak-benchmark" / "pii_leak_benchmark" / "confusables.py"
+PROXY_COPY = _ROOT / "llm_shield_proxy" / "engines" / "confusables.py"
+
+# Two digits that the proxy's copy keeps as look-alikes. The benchmark's fold asks for the
+# decimal value before it reads the table, so there a digit row is dead. The proxy's detector
+# asks nothing: it translates a copy of the text with the table, on every Python, and these
+# rows are what finds an email address with such a character in it. On Python 3.15, whose
+# Unicode knows them as digits, the patterns can also match them in the text as it was
+# written. That only adds findings.
+PROXY_ROWS = {"\U00011DE0": "o", "\U00011DE1": "l"}
+PROXY_NOTE = """
+TWO ROWS THAT ONLY THIS COPY HAS. U+11DE0 and U+11DE1 are digits in Unicode 17, and the
+benchmark's copy leaves them out. The detector has no digit check before this table, so
+here they still fold to ``o`` and ``l``. See PROXY_ROWS in the script.
+"""
 
 
-def load(argument: str | None) -> bytes:
+def load(url: str, argument: str | None = None) -> bytes:
     if argument:
         return Path(argument).read_bytes()
-    with urllib.request.urlopen(SOURCE_URL, timeout=60) as response:  # noqa: S310
+    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
         return response.read()
 
 
-def derive(raw: bytes) -> tuple[dict[str, str], int]:
+def decimal_digits(characters: bytes) -> set[str]:
+    """Every character with a decimal value (field 6) in a UnicodeData.txt file."""
+    rows = (line.split(";") for line in characters.decode("utf-8").splitlines())
+    return {chr(int(row[0], 16)) for row in rows if len(row) > 6 and row[6]}
+
+
+def derive(raw: bytes, digits: set[str]) -> tuple[dict[str, str], int]:
     """Rows the harness needs, and how many single-to-single rows were considered.
 
     Three filters, in this order. Each one exists to keep the table as small as it can
@@ -107,17 +131,17 @@ def derive(raw: bytes) -> tuple[dict[str, str], int]:
         # reasoning about it. SCRIPT CAPITAL I decomposes to ASCII `I`, so the fold
         # takes its ASCII fast path and the row never fires; BENGALI DIGIT FOUR is
         # listed as confusable with `8`, and shipping that would have made a needle
-        # of digits read a four as an eight. `unicodedata.decimal` is the authority
+        # of digits read a four as an eight. The Unicode decimal value is the authority
         # on what a digit IS, whatever it resembles.
         if unicodedata.normalize("NFKD", source) != source:
             continue
-        if unicodedata.decimal(source, None) is not None:
+        if source in digits:
             continue
         table[source] = folded
     return table, considered
 
 
-def render(table: dict[str, str], considered: int, digest: str) -> str:
+def render(table: dict[str, str], considered: int, digest: str, note: str = "") -> str:
     rows = sorted(table.items(), key=lambda item: (item[1], ord(item[0])))
     ascii_rows = "\n".join(
         f'    "\\U{ord(source):08X}": "{folded}",  # {unicodedata.name(source, "UNNAMED")}'
@@ -180,7 +204,7 @@ the LETTER ``O`` (``0030 ; 004F``) and for the one family the LETTER ``l``
 families, mapped to ``0`` and ``1``. It builds an ADDITIONAL haystack rather than
 replacing the first, and it too touches no ASCII character -- so it can only ever
 match text that really did contain a non-ASCII look-alike.
-"""
+{note}"""
 
 from __future__ import annotations
 
@@ -201,13 +225,15 @@ CONFUSABLE_TO_DIGIT: dict[str, str] = {{
 
 
 def main() -> int:
-    raw = load(sys.argv[1] if len(sys.argv) > 1 else None)
+    raw = load(SOURCE_URL, sys.argv[1] if len(sys.argv) > 1 else None)
     digest = hashlib.sha256(raw).hexdigest()
-    table, considered = derive(raw)
-    rendered = render(table, considered, digest)
-    for output in OUTPUTS:
-        output.write_text(rendered, encoding="utf-8", newline="\n")
-        print(f"{output}: {len(table)} rows from {considered} considered, source sha256 {digest}")
+    table, considered = derive(raw, decimal_digits(load(CHARACTERS_URL)))
+    for output, rows, note in (
+        (BENCHMARK_COPY, table, ""),
+        (PROXY_COPY, {**table, **PROXY_ROWS}, PROXY_NOTE),
+    ):
+        output.write_text(render(rows, considered, digest, note), encoding="utf-8", newline="\n")
+        print(f"{output}: {len(rows)} rows from {considered} considered, source sha256 {digest}")
     return 0
 
 

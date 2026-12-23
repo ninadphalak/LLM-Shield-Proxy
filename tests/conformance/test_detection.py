@@ -19,7 +19,6 @@ import copy
 import importlib.util
 import json
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -28,13 +27,9 @@ import pytest
 from pii_leak_benchmark import detection, detection_corpus
 from pii_leak_benchmark.http_profile import capture_session
 
+from tests.held_port import held_port
+
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def _port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _load_intake():
@@ -117,7 +112,7 @@ def test_a_gateway_that_answers_nothing_gets_no_figure():
     records = detection_corpus.build()[:20]
     with capture_session(capture_port=0) as session:
         block = detection.run_detection(
-            f"http://127.0.0.1:{_port()}/v1", session=session, records=records, timeout_seconds=2
+            f"http://127.0.0.1:{held_port()}/v1", session=session, records=records, timeout_seconds=2
         )
     assert block["texts_unanswered"] == 20
     assert block["complete"] is False
@@ -136,7 +131,7 @@ def test_the_published_block_holds_counts_and_never_a_test_value():
 
 
 def test_the_ci_command_records_detection_beside_the_check(tmp_path):
-    current_port, capture_port = _port(), _port()
+    current_port, capture_port = held_port(), held_port()
     command = f'"{sys.executable}" tests/fixtures/ci_gateway.py --port {current_port}'
     env = dict(os.environ, PYTHONPATH=str(ROOT / "pii-leak-benchmark"))
     env.pop("GITHUB_STEP_SUMMARY", None)
