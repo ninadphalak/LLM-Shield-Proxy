@@ -289,7 +289,12 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
         for i, c in separators:
             candidate = candidate[:i] + c + candidate[i:]
         if number:
-            unusable = _looks_like_card(drawn) or _SSN_SHAPE.fullmatch(candidate) is not None
+            # No zero at the start that the original does not have: 0123456 is no JSON number.
+            unusable = (
+                _looks_like_card(drawn)
+                or _SSN_SHAPE.fullmatch(candidate) is not None
+                or (drawn[0] == "0" and original[0] != "0")
+            )
         else:
             unusable = drawn.isdigit() or (drawn.isalpha() and not original.isalpha())
         if candidate != original and not unusable:
