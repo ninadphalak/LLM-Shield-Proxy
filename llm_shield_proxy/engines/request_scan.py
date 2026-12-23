@@ -35,6 +35,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 import orjson
 
@@ -57,6 +58,7 @@ from llm_shield_proxy.engines.pii_engine import (
     scan_limit_setting,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_query
+from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
 from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
@@ -370,6 +372,7 @@ def _scan_post_object(
     session_id: Optional[str],
     masking_mode: Any,
     client_format: str,
+    body_format: Optional[str] = None,
 ) -> ScannedRequest:
     """A provider-route POST with a JSON object body: the request walk or the stateless branch."""
     from llm_shield_proxy.engines.masking import MaskingMode
@@ -395,7 +398,7 @@ def _scan_post_object(
             try:
                 # The walk only: the FAIL_OPEN fallback below never uses the scan cache.
                 with session_scope(virtual_key_id, session_id, profile, masking_mode):
-                    scanned.body = pii_engine.redact_payload(payload, vault, profile)
+                    scanned.body = pii_engine.redact_payload(payload, vault, profile, request_format=body_format)
             except UnmappedBlobError as blob_error:
                 raise _unmapped_blob_refusal(
                     blob_error,
@@ -468,10 +471,12 @@ def _scan_json_rpc(payload: Dict[str, Any], virtual_key_id: str, session_id: Opt
     return orjson.loads(redacted_bytes), entities, cipher
 
 
-def _redact_any_json(body: Any, vault: Any, profile: Optional[CompiledProfile]) -> Any:
+def _redact_any_json(
+    body: Any, vault: Any, profile: Optional[CompiledProfile], body_format: Optional[str] = None
+) -> Any:
     """A request body of any JSON type: objects by request shape, the rest by walk."""
     if isinstance(body, dict):
-        return pii_engine.redact_payload(body, vault, profile)
+        return pii_engine.redact_payload(body, vault, profile, request_format=body_format)
     with request_scan_budget():
         return pii_engine.redact_json_value(body, vault, profile)
 
@@ -486,6 +491,7 @@ def _scan_json_value(
     client_format: str,
     session_id: Optional[str] = None,
     masking_mode: Any = None,
+    body_format: Optional[str] = None,
 ) -> ScannedRequest:
     """Any JSON body outside the POST-object branch (every other method, any POST root that
     is not an object): walked, or refused, or under FAIL_OPEN the text-level fallback."""
@@ -495,7 +501,7 @@ def _scan_json_value(
     before = _vault_count(vault)
     try:
         with session_scope(virtual_key_id, session_id, profile, masking_mode):
-            redacted = _redact_any_json(body, vault, profile)
+            redacted = _redact_any_json(body, vault, profile, body_format)
     except UnmappedBlobError as blob_error:
         raise _unmapped_blob_refusal(
             blob_error, virtual_key_id, request_id, f"Uninspectable payload at '{blob_error.json_path}'."
@@ -569,6 +575,7 @@ def _scan_catch_all_body(
     masking_mode: Any,
     client_format: str,
     breaker_key: Optional[bytes],
+    body_format: Optional[str] = None,
 ) -> ScannedRequest:
     if method == "POST":
         try:
@@ -581,13 +588,15 @@ def _scan_catch_all_body(
             # Only keyed digests leave the entry.
             digests = request_digests(payload, breaker_key) if breaker_key is not None else None
             scanned = _scan_post_object(
-                payload, vault, profile, virtual_key_id, request_id, session_id, masking_mode, client_format
+                payload, vault, profile, virtual_key_id, request_id, session_id, masking_mode, client_format,
+                body_format,
             )
             scanned.breaker_digests = digests
             return scanned
         # A JSON root that is not an object: scanned like the same body on any other method.
         return _scan_json_value(
-            payload, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode
+            payload, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode,
+            body_format,
         )
     if not raw_body.strip():
         # Nothing to scan (GET, DELETE, HEAD, most others): forwarded as received.
@@ -597,11 +606,13 @@ def _scan_catch_all_body(
     except orjson.JSONDecodeError:
         return _scan_text_body(raw_body, method, vault, virtual_key_id, request_id, client_format)
     return _scan_json_value(
-        body, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode
+        body, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode, body_format
     )
 
 
-def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str, request_id: Optional[str]) -> ScannedRequest:
+def _scan_ext_proc_body(
+    raw_body: bytes, vault: Any, virtual_key_id: str, request_id: Optional[str], body_format: Optional[str]
+) -> ScannedRequest:
     """The Envoy body phase: any JSON root walked.
 
     A body that cannot be read or scanned raises RequestRefused, with the status and body the
@@ -618,7 +629,7 @@ def _scan_ext_proc_body(raw_body: bytes, vault: Any, virtual_key_id: str, reques
     except RecursionError:
         raise _nesting_refusal() from None
     try:
-        redacted = _redact_any_json(payload, vault, None)
+        redacted = _redact_any_json(payload, vault, None, body_format)
         content = json.dumps(redacted).encode("utf-8")
     except UnmappedBlobError as blob_error:
         message = f"Uninspectable payload at '{blob_error.json_path}'."
@@ -833,7 +844,8 @@ def scan_request_sync(
 
     Charged to the request's scan budget (`separate_budget` opens one of its own, as the
     ext_proc headers phase does). `path` is the catch-all's path (decoded once) or the
-    ext_proc `:path` with its query; it is scanned first (`url_scan`). `query` is the raw URL
+    ext_proc `:path` with its query; it is scanned first (`url_scan`), and it says which request
+    format the body has (`request_format`): the ext_proc body phase takes it for that alone. `query` is the raw URL
     query of a catch-all request; only the pairs `query_scan` allows and the URL scan did not
     flag come back on `ScannedRequest.query`. Raises RequestRefused on the catch-all and
     ext_proc routes; on the MCP and guard routes the scanners' own errors propagate.
@@ -849,7 +861,8 @@ def scan_request_sync(
             entities = _vault_count(vault) - before
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc", entities=entities)
         if route == ROUTE_EXT_PROC and raw_body is not None:
-            return _scan_ext_proc_body(raw_body, vault, virtual_key_id, request_id)
+            body_format = request_format(unquote((path or "").partition("?")[0]))
+            return _scan_ext_proc_body(raw_body, vault, virtual_key_id, request_id, body_format)
 
         url: Optional[UrlResult] = None
         if path is not None and route == ROUTE_CATCH_ALL:
@@ -878,6 +891,8 @@ def scan_request_sync(
                     masking_mode,
                     client_format,
                     breaker_key,
+                    # The path as the client sent it, never a word of the body.
+                    request_format(path),
                 )
             else:
                 scanned = ScannedRequest(route=route, method=method)

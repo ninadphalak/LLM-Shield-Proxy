@@ -33,7 +33,7 @@ from __future__ import annotations
 import contextvars
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Pattern, Tuple, Union
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines import document_scan
@@ -116,8 +116,8 @@ _SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number"
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
 ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
 
-# Numeric request settings. A random `seed` can pass every check of a card number, so a number
-# under these names is left as sent, but only in an object the table of places below lists.
+# Numeric request settings. A random `seed` can pass every check of a card number, so a number is left as
+# sent at the places the table below lists, and only there.
 NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     {
         "seed", "max_tokens", "max_completion_tokens", "max_output_tokens", "budget_tokens",
@@ -129,18 +129,20 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 # The table of places: where a number is left as sent. Everywhere else it is data and is checked.
 # ---------------------------------------------------------------------------------------------
 #
+# There is one table per request format, and the ROUTE says which one a request gets
+# (request_format): never the body. A route no format is known for gets none, so every number is checked.
+#
 # A place is a full path from the real request body, as the provider's API defines it. The walk
-# starts at BODY and takes one step in the table per field or list item (field_place,
+# starts at the format's table (BODIES) and takes one step in it per field or list item (field_place,
 # item_place). A step the table does not have leads to None, and nothing leads back from None:
 # a field of the same name in a message, a tool's input or metadata has no place.
 #
 # In a path `a.b` is the field `b` of the object `a`, `a[]` an item of the list `a`, and
 # `a[x]` an item whose own `type` is `x`. Kinds of place:
-# - SETTINGS: numbers directly under NUMERIC_SETTING_KEYS are left as sent.
+# - NUMBER: a number directly here is left as sent (a setting, a token id).
 # - SCHEMA: a JSON schema. Numbers below a schema keyword (bounds, `default`, `enum`) are.
 # - TOOLS: a list of tool definitions. Every number is.
-# - TOKENS: every number directly here is a token id.
-SETTINGS, SCHEMA, TOOLS, TOKENS = "settings", "schema", "tools", "tokens"
+NUMBER, SCHEMA, TOOLS = "number", "schema", "tools"
 
 
 class Place:
@@ -167,75 +169,113 @@ class Place:
         place.kind = kind
 
 
-# One entry per request format: the kind and the paths from its body.
-FORMAT_PLACES: Dict[str, Tuple[Tuple[str, Tuple[str, ...]], ...]] = {
-    # The body itself, its `tools`, and what the OpenAI shape shares with most formats.
-    "openai chat": (
-        (SETTINGS, ("", "reasoning")),
-        (TOOLS, ("tools", "functions")),
-        (SCHEMA, ("response_format.json_schema", "response_format.schema")),
-        (TOKENS, ("prompt", "prompt[]", "prompt[][]", "input", "input[]", "input[][]")),
-    ),
-    # Input items that list tools: functions, MCP tools, and functions in a namespace.
-    "openai responses": (
-        (SCHEMA, (
-            "text.format.schema", "input[mcp_list_tools].tools[].input_schema",
-            "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
-            "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
-        )),
-    ),
-    "anthropic": (
-        (SETTINGS, ("", "thinking")),
-        (SCHEMA, ("output_config.format.schema", "output_format.schema")),
-    ),
-    "gemini": tuple(
-        (kind, tuple(f"{config}{path}" for config in ("generationConfig", "generation_config") for path in paths))
-        for kind, paths in (
-            (SETTINGS, ("", ".thinkingConfig", ".thinking_config")),
-            (SCHEMA, (
-                ".responseSchema", ".response_schema", ".responseJsonSchema", ".response_json_schema",
-                "._responseJsonSchema", ".responseFormat.text.schema", ".response_format.text.schema",
-            )),
-        )
-    ),
-    # Converse, and the bodies of the Amazon models. The fields of the model's own API go in
-    # `additionalModelRequestFields`.
-    "bedrock": (
-        (SETTINGS, (
-            "inferenceConfig", "textGenerationConfig", "imageGenerationConfig", "additionalModelRequestFields",
-            "additionalModelRequestFields.thinking", "additionalModelRequestFields.reasoning_config",
-            "additionalModelRequestFields.inferenceConfig",
-        )),
-        (SCHEMA, (
-            "toolConfig.tools[].toolSpec.inputSchema.json", "additionalModelRequestFields.tools[].input_schema",
-            "additionalModelRequestFields.output_config.format.schema",
-        )),
-    ),
-    # Its settings, tools and response schema are at the places of the OpenAI shape.
-    "cohere": ((SETTINGS, ("",)),),
-    "ollama": ((SETTINGS, ("options",)), (SCHEMA, ("format",))),
-    "vllm, llama.cpp": ((SCHEMA, ("structured_outputs.json", "guided_json", "json_schema")),),
-    "tgi, vertex predict": (
-        (SETTINGS, ("parameters",)), (SCHEMA, ("parameters.grammar.value", "response_format.value")),
-    ),
-}
+Rows = Tuple[Tuple[str, Tuple[str, ...]], ...]
 
-# The real bodies inside a body, besides `extra_body`: batches, and a Gemini token count. Each with its
-# format, and the schemas of its tools: the walk reads other numbers of those tools as data.
-_GEMINI_TOOL_SCHEMAS = tuple(
+
+def _below(body: str, rows: Rows) -> Rows:
+    """The rows of a body that is itself at the path `body`."""
+    return tuple((kind, tuple(f"{body}.{path}" for path in paths)) for kind, paths in rows)
+
+
+_TOKEN_IDS = tuple(f"{field}{items}" for field in ("prompt", "input") for items in ("", "[]", "[][]"))
+_CHAT_SETTINGS = ("seed", "n", "max_tokens", "max_completion_tokens", "top_k", "logprobs", "top_logprobs")
+# `response_format` in the OpenAI, Cohere and TGI shapes, and the schema fields vLLM adds to its OpenAI routes.
+_OPENAI_SCHEMAS = (
+    "response_format.json_schema", "response_format.schema", "response_format.value", "structured_outputs.json",
+    "guided_json",
+)
+_ANTHROPIC: Rows = (
+    (NUMBER, ("max_tokens", "top_k", "thinking.budget_tokens")),
+    (SCHEMA, ("output_config.format.schema", "output_format.schema")),
+)
+_GEMINI: Rows = tuple(
+    (kind, tuple(f"{config}.{path}" for config in ("generationConfig", "generation_config") for path in paths))
+    for kind, paths in (
+        (NUMBER, ("seed",)),
+        (SCHEMA, (
+            "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema",
+            "responseFormat.text.schema", "response_format.text.schema",
+        )),
+    )
+)
+# The schemas of the tools of a body inside a batch: the walk reads other numbers of those tools as data.
+_GEMINI_NESTED: Rows = (*_GEMINI, (SCHEMA, tuple(
     f"tools[].{declarations}[].{schema}"
     for declarations in ("functionDeclarations", "function_declarations")
     for schema in (
         "parameters", "response", "parametersJsonSchema", "parameters_json_schema", "responseJsonSchema",
         "response_json_schema",
     )
+)))
+_CONVERSE_TOOLS = "toolConfig.tools[].toolSpec.inputSchema.json"
+
+FORMAT_PLACES: Dict[str, Rows] = {
+    "openai chat": ((NUMBER, _CHAT_SETTINGS), (TOOLS, ("tools", "functions")), (SCHEMA, _OPENAI_SCHEMAS)),
+    "openai completions": ((NUMBER, (*_CHAT_SETTINGS, *_TOKEN_IDS[:3])), (SCHEMA, _OPENAI_SCHEMAS)),
+    # Input items that list tools: functions, MCP tools, and functions in a namespace.
+    "openai responses": (
+        (NUMBER, ("seed", "max_output_tokens", "top_logprobs")),
+        (TOOLS, ("tools",)),
+        (SCHEMA, (
+            "text.format.schema", "input[mcp_list_tools].tools[].input_schema",
+            "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
+            "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
+        )),
+    ),
+    "openai embeddings": ((NUMBER, ("dimensions", *_TOKEN_IDS[3:])),),
+    "llama.cpp completion": ((NUMBER, ("seed", "top_k", *_TOKEN_IDS[:3])), (SCHEMA, ("json_schema",))),
+    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",))),
+    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+    "gemini": (*_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED)),
+    "gemini batch": (
+        *_below("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
+        *_below("batch.inputConfig.requests.requests[].request", _GEMINI_NESTED),
+    ),
+    # The fields of the model's own API go in `additionalModelRequestFields`.
+    "bedrock converse": (
+        *_below("additionalModelRequestFields", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+        (NUMBER, ("additionalModelRequestFields.seed", "additionalModelRequestFields.reasoning_config.budget_tokens")),
+        (SCHEMA, (_CONVERSE_TOOLS,)),
+    ),
+    "amazon": ((NUMBER, ("imageGenerationConfig.seed",)), (SCHEMA, (_CONVERSE_TOOLS,))),
+    "cohere": (
+        (NUMBER, ("seed", "max_tokens")),
+        (TOOLS, ("tools",)),
+        (SCHEMA, ("response_format.json_schema", "response_format.schema")),
+    ),
+    "ollama": ((NUMBER, ("options.seed", "options.top_k")), (TOOLS, ("tools",)), (SCHEMA, ("format",))),
+    "tgi, vertex predict": ((NUMBER, ("parameters.seed", "parameters.top_k")), (SCHEMA, ("parameters.grammar.value",))),
+}
+
+# The route of each format, by the end of the path the client called: a base URL may put a prefix before
+# it (`/openai/v1/...`, `/api/v1/...`). The first match counts. Bedrock's invoke route names the model.
+_ROUTES: Tuple[Tuple[Pattern[str], str], ...] = tuple(
+    (re.compile(rf"(?:.*/)?(?:{route})", re.DOTALL), name)
+    for route, name in (
+        ("chat/completions", "openai chat"),
+        ("completions", "openai completions"),
+        ("responses(?:/input_tokens|/compact)?", "openai responses"),
+        ("api/(?:chat|generate|embeddings)", "ollama"),
+        ("embeddings", "openai embeddings"),
+        ("completion", "llama.cpp completion"),
+        ("v1/messages(?:/count_tokens)?", "anthropic"),
+        ("v1/messages/batches", "anthropic batch"),
+        ("publishers/anthropic/models/[^/]*:(?:rawPredict|streamRawPredict)", "anthropic"),
+        ("[^/]+:(?:generateContent|streamGenerateContent|countTokens)", "gemini"),
+        ("[^/]+:batchGenerateContent", "gemini batch"),
+        ("model/.+/converse(?:-stream)?", "bedrock converse"),
+        (r"model/(?:.*[./])?anthropic\.[^/]*/invoke(?:-with-response-stream)?", "anthropic"),
+        (r"model/(?:.*[./])?amazon\.[^/]*/invoke(?:-with-response-stream)?", "amazon"),
+        ("v[12]/chat", "cohere"),
+        ("generate|generate_stream|[^/]+:predict", "tgi, vertex predict"),
+    )
 )
-NESTED_BODIES: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
-    ("requests[].params", "anthropic", ("tools[].input_schema",)),
-    ("generateContentRequest", "gemini", _GEMINI_TOOL_SCHEMAS),
-    ("batch.input_config.requests.requests[].request", "gemini", _GEMINI_TOOL_SCHEMAS),
-    ("batch.inputConfig.requests.requests[].request", "gemini", _GEMINI_TOOL_SCHEMAS),
-)
+
+
+def request_format(path: Optional[str]) -> Optional[str]:
+    """The request format of a route (a key of FORMAT_PLACES), or None: `path` is decoded, without its query."""
+    route = (path or "").strip("/")
+    return next((name for pattern, name in _ROUTES if pattern.fullmatch(route)), None)
 
 
 def _places(*rows: Tuple[str, str]) -> Place:
@@ -245,16 +285,14 @@ def _places(*rows: Tuple[str, str]) -> Place:
     return root
 
 
-def _body_rows() -> Iterator[Tuple[str, str]]:
-    for body in ("", "extra_body."):  # a gateway merges `extra_body` into the request it sends
-        for rows in FORMAT_PLACES.values():
-            yield from ((kind, body + path) for kind, paths in rows for path in paths)
-    for body, name, tool_schemas in NESTED_BODIES:
-        for kind, paths in (*FORMAT_PLACES[name], (SCHEMA, tool_schemas)):
-            yield from ((kind, f"{body}.{path}") for path in paths)
+def _body_table(name: str) -> Place:
+    rows = FORMAT_PLACES[name]
+    if name.startswith("openai"):  # a gateway merges `extra_body` into the request it sends
+        rows = (*rows, *_below("extra_body", rows))
+    return _places(*((kind, path) for kind, paths in rows for path in paths))
 
 
-BODY = _places(*_body_rows())
+BODIES: Dict[str, Place] = {name: _body_table(name) for name in FORMAT_PLACES}
 
 # A JSON-RPC body (stateless_mutation_engine/ast_mutator.py): the schemas MCP defines, by method. A
 # result has no method.
@@ -282,12 +320,13 @@ def item_place(place: Optional[Place], item: Any) -> Optional[Place]:
 
 def leaves_numbers(place: Optional[Place], key: Any, value: Any) -> bool:
     """True when the numbers in `value`, the field `key` of an object at `place`, are left as sent:
-    a setting of a SETTINGS place, or anything below a schema keyword of a SCHEMA place."""
+    a number at a NUMBER place, or anything below a schema keyword of a SCHEMA place."""
     if place is None:
         return False
     if place.kind == SCHEMA:
         return key in _SCHEMA_NUMBER_KEYWORDS
-    return place.kind == SETTINGS and key in NUMERIC_SETTING_KEYS and _is_number(value)
+    below = place.fields.get(key)
+    return below is not None and below.kind == NUMBER and _is_number(value)
 
 
 # `logit_bias` maps token ids to weights. It is left as sent only when it is such a map (see
@@ -1008,10 +1047,10 @@ class RequestWalk:
         depth: int = 0,
         max_depth: int = 20,
         every_field: bool = False,
-        place: Optional[Place] = BODY,
+        place: Optional[Place] = None,
     ) -> Dict[str, Any]:
         """A redacted copy of a request object; see PIIEngine.redact_payload. `place`: that of the
-        object, BODY for the body of the request itself and None for data that is shaped like one."""
+        object: the table of the route's format for the body of the request itself, None for data."""
         with request_scan_budget():
             # One reference-scan result per distinct value in this request (_redact_reference).
             memo = _reference_memo.set({}) if _reference_memo.get() is None else None
@@ -1125,8 +1164,7 @@ class RequestWalk:
             value = node[key]
             below = field_place(place, key)
             if _is_number(value) and (key in ("prompt", "input") or (deep and key in NAMED_NUMBER_KEYS)):
-                tokens = below is not None and below.kind == TOKENS
-                if not tokens and not leaves_numbers(place, key, value) and key not in _explicit_keys():
+                if not leaves_numbers(place, key, value) and key not in _explicit_keys():
                     node[key] = engine._redact_number(value, vault, profile)
                 continue
             if key in REQUEST_SHAPE_KEYS or key == "extra_body":
@@ -1456,7 +1494,7 @@ class RequestWalk:
     ) -> Any:
         """A value of unknown type: where a row expected another type, or no row applies.
 
-        Strings are text, numbers are checked (except token ids, at the TOKENS places), list items
+        Strings are text, numbers are checked (except token ids, at the NUMBER places), list items
         are walked one level deeper, and an object gets the other-fields rule with nothing handled.
         """
         if depth > max_depth:
@@ -1464,7 +1502,7 @@ class RequestWalk:
         if value is None or isinstance(value, bool):
             return value
         if isinstance(value, (int, float)):
-            if place is not None and place.kind == TOKENS:
+            if place is not None and place.kind == NUMBER:
                 return value
             return self.engine._redact_number(value, vault, profile, restorable)
         if isinstance(value, str):
