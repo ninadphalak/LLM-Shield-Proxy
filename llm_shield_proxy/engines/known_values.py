@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import threading
 from itertools import islice
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -25,7 +25,7 @@ _CONTEXT_TYPES = frozenset(
 _MIN_CHARS = 4
 # "summer", "my-app-secret", "March 12", "12 March", "2026".
 _ORDINARY = re.compile(
-    r"[^\W\d]+(?:[ .,'/\-][^\W\d]+)*|[^\W\d]+\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?(?: of)? [^\W\d]+|(?:19|20)\d\d"
+    r"[^\W\d]+(?:[ .,'/\-]+[^\W\d]+)*[ .,]*|[^\W\d]+\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?(?: of)? [^\W\d]+|(?:19|20)\d\d"
 )
 # After the first character of a value: it is not inside a longer word or number ("1234" in "912345",
 # "a_1234" or "0.1234"), or it comes after a JSON escape.
@@ -37,9 +37,11 @@ _AT_AN_END = re.compile(r"(?!\w)(?!(?<=[0-9])\.[0-9])")
 class KnownValues:
     """The kept values with their types, oldest first."""
 
-    __slots__ = ("values", "_lengths", "_starts", "_lock")
+    __slots__ = ("state", "values", "_lengths", "_starts", "_lock")
 
     def __init__(self) -> None:
+        # The detector settings the values were found with (scan_cache._detector_state).
+        self.state: Optional[Tuple[Any, ...]] = None
         self.values: Dict[str, str] = {}
         # The first characters of the values, with the lengths of those that start so, longest first.
         self._lengths: Dict[str, Tuple[int, ...]] = {}

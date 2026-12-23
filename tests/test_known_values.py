@@ -174,6 +174,13 @@ def test_an_allowed_value_and_a_disabled_type_stay(monkeypatch):
     assert _sent("I typed hunter2 and 5550132", vault=vault) == ["I typed hunter2 and 5550132"]
 
 
+def test_a_value_is_not_known_after_the_setting_that_found_it_is_turned_off(monkeypatch):
+    vault = Vault(synthetic=False)
+    _sent("password: hunter2", vault=vault)
+    monkeypatch.setattr(settings, "DETECT_LABELED_SECRETS", False)
+    assert _sent("password: hunter2, hunter2", vault=vault) == ["password: hunter2, hunter2"]
+
+
 def test_settings_schemas_model_names_and_ids_stay():
     tool = {"type": "function", "function": {"name": "hunter2", "parameters": {"type": "object", "maximum": 5550132}}}
     call = {"id": "hunter2", "type": "function", "function": {"name": "hunter2", "arguments": "{}"}}

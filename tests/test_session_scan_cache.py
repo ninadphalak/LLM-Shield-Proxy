@@ -312,7 +312,8 @@ def test_a_reload_during_a_walk_closes_the_cache_for_the_rest_of_the_request(mon
         {"role": "user", "content": repeated},
     ]}
     _hits, on = _same_with_cache_on_and_off(monkeypatch, proxy, [(body, _headers())], before_step=start_each_run_with_the_old_setting)
-    assert on[0][1].count(value.encode()) == 1, "the second copy was not scanned with the new setting"
+    # The first copy may be replaced too: a value found later in the request is replaced everywhere in it.
+    assert on[0][1].count(value.encode()) <= 1, "the second copy was not scanned with the new setting"
 
 
 def test_a_settings_reload_closes_the_open_scope_for_good(monkeypatch):

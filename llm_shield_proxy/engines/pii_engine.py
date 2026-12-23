@@ -2000,11 +2000,16 @@ _Span = Tuple[int, int, str, str]
 
 
 def _known_values(vault: Any) -> KnownValues:
-    """The values found by context: the session vault's, or this request's when the vault keeps none."""
+    """The values found by context: the session vault's, or this request's when the vault keeps none.
+    A change of a detector setting starts an empty set: a value is known only as it is found now."""
     known = getattr(vault, "known_values", None)
-    if isinstance(known, KnownValues):
-        return known
-    return (_scan_budget.get() or _ScanBudget()).known
+    if not isinstance(known, KnownValues):
+        return (_scan_budget.get() or _ScanBudget()).known
+    state = scan_cache._detector_state()
+    if known.state is not None and known.state != state:
+        known = vault.known_values = KnownValues()
+    known.state = state
+    return known
 
 
 def _with_tokens(text: str, spans: List[_Span], tokens: List[str]) -> str:
@@ -3320,7 +3325,6 @@ class _ReadText:
     working: str
     spans: List[_Span]
     tokens: List[str]
-    profile: Optional[CompiledProfile]
     restorable: bool
 
 
@@ -4147,7 +4151,7 @@ class PIIEngine:
         if known is not None:
             for _start, _end, entity_type, matched_text in spans:
                 known.add(matched_text, entity_type)
-            spans = with_known(spans, self._find_known(known, working_text, active_profile))
+            spans = with_known(spans, known.find(working_text))
         spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
@@ -4163,23 +4167,8 @@ class PIIEngine:
         if known is not None and budget is not None:
             if not budget.texts:
                 budget.known_before = len(known.values)
-            budget.texts.append(_ReadText(sent, working_text, spans, tokens, active_profile, restorable))
+            budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable))
         return sent, len(spans)
-
-    def _find_known(self, known: KnownValues, text: str, active_profile: Optional[CompiledProfile]) -> List[_Span]:
-        """The known values in `text` that the profile, REDACTION_DISABLED_TYPES and
-        REDACTION_ALLOW_VALUES let it replace."""
-        found = known.find(text)
-        if not found:
-            return found
-        wanted = {name for name, _pattern in (active_profile or self._global_strict_profile).tier1_patterns}
-        choices = redaction_choices.current(
-            settings.REDACTION_ALLOW_VALUES, settings.REDACTION_DISABLED_TYPES, self.entity_types
-        )
-        if choices is not None:
-            wanted -= choices.disabled
-            found = [span for span in found if span[2] in NEVER_ALLOWED_TYPES or not _allows(choices.allow, span[3])]
-        return [span for span in found if span[2] in wanted]
 
     def replace_values_found_later(self, body: Any, vault: Any) -> Any:
         """`body`, a request as the walk returned it, with each value also replaced in the texts
@@ -4192,7 +4181,7 @@ class PIIEngine:
         later = _known_values(vault).since(budget.known_before)
         rebuilt: Dict[int, str] = {}
         for text in texts if later.values else ():
-            spans = with_known(text.spans, self._find_known(later, text.working, text.profile))
+            spans = with_known(text.spans, later.find(text.working))
             if spans == text.spans:
                 continue
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
