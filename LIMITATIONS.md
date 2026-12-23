@@ -82,7 +82,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   Where a word counts, for a number that is not two groups of four digits:
   - near it: on the same line, in the 48 characters before it or the 24 after it;
   - as the heading of its column, in a CSV, a tab-separated or a Markdown table. Columns lined up
-    with spaces have no heading;
+    with spaces have no heading. Each table of a message is read under its own headings. Where the
+    next table has as many columns, the headings of the one before it count for its rows too, and a
+    heading row with a cell that is only a number (`name,ssn,2024`) is not seen as a heading;
   - as a short label on the line above, for the number that starts the next line, and with a colon
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
