@@ -732,7 +732,7 @@ class Settings(BaseSettings):
             "the digest differs between processes and restarts. Overridable per virtual key."
         ),
     )
-    CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")
+    CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated browser origins that may read the proxy's replies; * allows all, empty allows none")
     ALLOW_CLIENT_UPSTREAM_OVERRIDE: bool = Field(
         default=False,
         description=(
@@ -841,10 +841,10 @@ class Settings(BaseSettings):
     MAX_RETRIES: int = Field(
         default=3,
         description=(
-            "Maximum retries of the same provider after a connection error, a timeout, or a "
+            "Maximum retries of the same provider after a connection error, a connect timeout, or a "
             "provider 408 or 5xx other than 529, unless the provider sends x-should-retry: false "
             "or a retry-after over 10 s. 429 and 529 follow RETRY_ON_RATE_LIMIT. Any other 4xx "
-            "is not retried."
+            "is not retried, and neither is a call that passed HTTP_TIMEOUT_SECONDS after it was sent."
         ),
     )
     RETRY_ON_RATE_LIMIT: bool = Field(
@@ -1065,6 +1065,17 @@ class Settings(BaseSettings):
             "detection that holds or overlaps an allowed value is still replaced. Keys, tokens "
             "and encoded values are always replaced; an entry shaped like a key is refused at "
             "start-up. At most 1,000 entries of at most 256 characters. Settable per role."
+        ),
+    )
+    SYSTEM_PROMPT_VALUES: Literal["one_way", "restore"] = Field(
+        default="one_way",
+        description=(
+            "What the reply holds when the model repeats a value of the system prompt (Anthropic "
+            "system, Responses instructions, Gemini systemInstruction, Cohere preamble, a system or "
+            "developer message). The provider gets a stand-in either way. 'one_way': the stand-in "
+            "stays in the reply. 'restore': the value is put back, like one from a user message. "
+            "Whoever reads the reply can then get any value of the system prompt, so use it only "
+            "when the prompt holds no other person's data. Settable per role."
         ),
     )
     REDACTION_DISABLED_TYPES: str | list[str] = Field(
@@ -1421,6 +1432,13 @@ class Settings(BaseSettings):
     def validate_watermark_secret(self) -> "Settings":
         if self.ENABLE_WATERMARKING and not self.SHIELD_WATERMARK_SECRET:
             raise ValueError("SHIELD_WATERMARK_SECRET must be set if ENABLE_WATERMARKING is True.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_hmac_mode_secret(self) -> "Settings":
+        # Any case, as the reader of the mode (engines/masking.py) takes it.
+        if self.SHIELD_DEFAULT_MASKING_MODE.upper() == "HMAC" and not self.SHIELD_WATERMARK_SECRET:
+            raise ValueError("SHIELD_WATERMARK_SECRET must be set if SHIELD_DEFAULT_MASKING_MODE is HMAC.")
         return self
 
     @model_validator(mode="after")
@@ -1841,7 +1859,9 @@ class Settings(BaseSettings):
                 with open(path, "rb") as f:
                     if hashlib.sha256(f.read()).hexdigest() == self._policies_digest:
                         return "", []
-            loaded = read_policies(path, fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED")
+            loaded = read_policies(
+                path, fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED", hmac_secret=bool(self.SHIELD_WATERMARK_SECRET)
+            )
         except PolicyFileError as exc:
             return f"{shown} was not applied: {exc}. Fix the file.", []
         except OSError as exc:

@@ -206,7 +206,7 @@ def test_the_stateless_branch_keeps_sealed_fields(httpx_mock, vk, monkeypatch):
         vk,
         "/v1/messages",
         ANTHROPIC_REPLY,
-        {"jsonrpc": "2.0", "model": "claude-x", "messages": [{"role": "user", "content": "hi"}]},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "model": "claude-x", "params": {"arguments": {"q": "hi"}}},
     )
 
     assert reply["content"][0]["signature"] == SIG

@@ -21,7 +21,7 @@ flowchart LR
 ```
 
 ## Performance Profile
-- **Overhead:** Translation logic uses `orjson` for fast serialization, but it still requires CPU cycles and memory allocations on the event loop.
+- **Overhead:** Translation logic uses Python's `json` module for serialization, which requires CPU cycles and memory allocations on the event loop.
 
 ## Configuration Flags
 

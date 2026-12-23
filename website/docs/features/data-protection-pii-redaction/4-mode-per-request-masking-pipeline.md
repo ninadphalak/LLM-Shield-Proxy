@@ -14,6 +14,7 @@ The available modes are:
 2. **`STRUCTURAL_TAG`:** Replaces entities with explicit, bracketed placeholders (e.g., `[EMAIL_1]`). This is ideal for legacy compliance pipelines or explicit regex auditing.
 3. **`SCRUB`:** Replaces a detected value with `***` and does not create a rehydration mapping. It acts as a one-way redaction. 
 4. **`STATELESS_CRYPTO`:** Secures data in-transit using AES-256-GCM envelope encryption directly within the payload, bypassing the need for Redis storage.
+5. **`HMAC`:** Replaces a value with its type and an HMAC-SHA256 digest, so the same value always gets the same marker. One-way, like `SCRUB`. It needs `SHIELD_WATERMARK_SECRET`: with `HMAC` as the default mode, or as a role's own mode, the proxy does not start without that secret.
 
 ```mermaid
 flowchart TD
@@ -47,6 +48,7 @@ roles:
 ## Implementation Details & Edge Cases
 * **Request Isolation:** Mode overrides use `contextvars.ContextVar` for explicit context propagation. Concurrency tests cover task creation, background work, and exception paths to prevent context bleed.
 * **Vault Behavior:** `STATELESS_CRYPTO` encrypts data in place and does not utilize the Redis TTL Vault for the payload.
+* **URLs in a Reply:** In every mode that restores (`SYNTHETIC`, `STRUCTURAL_TAG`, `STATELESS_CRYPTO`), a stand-in inside a URL of the reply is not restored, unless the caller sent that same URL or the stand-in is an IP address and the whole host. A link the model builds from a replaced value shows a placeholder: the tag or token as it is, and `[EMAIL_REDACTED]` (with the type of the value) in place of a synthetic value.
 
 ## FAQ
 

@@ -11,13 +11,13 @@ import json
 import os
 
 import httpx
-import orjson
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api import main as main_module
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import _is_resource_forbidden
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
@@ -155,8 +155,8 @@ def test_ast_mutator_scans_numbers_with_validated_detectors_only():
             "requestedSchema": {"properties": {"n": {"type": "integer", "maximum": 123456789}}},
         },
     }
-    out, count = asyncio.run(visitor.mutate_counted(orjson.dumps(body)))
-    params = orjson.loads(out)["params"]
+    out, count = asyncio.run(visitor.mutate_counted(jsonio.dumps(body)))
+    params = jsonio.loads(out)["params"]
     args = params["arguments"]
     assert args["order_id"] == 12345678 and args["ts"] == 1730332800 and args["phone"] == 5551234567
     assert str(CARD) not in out.decode() and "_ctx_hash_card" in args
