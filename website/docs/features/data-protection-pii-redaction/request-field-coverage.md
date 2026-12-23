@@ -47,8 +47,8 @@ Only named query parameters are forwarded, each with a value shape. See [URL que
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
 canary, the Anthropic adapter, retries and failover. The agent loop breaker also runs after
-the scan, but it gets only two keyed digests that the scan makes from the body as received,
-so it compares requests as 1.8.0 did in every masking mode. Before 1.9.0 the breaker and the
+the scan, but it gets only a keyed digest that the scan makes from the body as received,
+so it compares requests in the same way in every masking mode. Before 1.9.0 the breaker and the
 FinOps injection ran on the raw body before the scan, and the `PROXY_TRAFFIC_EVENT` audit
 record named the raw session id before any scan.
 
