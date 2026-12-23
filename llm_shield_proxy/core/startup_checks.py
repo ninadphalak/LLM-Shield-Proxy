@@ -387,8 +387,37 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
     if problem:
         server_log.warning("%s", problem)
+    warning = role_names_not_detected(settings, pii_engine)
+    if warning:
+        server_log.warning("%s", warning)
     report_unknown_setting_names(settings, server_log)
-    server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+# Most role names in one line.
+_MOST_ROLES_LISTED = 5
+
+
+def _role_name(settings: Any, name: Any) -> str:
+    """A role's name for a start-up line, or its place in the file when the name can hold a key."""
+    from llm_shield_proxy.api.main import written_role_name
+
+    return written_role_name(name, "") or f"number {list(settings._policy_roles).index(name) + 1} in the file"
+
+
+def role_names_not_detected(settings: Any, engine: Any) -> str:
+    """The warning for roles that ask for name detection when the proxy has none, or "".
+
+    A role can only turn it off: the model and the name service are set for the whole proxy."""
+    asking = [n for n, role in settings._policy_roles.items() if role and role.get("ENABLE_TIER3_ONNX_NER")]
+    if engine.name_redaction_active or not asking:
+        return ""
+    shown = ", ".join(_role_name(settings, name) for name in asking[:_MOST_ROLES_LISTED])
+    more = f" and {len(asking) - _MOST_ROLES_LISTED} more" if len(asking) > _MOST_ROLES_LISTED else ""
+    return (
+        f"People's names are not detected for role {shown}{more}: ENABLE_TIER3_ONNX_NER: true has no effect in a "
+        "role, which can only turn name detection off. To detect names, set ENABLE_TIER3_ONNX_NER=true with "
+        "ONNX_MODEL_PATH, or NER_PLUGIN_URL, in the proxy's own settings."
+    )
 
 
 def query_forward_refusal(settings: Any) -> str:
@@ -597,13 +626,10 @@ def _provider_key_state(settings: Any) -> str:
         parsed = urlparse(settings.UPSTREAM_BASE_URL or "")
         if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
             return "not needed (Bedrock requests are signed with the proxy's AWS credentials, BEDROCK_AUTH=sigv4)"
-    if settings.ENABLE_VAULT_SECRETS:
-        return "from Vault (loaded after this summary)"
-    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+    from llm_shield_proxy.api.main import resolve_upstream_key
 
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
-    specific = PROVIDER_KEY_MAP.get(host)
-    return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else NO_PROVIDER_KEY
+    return "yes" if resolve_upstream_key(host) else NO_PROVIDER_KEY
 
 
 # Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
@@ -644,8 +670,40 @@ def _document_scan_state(settings: Any) -> str:
     return f"read; with personal data {found}; unreadable ones {unreadable}"
 
 
+def _envoy_listener_state(settings: Any) -> str:
+    from llm_shield_proxy.api.main import ext_proc_state
+
+    return {
+        "running": f"running at {settings.EXT_PROC_SOCK_PATH}",
+        "not_installed": "off (its optional libraries are not installed)",
+        "not_started": "off (it could not start, see the warning above)",
+    }.get(ext_proc_state(), "off")
+
+
+def _names_state(settings: Any, engine: Any) -> str:
+    if engine.name_redaction_active:
+        return "yes"
+    if settings.ENABLE_TIER3_ONNX_NER:
+        return "no (ENABLE_TIER3_ONNX_NER is on, but neither ONNX_MODEL_PATH nor NER_PLUGIN_URL is set)"
+    return "no (the name model is off)"
+
+
+def _policies_state(settings: Any) -> str:
+    """The policies file in force: its path, how much it holds and its default role. Never a key."""
+    import os
+
+    if not settings._policies_loaded:
+        return "none"
+    roles, keys, default = settings._policy_roles, len(settings._policy_role_names), settings._policy_default_role
+    default_role = "no default role" if default is None else f"default role: {_role_name(settings, default)}"
+    counts = f"{len(roles)} role{'s' * (len(roles) != 1)}, {keys} key{'s' * (keys != 1)}"
+    return f"{os.path.abspath(settings._policies_path)} ({counts}, {default_role})"
+
+
 def startup_summary(settings: Any, engine: Any) -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value."""
+    import os
+
     names_on = bool(engine.name_redaction_active)
     tiers = ["1 (patterns)"]
     if engine.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
@@ -666,7 +724,8 @@ def startup_summary(settings: Any, engine: Any) -> str:
         f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
-        f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
+        f"  Names detected: {_names_state(settings, engine)}",
+        *([f"  Name model: {settings.ONNX_MODEL_PATH}"] if names_on and getattr(engine, "_onnx_session", None) else []),
         *([f"  Name service: {url_for_log(plugin.url)}"] if plugin is not None else []),
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
     ]
@@ -677,7 +736,16 @@ def startup_summary(settings: Any, engine: Any) -> str:
         lines.append(f"  Types off: {', '.join(types_off)}")
     lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
     lines.append(f"  Session store: {_session_store_state(settings)}")
-    lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
+    lines.append(f"  Failure mode: {settings.SHIELD_FAILURE_MODE}")
+    lines.append(f"  FIPS 140-3 self-test: {'passed' if settings.FIPS_STRICT_MODE else 'not enforced (FIPS_STRICT_MODE=false)'}")
+    if settings.ENABLE_VAULT_SECRETS:
+        lines.append("  Secrets from HashiCorp Vault: loaded")
+    lines.append(f"  Envoy listener: {_envoy_listener_state(settings)}")
+    mcp_server = os.environ.get("UPSTREAM_MCP_BASE_URL")
+    lines.append(f"  MCP: {f'forwarding to {url_for_log(mcp_server)}' if mcp_server else 'no upstream set'}")
+    lines.append(f"  Policies file: {_policies_state(settings)}")
+    none = "none besides the policies file" if settings._policies_loaded else "none"
+    lines.append(f"  Settings files read: {', '.join(files) or none}")
     return "\n".join(lines)
 
 

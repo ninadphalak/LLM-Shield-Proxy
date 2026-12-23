@@ -175,6 +175,13 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
     return _get_mcp_policy_resolver_for_app(request.app)
 
 
+_EVERY_TOOL_REFUSED = (
+    "The MCP route is enabled and the %s has no allowed_tools entries. "
+    "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
+    "will be denied until an allowlist is configured."
+)
+
+
 def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int, str]]:
     """The level and text of the line for a policy whose allowed_tools is empty or cannot be read; None if neither."""
     allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
@@ -192,10 +199,17 @@ def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int,
             "MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY permits every tool not explicitly named in "
             "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional."
         )
-    return logging.WARNING, (
-        "The MCP route is enabled and the %s has no allowed_tools entries. "
-        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
-        "will be denied until an allowlist is configured."
+    return logging.WARNING, _EVERY_TOOL_REFUSED
+
+
+def _is_unused_default(warning: Tuple[int, str], roles: List[Dict[str, Any]]) -> bool:
+    """The line says that every tool is refused, and nothing here sets MCP up: no server and no tool rules.
+
+    The start-up summary then says `MCP: no upstream set`."""
+    return (
+        warning[1] == _EVERY_TOOL_REFUSED
+        and not os.environ.get("UPSTREAM_MCP_BASE_URL")
+        and not any(_holds_a_policy_key({**role, "role_name": None}) for role in roles)
     )
 
 
@@ -211,11 +225,11 @@ def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
             request_policy_ctx.reset(token)
 
     for warning, count in Counter(map(_warning, roles)).items():
-        if warning:
+        if warning and not _is_unused_default(warning, roles):
             logger.log(*warning, f"policy of {count} of {len(roles)} roles in use in the policies file")
     if "default_role" not in settings._flattened_policies and settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
         unmapped = _warning({})
-        if unmapped:
+        if unmapped and not _is_unused_default(unmapped, roles):
             logger.log(*unmapped, "policy of a key without a role")
 
 
@@ -286,7 +300,8 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
                 "OPA_URL" if settings.OPA_URL else "Vault (ENABLE_VAULT_SECRETS)",
             )
     warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)
-    if warning:
+    built_in = provider is None and isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver))
+    if warning and not (built_in and _is_unused_default(warning, [])):
         logger.log(*warning, "startup resolver policy")
 
 

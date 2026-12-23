@@ -2,15 +2,15 @@
 
 Since 1.7.3 the listener's gRPC libraries are the `ext-proc` extra (the container image has
 them). A plain `pip install` without the extra must still start, so a listener that is merely
-on by default and has no libraries is skipped with one start-up line. Everyone who wants the listener
+on by default and has no libraries is skipped, and the start-up summary says so. Everyone who wants the listener
 is protected another way:
 
 - any explicit ext_proc setting (ENABLE_EXT_PROC, EXT_PROC_SOCK_PATH) makes missing libraries
   a startup error that names the fix. The default socket directory existing (for example left
   by an earlier run) is named in the warning; up to 1.8.0 it also stopped the start;
 - the state is visible to machines: `/healthz`, `/readyz` (component and warning) and the
-  `llm_shield_ext_proc_listener` metric, plus one start-up line: INFO since 1.11.0 (a LiteLLM
-  guardrail install has no Envoy), WARNING when the default socket directory exists.
+  `llm_shield_ext_proc_listener` metric, plus the start-up summary (a LiteLLM guardrail
+  install has no Envoy), and a WARNING when the default socket directory exists.
 """
 
 from __future__ import annotations
@@ -84,12 +84,11 @@ def _assert_state(client: TestClient, state: str) -> None:
         assert _metric(name) == (1.0 if name == state else 0.0), name
 
 
-def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(
+def test_a_default_install_without_the_extra_starts_and_says_so_in_the_summary(
     ext_proc_on, without_grpc_libraries, caplog, monkeypatch
 ):
-    """Since 1.11.0 the start-up line is one INFO line that names the missing library: most
-    installs (LiteLLM's guardrail among them) have no Envoy. The machine-readable state is
-    unchanged."""
+    """One line of the start-up summary, at INFO: most installs (LiteLLM's guardrail among
+    them) have no Envoy. The machine-readable state is unchanged."""
     # The line goes to the server's logger; a server started earlier in this process may
     # have stopped it from reaching the root logger that caplog reads.
     _let_the_server_logger_reach_caplog(caplog, monkeypatch)
@@ -98,13 +97,10 @@ def test_a_default_install_without_the_extra_starts_and_says_so_everywhere(
             _assert_state(client, "not_installed")
             warnings = client.get("/readyz").json()["warnings"]
             assert any(w["component"] == "ext_proc" and "llm-shield-proxy[ext-proc]" in w["detail"] for w in warnings)
-    records = [r for r in caplog.records if "ext_proc" in r.getMessage()]
+    records = [r for r in caplog.records if "ext_proc" in r.getMessage() or "Envoy" in r.getMessage()]
     # One line; with propagate forced on, a handler left by a server may report it twice.
     assert {(r.levelno, r.getMessage()) for r in records} == {(logging.INFO, records[0].getMessage())}
-    line = records[0].getMessage()
-    assert line.startswith("Envoy ext_proc listener off: its optional library betterproto is not installed.")
-    assert "pip install 'llm-shield-proxy[ext-proc]'" in line and "ENABLE_EXT_PROC=false" in line
-    assert "NOT running" not in line
+    assert "\n  Envoy listener: off (its optional libraries are not installed)\n" in records[0].getMessage()
 
 
 @pytest.mark.parametrize("explicit", ["ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"])
