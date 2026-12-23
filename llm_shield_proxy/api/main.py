@@ -37,8 +37,6 @@ import orjson
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
@@ -48,6 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
+    VIRTUAL_KEY_HEADER,
     provider_key_header,
     put_provider_key,
 )
@@ -277,14 +276,6 @@ async def _client_destination(
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
     return parsed, f"{parsed.scheme}://{ip_str}{port_str}"
-
-
-class ConfigHandler(FileSystemEventHandler):
-    """File watcher triggering dynamic config reloads."""
-
-    def on_modified(self, event: Any) -> None:
-        if event.src_path.endswith("config.yaml") or event.src_path.endswith(".env"):
-            settings.reload()
 
 
 def build_upstream_client() -> httpx.AsyncClient:
@@ -615,14 +606,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.http_client = build_upstream_client()
     await warn_if_mcp_policy_is_empty_at_startup(app)
 
-    observer = Observer()
-    observer.schedule(ConfigHandler(), path=".", recursive=False)
-    observer.start()
-
     shutdown_ev = app_state.shutdown_event
+
+    async def _apply_changed_settings_files() -> None:
+        try:
+            # Read and checked off the event loop, put in force on it between two steps of any request.
+            change = await asyncio.to_thread(settings.read_changed_files)
+            if change is not None:
+                settings.apply_changed_files(change)
+        except Exception as e:
+            logger.error("Settings reload task error: %s", type(e).__name__)
 
     async def _watch_policies() -> None:
         while not app_state.is_draining:
+            # First, so a policies file is judged under the settings now in force.
+            await _apply_changed_settings_files()
             try:
                 settings.reload_policies()
             except Exception as e:
@@ -632,6 +630,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.TimeoutError:
                 pass
 
+    # Once before the first request: a file saved while this worker was starting counts already.
+    await _apply_changed_settings_files()
     policy_watch_task = asyncio.create_task(_watch_policies())
 
     # Move in-memory vault eviction off the request hot path.
@@ -709,8 +709,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
 
-    observer.stop()
-    await asyncio.get_running_loop().run_in_executor(None, observer.join)
     await app.state.http_client.aclose()
 
     from llm_shield_proxy.security.vault_client import vault_provider
@@ -1939,8 +1937,9 @@ async def _proxy_catch_all_internal(
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
 
     # Extract client authorization
-    client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
-    client_key_header = KEY_HEADERS[0]
+    shield_key = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    client_auth = shield_key or headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = VIRTUAL_KEY_HEADER if shield_key else KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -1956,7 +1955,7 @@ async def _proxy_catch_all_internal(
     if matched_key:
         is_virtual_key = True
         virtual_key_id = get_virtual_key_id(matched_key)
-    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and client_auth.startswith(settings.byok_key_prefixes):
+    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and not shield_key and client_auth.startswith(settings.byok_key_prefixes):
         # Direct genuine BYOK provider key passthrough. Gated behind ENABLE_OPEN_BYOK_PASSTHROUGH
         # (default False): a prefix match alone doesn't authenticate the caller as an entitled
         # proxy user -- without this flag, an unrecognized key falls through to the 401 below
@@ -1968,6 +1967,12 @@ async def _proxy_catch_all_internal(
     elif settings.OVERRIDE_CLIENT_AUTH:
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
+        if shield_key:
+            # An unknown caller, as on /v1/mcp. What the other key headers hold may be a proxy key
+            # or an agent's token: it is not read, and it must not reach the provider either.
+            client_auth = ""
+            for key_name in KEY_HEADERS:
+                headers.pop(key_name, None)
     else:
         note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
         return JSONResponse(
@@ -2065,6 +2070,21 @@ async def _proxy_catch_all_internal(
 
         if resolved_key:
             put_provider_key(headers, resolved_key, key_header)
+        elif shield_key and settings.ENABLE_OPEN_BYOK_PASSTHROUGH and any(
+            headers.get(name, "").removeprefix("Bearer ").startswith(settings.byok_key_prefixes) for name in KEY_HEADERS
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": (
+                            "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
+                            "it. Leave X-Shield-Virtual-Key out to use your own provider key."
+                        ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         else:
             return JSONResponse(
                 status_code=500,

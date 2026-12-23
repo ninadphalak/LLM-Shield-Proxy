@@ -49,7 +49,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
-from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -204,10 +204,10 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     """Logs why a 401 was answered: no key header, or which header held a key not listed.
 
     The answer itself is the same for both, so a caller learns nothing. Only ``route`` (a
-    fixed label) and ``header`` (a name from KEY_HEADERS, or None) reach the line, never
+    fixed label) and ``header`` (a name from KEY_HEADERS, VIRTUAL_KEY_HEADER or None) reach the line, never
     the key or anything else from the request. Rate limited like the 413 lines.
     """
-    if header in KEY_HEADERS:
+    if header in KEY_HEADERS or header == VIRTUAL_KEY_HEADER:
         reason = f"the key sent in header {header} is not in VALID_VIRTUAL_KEYS"
         if not settings.valid_virtual_keys_set:
             reason += " (VALID_VIRTUAL_KEYS is empty)"
@@ -263,10 +263,13 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
         lookup and never logged.
     """
     headers = request.headers
-    client_auth = headers.get("authorization", "").strip()
-    if client_auth.lower().startswith("bearer "):
-        client_auth = client_auth[7:].strip()
-    key_header = KEY_HEADERS[0]
+    client_auth = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    key_header = VIRTUAL_KEY_HEADER
+    if not client_auth:
+        client_auth = headers.get("authorization", "").strip()
+        key_header = KEY_HEADERS[0]
+        if client_auth.lower().startswith("bearer "):
+            client_auth = client_auth[7:].strip()
     for name in KEY_HEADERS[1:]:
         if client_auth:
             break
