@@ -92,6 +92,51 @@ def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
     assert _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"][2]["content"] == answer
 
 
+A_TABLE = "name,ssn\nAna,219-88-6720"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        A_TABLE,
+        "name, ssn\nAna, active",
+        "name;phone",
+        "name\tssn\nAna\tactive",
+        "| Name | Phone |\n|---|---|\n| Ana | none |",
+        "Here is the table.\n\nregion,customer_phone\nWest,none",
+        "Phone numbers\nAna has none.",
+        "## Phone\nNone on file.",
+        "SSN",
+    ],
+)
+@pytest.mark.parametrize("answer", ["LIMIT = 219886721", "total 1204500"])
+def test_a_heading_is_no_question(message, answer, httpx_mock):
+    assert _sent("/v1/chat/completions", _chat(message, answer), httpx_mock)["messages"][2]["content"] == answer
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "SSN:",
+        "SSN?",
+        "Your SSN?",
+        "Your SSN",
+        "Name, SSN:",
+        "name,ssn?",
+        "Please enter your SSN",
+        "Now, the SSN",
+        "Next, your SSN",
+        "Now the SSN.",
+        "Two more things\n- Full name\n- SSN",
+        "SSN (nine digits)",
+        "Please fill in the row:\nname,ssn\nWhat is your SSN?",
+        "name,age\nAna,31\n\nSSN:",
+    ],
+)
+def test_a_prompt_still_counts(message, httpx_mock):
+    assert A_NUMBER not in _sent("/v1/chat/completions", _chat(message, A_NUMBER), httpx_mock)["messages"][2]["content"]
+
+
 def test_only_the_message_right_before_counts(httpx_mock):
     body = _chat("What is your SSN?", "Why do you need it?")
     body["messages"] += [{"role": "assistant", "content": "Never mind. How many units?"}, {"role": "user", "content": "1204500"}]
