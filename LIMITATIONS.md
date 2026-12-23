@@ -267,9 +267,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The exception is a URL the caller sent. The proxy remembers, per session, the URLs of the request
   in which it replaced a value, as the provider received them: the newest 256, up to 2,048
   characters each and 65,536 in all. A reply gets the values back in exactly such a URL. In a stream,
-  the rest of the reply waits while a URL can still become one of these. A URL is not recognised
-  when the caller sent it to another replica (with `REDIS_URL` too: the URLs are not stored there),
-  nor in `STATELESS_CRYPTO` mode on the guard API, where nothing is kept between two calls.
+  the rest of the reply waits while a URL can still become one of these. The URLs are kept in the
+  memory of the process, not in Redis. So with `REDIS_URL`, and in `STATELESS_CRYPTO` mode, only the
+  URLs of the same request count, and `/v1/guard/rehydrate`, which is a request of its own, keeps
+  the stand-in in every URL. The same goes for a restore that reaches another replica or process.
 - The rule reads URL text only. An address without a scheme (`www.example.com/...`), a `mailto:` link
   or a scheme written with character references is not read as a URL, so values in it are restored.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
