@@ -1260,9 +1260,9 @@ def labeled_field_kind(label: Any) -> Optional[str]:
 
 # The label of the JSON field whose string value the engine is scanning (request_walk), or None.
 _FIELD_LABEL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("labeled_field", default=None)
-# True while the engine scans the string value of a JSON field whose name says what a bare number
-# is ("phone", "contactMobile", "national_id"; see _lookalike).
-_FIELD_NAMES_A_NUMBER: contextvars.ContextVar[bool] = contextvars.ContextVar("number_field", default=False)
+# names_a_number of the JSON field whose string value the engine is scanning: whether its name says
+# what a bare number is ("phone", "contactMobile", "national_id", "tax"; see _lookalike).
+_FIELD_NAMES_A_NUMBER: contextvars.ContextVar[str] = contextvars.ContextVar("number_field", default="")
 
 
 @contextmanager
@@ -1271,8 +1271,9 @@ def field_label(label: Any) -> Iterator[None]:
     a key, the whole value is replaced as one (see _field_label_span). A label that names a phone
     or an identity number is remembered for _lookalike."""
     if labeled_field_kind(label) is None:
-        if names_a_number(label):
-            number = _FIELD_NAMES_A_NUMBER.set(True)
+        named = names_a_number(label)
+        if named:
+            number = _FIELD_NAMES_A_NUMBER.set(named)
             try:
                 yield
             finally:
@@ -2169,15 +2170,19 @@ def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
     return words.search(before) is not None or words.search(after) is not None
 
 
-def names_a_number(label: Any) -> bool:
-    """Whether `label`, the name of a JSON field, names a phone, identity or card number."""
+def names_a_number(label: Any) -> str:
+    """"any" when `label`, the name of a JSON field, names a phone, identity or card number, "nine"
+    when it names one only for nine digits ("tax"), else ""."""
     if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS or _WORD_PART.search(label.lower()) is None:
-        return False
-    return _says_a_number(label)
+        return ""
+    return "any" if _says_a_number(label, False) else "nine" if _says_a_number(label, True) else ""
 
 
-def _says_a_number(words: str) -> bool:
-    return _PHONE_WORDS.search(words) is not None or _NUMBER_WORDS.search(words) is not None
+def _says_a_number(words: str, nine: bool) -> bool:
+    """Whether `words` name a phone, identity, account or card number. Nine digits may be an SSN or a
+    tax id, so for them more words count ("Tax", "Payment"), as they do on the same line."""
+    sets = (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if nine else (_PHONE_WORDS, _NUMBER_WORDS)
+    return any(one.search(words) is not None for one in sets)
 
 
 # A line longer than this is no heading and no row of a table.
@@ -2186,7 +2191,7 @@ _MAX_HEADING_CHARS = 60
 _QUOTED_CELL = r'[ ]*"(?:[^"]|"")*"[ ]*(?=%s|\Z)|[^%s]*'
 _CELLS = {joint: re.compile(_QUOTED_CELL % (re.escape(joint), re.escape(joint))) for joint in "\t|,;"}
 # "Fax 555 0132" is no heading: the word is about the number next to it.
-_HOLDS_A_VALUE = re.compile(r"[0-9]{3}")
+_HOLDS_A_VALUE = re.compile(r"(?i)(?<![0-9])(?<!form )[0-9]{3}")  # not "Form 1099"
 # A line that starts with a number, after a list mark or a quote.
 _NUMBER_LINE = re.compile(r"[^A-Za-z0-9\n]{0,8}[0-9]")
 # The same under a label that ends with a colon, where a name may come first: "Ana Lopez 5550132".
@@ -2206,9 +2211,9 @@ def _cells(line: str, joint: str) -> List[Tuple[int, int]]:
     return cells
 
 
-def _labeled_columns(text: str, places: List[int]) -> List[Tuple[int, int]]:
+def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int, int]]:
     """The parts of `text` under a heading that names a phone, identity, account or card number, in
-    text order. `places`: where a word of one can be.
+    text order. `places`: where a word of one can be. `nine`: for a number of nine digits.
 
     A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
     after it, or a short line of its own over the number that starts the next line (with a colon at its
@@ -2233,7 +2238,7 @@ def _labeled_columns(text: str, places: List[int]) -> List[Tuple[int, int]]:
             at
             for at, (first, last) in enumerate(heading)
             if last - first <= _MAX_HEADING_CHARS
-            and _says_a_number(line[first:last])
+            and _says_a_number(line[first:last], nine)
             and _HOLDS_A_VALUE.search(line[first:last]) is None
         ]
         blank_line = False
@@ -2269,7 +2274,8 @@ class _WordsAbout:
         self.text = text
         # Where a word can be (_WORD_PART), in text order.
         self.places: Optional[List[int]] = None
-        self.columns: Optional[List[Tuple[int, int]]] = None
+        # _labeled_columns, for a number of nine digits and for any other.
+        self.columns: Dict[bool, List[Tuple[int, int]]] = {}
 
     def _places(self) -> List[int]:
         if self.places is None:
@@ -2287,14 +2293,14 @@ class _WordsAbout:
             return False
         return any(_near(self.text, start, end, words) for words in word_sets)
 
-    def say(self, start: int, end: int) -> bool:
+    def say(self, start: int, end: int, nine: bool) -> bool:
         """Whether a word near text[start:end] or the heading over it says it is a phone, identity,
-        account or card number."""
-        if self.near(start, end, _PHONE_WORDS, _NUMBER_WORDS):
+        account or card number (_says_a_number)."""
+        if self.near(start, end, _PHONE_WORDS, _NUMBER_WORDS, *((_IDENTITY_WORDS, _CARD_WORDS) if nine else ())):
             return True
-        columns = self.columns
+        columns = self.columns.get(nine)
         if columns is None:
-            columns = self.columns = _labeled_columns(self.text, self._places())
+            columns = self.columns[nine] = _labeled_columns(self.text, self._places(), nine)
         if not columns:
             return False
         at = bisect.bisect_right(columns, (start, len(self.text))) - 1
@@ -2440,11 +2446,9 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
     if entity_type == "PHONE":
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
-            if _FIELD_NAMES_A_NUMBER.get() or about.say(start, end):
-                return False
-            # Nine digits may be an SSN, so more words near them count, such as tax.
             number = matched.strip("(")
-            return not (len(number) == 9 and number.isdigit() and about.near(start, end, _IDENTITY_WORDS, _CARD_WORDS))
+            nine = len(number) == 9 and number.isdigit()
+            return _FIELD_NAMES_A_NUMBER.get() not in (("any", "nine") if nine else ("any",)) and not about.say(start, end, nine)
         if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False
         before = text[max(0, start - 2) : start]

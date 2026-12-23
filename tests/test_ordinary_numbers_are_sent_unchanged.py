@@ -268,7 +268,7 @@ def test_the_headings_of_a_text_are_read_once():
     text = "phone,1204500\n" * 2000 + "\n" + "phone\n1204500\n" * 2000
     pii_engine_module._cells = counted
     try:
-        pii_engine_module._WordsAbout(text).say(len(text) - 8, len(text) - 1)
+        pii_engine_module._WordsAbout(text).say(len(text) - 8, len(text) - 1, False)
     finally:
         pii_engine_module._cells = cells
     assert reads < 10_000

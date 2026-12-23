@@ -342,7 +342,7 @@ def test_a_finding_that_only_touches_a_lookalike_does_not_keep_it():
     assert pii_engine_module._without_lookalikes(number + ssn, before) == before[1:]
 
 
-@pytest.mark.parametrize("text", ["pay by card\n1234500000000000003\ncard list", "tax\n857436502\nphone list"])
+@pytest.mark.parametrize("text", ["pay by card\n1234500000000000003\ncard list", "total\n857436502\nphone list"])
 def test_a_word_on_another_line_says_nothing_about_a_number(text, httpx_mock):
     assert _forwarded(text, httpx_mock) == text
 

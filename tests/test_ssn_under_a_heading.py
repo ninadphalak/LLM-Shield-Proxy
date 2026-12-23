@@ -75,7 +75,12 @@ def test_only_the_ssn_column_of_a_staff_file_is_replaced(httpx_mock):
         "Never send your SSN by mail.\nOrder 857436502 was split into 5 shipments.",
         "order,qty\n857436502,5\n\nname,ssn\n",
         "ssn,order\n,857436502\n",
-        "Our tax year ends in March.\n857436502 units were sold.",
+        "The month ends on Friday.\n857436502 units were sold.",
+        "item,tax,total\nA,1204500,13507500\nB,13507500,1204500\n",
+        "item\tTax\tPayment\nA\t1204500\t13507500\n",
+        "| Item | Tax |\n|---|---|\n| A | 1204500 |\n| B | 13507500 |",
+        "Tax:\n1204500\n13507500\n",
+        "day,visits\nx,1099\ny,857436502\n",
     ],
 )
 def test_nine_digits_with_no_label_of_their_own_are_sent_unchanged(text, httpx_mock):
@@ -103,3 +108,31 @@ def test_an_ssn_from_a_table_is_restored_in_a_streamed_reply(name, httpx_mock):
         events = [line[6:] for line in response.text.splitlines() if line.startswith("data: {")]
         choices = [choice for event in events for choice in json.loads(event)["choices"]]
         assert "".join(choice["delta"].get("content") or "" for choice in choices) == LABELED[name]
+
+
+@pytest.mark.parametrize("word", ["Tax", "Payment", "Billing", "Charge", "IRS", "Form 1099", "Credit"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        "{word} {ssn}",
+        "name,{word},qty\nAna,{ssn},5\n",
+        "Name\t{word}\nAna\t{ssn}\n",
+        "| Name | {word} |\n|---|---|\n| Ana | {ssn} |",
+        "{word}:\n{ssn}\n",
+    ],
+    ids=["same line", "CSV", "tabs", "Markdown", "label line"],
+)
+def test_the_words_of_the_same_line_count_in_a_heading_for_nine_digits(form, word, httpx_mock):
+    assert SSN not in _forwarded(form.format(word=word, ssn=SSN), httpx_mock)
+
+
+def test_the_words_of_the_same_line_count_in_a_field_name_for_nine_digits(httpx_mock):
+    fields = {"tax": SSN, "payment": {"value": OTHER}, "charge": "1204500", "billing": {"value": "13507500"}, "total": SSN}
+    httpx_mock.add_response(method="POST", json={"content": []})
+    call = {"type": "tool_use", "id": "t1", "name": "f", "input": fields}
+    body = {"model": "claude-x", "max_tokens": 9, "messages": [{"role": "assistant", "content": [call]}]}
+    response = client.post("/v1/messages", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"]
+    assert sent["tax"] != SSN and sent["payment"]["value"] != OTHER
+    assert {name: sent[name] for name in ("charge", "billing", "total")} == {name: fields[name] for name in ("charge", "billing", "total")}

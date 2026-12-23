@@ -77,6 +77,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
     `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone.
 
+  Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
+  like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
+  nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
+
   Two groups of four digits need the word near them. A number that a word gave away is replaced in
   every place of the same text. It is not looked up in later messages: a number that was replaced
   after `phone` in one message and stands without a word in the next one is sent. A phone or card
