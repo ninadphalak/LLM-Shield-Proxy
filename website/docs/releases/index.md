@@ -8,15 +8,16 @@ description: Release notes for each LLM-Shield-Proxy release from 1.8.0 on, with
 # Release notes
 
 Each proxy release from 1.8.0 on has a page here. It says who must act, what changed, the
-affected versions of each security fix, and, for a release that changes behaviour, the
+what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
-- [1.13.0](1.13.0.md): minor release that changes behaviour. Security fixes in policy loading,
-  `/v1/mcp`, request scanning, air-gapped mode, streamed replies and logs; some configurations no
-  longer start; passwords and keys after a label are replaced (`DETECT_LABELED_SECRETS`); dates of birth
-  and US postal addresses are replaced; a refused `ext_proc` request is answered to the client; tool
-  calls are translated on the OpenAI-to-Claude path; Bedrock requests can be signed with an AWS role
+- [1.13.0](1.13.0.md) (not released yet): minor release that changes behaviour. Security fixes in policy loading,
+  `/v1/mcp`, request scanning, air-gapped mode, replies and logs; some configurations no
+  longer start; the MCP tool rules of the policies file apply; a replaced value inside a reply's URL
+  shows a placeholder; a wrong `X-Shield-Virtual-Key` is refused on every route; passwords and keys
+  after a label are replaced (`DETECT_LABELED_SECRETS`); dates of birth and US postal addresses are
+  replaced; the Envoy `ext_proc` listener protects requests; tool calls are translated on the OpenAI-to-Claude path; Bedrock requests can be signed with an AWS role
   (`BEDROCK_AUTH=sigv4`); your own name service (`NER_PLUGIN_URL`); PDF and Word documents
   (`DOCUMENT_SCAN`, off by default); Helm and Terraform kits; the container runs Python 3.15.
 - [1.12.0](1.12.0.md): minor release that changes behaviour. Ids, type tags, model names and media
