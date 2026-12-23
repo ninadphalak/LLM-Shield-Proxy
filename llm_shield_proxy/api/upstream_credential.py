@@ -22,11 +22,10 @@ UPSTREAM_KEY_HEADER=authorization sends `Authorization: Bearer` everywhere, as 1
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Optional
 
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.streaming.native_formats import GEMINI, native_reply_format
 
 BEARER = "authorization"
@@ -43,19 +42,10 @@ _FOUNDRY_HOST_SUFFIX = ".services.ai.azure.com"
 # answer and /v1/guard/* all use this list.
 KEY_HEADERS = (BEARER, "x-api-key", GEMINI_KEY_HEADER, AZURE_KEY_HEADER)
 _OTHER_KEY_HEADERS = KEY_HEADERS[1:]
-# The header for a proxy key only. It is read before KEY_HEADERS on every route, so a client can
-# use `Authorization` for the token of the agent identity check. It never carries a provider key,
-# and the request scan removes it, like every X-Shield-* header, before anything is forwarded.
+# The header for a proxy key only. When it has a value, that value is the client's key on every
+# route and KEY_HEADERS are not read, so `Authorization` is free for the token of the agent
+# identity check. The request scan removes it, like every X-Shield-* header, before forwarding.
 VIRTUAL_KEY_HEADER = "x-shield-virtual-key"
-
-
-def key_in_virtual_key_header(headers: Mapping[str, str]) -> Optional[str]:
-    """The entry of VALID_VIRTUAL_KEYS that X-Shield-Virtual-Key holds, or None.
-
-    With None the caller reads KEY_HEADERS as if the header were not there: a value that is not
-    a configured key gives no right, and takes none from a request that has a key elsewhere.
-    """
-    return match_configured_key(headers.get(VIRTUAL_KEY_HEADER, "").strip(), settings.valid_virtual_keys_set)
 
 
 def provider_key_header(host: Optional[str], path: str) -> str:

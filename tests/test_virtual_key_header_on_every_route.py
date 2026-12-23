@@ -181,9 +181,38 @@ def test_every_right_comes_from_one_key_when_two_are_sent(route, provider, monke
 
 
 @every_route
-def test_a_value_that_is_no_key_leaves_the_request_as_without_it(route, provider, monkeypatch):
+def test_a_wrong_value_is_refused_like_any_wrong_key_whatever_else_is_sent(route, provider, caplog):
+    """Nobody can try out another key next to one that works, and no key is swapped for another."""
+    def answer(headers):
+        guard_router._limit_log_last.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            response = _send(route, headers)
+        refused = [line for line in caplog.messages if "refused a request with 401" in line]
+        seen = {k: v for k, v in response.headers.items() if k != "x-request-id"}
+        return (response.status_code, response.content, seen), refused
+
+    wrong_key, _ = answer({"Authorization": "Bearer not-a-key"})
+    assert wrong_key[0] == 401
+    for name, value in (("Authorization", f"Bearer {OTHER}"), ("x-api-key", OTHER), ("Authorization", "Bearer a.signed.token")):
+        refusal, (line,) = answer({HEADER: "not-a-key", name: value})
+        assert refusal == wrong_key
+        assert "x-shield-virtual-key is not in VALID_VIRTUAL_KEYS" in line
+        assert "not-a-key" not in line and value not in line
+    assert provider.get_requests() == []
+
+
+def test_mcp_has_the_same_rule():
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    headers = {HEADER: "not-a-key", "Authorization": f"Bearer {OTHER}"}
+    assert client.post("/v1/mcp", headers=headers, json=body).status_code == 401
+
+
+@every_route
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_an_empty_value_counts_as_not_sent(route, empty, provider, monkeypatch):
     _roles(monkeypatch, **{KEY: {"UPSTREAM_API_KEY": ROLE_KEY}, OTHER: {"UPSTREAM_API_KEY": OTHER_ROLE_KEY}})
-    for extra in ({}, {HEADER: "not-a-key"}, {HEADER: ""}):
+    for extra in ({}, {HEADER: empty}):
         assert _send(route, {"Authorization": f"Bearer {OTHER}", **extra}).status_code == 200
     sent = provider.get_requests()
     assert all(_credentials(r) == [OTHER_ROLE_KEY] for r in sent)
@@ -191,15 +220,46 @@ def test_a_value_that_is_no_key_leaves_the_request_as_without_it(route, provider
     assert len({str(sorted((k, v) for k, v in r.headers.items() if k not in own_to_a_request)) for r in sent}) <= 1
 
 
+# --- Next to a client's own provider key ----------------------------------------------------
+
+OWN = "sk-proj-" + "a1" * 12
+
+
 def test_a_provider_shaped_value_in_the_header_opens_nothing(provider, monkeypatch):
     """ENABLE_OPEN_BYOK_PASSTHROUGH is for a key that goes to the provider; this header never does."""
     monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
-    own = "sk-proj-" + "a1" * 12
-    assert _send("chat", {HEADER: own}).status_code == 401
-    assert _send("chat", {HEADER: own, "Authorization": "Bearer a.signed.token"}).status_code == 401
-    assert _send("chat", {HEADER: "not-a-key", "Authorization": f"Bearer {own}"}).status_code == 200
+    assert _send("chat", {HEADER: OWN}).status_code == 401
+    assert _send("chat", {HEADER: "not-a-key", "Authorization": f"Bearer {OWN}"}).status_code == 401
+    assert _send("chat", {"Authorization": f"Bearer {OWN}"}).status_code == 200
     (sent,) = provider.get_requests()
-    assert sent.headers["authorization"] == f"Bearer {own}"
+    assert _credentials(sent) == [OWN]
+
+
+@pytest.mark.parametrize("name, value", [("Authorization", f"Bearer {OWN}"), ("x-api-key", OWN)])
+def test_a_proxy_key_is_used_before_the_clients_own_provider_key(name, value, provider, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+    assert _send("chat", {HEADER: KEY, name: value}).status_code == 200
+    assert [_credentials(request) for request in provider.get_requests()] == [[PROVIDER_KEY]]
+
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
+    refused = _send("chat", {HEADER: KEY, name: value})
+    assert refused.status_code == 400
+    assert "Leave X-Shield-Virtual-Key out" in refused.json()["error"]["message"]
+    assert _send("chat", {HEADER: KEY}).status_code == 500  # nothing the client can change, as before
+    assert len(provider.get_requests()) == 1
+
+
+def test_a_host_that_may_not_get_the_proxys_key_is_refused(provider, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+    monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
+    headers = {"Authorization": f"Bearer {OWN}", "X-Upstream-Base-Url": "https://93.184.216.34/v1"}
+    assert _send("chat", headers).status_code == 200
+    refused = _send("chat", {**headers, HEADER: KEY})
+    assert refused.status_code == 403 and "your own provider key" in refused.json()["error"]["message"]
+    assert [_credentials(request) for request in provider.get_requests()] == [[OWN]]
+
+
+# --- OVERRIDE_CLIENT_AUTH, an egress gateway, retries and a failover --------------------------
 
 
 @pytest.mark.parametrize("route", ["chat", "guard redact"])
@@ -208,7 +268,49 @@ def test_the_key_keeps_its_role_under_override_client_auth(route, provider, monk
     _roles(monkeypatch, **{KEY: STRICT, "default_role": {}})
     assert _send(route, {HEADER: KEY}).status_code == 401  # its role asks for a token
     assert _send(route, {**_signed(route), HEADER: KEY}).status_code == 200
-    assert _send(route, {HEADER: "not-a-key"}).status_code == 200  # any caller, as before
+
+
+@pytest.mark.parametrize("provider_key", [PROVIDER_KEY, None])
+@pytest.mark.parametrize("route", ["chat", "guard redact"])
+def test_a_wrong_value_is_an_anonymous_caller_under_override_client_auth(route, provider_key, provider, monkeypatch):
+    """As on /v1/mcp: no key is read from another header, and none is passed on."""
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", provider_key)
+    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", True)
+    _roles(monkeypatch, **{OTHER: STRICT, "default_role": {}})
+    taken = []
+
+    async def acquire(key, **kwargs):
+        taken.append(key)
+        return True
+
+    monkeypatch.setattr(rate_limiter, "acquire", acquire)
+    assert _send(route, {HEADER: "not-a-key", "Authorization": f"Bearer {OTHER}", "x-api-key": OTHER}).status_code == 200
+    assert taken == ["anonymous"]
+    for request in provider.get_requests():
+        assert _credentials(request) == ([provider_key] if provider_key else [])
+
+
+@pytest.mark.parametrize("fallback_key", ["provider-key-fallback", None])
+@pytest.mark.parametrize("route", ["chat", "chat stream"])
+def test_a_retry_and_a_failover_carry_neither_the_key_nor_the_token(route, fallback_key, httpx_mock, monkeypatch):
+    for name, value in (
+        ("ENABLE_RETRY_FAILOVER", True), ("MAX_RETRIES", 1),
+        ("FALLBACK_BASE_URL", "https://fallback.example.com/v1"), ("FALLBACK_API_KEY", fallback_key),
+    ):
+        monkeypatch.setattr(settings, name, value)
+    httpx_mock.add_response(status_code=503)
+    httpx_mock.add_response(status_code=503)
+    httpx_mock.add_response(json={"id": "x", "choices": []})
+    headers = {HEADER: KEY, "Authorization": "Bearer a.signed.token", "x-api-key": OTHER}
+    assert _send(route, headers).status_code == 200
+    sent = httpx_mock.get_requests()
+    assert [request.url.host for request in sent][-1] == "fallback.example.com" and len(sent) == 3
+    for request in sent:
+        everything = f"{request.url} {request.headers.raw}".encode() + request.content
+        for secret in (KEY, OTHER, "a.signed.token"):
+            assert secret.encode() not in everything
+    assert [_credentials(request) for request in sent[:2]] == [[PROVIDER_KEY]] * 2
 
 
 @pytest.mark.parametrize("forward", [False, True])
@@ -218,15 +320,6 @@ def test_the_token_does_not_reach_the_egress_gateway(forward, provider, monkeypa
     assert _send("chat", {HEADER: KEY, "Authorization": "Bearer a.signed.token"}).status_code == 200
     (sent,) = provider.get_requests()
     assert sent.headers.get("authorization") == (f"Bearer {PROVIDER_KEY}" if forward else None)
-
-
-@pytest.mark.parametrize("route", ["chat", "guard redact"])
-def test_the_log_names_the_header_that_held_the_refused_key(route, caplog):
-    with caplog.at_level(logging.WARNING):
-        _send(route, {HEADER: "not-a-key", "Authorization": "Bearer a.signed.token"})
-    lines = [line for line in caplog.messages if "refused a request with 401" in line]
-    assert len(lines) == 1 and "x-shield-virtual-key is not in VALID_VIRTUAL_KEYS" in lines[0]
-    assert "not-a-key" not in caplog.text and "a.signed.token" not in caplog.text
 
 
 # --- The agent identity page ----------------------------------------------------------------

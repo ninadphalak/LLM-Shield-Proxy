@@ -108,10 +108,11 @@ The proof's `htm` is `POST` and its `htu` is `https://shield.example.com/v1/chat
 proxy puts the provider's key in place of the agent's token and removes `X-Shield-Virtual-Key`, so
 neither reaches the provider.
 
-A key from `VALID_VIRTUAL_KEYS` in `X-Shield-Virtual-Key` is used before a key in any other header.
-The role, the limits and the provider key all come from that one key. On the provider routes and
-`/v1/guard/*`, a value that is not such a key counts as not sent, and the proxy reads the key from
-the other headers. On `/v1/mcp` it is refused with `401`.
+On every route, when `X-Shield-Virtual-Key` has a value, the proxy reads the key from there and from
+no other header. The role, the limits and the provider key all come from that one key. A value that
+is not in `VALID_VIRTUAL_KEYS` is refused with `401`, whatever the other headers hold. An empty value
+counts as not sent. With `OVERRIDE_CLIENT_AUTH=true` a wrong value is not refused: the caller is
+served as `anonymous`.
 
 ## DPoP Replay Protection (RFC 9449 §11.1)
 
