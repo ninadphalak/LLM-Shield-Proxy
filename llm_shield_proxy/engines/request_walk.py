@@ -53,10 +53,13 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_media_field,
     _reference_memo,
     _token_minter,
+    answers_in,
     field_label,
     is_binary,
     is_text_format,
     is_text_media_type,
+    labeled_field_kind,
+    names_a_number,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -111,6 +114,8 @@ PROVIDER_TOOL_KEYS: frozenset[str] = frozenset({"toolConfig", "tool_config", "to
 # request when one of the first holds a list with a message in it (_holds_conversation).
 CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
 MESSAGE_KEYS: frozenset[str] = frozenset({"role", "content", "parts", "message", "text", "tool_calls", "function_call"})
+# Field names that say nothing of what their value is.
+VALUE_KEYS: frozenset[str] = frozenset({"value", "number", "raw", "formatted", "digits"})
 _SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
 
 # The application's own instructions in those shapes, one-way like `system` and
@@ -393,8 +398,10 @@ CONVERSE_BYTES_KEY = "bytes"
 # that has a field the media shape does not name (GEMINI_PART). Elsewhere the names are ordinary data.
 PART_FILE_KEYS: frozenset[str] = frozenset({"file_data", "file", "images", "result"})
 # The walk labels of a Gemini part: in a body's text fields, a function response, or a batch.
+# A key of the body can be long and is part of a label, so the names are repeated in atomic
+# groups of up to 500: a plain repeat of a group keeps memory for each round.
 GEMINI_PART = re.compile(
-    r"(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.)*"
+    r"(?:(?>(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.){1,500}))*"
     r"(?:contents?|systemInstruction|system_instruction)(?:\[\d+\])?\.parts(?:\[\d+\])?"
     r"(?:\.(?:functionResponse|function_response)\.parts(?:\[\d+\])?)?"
 )
@@ -972,6 +979,37 @@ def _holds_conversation(value: Dict[str, Any]) -> bool:
     )
 
 
+def _message_texts(message: Dict[str, Any]) -> List[str]:
+    """The texts of a message in any provider's shape, without its other parts (a picture, the
+    reasoning, the result of a tool)."""
+    content = next((message[key] for key in ("content", "parts", "message", "text") if message.get(key)), "")
+    parts = content if isinstance(content, list) else [content]
+    texts = [part.get("text") if isinstance(part, dict) else part for part in parts]
+    return [text for text in texts if isinstance(text, str)]
+
+
+def _turns(request: Dict[str, Any]) -> List[Tuple[str, List[str]]]:
+    """The texts of each message of the user, with the nearest earlier message of the model."""
+    turns: List[Tuple[str, List[str]]] = []
+    for key in (*CONVERSATION_KEYS, "input"):
+        messages = request.get(key)
+        if not isinstance(messages, list):
+            continue
+        if key == "chat_history" and isinstance(request.get("message"), str):
+            messages = [*messages, {"role": "user", "message": request["message"]}]  # Cohere v1
+        question = ""
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role", "user")).lower()
+            texts = _message_texts(message)
+            if role in ("assistant", "model", "chatbot"):
+                question = "\n".join(texts) or question
+            elif role == "user" and question and texts:
+                turns.append((question, texts))
+    return turns
+
+
 def _is_schema_container(key: Any, value: Any) -> bool:
     """True for a field that holds a JSON schema: `response_format`, or a schema container such
     as a tool's `parameters` whose value is a schema and not other data."""
@@ -1116,11 +1154,12 @@ class RequestWalk:
         if not isinstance(payload, dict):
             return payload
         node = payload.copy()
-        read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", place)
-        assert read is not None  # REQUEST has a READ_SETTINGS row
-        return self._request_rest(
-            node, read.protected, read.ceiling, vault, profile, depth, max_depth, place, every_field
-        )
+        with answers_in(_turns(payload)):
+            read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", place)
+            assert read is not None  # REQUEST has a READ_SETTINGS row
+            return self._request_rest(
+                node, read.protected, read.ceiling, vault, profile, depth, max_depth, place, every_field
+            )
 
     def _conversations(
         self,
@@ -1205,6 +1244,8 @@ class RequestWalk:
                 restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
                 place=below,
+                # The name of a phone or id only: a setting named like a key keeps its value here.
+                label=key if names_a_number(key) and labeled_field_kind(key) is None else None,
                 # An Ollama generate request's images. `node` is a request here, not a message.
                 file_text=False if key == "images" and "messages" not in node and "model" in node else None,
                 conversations=conversations,
@@ -1738,7 +1779,8 @@ class RequestWalk:
                         reference_keys=reference_keys,
                         scan_numbers=scan_numbers and (keys_are_names or not leaves_numbers(place, key, value)),
                         place=field_place(place, key),
-                        label=None if keys_are_names else key,
+                        # "phone": {"value": "5550132"}: the name of the outer field says what it is.
+                        label=None if keys_are_names else label if key in VALUE_KEYS and names_a_number(label) else key,
                         file_text=file_text if key == file_key
                         else _says_text(value)
                         if key in INLINE_MEDIA_KEYS and isinstance(value, dict) and GEMINI_PART.fullmatch(json_path)

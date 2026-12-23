@@ -1,6 +1,12 @@
 # Multi-stage security-hardened non-root Dockerfile for LLM-Shield-Proxy
+#
+# Both stages name the base image by digest, so a rebuild starts from the same bytes. The
+# digest is the multi-arch index of the tag beside it. Dependabot (the docker entry in
+# .github/dependabot.yml) updates the tag and the digest together, in both lines.
+# The Python version must be one that the test matrix in ci.yml runs.
+
 # Stage 1: Build Dependencies
-FROM python:3.15-slim AS builder
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS builder
 
 WORKDIR /build
 
@@ -15,7 +21,7 @@ RUN pip install --no-cache-dir --user ./pii-leak-benchmark && \
     pip install --no-cache-dir --user -r requirements.txt .
 
 # Stage 2: Production Distroless-style Non-Root Runtime
-FROM python:3.15-slim AS runner
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS runner
 
 WORKDIR /app
 

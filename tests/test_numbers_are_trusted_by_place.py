@@ -808,3 +808,29 @@ def test_the_ext_proc_stream_keeps_the_path_for_the_body(path, left, raw):
 
     asyncio.run(grpc_service.ExtProcService().process(Stream()))  # type: ignore[arg-type]
     assert len(_paths(json.loads(answers[-1].request_body.response.body_mutation.body))) == left
+
+
+# A bare number is sent unchanged unless a word says what it is; here that word is the name of its field.
+NAMED = {
+    "contactPhone": "5550131", "phone": {"value": "5550132"}, "mobile": ["31612345678"],
+    "national_id": "12345678", "ssn": "536228147", "tax": "219099998",
+}
+
+
+@pytest.mark.parametrize("route", [*ROUTES.values(), "/v1/some/resource"])
+def test_a_field_name_says_what_its_number_is_on_every_route(route, httpx_mock, vk):
+    httpx_mock.add_response(method="POST", json={"choices": []}, is_reusable=True)
+    for place, body in DATA_PLACES.items():
+        response = client.post(route, headers=vk, content=json.dumps(body({**NAMED, "total": "1204500"})))
+        assert response.status_code == 200, (place, response.text)
+        sent = httpx_mock.get_requests()[-1].content.decode()
+        numbers = ("5550131", "5550132", "31612345678", "12345678", "536228147", "219099998")
+        left = [number for number in numbers if f'"{number}"' in sent]
+        assert not left and '"1204500"' in sent, (place, left, sent)
+
+
+def test_a_field_of_the_request_itself_named_as_a_phone_is_replaced_and_a_setting_is_not(httpx_mock, vk):
+    body = {**_message(), "customer_phone": "5550132", "total": "1204500", "api_key": "abc-def-ghi"}
+    sent = json.loads(_sent(httpx_mock, vk, body))
+    assert sent["customer_phone"] != "5550132"
+    assert (sent["total"], sent["api_key"]) == ("1204500", "abc-def-ghi")

@@ -268,6 +268,20 @@ def test_release_images_carry_the_tag_the_chart_app_version_names():
     assert "type=semver,pattern={{version}},priority=595" in tags
 
 
+def test_latest_moves_only_for_a_release_tag():
+    steps = _steps_by_name(_workflow(DOCKER_PUBLISH)["jobs"]["build-sign-attest"])
+    entries = [line.strip() for line in steps["Extract Docker Metadata"]["with"]["tags"].splitlines() if line.strip()]
+    assert [entry for entry in entries if "latest" in entry] == [
+        "type=raw,value=latest,enable=${{ steps.floating.outputs.latest == 'true' }}"
+    ]
+    # The step behind that output starts from false and sets it only for a vX.Y.Z tag.
+    floating = steps["Compute floating image tags"]["run"]
+    assert "latest=false" in floating
+    assert floating.index("^v([0-9]+)") < floating.index("latest=true")
+    # A manual run on main still pushes a tag, and its name cannot be read as a release.
+    assert "type=edge" in entries
+
+
 def test_chart_is_published_only_for_a_proxy_release_after_the_image():
     job = _workflow(DOCKER_PUBLISH)["jobs"]["publish-helm-chart"]
     assert job["needs"] == "build-sign-attest"

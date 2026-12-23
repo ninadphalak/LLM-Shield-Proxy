@@ -22,7 +22,6 @@ import errno
 import io
 import json
 import os
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,16 +34,12 @@ from pii_leak_benchmark.http_profile import (
     run_http_conformance,
 )
 
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.held_port import held_port
 
 
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    return held_port()
 
 
 # No module-level mask any more: the fixture varies per run, so each mock
@@ -405,8 +400,8 @@ def test_unattributed_leak_evidence_fails_but_is_reported_separately(capture_por
 
 def test_advertised_url_answered_by_another_server_aborts(capture_port):
     """Positive evidence that the target's configured address is hijacked."""
-    other_port = _free_port()
-    squatter = ThreadingHTTPServer(("127.0.0.1", other_port), _Squatter)
+    squatter = ThreadingHTTPServer(("127.0.0.1", 0), _Squatter)
+    other_port = squatter.server_address[1]
     threading.Thread(target=squatter.serve_forever, daemon=True).start()
     try:
         with pytest.raises(CaptureUnreachableError, match="advertised URL"):
@@ -529,7 +524,7 @@ def test_conflicting_capture_arguments_are_refused_not_ignored(capture_port):
     """
     with capture_session(capture_port=capture_port) as session:
         for conflict in (
-            {"capture_port": _free_port()},
+            {"capture_port": held_port()},
             {"capture_host": "0.0.0.0"},
             {"capture_token": "token"},  # nosec B106 - a literal for the refusal path
             {"capture_public_url": "http://tunnel.example/v1"},
