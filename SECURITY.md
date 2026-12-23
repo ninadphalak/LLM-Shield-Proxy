@@ -24,7 +24,8 @@ in the report and coordinate a date rather than assuming one.
 The proxy never checks for updates by itself. To hear about security fixes and releases that
 change behaviour, see
 [security announcements](https://llmshieldproxy.com/docs/security-announcements): a releases
-feed with no account, GitHub release notifications, and Dependabot alerts for pip installs.
+feed with no account, GitHub release notifications, Dependabot alerts for pip installs, and an
+email list.
 
 ## Supported versions
 
