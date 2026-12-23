@@ -948,7 +948,8 @@ class SSERehydrationBuffer:
                 start = read.find("![", max(0, end - MAX_HELD_IMAGE), end + 1)
                 if start >= 0 and not still_open:
                     opened = _open_image(mark + restored + after)
-                    start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened >= 0 else -1
+                    if opened:
+                        start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened > 0 else -1
                 # From `start` on no address is finished, so none is cut when the limit is passed.
                 if start >= 0:
                     start = max(0, start - len(mark))

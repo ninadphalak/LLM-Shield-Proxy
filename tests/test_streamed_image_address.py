@@ -235,3 +235,21 @@ def test_an_image_cut_after_its_mark_by_a_line_that_is_no_event_is_blocked(httpx
 
     text = _ask(httpx_mock, channel, lines)
     assert f"[a]({BLOCKED}) end" in text and EMAIL not in text
+
+
+def test_values_that_start_alike_are_all_found():
+    vault = Vault(synthetic=False)
+    values = ["abcd-1", "abcd-longer", "abcd", "wxyz-longer", "wxyz-1"]
+    for value in values + [f"other-{number}" for number in range(200)]:
+        vault._register_restorable(value, f"[{value}]")
+    for value in ("abcd-longer", "wxyz-longer", "wxyz-1", "abcd"):
+        assert BLOCKED in vault.block_image_exfiltration(f"![a](https://e.example/{value}/p.png)"), value
+
+
+def test_held_text_put_back_after_a_failed_event_is_scanned(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    window = streaming.SSERehydrationBuffer(_vault())
+    window.process_delta_text("![" + "some text " * 30)
+    assert window.content_buffer and window._held_for_image
+    window.held = "![nuwpcbba1@example.com " + "x " * 20
+    assert "nuwpc" not in window.process_delta_text("y ", is_final=True)
