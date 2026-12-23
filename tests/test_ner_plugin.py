@@ -580,6 +580,34 @@ def test_the_provider_never_sees_a_name_the_service_found(proxied, httpx_mock):
     assert "PERSON" in sent
 
 
+@pytest.mark.parametrize("label", ["persName", "PRS", "PS"])
+def test_the_provider_never_sees_a_name_passed_through_with_spacys_label(proxied, httpx_mock, label):
+    upstream: List[Dict[str, Any]] = []
+
+    def names_service(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content)["text"]
+        spans = []
+        for word, kind in (("Ravi Kumar", label), ("Lagos", "placeName")):
+            start = text.find(word)
+            if start >= 0:
+                spans.append({"start": start, "end": start + len(word), "label": kind})
+        return httpx.Response(200, json=spans)
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        upstream.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "c", "choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    httpx_mock.add_callback(names_service, url=PLUGIN_URL, is_reusable=True)
+    httpx_mock.add_callback(provider, url=UPSTREAM)
+
+    response = _chat(proxied, "Ask Ravi Kumar about the audit in Lagos.")
+
+    assert response.status_code == 200, response.text
+    sent = upstream[0]["messages"][0]["content"]
+    assert "Ravi Kumar" not in sent and "PERSON" in sent
+    assert "Lagos" in sent
+
+
 def test_a_request_is_refused_and_not_forwarded_when_the_service_fails(proxied, httpx_mock):
     httpx_mock.add_response(url=PLUGIN_URL, status_code=503, is_reusable=True)
 

@@ -77,8 +77,9 @@ Replace its `find_names` function to serve any other model.
 * `start` and `end` are **character offsets** (Unicode code points, as Python, Presidio and
   spaCy count them), `end` exclusive. A service written in JavaScript or Java counts in UTF-16
   and must convert.
-* The type may be called `entity_type` (Presidio), `type` or `label` (spaCy). `PERSON` and
-  `PER` (Hugging Face) both mean a name. Other types are ignored for now.
+* The type may be called `entity_type` (Presidio), `type` or `label` (spaCy). `PERSON`, `PER`
+  (Hugging Face), `persName` (spaCy Polish), `PRS` (spaCy Swedish) and `PS` (spaCy Korean) mean
+  a name, in upper or lower case. Other types are ignored for now.
 * When a span also carries `text`, it must equal the text at those offsets. Send it: it is how
   the proxy catches offsets counted the wrong way.
 * Other fields are ignored.
