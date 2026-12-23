@@ -2099,10 +2099,10 @@ _PHONE_WORDS = re.compile(
     r"wa\.me|fax|sms|dial|ring|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
     r"(?:handy|mobil|mobilfunk|telefon|telefoon|fax|ruf)(?:nr|nummer)|mobil|"
     r"t[e\u00e9]l[e\u00e9](?:f|ph)[o\u00f3]+n[a-z]{0,9}|"
-    # Not "rpc call took 1204500 us", "call_id", "cell_count" or "contact center".
+    # Not "rpc call took 1204500 us", "call_id", "cell_count" or "contact center", but "contact center: ".
     r"(?<!rpc )(?<!api )(?<!tool )(?<!http )(?<!system )(?<!function )call(?![ _-]?(?:took|ids?|counts?|duration|time|volume|"
-    r"stack|returned|completed|failed|finished|log|cent))|"
-    r"cell(?![ _-]?(?:has|ids?|counts?|lines?|types?|size))|contact(?![ _-]?(?:ids?|counts?|cent))"
+    r"stack|returned|completed|failed|finished|(?:log|cent(?:er|re))(?!\"? ?:)))|"
+    r"cell(?![ _-]?(?:has|ids?|counts?|lines?|types?|size))|contact(?![ _-]?(?:ids?|counts?|cent(?:er|re)(?!\"? ?:)))"
     r")(?![" + _LATIN + r"])"
     r"|(?<![\u0400-\u04ff])(?:\u0442\u0435\u043b|\u043c\u043e\u0431|\u0442\u0435\u043b\u0435\u0444\u043e\u043d|"
     r"\u043c\u043e\u0431\u0438\u043b\u044c\u043d\u044b\u0439)(?![\u0400-\u04ff])"
@@ -2137,14 +2137,16 @@ _NUMBER_WORDS = re.compile(
     r"konto(?:nr|nummer)?|a/c|cuenta|num[e\u00e9]ro de compte|"
     # The words before a number only, or alone in a heading: "an account of 1204500 rows" is none.
     r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
+    # In JSON, over a list, one level down, or with a name before the number in the string.
+    r"(?:account|nhs|nir|rut|cpr)\\?\" ?: ?(?:\{ ?\\?\"(?:value|number|raw|formatted|digits)\\?\" ?: ?)?[^:\n]{0,32}\Z|"
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![" + _LATIN + r"])"
     r"|(?-i:(?<=[a-z])SSN(?![a-z]))"  # "employeeSSN"
 )
 # In lower case, a part of every word of the four sets: finds in a long table, much faster than the
-# words themselves, where one of them can be. Each part starts with a plain letter, and short ones end a word, for speed.
+# words themselves, where one of them can be. Short parts end a word, for speed.
 _WORD_PART = re.compile(
     r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
-    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|m:|t:|p:|f:|m\.:|t\.:|p\.:|f\.:|"
+    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
     r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
     r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|\u260e|\u260f|\u2706|\U0001f4de|\U0001f4f1|\U0001f4f2|"
     r"ssn|ss ?\#|ss[ _]?n|soc|s\.s\.|security|sin(?![a-z])|tin(?![a-z])|ein(?![a-z])|w-?9|w-?2|1099|tax|irs|steuer|national|nummer|personnr|"
