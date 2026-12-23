@@ -15,6 +15,7 @@ import re
 import socket
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,20 @@ def test_the_host_ends_at_the_same_place(text, authority):
     assert found is not None
     assert found.group(2) == authority
     assert found.span(2)[1] == text.index(":") + 1 + len(found.group(1)) + len(authority)
+
+
+@pytest.mark.parametrize("part", ["{}", "x{}", "[1-9]"])
+def test_a_long_host_takes_little_memory(part):
+    """A plain repeated group keeps about 200 bytes for each part: 26 MB for this text."""
+    text = "http://_" + part * (200_000 // len(part))
+    tracemalloc.start()
+    try:
+        found = egress_guard._UNFOUND_HOST.search(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert found is not None and found.end(2) == len(text)
+    assert peak < 2_000_000
 
 
 @pytest.mark.parametrize("text, name", [
