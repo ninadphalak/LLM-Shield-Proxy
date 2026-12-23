@@ -37,15 +37,15 @@ PACKAGE = ROOT / "llm_shield_proxy"
 FROM_ONE_PLACE = {
     pattern.pattern
     for pattern in (
-        canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME,
+        canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME, json_text._JSON_START,
         metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
         json_text._JSON_START,
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
 # `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table, and
-# `address_is_host` reads no more than MAX_OWN_URL characters before a host. `keep_json` looks for strings only in a
-# text that `json.loads` has read, where every quote that opens a string has one that closes it.
+# `address_is_host` reads no more than MAX_OWN_URL characters before a host.
+# `keep_json` looks for strings only in a text that json.loads accepted, where every quote that opens one is closed.
 SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, json_text._JSON_STRING, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh

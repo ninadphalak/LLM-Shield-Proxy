@@ -35,13 +35,20 @@ user only the status code. The Shield's log says more. See also
 | A streamed reply stops part-way with "unreachable" | The Shield restarted or was too slow during the stream. | Run more than one replica with `REDIS_URL`. |
 
 ## Checking Name Redaction Status
-Name (PERSON) redaction requires an ONNX NER model and is otherwise completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
+Name (PERSON) redaction needs a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, it is completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
 *   `/health` and `/livez` return `name_redaction: ok` or `name_redaction: unavailable`. 
 *   `/readyz` reports the same under `components` and includes a `warnings[]` entry naming the affected policy profiles if inactive.
 *   The compliance pack includes a "Redaction Coverage In Force" section and a `redaction_coverage.json` file.
 *   **Note:** A status of `name_redaction: unavailable` does not fail readiness checks (the pod stays healthy) because most deployments run without a model.
 
 ## Kubernetes Deployment Issues
+
+### "The Envoy ext_proc listener could not start"
+The proxy may not set the mode of the folder that holds the listener's socket, usually because
+Kubernetes made the folder as root. If no Envoy uses the proxy, set `ENABLE_EXT_PROC=false` (in the
+Helm chart `extProc.enabled=false`). Otherwise point `EXT_PROC_SOCK_PATH` at a subfolder that does
+not exist yet, such as `/var/run/llm-shield/envoy/ext_proc.sock`, and give Envoy the same path. The
+Helm chart sets this path itself; up to release 1.12.0 it did not, and a default install did not start.
 
 ### The `readOnlyRootFilesystem` Warning
 The official Helm chart enforces `readOnlyRootFilesystem: true` in the pod's `securityContext` to prevent container breakout attacks. 
