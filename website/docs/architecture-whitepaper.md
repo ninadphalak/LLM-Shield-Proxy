@@ -14,7 +14,7 @@ Key threat vectors mitigated:
 ## 2. Streaming Data Plane
 ### 2.1 Inbound Transformation
 Traffic passes through a 3-Tier detection cascade:
-1. **Google RE2:** Fast, deterministic regex for structured identifiers (SSN, emails).
+1. **Regex:** Deterministic patterns for structured identifiers (SSN, emails). Built-in patterns use Python's `re`; custom patterns use Google RE2.
 2. **Shannon Entropy:** Heuristic scanning for unstructured secrets (API keys).
 3. **ONNX NER:** Local, quantized NLP for conversational entities.
 
