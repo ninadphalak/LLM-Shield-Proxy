@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import threading
 from itertools import islice
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -27,10 +27,8 @@ _MIN_CHARS = 4
 _ORDINARY = re.compile(
     r"[^\W\d]+(?:[ .,'/\-][^\W\d]+)*|[^\W\d]+\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?(?: of)? [^\W\d]+|(?:19|20)\d\d"
 )
-# Where a value can start, with its first characters: not inside a word, or after a JSON escape.
-_START = re.compile(r"(?s)(?:(?<!\w)|(?<=\\[bfnrt]))(?=(.{%d}))" % _MIN_CHARS)
-# Up to this many values are looked for one by one, which is faster.
-_FEW = 16
+# After the first character of a value: it is not inside a word, or it comes after a JSON escape.
+_AT_A_START = r"(?s:(?<!\w.)|(?<=\\[bfnrt].))"
 
 
 def _stands_alone(text: str, start: int, end: int) -> bool:
@@ -48,12 +46,14 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
 class KnownValues:
     """The kept values with their types, oldest first."""
 
-    __slots__ = ("values", "_lengths", "_lock")
+    __slots__ = ("values", "_lengths", "_starts", "_lock")
 
     def __init__(self) -> None:
         self.values: Dict[str, str] = {}
         # The first characters of the values, with the lengths of those that start so, longest first.
         self._lengths: Dict[str, Tuple[int, ...]] = {}
+        # Finds the places where a value can start. None without a value.
+        self._starts: Optional[re.Pattern[str]] = None
         self._lock = threading.Lock()
 
     def add(self, value: str, entity_type: str) -> None:
@@ -65,6 +65,9 @@ class KnownValues:
             # The tuple is replaced, not changed: another request may be reading it.
             lengths = {*self._lengths.get(value[:_MIN_CHARS], ()), len(value)}
             self._lengths[value[:_MIN_CHARS]] = tuple(sorted(lengths, reverse=True))
+            if self._starts is None or self._starts.match(value) is None:
+                first = {re.escape(start[0]) for start in self._lengths}
+                self._starts = re.compile(f"[{''.join(sorted(first))}]{_AT_A_START}")
             self.values[value] = entity_type
 
     def since(self, count: int) -> "KnownValues":
@@ -79,14 +82,14 @@ class KnownValues:
     def find(self, text: str) -> List[Span]:
         """Where the values stand in `text`, in order, none over another. The cost depends on the
         length of the text, not on how many values are kept."""
-        if not self.values:
+        starts = self._starts
+        if starts is None:
             return []
         found: List[Span] = []
         done = 0
-        for start, lengths in self._starts(text):
-            if start < done:
-                continue
-            for length in lengths:
+        for at in starts.finditer(text):
+            start = at.start()
+            for length in self._lengths.get(text[start : start + _MIN_CHARS], ()) if start >= done else ():
                 value = text[start : start + length]
                 entity_type = self.values.get(value)
                 if entity_type is not None and _stands_alone(text, start, start + length):
@@ -94,18 +97,6 @@ class KnownValues:
                     done = start + length
                     break
         return found
-
-    def _starts(self, text: str) -> List[Tuple[int, Tuple[int, ...]]]:
-        if len(self.values) > _FEW:
-            lengths = self._lengths
-            return [(at.start(), lengths[at[1]]) for at in _START.finditer(text) if at[1] in lengths]
-        starts: List[Tuple[int, Tuple[int, ...]]] = []
-        for first, lengths_of_first in list(self._lengths.items()):
-            at = text.find(first)
-            while at >= 0:
-                starts.append((at, lengths_of_first))
-                at = text.find(first, at + 1)
-        return sorted(starts)
 
 
 def with_known(spans: List[Span], known: List[Span]) -> List[Span]:
