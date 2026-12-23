@@ -4324,9 +4324,9 @@ class PIIEngine:
 
         working_text = normalize_and_desmuggle(text)
 
+        sent_as_written = sent_values.current() if metered and settings.ENABLE_RESPONSE_PII_REDACTION else None
+        left: Optional[List[_Span]] = None if sent_as_written is None else []
         if metered:
-            sent_as_written = sent_values.current() if settings.ENABLE_RESPONSE_PII_REDACTION else None
-            left: Optional[List[_Span]] = None if sent_as_written is None else []
             spans = self._request_text_spans(working_text, active_profile, left)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
@@ -4335,7 +4335,7 @@ class PIIEngine:
             for _start, _end, entity_type, matched_text in spans:
                 known.add(matched_text, entity_type)
             spans = with_known(working_text, spans, known.find(working_text))
-        if metered and sent_as_written is not None and left:
+        if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
         spans = _spans_for_vault(spans, working_text, vault)
 
