@@ -43,13 +43,14 @@ import time
 import weakref
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
-import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
-from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
+from llm_shield_proxy.api.cors import allowed_origins, preflight_response, route_path
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -204,10 +205,10 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     """Logs why a 401 was answered: no key header, or which header held a key not listed.
 
     The answer itself is the same for both, so a caller learns nothing. Only ``route`` (a
-    fixed label) and ``header`` (a name from KEY_HEADERS, or None) reach the line, never
+    fixed label) and ``header`` (a name from KEY_HEADERS, VIRTUAL_KEY_HEADER or None) reach the line, never
     the key or anything else from the request. Rate limited like the 413 lines.
     """
-    if header in KEY_HEADERS:
+    if header in KEY_HEADERS or header == VIRTUAL_KEY_HEADER:
         reason = f"the key sent in header {header} is not in VALID_VIRTUAL_KEYS"
         if not settings.valid_virtual_keys_set:
             reason += " (VALID_VIRTUAL_KEYS is empty)"
@@ -246,7 +247,7 @@ def _note_restore_without_vault(route: str) -> None:
     )
 
 
-def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
+async def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
     """Resolves the caller to a virtual key id, fail-closed.
 
     Deliberately stricter than the proxy path in ``api/main.py``. The proxy may
@@ -263,10 +264,13 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
         lookup and never logged.
     """
     headers = request.headers
-    client_auth = headers.get("authorization", "").strip()
-    if client_auth.lower().startswith("bearer "):
-        client_auth = client_auth[7:].strip()
-    key_header = KEY_HEADERS[0]
+    client_auth = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    key_header = VIRTUAL_KEY_HEADER
+    if not client_auth:
+        client_auth = headers.get("authorization", "").strip()
+        key_header = KEY_HEADERS[0]
+        if client_auth.lower().startswith("bearer "):
+            client_auth = client_auth[7:].strip()
     for name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -286,9 +290,11 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
     if settings.OVERRIDE_CLIENT_AUTH:
         return "anonymous", None, None
 
-    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE
+    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE, _record_refused
 
-    note_refused_key(route, key_header_for_log(key_header, client_auth))
+    sent_header = key_header_for_log(key_header, client_auth)
+    note_refused_key(route, sent_header)
+    await _record_refused(request, client_auth if sent_header else "", 401)
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
@@ -301,7 +307,7 @@ async def _authorize(request: Request, route: str, stream_step: bool = False) ->
     chunk) takes its token from the key's own stream bucket instead, so a long stream that
     was admitted does not use up the request limit; that bucket is bounded too.
     """
-    virtual_key_id, matched_key, auth_error = _authenticate(request, route)
+    virtual_key_id, matched_key, auth_error = await _authenticate(request, route)
     if auth_error is not None:
         return None, auth_error
     assert virtual_key_id is not None
@@ -412,7 +418,7 @@ async def _read_json(request: Request, route: str = "/v1/guard") -> Tuple[Option
         return None, _error(400, "Could not read request body", "invalid_request_error")
 
     try:
-        payload = orjson.loads(raw) if raw else {}
+        payload = jsonio.loads(raw) if raw else {}
     except Exception:
         return None, _error(400, "Parse error: invalid JSON payload", "invalid_request_error")
 
@@ -738,7 +744,10 @@ async def guard_rehydrate_stream(
         if len(carry) + len(text) <= MAX_HELD_IMAGE:
             emitted, kept = "", carry + text
         else:
-            emitted += buffer.held[1]
+            _text, image, mark = buffer.held
+            emitted += image
+            if mark and not image:  # sent already, but its "[" is still held
+                emitted, kept = emitted[: -len(mark)], mark + kept
     return JSONResponse(content={"text": emitted, "carry": kept})
 
 
@@ -776,6 +785,8 @@ register_url_convertor("shield_guard_path", _GuardPathConvertor())
 @guard_router.api_route("/{guard_path:shield_guard_path}", methods=_ALL_METHODS, include_in_schema=False)
 async def guard_wrong_path(request: Request) -> Response:
     """404 (405 for a real guard route called with another method); never forwarded."""
+    if request.method == "OPTIONS" and allowed_origins() and route_path(request) in _GUARD_ROUTES:
+        return preflight_response(request)
     if request.url.path in _GUARD_ROUTES:
         return JSONResponse(
             status_code=405,

@@ -332,20 +332,30 @@ def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], val
 def _is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
     """Whether `token`, the stand-in of `value`, is an IP address and the whole host of the URL
     `before + token + after`. None when that is so if the URL ends here."""
-    link_text, _, target = before.rpartition("](")
-    if link_text:  # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule
-        first, _, rest = link_text.partition(token)
-        if _is_host(first, token, rest[:_MAX_AFTER_HOST], value) is False:
-            return False
-    host = _BEFORE_HOST.fullmatch(target)
     try:
-        if not host or (ipaddress.ip_address(value).version == 6) != bool(host[1]):
-            return False
+        bracket = ipaddress.ip_address(value).version == 6
     except ValueError:
+        return False
+    link_text, _, target = before.rpartition("](")
+    answer = _host_ends(target, after, bracket)
+    # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule. A loop: a reply can
+    # hold any number of "](".
+    while link_text and answer is not False:
+        first, _, rest = link_text.partition(token)
+        link_text, _, target = first.rpartition("](")
+        if _host_ends(target, rest[:_MAX_AFTER_HOST], bracket) is False:
+            return False
+    return answer
+
+
+def _host_ends(before: str, after: str, bracket: bool) -> Optional[bool]:
+    """`_is_host` for one URL, where `bracket` says whether its host stands in "[" and "]"."""
+    host = _BEFORE_HOST.fullmatch(before)
+    if not host or bracket != bool(host[1]):
         return False
     full = len(after) == _MAX_AFTER_HOST  # more can follow than was read
     after = _OPEN_ESCAPE.sub("", after)
-    if host[1]:
+    if bracket:
         if after[:1] != "]":
             return False if after.strip("\\") else None
         after = after[1:]

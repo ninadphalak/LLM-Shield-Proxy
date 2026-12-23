@@ -1,6 +1,6 @@
-import orjson
 import pytest
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import (
     ASTDepthExceededException,
     StatelessASTVisitor,
@@ -29,7 +29,7 @@ async def test_json_bomb_circuit_breaker(mutator):
         current["nested"] = {}
         current = current["nested"]
 
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
 
     import time
     start = time.perf_counter()
@@ -61,9 +61,9 @@ async def test_heterogeneous_array_structural_parity(mutator, cipher):
         }
     }
 
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
     mutated_bytes = await mutator.mutate(raw_bytes)
-    mutated = orjson.loads(mutated_bytes)
+    mutated = jsonio.loads(mutated_bytes)
 
     arr = mutated["params"]["arr"]
     assert len(arr) == 5
@@ -119,9 +119,9 @@ async def test_sibling_injection_and_schema_rewriting(mutator, cipher):
         }
     }
 
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
     mutated_bytes = await mutator.mutate(raw_bytes)
-    mutated = orjson.loads(mutated_bytes)
+    mutated = jsonio.loads(mutated_bytes)
 
     args = mutated["params"]["arguments"]
     assert args["age"] == 30
@@ -148,9 +148,9 @@ async def test_key_immutability_and_stateless(mutator):
         }
     }
 
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
     mutated_bytes = await mutator.mutate(raw_bytes)
-    mutated = orjson.loads(mutated_bytes)
+    mutated = jsonio.loads(mutated_bytes)
 
     # A key is forwarded like a value, so an SSN used as a key is masked (one-way); the
     # value under it is kept. (This test used to assert the key went out unchanged.)
@@ -176,7 +176,7 @@ async def test_reserved_context_field_collision_fails_closed(mutator):
     }
 
     with pytest.raises(ValueError, match="Reserved stateless context field"):
-        await mutator.mutate(orjson.dumps(payload))
+        await mutator.mutate(jsonio.dumps(payload))
 
 
 def test_schema_rewriter_finds_nested_tool_schema():
