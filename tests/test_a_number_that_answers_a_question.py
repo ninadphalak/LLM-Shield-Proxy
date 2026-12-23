@@ -106,7 +106,7 @@ A_TABLE = "name,ssn\nAna,219-88-6720"
         "Here is the table.\n\nregion,customer_phone\nWest,none",
         "Phone numbers\nAna has none.",
         "## Phone\nNone on file.",
-        "SSN",
+        "SSN\nnone",
     ],
 )
 @pytest.mark.parametrize("answer", ["LIMIT = 219886721", "total 1204500"])
@@ -129,6 +129,12 @@ def test_a_heading_is_no_question(message, answer, httpx_mock):
         "Now the SSN",
         "Now the SSN.",
         "Last four of SSN",
+        # A label on the last line, with nothing under it.
+        "SSN",
+        "Phone number\n",
+        "**Tax ID**",
+        "Thanks, Ana.\n\nSSN",
+        "name,age\nAna,31\n\nMember ID",
         "Two more things\n- Full name\n- SSN",
         "SSN (nine digits)",
         "Please fill in the row:\nname,ssn\nWhat is your SSN?",
