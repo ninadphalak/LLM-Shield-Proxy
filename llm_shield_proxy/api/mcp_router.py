@@ -553,7 +553,13 @@ async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: A
     if name_types:
         details["tool_name_entity_types"] = name_types
     await AuditLogger.write_off_loop(
-        functools.partial(AuditLogger.log_security_event, "mcp_tool_allowed", "INFO", details, virtual_key_id)
+        functools.partial(
+            AuditLogger.log_security_event,
+            event_type="mcp_tool_allowed",
+            severity="INFO",
+            details=details,
+            virtual_key_id=virtual_key_id,
+        )
     )
 
 
