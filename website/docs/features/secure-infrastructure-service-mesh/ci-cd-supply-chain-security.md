@@ -14,7 +14,7 @@ The `.github/workflows/benchmark.yml` workflow runs on every push to `main` and 
 
 ### 2. Signed Container Images, SBOM and Helm Chart
 The `.github/workflows/docker-publish.yml` workflow runs when a proxy release `vX.Y.Z` is published.
-* Builds one image index for `linux/amd64` and `linux/arm64` and pushes it to GitHub Container Registry (GHCR) and Docker Hub. It is tagged `vX.Y.Z` and `X.Y.Z`.
+* Builds one image index for `linux/amd64` and `linux/arm64` and pushes it to GitHub Container Registry (GHCR) and Docker Hub. It is tagged `vX.Y.Z` and `X.Y.Z`. The tag `latest` moves only to the newest stable release. A manual run on `main` is tagged `edge`, which is unreleased code.
 * Signs the index digest with cosign, keyless: the certificate comes from GitHub's OIDC token through Sigstore, so no signing key is stored anywhere. The signature is written to both registries.
 * Writes an SPDX SBOM for each platform image with syft and attaches it to that image as a signed in-toto attestation, on both registries. The SBOM files are also attached to the GitHub Release.
 * Packages the Helm chart under the release version, pushes it to `oci://ghcr.io/ninadphalak/charts`, and signs it the same way. Before it pushes, it checks that the chart installs the image of the same release, and it never replaces a chart version that is already published.
