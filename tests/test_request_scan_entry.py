@@ -159,6 +159,7 @@ ROUTE_MAY_USE = {
     "profile_for",
     "session_ref",
     "tool_name_for_audit",
+    "may_name_role",
     "CLIENT_SHAPE_ERRORS",
 }
 

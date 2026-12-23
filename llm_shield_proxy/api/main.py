@@ -1615,6 +1615,29 @@ def _role_with_normalized_keys(role: Any) -> Optional[Dict[str, Any]]:
     return role
 
 
+def written_role_name(name: Any, virtual_key_id: str) -> str:
+    """`name` as an audit record may hold it, or the key's fingerprint: an operator can put a
+    key into a role's name."""
+    if not isinstance(name, (str, int)):
+        return virtual_key_id
+    name = str(name)
+    is_key = name != "default_role" and name in (settings._flattened_policies or {})
+    may_write = not is_key and request_scan.may_name_role(name, settings.valid_virtual_keys_set)
+    return name if may_write else virtual_key_id
+
+
+def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
+    """The name audit records give the role a key is mapped to: its `role_name`, or else its
+    name under `roles`. The key's fingerprint when that name may not be written or is not
+    known."""
+    named_role, name = settings._policy_role_names.get(key, (None, None))
+    if named_role is not role:
+        name = None  # the maps are of two loads of the file
+    if isinstance(role, dict) and isinstance(role.get("role_name"), str):
+        name = role["role_name"] or name
+    return written_role_name(name, virtual_key_id)
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1636,8 +1659,8 @@ async def enforce_key_policy(
          `take_rate_token` is False: the caller then takes a token from its own bucket.
 
     Args:
-        request: the incoming request. Sets request.state.applied_role_name (a role
-            label or fingerprint, never a raw key) and request.state.resolved_role.
+        request: the incoming request. Sets request.state.applied_role_name (the
+            role's name, "default_role" or "global_env", never a raw key) and request.state.resolved_role.
         virtual_key_id: get_virtual_key_id() of the caller's key, or "anonymous".
         matched_key: the entry of VALID_VIRTUAL_KEYS the caller presented, or None for
             BYOK / override callers. Used only for the lookup; never logged.
@@ -1653,10 +1676,10 @@ async def enforce_key_policy(
     if _policies_active():
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
-            applied_role_name = virtual_key_id  # the fingerprint, never the raw key
+            applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
         elif virtual_key_id in policies:
             resolved_role = policies[virtual_key_id]
-            applied_role_name = virtual_key_id
+            applied_role_name = _role_label(virtual_key_id, resolved_role, virtual_key_id)
         elif "default_role" in policies:
             resolved_role = policies["default_role"]
             applied_role_name = "default_role"
@@ -2474,7 +2497,7 @@ async def _proxy_catch_all_internal(
                 # like every other outcome: 499 client gone, 502 reply too large, 503 drain.
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     status_code,
@@ -2745,7 +2768,7 @@ async def _proxy_catch_all_internal(
                             pass
                     AuditLogger.log_redaction_event(
                         session_ref,
-                        vault.type_counters,
+                        scanned.replaced_values,
                         path,
                         virtual_key_id,
                         status_code,
@@ -2778,7 +2801,7 @@ async def _proxy_catch_all_internal(
 
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     upstream_res.status_code,
@@ -2933,7 +2956,7 @@ async def _proxy_catch_all_internal(
                     status_code = upstream_res.status_code if upstream_res is not None else 503
                     AuditLogger.log_redaction_event(
                         session_ref,
-                        vault.type_counters,
+                        scanned.replaced_values,
                         path,
                         virtual_key_id,
                         status_code,
@@ -2951,7 +2974,7 @@ async def _proxy_catch_all_internal(
 
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     upstream_res.status_code,

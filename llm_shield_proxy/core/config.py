@@ -1345,6 +1345,7 @@ class Settings(BaseSettings):
     # Internal dynamic cache
     _valid_virtual_keys_set: frozenset[str] = frozenset()
     _flattened_policies: Any = {}
+    _policy_role_names: Any = {}  # key to (role, name), of the same file; for audit records
     _policies_loaded: bool = False  # a policies file is in force, even with an empty map
     _policies_mtime: float = 0.0
     _policies_path: str = ""  # Track last-seen path to invalidate the change cache on path change
@@ -1704,6 +1705,7 @@ class Settings(BaseSettings):
             warnings = [f"{shown} is empty, so per-key policy is not in force and every key gets the global settings."]
         else:
             self._flattened_policies = types.MappingProxyType(loaded.policies)
+            self._policy_role_names = loaded.role_names
             self._policies_loaded = True
             warnings = [f"{shown}: {warning}" for warning in loaded.warnings]
             logger.info("Successfully hot-reloaded policies.yaml")
