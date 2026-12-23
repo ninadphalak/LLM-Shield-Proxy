@@ -76,7 +76,7 @@ reply = client.messages.create(
     max_tokens=1024,
     messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
 )
-print(reply.content[0].text)
+print("".join(block.text for block in reply.content if block.type == "text"))
 ```
 
 ### Without Docker

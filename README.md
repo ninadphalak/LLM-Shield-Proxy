@@ -58,7 +58,7 @@ reply = client.messages.create(
     max_tokens=1024,
     messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
 )
-print(reply.content[0].text)
+print("".join(block.text for block in reply.content if block.type == "text"))
 ```
 
 This is the supported path. On every pull request, CI runs these commands with both SDKs and the
@@ -110,9 +110,9 @@ pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v
 Stop it with `kill %1`. Or run `llm-shield-proxy demo`, which prints what your app sent, what the
 provider received, what your app got back, and the time the proxy added.
 
-To build the image from this checkout instead, `docker-compose.yml` sets both keys. Put your
-OpenAI key in `OPENAI_API_KEY` first; without it, `docker compose` stops and names the missing
-variable. The example script sends the client key `demo-key`:
+**From this checkout.** `docker-compose.yml` builds the image and sets both keys. Put your OpenAI key in
+`OPENAI_API_KEY` first; without it, `docker compose` stops and names the missing variable. The
+example script sends the client key `demo-key`:
 
 ```bash
 export OPENAI_API_KEY=sk-your-openai-key

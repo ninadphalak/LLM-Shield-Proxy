@@ -10,17 +10,19 @@ description: For each way to run LLM-Shield-Proxy, how it is tested, by which CI
 The supported path is the first two rows: the HTTP proxy, with the base URL of the OpenAI or
 Anthropic SDK changed. This page says how that path and every other one is tested on the main branch.
 
-- **Tested with the real client in CI**: a CI job runs the real program on the other side of the proxy, such as the SDK, LiteLLM
-  or the Redis server.
-- **Tested with a stand-in for the other side**: a CI job runs the proxy's code, and the test plays the other program.
-- **Not yet run against the real thing**: no CI job runs it together with the program or platform it is made for.
+- **Tested with the real client in CI**: a CI job runs the real program on the other
+  side of the proxy, such as the SDK, LiteLLM or the Redis server.
+- **Tested with a stand-in for the other side**: a CI job runs the proxy's code, and the test
+  plays the other program.
+- **Not yet run against the real thing**: no CI job runs it together with the program or
+  platform it is made for.
 
-No CI job calls a live model provider. In every row a stand-in plays the provider, which is how a
-test can read what the provider received.
+No CI job calls a live model provider. A stand-in plays the provider, which is how a test can read
+what the provider received.
 
 | Capability | How it is tested | CI job | Status |
 | :--- | :--- | :--- | :--- |
-| **HTTP proxy with the OpenAI SDK**: Chat Completions, streamed or not | The commands and Python of the [quick start](proxy.md) run against a container built from the commit. The test checks that the provider got no real address, and that the SDK's reply has it back. | [Out-of-the-Box Container & Wheel Tests](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
+| **HTTP proxy with the OpenAI SDK**: Chat Completions, streamed or not | The commands and Python of the [quick start](proxy.md) run against a container built from the commit. Only the host port and the provider's address and key differ. The test checks that the provider got no real address, and that the SDK's reply has it back. | [Out-of-the-Box Container & Wheel Tests](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
 | **HTTP proxy with the Anthropic SDK**: Messages, streamed or not | The same test, with the Anthropic quick start. | [Out-of-the-Box Container & Wheel Tests](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
 | **Container image and pip package** | The image is built, started, checked for health and stopped with a request still running. The package is built and installed into an empty virtual environment. | [Out-of-the-Box Container & Wheel Tests](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
 | **Demo and leak check**: `llm-shield-proxy demo`, `pii-leak-benchmark selfcheck` | Both commands run as you would run them, with the settings the docs give. Both bring their own provider. | [Lint, Security Scan & Test](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
