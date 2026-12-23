@@ -532,6 +532,8 @@ class Vault:
 
     # Whether the text this restores is JSON text, where an escape or a quote can end a URL.
     json_text: bool = False
+    # Text sent before every text that `rehydrate` gets: a URL that is still open.
+    sent_url: str = ""
 
     def __init__(
         self,
@@ -948,7 +950,7 @@ class Vault:
         """
         if not text or not self.token_to_original:
             return text
-        restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes)
+        restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes, self.sent_url)
         result = restored + text[consumed:]
         if retention_length == 0:
             result = self.block_image_exfiltration(result)

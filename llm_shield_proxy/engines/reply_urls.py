@@ -29,7 +29,7 @@ _SIGN = re.compile(r"[:/\\]")
 _START = re.compile(
     r"""[:/\\](?:
     (?<=:)(?:(?:\\?/){2} | (?:(?<=http:)|(?<=https:))[\\/]*(?=[^\W_]|[\[%@:]))
-    |(?<![\w:/\\)\]][/\\])(?:(?<=/)|(?<=\\)/)\\?/(?=[\w\[%@])
+    |(?:(?<=\\[nrt][/\\])|(?<![\w:/\\)\]][/\\]))(?:(?<=/)|(?<=\\)/)\\?/(?=[\w\[%@])
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -42,7 +42,7 @@ _CLOSING = {'"': '"', "'": "'", "<": ">"}
 _ATTRIBUTE = r"""=\s*(\\?["'])(?:\s|\\[nrt]|&(?:\#(?:0*(?:9|10|13|32)|x0*(?:9|a|d|20))|tab|newline);)*"""
 _ATTRIBUTE_OPEN = re.compile(_ATTRIBUTE + r"\Z", re.IGNORECASE)
 # The same, with the start of a URL that is not recognised yet, or without its quote.
-_ATTRIBUTE_STARTS = re.compile(rf"(?:{_ATTRIBUTE}|=\s*)([a-z0-9+.\-]{{0,32}}[:/\\]{{0,3}})\Z", re.IGNORECASE)
+_ATTRIBUTE_STARTS = re.compile(rf"(?:{_ATTRIBUTE}|=\s*)([a-z0-9+.\-]{{0,32}}[:/\\]{{0,5}})\Z", re.IGNORECASE)
 _BLANK = re.compile(r"[\x00-\x20]")
 # In JSON text: an escape, or a character that can end a URL.
 _JSON_STEP = re.compile(r"""\\(?:u[0-9a-fA-F]{4}|.)|["'>\x00-\x20]""", re.DOTALL)
@@ -70,6 +70,8 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[str, int, int
     if found[0][0] == ":":
         while start > at and found.start() - start < _LONGEST_SCHEME and _SCHEME.match(text, start - 1):
             start -= 1
+    if json_text and start > at and text[start - 1] == "\\" and (escape := _JSON_BLANK.match(text, start - 1)):
+        start = min(escape.end(), found.start())  # "\nhttps://": the "n" is no part of the scheme
     before = text[max(start - 2, at) : start]
     closing = _CLOSING.get(before[-1:])
     if closing is None and (attribute := _ATTRIBUTE_OPEN.search(text, at, start)):
@@ -110,11 +112,12 @@ def address_is_host(before: str, token: str, after: str, value: str) -> Optional
             return False
     except ValueError:
         return False
+    after = _OPEN_ESCAPE.sub("", after)
     if host[1]:
         if after[:1] != "]":
-            return False if after else None
+            return False if after.strip("\\") else None
         after = after[1:]
-    end = _AFTER_HOST.match(_OPEN_ESCAPE.sub("", after))
+    end = _AFTER_HOST.match(after)
     return bool(end) and (True if end[1] else None)
 
 
@@ -169,7 +172,7 @@ def without_middle(text: str, tail: str) -> str:
 def after_a_gap(text: str, json_text: bool) -> str:
     """What is left of sent `text` when text not seen here follows it: a URL that is still open,
     which is no longer one of the caller's."""
-    text += _CUT
+    text = (text if len(text) <= 2 * MAX_OWN_URL else text[:_CONTEXT]) + _CUT
     return text if ReplyUrls(text, json_text).around(len(text) - 1) else ""
 
 

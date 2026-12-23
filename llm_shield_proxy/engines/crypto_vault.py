@@ -182,6 +182,7 @@ class StatelessCryptoVault:
         self.own_urls = OwnUrls()
         # Whether the text this restores is JSON text, as in a body Envoy hands over.
         self.json_text = False
+        self.sent_url = ""  # as `Vault.sent_url`
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Encrypts the original value to a token."""
@@ -208,7 +209,7 @@ class StatelessCryptoVault:
         Regex Safety: strictly matches r'\\[ENC_v2_[A-Za-z0-9\\-_=]+\\]'.
         Respects retention boundary if provided.
         """
-        restored, consumed = self.restore_prefix(text, retention_length)
+        restored, consumed = self.restore_prefix(text, retention_length, preceding=self.sent_url)
         return restored + text[consumed:]
 
     def restore_prefix(

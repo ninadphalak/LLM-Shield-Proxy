@@ -43,6 +43,7 @@ KEPT = [
     "[x](https://{}/p)",
     "[x](https://site.example/it's\"{})",
     "[x](https://crm.example/other/{})",
+    "https://crm.example/customer/x<img/src=https://img.example/{}>",
 ]
 RESTORED = [
     "write to {} now",
@@ -56,6 +57,7 @@ RESTORED = [
     f"[your page]({OWN}) and {OWN}, or <{OWN}>.",
     f"[{OWN}]({OWN})",
     f'**{OWN}** <a href="{OWN}">x</a>',
+    f"<p>{OWN}</p><li>{OWN}<br>",
 ]
 
 
@@ -163,6 +165,8 @@ def _streamed(vault: Any, pieces: List[str]) -> str:
         ('{"a":"see https://e.example","to":"[P_1]"}', '{"a":"see https://e.example","to":"ann@example.org"}'),
         ('{"a":"https:\\/\\/e.example\\/[P_1]\\n[P_1]"}', '{"a":"https:\\/\\/e.example\\/[P_1]\\nann@example.org"}'),
         ('{"a":"<a href=\\"https://e.example/?a= [P_1]\\">[P_1]"}', '{"a":"<a href=\\"https://e.example/?a= [P_1]\\">ann@example.org"}'),
+        ('{"a":"x\\n//e.example/[P_1] \\nhttps://own.example/[P_1]"}', '{"a":"x\\n//e.example/[P_1] \\nhttps://own.example/ann@example.org"}'),
+        ('{"a":"<img src=\\"\\thttps://e.example/? [P_1]\\">[P_1]"}', '{"a":"<img src=\\"\\thttps://e.example/? [P_1]\\">ann@example.org"}'),
         # An escaped backslash before an "n", and an escaped quote: the URL goes on.
         ('{"a":"(https://e.example/\\\\n[P_1])"}', '{"a":"(https://e.example/\\\\n[P_1])"}'),
         ('{"a":"(https://e.example/\\"[P_1])"}', '{"a":"(https://e.example/\\"[P_1])"}'),
@@ -259,3 +263,79 @@ def test_guard_steps_follow_the_rule(monkeypatch, mode):
             answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=body).json()
             sent, carry = sent + answer["text"], answer["carry"]
         assert sent == expected, cut
+
+
+HOSTS = [
+    "curl http://{}:8080/health",
+    "open http://{} now",
+    "see (http://{}), or <http://{}>.",
+    "[page](http://{}/a?b=c#d) and [http://{}/](http://{}/)",
+    "ssh://root@{} and //{}/x",
+    "<td>http://{}:80</td>",
+]
+NOT_HOSTS = [
+    "http://{}.site.example/",
+    "http://{}@site.example/",
+    "http://{}:80@site.example/",
+    "http://{}:80.site.example/",
+    "http://{},site.example/",
+    "http://site.example.{}/x",
+    "http://0x{}/",
+    "http://site.example/{}",
+    "http://site.example/?a={}",
+    "http://site.example/@{}/",
+    "[https://site.example/](http://{}/)",
+]
+
+
+@pytest.mark.parametrize("vault", [Vault(synthetic=True), Vault(synthetic=False), None])
+@pytest.mark.parametrize("value", ["10.0.0.5", "52.23.180.11", "2001:4860:7:812::5"])
+def test_an_ip_address_that_is_the_whole_host_is_restored(vault, value):
+    """The client then connects to the caller's own address, so no other server gets it."""
+    vault = vault or StatelessCryptoVault("key", None)
+    token = vault.get_or_create_token(value, "IP_ADDRESS")
+    mail = vault.get_or_create_token(EMAIL, "EMAIL")
+    host, address = (f"[{token}]", f"[{value}]") if ":" in value else (token, value)
+    for reply in HOSTS:
+        text, expected = reply.replace("{}", host), reply.replace("{}", address)
+        assert vault.rehydrate(text) == _streamed(vault, list(text)) == expected
+        assert all(_streamed(vault, [text[:cut], text[cut:]]) == expected for cut in range(1, len(text)))
+    for reply in NOT_HOSTS:
+        text = reply.replace("{}", host)
+        assert value not in vault.rehydrate(text) and vault.rehydrate(text) == _streamed(vault, list(text)), reply
+    text = vault.rehydrate(f"http://{host}/{mail} http://{mail}/")
+    assert text.startswith(f"http://{address}/") and EMAIL not in text
+
+
+@pytest.mark.parametrize("size", [0, 1, 8])
+@pytest.mark.parametrize("mode", MODES)
+def test_blanks_before_a_url_in_an_attribute_do_not_end_it(httpx_mock, mode, size):
+    blanks = [" ", "\t", "\n", " " * 90, "&#32;", "&#x0A;&Tab;"]
+    tags = [f'<img src{equals}"{blank}https://img.example/? {{}}"> to {{}}' for blank in blanks for equals in ("=", " = ")]
+    text, _tag = _chat(httpx_mock, mode, "\n".join(tags) + '\n"hi" https://site.example and {}', size)
+    assert text.count(EMAIL) == len(tags) + 1
+    assert not re.search(r"\? " + re.escape(EMAIL), text)
+
+
+FORMATS = ["chat", "chat tool", "completions", "messages", "responses", "gemini", "ollama"]
+
+
+@pytest.mark.parametrize("fails", [1, 2, 3, 4, 5, "all"])
+@pytest.mark.parametrize("channel", FORMATS)
+def test_an_event_that_fails_after_an_open_url_keeps_to_the_rule(httpx_mock, monkeypatch, channel, fails):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    restore = SSERehydrationBuffer._restore_start
+    calls: List[int] = []
+
+    def sometimes(self, *args, **kwargs):
+        calls.append(1)
+        if fails in ("all", len(calls)):
+            raise RuntimeError("restore failed")
+        return restore(self, *args, **kwargs)
+
+    monkeypatch.setattr(SSERehydrationBuffer, "_restore_start", sometimes)
+    write = CHANNELS[channel][1]
+    pieces = ["see (https:", "//site.example/p", "?d=", "{}", "&x=1", ") to ", "{}", " ok"]
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(piece.replace("{}", tag))) for piece in pieces])
+    assert calls and "?d=" in text
+    assert EMAIL not in text.split(") to ")[0], text
