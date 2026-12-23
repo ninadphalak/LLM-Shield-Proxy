@@ -176,6 +176,51 @@ async def test_a_stream_is_read_as_events_without_the_response_headers():
     assert _said(body) == f"https://e.example/{stream.tag} {EMAIL}"
 
 
+def _tools(value):
+    """A tool with a parameter named `stream`."""
+    return {"tools": [{"type": "function", "function": {"name": "play", "parameters": {"type": "object", "stream": value}}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "channel, body",
+    [
+        ("ollama", {}),
+        ("ollama", _tools(False)),
+        ("ollama", {"stream": True, **_tools(False)}),
+        ("chat", {"stream": True, **_tools(False)}),
+        ("chat", {**_tools(False), "stream": True}),
+        ("gemini", _tools(False)),
+        ("no path", {}),
+    ],
+)
+async def test_the_request_says_whether_the_reply_is_a_stream(channel, body):
+    path = "" if channel == "no path" else CHANNELS[channel][0]
+    write = "chat" if channel == "no path" else channel
+    stream = _Streaming(path, lambda tag: _frames(write, ["see https://e.example/", tag, f" {tag} ok"]), body=body)
+    if not path:
+        del stream.requests[0]
+        stream.responses.append(None)  # type: ignore[arg-type]
+    assert _said(await stream.run_without_response_headers()) == f"see https://e.example/{stream.tag} {EMAIL} ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, body", [("/api/chat", {"stream": False}), ("/v1/chat/completions", {"stream": False}), ("/v1/chat/completions", {})])
+async def test_a_member_of_the_same_name_deeper_in_the_request_asks_for_no_stream(path, body, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 200)  # a whole reply is not read as lines
+    reply = lambda tag: [json.dumps({"message": {"content": f"{'x' * 300} {tag}"}}).encode()]  # noqa: E731
+    stream = _Streaming(path, reply, body={**_tools(True), **body})
+    assert json.loads(await stream.run_without_response_headers()) == {"message": {"content": f"{'x' * 300} {EMAIL}"}}
+
+
+@pytest.mark.asyncio
+async def test_a_whole_reply_without_a_request_path_is_read_as_its_type_says(monkeypatch):
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 200)
+    reply = lambda tag: [json.dumps({"message": {"content": f"{'x' * 300} {tag}"}}).encode()]  # noqa: E731
+    stream = _Streaming("", reply, "application/json", body={})
+    assert json.loads(await stream.run()) == {"message": {"content": f"{'x' * 300} {EMAIL}"}}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["responses", "chat"])
 async def test_the_last_text_of_a_responses_stream_leaves_in_an_event_the_client_reads(channel):

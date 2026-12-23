@@ -39,7 +39,7 @@ from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming.native_formats import OLLAMA, native_reply_format, rehydrate_native_stream
+from llm_shield_proxy.streaming.native_formats import native_reply_format, native_reply_streams, rehydrate_native_stream
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, rehydrate_sse_stream
 
 logger = logging.getLogger(__name__)
@@ -170,15 +170,24 @@ def _same_line(before: bytes, after: bytes) -> bool:
         return False
 
 
-def _asks_for_a_stream(path: Optional[str], body: bytes) -> bool:
-    """Whether the client reads the reply as a stream, whatever type the provider gives it."""
+def _asks_for_a_stream(path: Optional[str], payload: Any) -> Optional[bool]:
+    """Whether the client reads the reply as a stream, whatever type the provider gives it.
+
+    The HTTP proxy's rule, on the request's own `stream` member. None when it cannot be known: the
+    request has no such member, and no path that says which API's default counts.
+    """
     route, _, query = (path or "").partition("?")
+    route = unquote(route)
     native = native_reply_format(route)
-    if native == OLLAMA:
-        return not re.search(rb'"stream"\s*:\s*false', body)
     if native:
-        return "alt=sse" in query
-    return bool(re.search(rb'"stream"\s*:\s*true', body))
+        pairs: List[Tuple[str, Optional[str]]] = []
+        for pair in query.split("&"):
+            name, _, value = pair.partition("=")
+            pairs.append((name, value))
+        return native_reply_streams(native, route, payload, pairs)
+    if not route and not (isinstance(payload, dict) and "stream" in payload):
+        return None
+    return isinstance(payload, dict) and bool(payload.get("stream", False))
 
 
 def _header(http_headers: Any, name: str) -> str:
@@ -208,7 +217,7 @@ class ExtProcService(ExternalProcessorBase):
         # Stateful decoder to prevent multibyte UTF-8 character splitting across chunk boundaries
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         path: Optional[str] = None  # `:path` as the client sent it
-        asks_for_a_stream = False
+        asks_for_a_stream: Optional[bool] = False
         is_stream: Optional[bool] = None  # not known before the reply starts
         reply: Optional[_StreamedReply] = None
 
@@ -251,7 +260,7 @@ class ExtProcService(ExternalProcessorBase):
                     # Request Body Phase (Prompt)
                     # Offload the 3-Tier cascade to threadpool
                     try:
-                        redacted_body = await asyncio.get_running_loop().run_in_executor(
+                        redacted_body, streams = await asyncio.get_running_loop().run_in_executor(
                             thread_pool,
                             self._process_request_body,
                             body,
@@ -271,7 +280,7 @@ class ExtProcService(ExternalProcessorBase):
                         await stream.send_message(_dlp_failure_immediate_response())
                         break
 
-                    asks_for_a_stream = asks_for_a_stream or _asks_for_a_stream(path, body)
+                    asks_for_a_stream = asks_for_a_stream or streams
                     body_mutation = BodyMutation()
                     body_mutation.body = redacted_body
                     common_res = CommonResponse()
@@ -290,7 +299,8 @@ class ExtProcService(ExternalProcessorBase):
                     # placeholder is sent at the end of the stream.
                     is_final = end_of_stream
                     if is_stream is None:  # Envoy was told to send no response headers
-                        is_stream = asks_for_a_stream
+                        # Not known: read as a stream, since that reader takes a whole reply too.
+                        is_stream = asks_for_a_stream is not False
                     if is_stream and reply is None:
                         vault.json_text = False  # the reader takes the text out of the events
                         reply = _StreamedReply(vault, path)
@@ -319,7 +329,7 @@ class ExtProcService(ExternalProcessorBase):
 
                 elif phase == "response_headers":
                     kind = _header(message, "content-type")
-                    is_stream = asks_for_a_stream or kind.startswith(("text/event-stream", "application/x-ndjson"))
+                    is_stream = bool(asks_for_a_stream) or kind.startswith(("text/event-stream", "application/x-ndjson"))
                     is_stream = is_stream and _header(message, ":status") < "4"
                     # The reply body is restored, so its length changes.
                     common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
@@ -343,16 +353,18 @@ class ExtProcService(ExternalProcessorBase):
             if reply is not None:
                 reply.close()
 
-    def _process_request_body(self, raw_body: bytes, vault: Any, path: Optional[str] = None) -> bytes:
-        """The body to send upstream, from the request scan (runs in the thread pool).
+    def _process_request_body(self, raw_body: bytes, vault: Any, path: Optional[str] = None) -> Tuple[bytes, Optional[bool]]:
+        """The body to send upstream, from the request scan (runs in the thread pool), and whether
+        it asks for a stream.
 
         Any JSON root is scanned. A body that cannot be read or scanned raises
         RequestRefused, with the HTTP listener's status and body: Envoy answers the client
         with it and nothing goes upstream.
         """
-        return request_scan.scan_request_sync(
+        scanned = request_scan.scan_request_sync(
             route=request_scan.ROUTE_EXT_PROC, path=path, raw_body=raw_body, vault=vault
-        ).content
+        )
+        return scanned.content, _asks_for_a_stream(path, scanned.body)
 
 
 def _request_path(http_headers: Any) -> Optional[str]:
