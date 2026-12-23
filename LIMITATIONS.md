@@ -90,8 +90,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
   Two groups of four digits need the word near them. A number that a word gave away is replaced in
-  every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in the next one is sent. A phone or card
+  every text of the request and in later requests of the session, where it is written the same and
+  stands alone. With no session and no labelled place in the request, it is sent. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
 
@@ -179,10 +179,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
-- A password, key, date of birth or address found after its label is also
-  replaced where the same value, 8 characters or longer, stands again without the label in
-  the same text (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). A repeat in another
-  field or message, a shorter value, or a repeat inside a longer word is NOT replaced.
+- A password, key, date of birth, address, phone, SSN or card number that is found by what
+  stands beside it (a label, a heading, the name of its JSON field) is also replaced where the
+  same value of 4 characters or more stands alone in any other text of the request, and in later
+  requests of the same session (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). The
+  other place must have the value exactly as it was found: `555 0132` is not `5550132`. NOT
+  replaced in other messages: a value of letters only, or of words of letters joined by one
+  space, dot, comma, apostrophe, slash or hyphen (`password: summer`), a day without a year, a
+  year, a value inside a longer word or number, and a number that JSON holds as a number. In the
+  same text a password, key, date or address of 8 characters or more is replaced also when it
+  is one of these. A password such as `1234` is replaced also where 1234 is a count. A request
+  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
