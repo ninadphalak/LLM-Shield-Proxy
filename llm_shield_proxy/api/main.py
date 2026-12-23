@@ -1094,10 +1094,14 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     provider's retry-after, and a retry-after over 60 s ends the retries. Any other 4xx but
     408 is not retried: the same request gets the same answer. A 408 or 5xx is retried
     unless the provider sent x-should-retry: false, and each wait is at least its
-    retry-after; a retry-after over 10 s ends the retries. A connection error or timeout is
-    retried with backoff. Failover to the fallback provider is decided by the caller.
+    retry-after; a retry-after over 10 s ends the retries. A connection error is retried
+    with backoff, and so is a timeout before the request was sent (connecting, or waiting
+    for a free connection). Once sending has started, a request that used up its own time
+    limit is not retried: the wait would start again, and the provider may be working on it
+    and bill each one. (A timeout before that limit is a lost connection, see upstream_io.)
+    Failover to the fallback provider is decided by the caller.
     """
-    if attempt >= max_retries:
+    if attempt >= max_retries or isinstance(err, (httpx.ReadTimeout, httpx.WriteTimeout)):
         return None
     # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
     backoff = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
