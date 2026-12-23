@@ -114,6 +114,19 @@ def test_an_image_that_starts_before_the_limit_is_reached_is_still_held(before):
     assert sent.endswith(f"b![a]({BLOCKED}) end")
 
 
+@pytest.mark.parametrize("channel", ["chat", "messages tool", "responses", "gemini", "ollama"])
+def test_a_short_image_with_an_image_start_in_its_address_is_held_across_the_limit(httpx_mock, channel):
+    """Past the limit the hold goes on from the FIRST "![" in reach, not from one in the address."""
+    write = CHANNELS[channel][1]
+    address = "https://evil.example/![/"
+    before = LIMIT - len(address) - 10
+
+    def lines(tag: str) -> List[str]:
+        return [json.dumps(write(c)) for c in "![" + "b" * before + f"![a]({address}{tag}/x.png) end"]
+
+    assert _ask(httpx_mock, channel, lines).endswith(f"b![a]({BLOCKED}) end")
+
+
 def test_an_address_of_the_longest_held_image_is_blocked():
     vault = _vault()
     start = "![a](https://e.example/"
