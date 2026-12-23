@@ -8,6 +8,7 @@ it.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import os
 import random
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import pii_engine as pe
-from llm_shield_proxy.engines import request_walk, url_scan, vault
+from llm_shield_proxy.engines import query_scan, request_walk, url_scan, vault
 from llm_shield_proxy.observability import metrics
 from llm_shield_proxy.security import canary, egress_guard
 
@@ -37,11 +38,12 @@ FROM_ONE_PLACE = {
     pattern.pattern
     for pattern in (
         canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME,
-        metrics._MODEL_NAME, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(),
+        metrics._MODEL_NAME, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
     )
 }  # fmt: skip
-# Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS.
-SHORT_TEXT = {egress_guard._CURL_PATTERN.pattern, url_scan._LOGGED_KEY_FORMATS.pattern}
+# Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
+# `request_format` does not read a path of more than 1,024 characters, and `Place.add` reads the paths in our own table.
+SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh
 # process, so the result does not depend on the other tests.
@@ -145,7 +147,7 @@ def _hostile(pattern: str, flags: int) -> list:
         example = _example(tree, rng)
         cuts = range(1, len(example) + 1) if len(example) <= 24 else [*range(1, 13), len(example), *(rng.randrange(1, len(example)) for _ in range(8))]
         for cut in cuts:
-            texts |= {("", example[:cut] + separator, "") for separator in ["", *rng.sample(_SEPARATORS, 2)]}
+            texts |= {("", example[:cut] + separator, "") for separator in ["", *(_SEPARATORS if cut < 5 else rng.sample(_SEPARATORS, 2))]}
         for character in rng.sample(characters, min(4, len(characters))):
             cut = rng.randrange(len(example) + 1)
             texts |= {(example[:cut], character, "\x01"), (example[:cut], character, example[cut:])}
@@ -208,9 +210,9 @@ def test_no_pattern_of_the_package_takes_quadratic_time():
     assert len(patterns) > 200
     known = {pattern for pattern, _ in patterns}
     assert FROM_ONE_PLACE | SHORT_TEXT <= known, "a pattern in the lists above is gone"
-    assert vault._MARKDOWN_IMAGE.pattern in known and dict(pe.TIER1_PATTERNS)["JWT_TOKEN"].pattern in known
+    assert vault._ADDRESS.pattern in known and dict(pe.TIER1_PATTERNS)["JWT_TOKEN"].pattern in known
     slow = [found for pattern, flags in sorted(patterns) if pattern not in SHORT_TEXT for found in _slow_texts(pattern, flags)]
-    assert slow == [], "the time of these patterns grows faster than the text"
+    assert slow == [], "these patterns take more than linear time; one used only on a short text or with match() goes in a list above"
 
 
 # --- The changed patterns find what they found before ---
@@ -240,8 +242,9 @@ def test_a_changed_pattern_matches_the_same(name, pieces):
     for index in range(4000):
         text = "".join(rng.choices(pieces, k=rng.choice((3, 6, 12, 25)) if index % 100 else 1500))
         if name == "image":
-            found = _spans((m for m in vault._MARKDOWN_IMAGE.finditer(text) if m.group(2) is not None), 0, 1, 2)
-            expected = _spans(IMAGE.finditer(text), 0, 1, 2)
+            found = vault.Vault().block_image_exfiltration(text)
+            expected = IMAGE.sub(lambda m: f"![{m[1]}]([IMAGE_EXFILTRATION_BLOCKED])" if "?" in m[2] or "leak" in m[2].lower() else m[0], text)
+            matched += expected != text
         elif name == "pair":
             found = _spans((m for m in pe._URL_QUERY_PAIR.finditer(text) if m.group(2) is not None), 1, 2)
             expected = _spans(PAIR.finditer(text), 1, 2)
@@ -253,7 +256,7 @@ def test_a_changed_pattern_matches_the_same(name, pieces):
             after = [form and form.search(text) for form in (pe._after_an_escape(old), pe._after_an_escape(new))]
             assert bool(after[0]) == bool(after[1])
         assert found == expected, text
-        matched += bool(expected)
+        matched += name != "image" and bool(expected)
     assert matched > 400
 
 
@@ -268,6 +271,33 @@ def test_the_signed_parameters_of_a_long_url_are_kept(monkeypatch):
     url = "https://x.io/a?" + "&".join(f"m{i}=jane{i}@example.com&sig=joe{i}@example.com&sv" for i in range(300)) + "?q&to=a@example.com"
     sent = pe.pii_engine._redact_reference(url, vault.Vault(), None, url=True)
     assert re.sub(r"\[EMAIL_\d+\]", "@", sent) == re.sub(r"(?<=[mo\d]=)[a-z]+\d*@example\.com", "@", re.sub(r"(m\d+)=jane\d+@example\.com", r"\1=@", url))
+
+
+# --- The image check of a reply ---
+
+
+@functools.cache
+def _vault_with(count: int) -> vault.Vault:
+    filled = vault.Vault()
+    for index in range(count):
+        filled.get_or_create_token(f"user{index}.{index * 7919 % 99991}@example.com", "EMAIL")
+    return filled
+
+
+IMAGES = [("", "![logo](https://cdn.example.com/user/a.png) text\n", ""), ("", "![", ""), ("", "![](http://", ""), ("![x](https://e.com/", "user", ")")]
+
+
+@pytest.mark.parametrize("parts", IMAGES)
+def test_the_image_check_grows_with_the_reply(parts):
+    assert not _grows_too_fast(_vault_with(1000).block_image_exfiltration, parts)
+
+
+@pytest.mark.parametrize("parts", IMAGES)
+def test_the_image_check_does_not_grow_with_the_values(parts):
+    """Sixteen times the values: linear would be 16 times the time."""
+    text = _text(parts, 50_000)
+    few, many = (_vault_with(count).block_image_exfiltration for count in (1000, 16_000))
+    assert any(_seconds(many, text, 3) < 5 * _seconds(few, text, 3) for _ in range(3))
 
 
 # --- Through the proxy ---

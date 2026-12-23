@@ -30,7 +30,7 @@ sequenceDiagram
 - **Overhead:** DNS resolution happens asynchronously. A slow DNS server will add latency to the request. The firewall uses a strict `wait_for` timeout to prevent hanging the event loop.
 
 ## Configuration Flags
-Per-tenant tuning is managed via `policies.yaml`, not environment variables.
+Per-tenant tuning is managed via `policies.yaml`, not environment variables. The file is enough: the role of the caller's key applies to its `/v1/mcp` calls. When OPA, Vault, the key's own policy in Redis or a resolver of your own supplies the tool policy, put these keys there instead. See [which source answers](/docs/pluggable-rbac-engine#which-source-answers).
 
 ```yaml
 roles:
@@ -40,7 +40,7 @@ roles:
     allowed_domains: ["*.internal.corp", "api.github.com"]
     additional_denied_cidrs: ["10.50.0.0/16"] 
 ```
-* `egress_mode`: `DEFAULT_BLOCK` (blocks internal CIDRs) or `ALLOWLIST_ONLY` (requires domain match first).
+* `egress_mode`: `DEFAULT_BLOCK` (blocks internal CIDRs) or `ALLOWLIST_ONLY` (requires domain match first). With `ALLOWLIST_ONLY`, `allowed_domains` must also name the host of the MCP server itself.
 
 ## Implementation Details & Edge Cases
 * **Fail-Closed Semantics:** If DNS resolution times out, errors (NXDOMAIN), or returns zero records, the proxy blocks the request. For the host in `UPSTREAM_MCP_BASE_URL` the answer is then HTTP 503.

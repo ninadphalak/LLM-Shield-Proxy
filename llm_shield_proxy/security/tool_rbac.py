@@ -2,14 +2,14 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, AsyncGenerator, Dict, Mapping, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, Collection, Dict, Mapping, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
 import orjson
 import redis.asyncio as redis
 
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.policy_file import _names as names_a_role_can_hold
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
@@ -123,16 +123,33 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
             return entry[0]
 
 
+def _role_from_the_policies_file() -> dict:
+    """The role `enforce_key_policy` chose for this request, empty lists when there is none."""
+    return request_policy_ctx.get() or {"allowed_tools": [], "blocked_tools": []}
+
+
 class RedisPolicyResolver(BasePolicyResolver):
+    """The key's own policy in Redis. Redis may be there for sessions only, so a key without one gets its role."""
+
     def __init__(self, redis_client: redis.Redis, shared_state: Optional[Dict[str, Any]] = None):
         super().__init__(shared_state)
         self.redis_client = redis_client
 
+    @staticmethod
+    def _entry(virtual_key: str) -> str:
+        return f"shield:rbac:{virtual_key}"
+
+    async def keys_with_a_policy(self, virtual_keys: Collection[str]) -> Set[str]:
+        """Those of `virtual_keys` that have a policy of their own, read in one call."""
+        if not virtual_keys:
+            return set()
+        entries = await self.redis_client.mget([self._entry(key) for key in virtual_keys])
+        return {key for key, data in zip(virtual_keys, entries) if data}
+
     async def resolve_policy(self, virtual_key: str) -> dict:
-        key = f"shield:rbac:{virtual_key}"
-        data = await self.redis_client.get(key)
+        data = await self.redis_client.get(self._entry(virtual_key))
         if not data:
-            return {"allowed_tools": [], "blocked_tools": []}
+            return _role_from_the_policies_file()
         policy = orjson.loads(data)
         try:
             return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
@@ -292,8 +309,10 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
 
 
 class InMemoryPolicyResolver(BasePolicyResolver):
+    """The default: the caller's role in the policies file, which is in memory and follows its reloads."""
+
     async def resolve_policy(self, virtual_key: str) -> dict:
-        return {"allowed_tools": [], "blocked_tools": []}
+        return _role_from_the_policies_file()
 
 
 def build_policy_resolver(
@@ -304,7 +323,8 @@ def build_policy_resolver(
     """Selects the configured RBAC backend.
 
     Single source of truth so the proxy path and the MCP path cannot resolve the
-    same virtual key against different backends.
+    same virtual key against different backends. OPA or Vault answers for every key when
+    set. A policy in Redis answers for its key. The policies file answers for the rest.
     """
     if settings.OPA_URL:
         return OPAPolicyResolver(http_client, settings.OPA_URL, shared_state)

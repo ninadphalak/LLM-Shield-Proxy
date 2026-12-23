@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from itertools import islice
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 
 from faker import Faker
@@ -83,7 +84,11 @@ def note_new_value(entity_type: str) -> None:
 
 
 def note_value_seen(original_val: str, entity_type: str) -> None:
-    """For a vault that stores nothing: counts a value once per call, the first time."""
+    """For a vault that stores nothing: counts a value once per call, the first time. As a
+    replaced value (`counting_replaced_values`) every occurrence counts."""
+    replaced = _replaced_values_ctx.get()
+    if replaced is not None:
+        replaced.counts[entity_type] = replaced.counts.get(entity_type, 0) + 1
     counter = _new_values_ctx.get()
     if counter is not None and (entity_type, original_val) not in counter.seen:
         counter.seen.add((entity_type, original_val))
@@ -104,6 +109,47 @@ def counting_new_values() -> Iterator[Dict[str, int]]:
         yield counter.counts
     finally:
         _new_values_ctx.reset(token)
+
+
+class _ReplacedValues:
+    """The values replaced in one request, by entity type (see `counting_replaced_values`)."""
+
+    __slots__ = ("counts", "seen")
+
+    def __init__(self) -> None:
+        self.counts: Dict[str, int] = {}
+        # (one-way, value) pairs already counted. Dropped with the request; never logged.
+        self.seen: Set[Tuple[bool, str]] = set()
+
+
+_replaced_values_ctx: contextvars.ContextVar[Optional[_ReplacedValues]] = contextvars.ContextVar(
+    "vault_replaced_values", default=None
+)
+
+
+def _note_replaced_value(original_val: str, entity_type: str, one_way: bool) -> None:
+    """A session vault is asked for the stand-in of a value, new or already stored."""
+    replaced = _replaced_values_ctx.get()
+    if replaced is not None and (one_way, original_val) not in replaced.seen:
+        replaced.seen.add((one_way, original_val))
+        replaced.counts[entity_type] = replaced.counts.get(entity_type, 0) + 1
+
+
+@contextlib.contextmanager
+def counting_replaced_values() -> Iterator[Dict[str, int]]:
+    """Yields a dict that counts, by type, the values replaced while the block runs.
+
+    A session vault counts a value once per block, also when an earlier request of the session
+    stored it. So a request has the same count with a session as without one. A vault that
+    stores nothing counts every occurrence. Kept in a context variable, as
+    `counting_new_values` is, so requests that share a vault do not count each other's values.
+    """
+    replaced = _ReplacedValues()
+    token = _replaced_values_ctx.set(replaced)
+    try:
+        yield replaced.counts
+    finally:
+        _replaced_values_ctx.reset(token)
 
 
 _SYNTHETIC_SEED_KEY: Optional[bytes] = None
@@ -304,16 +350,6 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
 _LEADING_JSON_ESCAPES = re.compile(r"^(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))+")
 
 
-# A Markdown image with a web address: "![", any text on the line up to the first "](https://...)",
-# and that address. An address that no ")" closes is part of the text. With no image in the rest of
-# the line, the line is taken without groups, so that it is read once. The parts of the text are
-# repeated in atomic groups of up to 500: a plain repeat of a group keeps memory for each round.
-_MARKDOWN_IMAGE = re.compile(
-    r"!\[(?:((?>(?:(?>(?:[^\]\n]++|\](?!\(https?://[^\s)])|\]\(https?://[^\s)]++(?!\))){1,500}))*))"
-    r"\]\((https?://[^\s)]+)\)|.*)"
-)
-
-
 def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
     """Whether the stand-in gives away the value it replaces, ignoring case.
 
@@ -390,6 +426,12 @@ _JSON_ESCAPE_LETTERS = frozenset("bfnrt")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 # The last character of an escape: a letter of the first kind, or a hex digit.
 _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
+
+
+# An http(s) address after "](", with ")" as the second group when it ends in one, or a line break.
+# No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
+# (python/cpython#106052), and a plain one takes memory for every round.
+_ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
@@ -527,6 +569,11 @@ class Vault:
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
         self._next_start: Optional[re.Pattern[str]] = None
+        # The first four characters of every value that long, with the lengths of the values that
+        # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
+        self._value_lengths: Dict[str, set[int]] = {}
+        self._values_map: Optional[Dict[str, str]] = None
+        self._values_seen: int = 0
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -741,6 +788,7 @@ class Vault:
         Returns:
             A deterministic session-unique token or synthetic word string.
         """
+        _note_replaced_value(original_val, entity_type, one_way=False)
         with self._lock:
             if original_val in self.original_to_token:
                 return self.original_to_token[original_val]
@@ -765,6 +813,7 @@ class Vault:
         caller also sends on a restorable path gets a separate restorable token, never
         this one, so typing the value cannot unlock this occurrence.
         """
+        _note_replaced_value(original_val, entity_type, one_way=True)
         with self._lock:
             if original_val in self.one_way_original_to_token:
                 return self.one_way_original_to_token[original_val]
@@ -1001,24 +1050,55 @@ class Vault:
         pieces.append(text[last:end])
         return "".join(pieces), end - skipped
 
+    def _holds_a_value(self, address: str) -> bool:
+        """Whether `address` contains a value of four characters or more.
+
+        The cost depends on the length of the address, not on how many values the vault holds:
+        only a few values are looked for one by one.
+        """
+        with self._lock:
+            values = self.original_to_token
+            if len(values) <= 200:
+                return any(len(value) >= 4 and value in address for value in values)
+            if values is not self._values_map or len(values) < self._values_seen:
+                self._value_lengths, self._values_map, self._values_seen = {}, values, 0
+            if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
+                for value in islice(values, self._values_seen, None):
+                    if len(value) >= 4:
+                        self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                self._values_seen = len(values)
+            return any(
+                address[at : at + length] in values
+                for at in range(len(address) - 3)
+                for length in self._value_lengths.get(address[at : at + 4], ())
+            )
+
     def block_image_exfiltration(self, result: str) -> str:
         """Replaces the address of a Markdown image that could carry a value out."""
-        if "![" not in result:
-            return result
-        originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
-        return _MARKDOWN_IMAGE.sub(
-            lambda m: (
-                f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
-                if m.group(2) is not None
-                and (
-                    "?" in m.group(2)
-                    or "leak" in m.group(2).lower()
-                    or any(orig in m.group(2) for orig in originals_ge_4)
-                )
-                else m.group(0)
-            ),
-            result,
-        )
+        return self.check_images(result)[0]
+
+    def check_images(self, text: str) -> Tuple[str, int]:
+        """`text` with the address of each Markdown image that could carry a value out replaced,
+        and where in it an image starts that more text could still finish (its length if none).
+
+        An image runs from a "![" to the first address on its line that ends in ")". The text is
+        read once: an address that does not end so is passed over whole.
+        """
+        pieces: list[str] = []
+        done = 0
+        at = image = text.find("![")
+        while image >= 0 and (found := _ADDRESS.search(text, at)):
+            at = found.end()
+            address = found[1]
+            if address and not found[2]:
+                continue
+            if address and ("?" in address or "leak" in address.lower() or self._holds_a_value(address)):
+                pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
+                done = found.end(1)
+            at = image = text.find("![", at)
+        unfinished = len(text) - image if image >= 0 else 0
+        result = "".join(pieces) + text[done:]
+        return result, len(result) - unfinished
 
 
 # Capacity bucket shared by every fingerprint not derived from a configured key.
