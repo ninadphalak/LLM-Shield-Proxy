@@ -167,6 +167,8 @@ class YamlPolicyResolver(BasePolicyResolver):
 app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
 ```
 
+A resolver of your own must return at least one of the keys above (or `role_name`), or an empty object. An object that holds keys but none of these, such as a misspelled `allow_tools` or a role that only sets `RATE_LIMIT_RPM`, is not a policy: every tool is denied and an `rbac_fetch_failure` audit event names the cause. An empty object is a policy with empty lists.
+
 Do not look the role up again in the resolver. The gateway has already chosen it, and its other settings, such as the rate limit, come from the same role.
 
 ### Accepted values for the list keys
@@ -183,7 +185,7 @@ This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_d
 | Key present with no value (`null`) | `allowed_tools`, `blocked_tools`: refused, see below. The other three keys: an empty list. |
 | Anything else: a number, `true` / `false`, a mapping, or a list with an entry that is empty or not a string | Refused, see below. |
 
-An OPA `result`, or a policy stored in Vault or Redis, that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA, Vault and Redis policies](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
+An OPA `result`, a policy stored in Vault or Redis, or one from your own resolver, that holds only `null` values under `allowed_resources`, `allowed_domains` or `additional_denied_cidrs` holds no rule the proxy reads, so it denies every tool. See [OPA, Vault and Redis policies](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers).
 
 A value that is refused is never read as an empty list. What the gateway does instead depends on the key:
 

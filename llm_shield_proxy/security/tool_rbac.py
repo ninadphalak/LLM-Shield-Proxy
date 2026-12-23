@@ -2,7 +2,7 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, AsyncGenerator, Dict, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, Dict, Mapping, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -132,18 +132,8 @@ class RedisPolicyResolver(BasePolicyResolver):
         data = await self.redis_client.get(key)
         if not data:
             return {"allowed_tools": [], "blocked_tools": []}
-        policy = orjson.loads(data)
-        try:
-            return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
-        except _NoPolicyInAnswer as e:
-            # Not cached: Redis is read again on the next call.
-            AuditLogger.log_security_event(
-                event_type="rbac_fetch_failure",
-                severity="WARNING",
-                details={"reason": e.reason, "error_type": type(e).__name__},
-                virtual_key_id=get_virtual_key_id(virtual_key)
-            )
-            return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
+        # Not cached: Redis is read again on the next call.
+        return policy_or_denial(orjson.loads(data), "Redis policy", virtual_key)
 
 
 class _NoPolicyInAnswer(ValueError):
@@ -159,12 +149,12 @@ _TOOL_KEYS = ("allowed_tools", "blocked_tools")
 _OTHER_POLICY_KEYS = ("allowed_resources", "egress_mode", "allowed_domains", "additional_denied_cidrs", "role_name")
 
 
-def _holds_a_policy_key(result: dict) -> bool:
+def _holds_a_policy_key(result: Mapping) -> bool:
     # Null in a tool list is a mistake that `role_tool_sets` denies and logs; in the other keys it means absent.
     return any(key in result for key in _TOOL_KEYS) or any(result.get(key) is not None for key in _OTHER_POLICY_KEYS)
 
 
-def _with_a_known_key(policy: dict, source: str) -> dict:
+def _with_a_known_key(policy: Any, source: str) -> Any:
     """``policy`` as it is. Every resolver that reads a stored or computed policy calls this.
 
     ``{}`` is a policy with empty lists. An object with keys, none of which the proxy reads (a
@@ -174,6 +164,20 @@ def _with_a_known_key(policy: dict, source: str) -> dict:
         known = ", ".join(_TOOL_KEYS + _OTHER_POLICY_KEYS)
         raise _NoPolicyInAnswer(f"{source} has a value for none of the policy keys: {known}")
     return policy
+
+
+def policy_or_denial(policy: Any, source: str, virtual_key: str) -> Any:
+    """``policy`` as it is, or one that denies every tool, with an audit event, when it holds no known key."""
+    try:
+        return _with_a_known_key(policy, source) if isinstance(policy, Mapping) else policy
+    except _NoPolicyInAnswer as e:
+        AuditLogger.log_security_event(
+            event_type="rbac_fetch_failure",
+            severity="WARNING",
+            details={"reason": e.reason, "error_type": type(e).__name__},
+            virtual_key_id=get_virtual_key_id(virtual_key)
+        )
+        return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
 
 
 def _policy_from_opa_answer(answer: Any) -> dict:

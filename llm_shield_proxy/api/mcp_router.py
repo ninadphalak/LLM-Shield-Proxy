@@ -70,7 +70,12 @@ from llm_shield_proxy.security.egress_guard import (
 )
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
-from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, build_policy_resolver, role_tool_sets
+from llm_shield_proxy.security.tool_rbac import (
+    BasePolicyResolver,
+    build_policy_resolver,
+    policy_or_denial,
+    role_tool_sets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +133,10 @@ MAX_BATCH_SIZE = 100
 # Sentinel `_resolve_role` / the RBAC resolvers put in allowed_tools when the caller
 # must be denied everything. It is never a grantable tool name.
 FAIL_CLOSED_SENTINEL = "_FAIL_CLOSED_"
+
+# Names the resolver in the audit event for a policy without a known key. Only one an operator
+# put in place reaches it: the built-in resolvers check their own source.
+_RESOLVER_POLICY = "The policy from the MCP policy resolver"
 
 # A `..` path segment, literal or percent-encoded, with slash or backslash separators.
 _DOT_DOT_SEGMENT = re.compile(r"(?:^|[/\\])(?:\.|%2e){2}(?:[/\\?#]|$)", re.IGNORECASE)
@@ -206,7 +215,8 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
             resolver = provider()
             if inspect.isawaitable(resolver):
                 resolver = await resolver
-        policy = await resolver.resolve_policy("__mcp_startup_probe__")
+        probe = "__mcp_startup_probe__"
+        policy = policy_or_denial(await resolver.resolve_policy(probe), _RESOLVER_POLICY, probe)
     except Exception as exc:
         logger.warning(
             "The MCP route is enabled, but its resolver could not be inspected at startup (%s). "
@@ -824,7 +834,7 @@ async def _process_single_call(
 async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -> Tuple[set, set, Dict[str, Any]]:
     from llm_shield_proxy.core.config import settings
 
-    policy = await policy_resolver.resolve_policy(virtual_key)
+    policy = policy_or_denial(await policy_resolver.resolve_policy(virtual_key), _RESOLVER_POLICY, virtual_key)
     allowed, blocked = role_tool_sets(policy)
     if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":
         allowed.add(FAIL_CLOSED_SENTINEL)
