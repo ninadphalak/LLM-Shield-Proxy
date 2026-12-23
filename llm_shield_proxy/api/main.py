@@ -2831,15 +2831,10 @@ async def _proxy_catch_all_internal(
                         logger.warning("Upstream stream stopped early (%s)", stopped.code)
                         yield upstream_io.stream_error_frames(client_format, stopped)
                     except (GeneratorExit, asyncio.CancelledError):
+                        # The session keeps its stand-ins: a later reply can still hold one that the
+                        # client never sends again. SESSION_TTL_SECONDS ends the session, as after a
+                        # reply that was read to its end.
                         logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
-                        if x_session_id:
-                            try:
-                                if hasattr(vault_store, "clear_session_async"):
-                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
-                                else:
-                                    vault_store.clear_session(x_session_id, virtual_key_id)
-                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
-                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
                         return
                     finally:
                         llm_shield_sse_active_streams.dec()
