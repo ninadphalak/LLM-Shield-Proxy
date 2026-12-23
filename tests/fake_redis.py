@@ -66,6 +66,10 @@ class FakeRedisServer:
                 raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
             return self.strings.get(key)
 
+    def mget(self, keys: List[str]) -> List[Optional[str]]:
+        with self.lock:
+            return [self.strings.get(key) for key in keys]
+
     def set(self, key: str, value: Any, nx: bool = False, ex: Optional[int] = None) -> Optional[bool]:
         with self.lock:
             if nx and (key in self.strings or key in self.hashes):

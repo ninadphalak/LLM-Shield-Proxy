@@ -18,11 +18,24 @@ class BasePolicyResolver(ABC):
 
 ## Available Resolvers
 
-- **In-memory/YAML:** Loads role mappings from a local file and polls for updates.
-- **Redis:** Reads cached policies from a Redis cluster.
+- **Policies file (default):** Uses the caller's role in [`policies.yaml`](/docs/policies). The file is enough: no Python code is needed. A saved change applies to tool rules at the next reload check.
+- **Redis:** Reads the key's own policy from `shield:rbac:<key>`. A key without one gets its role in the policies file.
 - **OPA:** Requests a decision from an Open Policy Agent (OPA) endpoint, maintaining a local stale-while-revalidate cache.
 - **Vault:** Reads policies from HashiCorp Vault, maintaining a local stale-while-revalidate cache.
 - **Custom:** You can implement and inject your own `BasePolicyResolver`.
+
+## Which Source Answers
+
+The first line that applies decides the whole tool policy of a call. Two sources are never combined.
+
+1. A resolver you wire in Python answers for every key.
+2. OPA, when `OPA_URL` is set, answers for every key.
+3. Vault, when `ENABLE_VAULT_SECRETS`, `VAULT_ADDR` and `VAULT_TOKEN` are set, answers for every key.
+4. The key's own policy in Redis, when `REDIS_URL` is set and `shield:rbac:<key>` exists. `{}` is a policy with empty lists.
+5. The caller's role in the policies file: the role of its key, otherwise `default_role`.
+6. None of these: a policy with empty lists.
+
+`REDIS_URL` set for sessions and rate limits only does not hide the policies file. With OPA or Vault, the tool rules in the file are not used, and the proxy logs a warning at start-up when the file has some. The role's other settings, such as `RATE_LIMIT_RPM`, always come from the file.
 
 ## Request Behavior
 
