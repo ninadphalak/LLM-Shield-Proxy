@@ -144,7 +144,7 @@ def test_a_heading_is_no_question(message, answer, httpx_mock):
         "Let's start with a few details:\n1. Full name\n2. SSN\n3. Date of birth",
         "Let's start with a few details:\n\u2022 Full name\n\u2022 SSN\n\u2022 Date of birth",
         "A few details:\nFull name\nSSN\nDate of birth",
-        "Two lines:\n* Name, SSN\n* Phone, email",
+        "Two lines:\n* Name, SSN\n* City, email",
         "Necesito los siguientes datos:\n* Nombre\n* N\u00famero de tel\u00e9fono\n* Fecha de nacimiento",
         "Two more things\n- Full name\n- SSN",
         "SSN (nine digits)",

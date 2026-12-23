@@ -2394,28 +2394,23 @@ _POINTS_BACK = re.compile(
 )
 _LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
 
-# A cell of a heading, or a label on a line of its own: "ssn", "Customer phone", "tax_id".
+# A cell of a heading: "ssn", "Customer phone", "tax_id".
 _LABEL_CELL = re.compile(r"[^\W\d][\w'#/-]*(?: [\w'#/-]+){0,2}")
-# "Your SSN" and "Now the SSN" speak to the reader.
+# "Next, your SSN" speaks to the reader.
 _TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua|uw)\b")
 
 
 def _is_heading(line: str, after: str) -> bool:
-    """Whether `line`, with the line `after` it ("" for the last one), is the heading of a table
-    ("name,ssn") or a label over other text ("Phone numbers"). A label on the last line asks, and
-    so does a line with a colon or a question mark at its end: "SSN:"."""
+    """Whether `line`, with the line `after` it, is the heading of a table of two or more columns
+    ("name,ssn"). One label asks, and so does a line with a colon or a question mark at its end."""
     if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
         return False
-    if "\t" in line or "|" in line:
-        return True
-    joint = max(",;", key=line.count)
-    cells = [cell.strip(' "') for cell in line.strip("#*_ ").split(joint)]
-    if not all(_LABEL_CELL.fullmatch(cell) for cell in cells if cell):
-        return False
-    if len(cells) == 1:
-        return bool(after)
+    joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
+    cells = [cell for cell in (cell.strip(' "') for cell in line.split(joint)) if cell]
+    if len(cells) < 2 or joint in "\t|":
+        return len(cells) >= 2
     # "Now, the SSN" is no heading. "name, ssn" is one, over a row of as many cells.
-    return joint + " " not in line or after.count(joint) == line.count(joint)
+    return all(map(_LABEL_CELL.fullmatch, cells)) and (joint + " " not in line or after.count(joint) == line.count(joint))
 
 
 def _asking(text: str) -> str:
