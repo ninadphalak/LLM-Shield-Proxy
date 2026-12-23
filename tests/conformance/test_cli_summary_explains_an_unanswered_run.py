@@ -11,17 +11,12 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.held_port import held_port
 
 
 def _keyed_gateway(probe_capture_port: int | None = None):
@@ -88,7 +83,7 @@ def _run_flat_command(gateway_port: int, capture_port: int, out_path) -> subproc
 
 
 def _run_against_keyed_gateway(tmp_path, with_probe: bool):
-    capture_port = _free_port()
+    capture_port = held_port()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _keyed_gateway(capture_port if with_probe else None))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
