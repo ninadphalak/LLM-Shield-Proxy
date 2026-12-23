@@ -515,6 +515,16 @@ def test_a_url_with_many_link_signs_is_read(httpx_mock, monkeypatch, mode, size,
         assert text.startswith(f"[a](https://site.example/{padding}[") and text.endswith(f"\n\nok, {value}")  # the blank line ends every open address
         text, _tag = _chat(httpx_mock, mode, f"//{padding}//{{}}/x ok", size)
         assert text.endswith("/x ok")
+    # Addresses that end: here the host check reads back over all of the signs.
+    text, tag = _chat(httpx_mock, mode, f"//x{']()' * 660}](//{{}}/x ok", size)
+    assert text.startswith(f"//x{']()' * 660}](//") and text.endswith("/x ok") and value not in text
+
+
+def test_an_ip_address_as_the_host_of_an_open_address_is_the_same_in_a_stream():
+    vault = Vault(synthetic=False)
+    token = vault.get_or_create_token("10.0.0.5", "IP_ADDRESS")
+    for text in (f"[a](<http://{token}/x and more", f"[a](<http://{token}/x b> 't')", f"[1]: <http://{token}/x b"):
+        assert vault.rehydrate(text) == _streamed(vault, list(text)) == text.replace(token, "10.0.0.5")
 
 
 @pytest.mark.parametrize("vault", [Vault(synthetic=False), StatelessCryptoVault("key", None)], ids=["vault", "stateless"])
