@@ -501,56 +501,38 @@ def test_extra_volumes_join_the_webhook_certificate():
 
 
 # ---------------------------------------------------------------------------
-# The port: what the proxy listens on, the container port, the probes and the Service agree
+# The port: the Service answers on service.httpPort, the proxy listens on 8000 in the pod
 # ---------------------------------------------------------------------------
 
 
-def _ports(*set_args: str) -> dict[str, Any]:
-    documents = _render(DEPLOY_CHART, *set_args)
-    (deployment,) = _by_kind(documents, "Deployment")
+@pytest.mark.parametrize("webhook", ["false", "true"], ids=["plain", "webhook"])
+@pytest.mark.parametrize("port", [80, 8080, 8000])
+def test_the_service_port_leads_to_the_port_the_proxy_listens_on(port, webhook):
+    from llm_shield_proxy.core.config import Settings
+
+    documents = _render(DEPLOY_CHART, f"service.httpPort={port}", f"webhook.enabled={webhook}")
     (service,) = _by_kind(documents, "Service")
+    (deployment,) = _by_kind(documents, "Deployment")
     (container,) = deployment["spec"]["template"]["spec"]["containers"]
-    env = [str(item.get("value")) for item in container["env"] if item["name"] == "PORT"]
-    assert len(env) <= 1, "PORT is set twice"
-    args = container.get("args", [])
-    # As the llm-shield-proxy command reads it: --port, then PORT, then 8000.
-    listens_on = args[args.index("--port") + 1] if "--port" in args else (env or ["8000"])[0]
-    (container_port,) = container["ports"]
-    (service_port,) = service["spec"]["ports"]
-    assert container_port["name"] == service_port["targetPort"] == "http"
+
+    assert service["spec"]["ports"] == [{"port": port, "targetPort": "http", "protocol": "TCP", "name": "http"}]
+    assert container["ports"] == [{"name": "http", "containerPort": 8000, "protocol": "TCP"}]
     for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
         assert container[probe]["httpGet"]["port"] == "http"
-    return {
-        "listens_on": int(listens_on),
-        "container": container_port["containerPort"],
-        "service": service_port["port"],
-        "env": env,
-    }
+
+    # The proxy listens on --port, else on the default of the PORT setting.
+    assert "PORT" not in {item["name"] for item in container["env"]}
+    if webhook == "true":
+        assert container["args"][container["args"].index("--port") + 1] == "8000"
+        for config in _by_kind(documents, "MutatingWebhookConfiguration"):
+            assert {hook["clientConfig"]["service"]["port"] for hook in config["webhooks"]} == {port}
+    else:
+        assert "args" not in container
+        assert Settings.model_fields["PORT"].default == 8000
 
 
-@pytest.mark.parametrize(
-    "set_args,listens_on,service",
-    [
-        ((), 8000, 8000),
-        (("service.httpPort=9000",), 9000, 9000),
-        # A user without extra rights may not be able to open a port below 1024.
-        (("service.httpPort=80",), 8000, 80),
-        (("service.httpPort=9000", "webhook.enabled=true"), 9000, 9000),
-        (("service.httpPort=443", "webhook.enabled=true"), 8000, 443),
-        # PORT set by hand wins.
-        (("service.httpPort=9000", "extraEnv[0].name=PORT", "extraEnv[0].value=9000"), 9000, 9000),
-        (("extraEnv[0].name=PORT", "extraEnv[0].value=9100"), 9100, 8000),
-        (("service.httpPort=80", "extraEnv[0].name=PORT", "extraEnv[0].value=9100"), 9100, 80),
-    ],
-    ids=["default", "9000", "80", "9000-webhook", "443-webhook", "env-same", "env-other", "env-and-80"],
-)
-def test_the_proxy_listens_where_the_probes_and_the_service_send(set_args, listens_on, service):
-    ports = _ports(*set_args)
-    assert (ports["listens_on"], ports["container"], ports["service"]) == (listens_on, listens_on, service)
-
-
-def test_the_default_port_adds_no_setting():
-    assert _ports()["env"] == []
+def test_a_values_file_that_still_sets_the_removed_grpc_port_renders():
+    assert _render(DEPLOY_CHART, "service.grpcPort=50051") == _render(DEPLOY_CHART)
 
 
 def test_no_tcp_port_is_published_for_the_envoy_listener():

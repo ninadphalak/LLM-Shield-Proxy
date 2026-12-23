@@ -77,24 +77,6 @@ for appVersion. Release images are tagged vX.Y.Z, so 1.12.0 becomes v1.12.0.
 {{- end }}
 
 {{/*
-Port the proxy listens on in the container: a PORT value in extraEnv, else service.httpPort.
-Below 1024 it is 8000, the image's default: the pod's user may not be able to open such a
-port. The Service still answers on service.httpPort.
-*/}}
-{{- define "llm-shield-proxy.containerPort" -}}
-{{- $port := int .Values.service.httpPort }}
-{{- if lt $port 1024 }}
-{{- $port = 8000 }}
-{{- end }}
-{{- range .Values.extraEnv }}
-{{- if and (eq (toString .name) "PORT") .value }}
-{{- $port = int .value }}
-{{- end }}
-{{- end }}
-{{- $port }}
-{{- end }}
-
-{{/*
 Name of the Secret the External Secrets Operator writes.
 */}}
 {{- define "llm-shield-proxy.externalSecretTarget" -}}

@@ -197,8 +197,8 @@ extProc:
 
 service:
   type: ClusterIP
-  # The Service's port. The proxy listens on the same port inside the pod, or on 8000 when this
-  # is below 1024 (80 or 443). A PORT in extraEnv sets the port inside the pod by itself.
+  # The Service answers on httpPort; the proxy listens on 8000 inside the pod; do not set PORT
+  # in extraEnv.
   httpPort: 8000
 
 # The proxy rejects every request until it knows its client keys and has a provider key.

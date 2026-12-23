@@ -75,7 +75,7 @@ spec:
             - "--host"
             - "0.0.0.0"
             - "--port"
-            - {{ include "llm-shield-proxy.containerPort" . | quote }}
+            - "8000"
             - "--tls-cert-file"
             - "/var/run/llm-shield-webhook/tls.crt"
             - "--tls-key-file"
@@ -83,7 +83,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ include "llm-shield-proxy.containerPort" . }}
+              containerPort: 8000
               protocol: TCP
           env:
             - name: AUDIT_LOG_FORMAT
@@ -140,17 +140,6 @@ spec:
             {{- with .Values.webhook.sidecarSecretName }}
             - name: K8S_SIDECAR_SECRET_NAME
               value: {{ . | quote }}
-            {{- end }}
-            {{- $portIsSet := false }}
-            {{- range .Values.extraEnv }}
-            {{- if eq (toString .name) "PORT" }}
-            {{- $portIsSet = true }}
-            {{- end }}
-            {{- end }}
-            {{- $port := include "llm-shield-proxy.containerPort" . }}
-            {{- if and (not $portIsSet) (ne $port "8000") }}
-            - name: PORT
-              value: {{ $port | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
