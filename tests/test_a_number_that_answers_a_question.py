@@ -92,6 +92,88 @@ def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
     assert _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"][2]["content"] == answer
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "name,ssn\nAna,219-88-6720",
+        "name,ssn\nAna Lopez,536-22-8147\nBob Diaz,none",
+        "name, ssn\nAna, 219-88-6720",
+        "name;phone\nAna;(415) 555-0132",
+        "name\tssn\n\nAna\t219-88-6720",
+        "name,ssn,phone\nAna,219-88-6720,",
+        "customer_id,phone,ssn\n20418,,",
+        "name,ssn\n---,---\nDr. Ana Diaz,219-88-6720",
+        "| Name | Phone |\n|---|---|\n| Ana | 415-555-0132 |",
+        "Name | SSN\n--- | ---\nAna | 219-88-6720",
+        "Here is the table.\n\nregion,customer_phone\nWest,415-555-0132",
+        '"name","ssn"\n"Ana","219-88-6720"',
+    ],
+)
+@pytest.mark.parametrize("answer", ["LIMIT = 219886721", "total 1204500"])
+def test_a_heading_is_no_question(message, answer, httpx_mock):
+    assert _sent("/v1/chat/completions", _chat(message, answer), httpx_mock)["messages"][2]["content"] == answer
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "SSN:",
+        "SSN?",
+        "Your SSN?",
+        "Your SSN",
+        "Name, SSN:",
+        "name,ssn?",
+        "Please enter your SSN",
+        "Now, the SSN",
+        "Next, your SSN",
+        "Now the SSN",
+        "Now the SSN.",
+        "Last four of SSN",
+        # One label, wherever it stands.
+        "SSN",
+        "Phone number\n",
+        "**Tax ID**",
+        "Thanks, Ana.\n\nSSN",
+        "name,age\nAna,31\n\nMember ID",
+        "SSN\n(digits only)",
+        "**SSN**\nThis is used to verify who you are.",
+        "### SSN\nType it below.",
+        "| SSN |",
+        # Two or more labels with no row under them.
+        "name,ssn",
+        "name\tssn",
+        "| name | ssn |",
+        "| name | ssn |\n|---|---|",
+        "name;ssn\nThat is all.",
+        "Name | SSN\nWe keep it safe.",
+        # The row under them is a form to fill in.
+        "SSN\tPhone\n000\t000",
+        "| SSN | Phone |\n|---|---|\n| x | x |",
+        "Use this format:\nname,ssn\nAna,XXXXXXXXX",
+        "Use this format:\nname,ssn\nAna,000-00-0000",
+        "Use this format:\nname,ssn\nAna,123-45-6789",
+        "Name | SSN\n--- | ---\n___ | ___",
+        "name,ssn\n,",
+        "name,ssn\nN/A,...",
+        "name,ssn\nname,ssn",
+        "Next is SSN\nThen we are done.",
+        "Let's start with a few details:\n* Full name\n* SSN\n* Date of birth",
+        "Let's start with a few details:\n* **Full name**\n* **SSN**\n* **Date of birth**",
+        "Let's start with a few details:\n1. Full name\n2. SSN\n3. Date of birth",
+        "Let's start with a few details:\n\u2022 Full name\n\u2022 SSN\n\u2022 Date of birth",
+        "A few details:\nFull name\nSSN\nDate of birth",
+        "Two lines:\n* Name, SSN\n* City, email",
+        "Necesito los siguientes datos:\n* Nombre\n* N\u00famero de tel\u00e9fono\n* Fecha de nacimiento",
+        "Two more things\n- Full name\n- SSN",
+        "SSN (nine digits)",
+        "Please fill in the row:\nname,ssn\nWhat is your SSN?",
+        "name,age\nAna,31\n\nSSN:",
+    ],
+)
+def test_a_prompt_still_counts(message, httpx_mock):
+    assert A_NUMBER not in _sent("/v1/chat/completions", _chat(message, A_NUMBER), httpx_mock)["messages"][2]["content"]
+
+
 def test_only_the_message_right_before_counts(httpx_mock):
     body = _chat("What is your SSN?", "Why do you need it?")
     body["messages"] += [{"role": "assistant", "content": "Never mind. How many units?"}, {"role": "user", "content": "1204500"}]

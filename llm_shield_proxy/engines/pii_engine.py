@@ -2394,11 +2394,38 @@ _POINTS_BACK = re.compile(
 )
 _LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
 
+# A cell of a heading: "ssn", "Customer phone", "tax_id".
+_LABEL_CELL = re.compile(r"[^\W\d][\w'#/-]*(?: [\w'#/-]+){0,2}")
+# "Next, your SSN" speaks to the reader.
+_TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua|uw)\b")
+
+
+def _is_filled_in(cell: str) -> bool:
+    """Whether a cell holds a value, and no example of one: "000-00-0000", "123-45-6789"."""
+    digits = re.sub(r"\D", "", cell)
+    return _HOLDS_A_VALUE.search(cell) is not None and len(set(digits)) > 1 and digits not in "01234567890"
+
+
+def _is_heading(line: str, below: List[str]) -> bool:
+    """Whether `line` is the heading of a table of two or more columns ("name,ssn"): the first of the
+    lines `below` it, or the next one after a line of dashes, is a row with as many cells and a value
+    in one. Over a row to fill in ("x,000"), or with a colon or a question mark at its end, it asks."""
+    if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
+        return False
+    joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
+    spans = _cells(line, joint)
+    cells = [cell for cell in (line[first:last].strip(' "') for first, last in spans) if cell]
+    if len(cells) < 2 or (joint in ",;" and not all(map(_LABEL_CELL.fullmatch, cells))):
+        return False
+    row = next((row for row in below if row.strip(" -+:=|,;\t")), "")
+    values = _cells(row, joint)
+    return len(values) == len(spans) and any(_is_filled_in(row[first:last]) for first, last in values)
+
 
 def _asking(text: str) -> str:
     """The sentences of `text` that ask for something ("Your phone plan is active. How many minutes
-    did you use?" asks for no phone number). When none does, those that hold no value of their own:
-    "Member ID:", but not "Tax 1204500"."""
+    did you use?" asks for no phone number). When none does, those that hold no value of their own
+    and are no heading: "Member ID:", but not "Tax 1204500" or "name,ssn"."""
     sentences = [sentence.strip() for sentence in _SENTENCE.findall(text) if sentence.strip()]
     asking: Set[int] = set()
     in_list = False  # of the items after "Please provide:"
@@ -2412,6 +2439,9 @@ def _asking(text: str) -> str:
             asking.add(at - 1)
         in_list = in_list or (asks and sentence.endswith(":"))
     if not asking:
+        lines = [line.strip(" \r") for line in text.split("\n") if line.strip()]
+        lines = [line for at, line in enumerate(lines) if not _is_heading(line, lines[at + 1 : at + 3])]
+        sentences = [sentence.strip() for sentence in _SENTENCE.findall("\n".join(lines))]
         return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
     return "\n".join(sentences[at] for at in sorted(asking))
 
