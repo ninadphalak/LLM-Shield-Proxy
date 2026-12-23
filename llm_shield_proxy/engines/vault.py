@@ -383,6 +383,11 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 
+# A Markdown image with an http(s) address or, with no second group, the rest of a line after a
+# "![" that no such address follows.
+_IMAGE = re.compile(r"!\[(.*?)(?:\]\((https?://[^\s)]++)\)|$)", re.MULTILINE)
+
+
 def json_escape_ends_at(text: str, end: int) -> bool:
     """Whether ``text[:end]`` ends with a whole JSON escape whose backslash is not escaped.
 
@@ -1013,21 +1018,26 @@ class Vault:
 
     def block_image_exfiltration(self, result: str) -> str:
         """Replaces the address of a Markdown image that could carry a value out."""
-        if "![" not in result:
-            return result
-        return re.sub(
-            r"!\[(.*?)\]\((https?://[^\s)]+)\)",
-            lambda m: (
-                f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
-                if (
-                    "?" in m.group(2)
-                    or "leak" in m.group(2).lower()
-                    or self._holds_a_value(m.group(2))
-                )
-                else m.group(0)
-            ),
-            result,
-        )
+        return self.check_images(result)[0]
+
+    def check_images(self, text: str) -> Tuple[str, int]:
+        """`text` with the address of each Markdown image that could carry a value out replaced,
+        and where in it an image starts that more text could still finish (its length if none)."""
+        if "![" not in text:
+            return text, len(text)
+        unfinished = 0
+
+        def checked(image: re.Match[str]) -> str:
+            nonlocal unfinished
+            address = image[2]
+            if address is None:
+                unfinished = len(image[0]) if image.end() == len(text) else 0
+            elif "?" in address or "leak" in address.lower() or self._holds_a_value(address):
+                return f"![{image[1]}]([IMAGE_EXFILTRATION_BLOCKED])"
+            return image[0]
+
+        result = _IMAGE.sub(checked, text)
+        return result, len(result) - unfinished
 
 
 # Capacity bucket shared by every fingerprint not derived from a configured key.

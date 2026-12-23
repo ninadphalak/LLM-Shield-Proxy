@@ -239,7 +239,7 @@ class ResponsesStreamRestorer:
             restored = window.process_delta_text(delta)
             event["delta"] = restored
             changed = redact or restored != delta
-            if event.get("logprobs") and (changed or window.content_buffer):
+            if event.get("logprobs") and (changed or window.is_holding):
                 # Their tokens repeat a text that changed or is still held.
                 changed = drop_logprobs(event) or changed
             return frames, event if changed else None

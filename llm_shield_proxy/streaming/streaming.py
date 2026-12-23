@@ -8,7 +8,6 @@ and realistic synthetic unbracketed entities.
 from __future__ import annotations
 
 import asyncio
-import bisect
 import codecs
 import json as stdlib_json
 import logging
@@ -791,9 +790,9 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text = window.content_buffer
-        window.held = ""
-        return text
+        text, image, _mark = window.held
+        window.held = ("", "", "")
+        return window.vault.block_image_exfiltration(image + text) if image else text
 
 
 class _BoundedOutputCoalescer:
@@ -849,25 +848,8 @@ class _BoundedOutputCoalescer:
         return (ready,)
 
 
-# The longest piece of text a stream holds back because a Markdown image is still open in it.
-# Each chunk reads the held text again, so this also bounds the work per chunk.
+# The longest piece of text a stream holds back because a Markdown image in it is not finished.
 MAX_HELD_IMAGE = 2048
-# The address of a Markdown image or link: what `Vault.block_image_exfiltration` reads as one.
-# The group is empty when the address has not ended, or ends in white space.
-_IMAGE_ADDRESS = re.compile(r"\]\(https?://[^\s)]+(\)?)")
-
-
-def _open_image(text: str) -> int:
-    """Where the Markdown image starts that more text could complete, or -1.
-
-    That is the first "![" on the last line, after the last image there that has its whole address.
-    """
-    line = text.rfind("\n") + 1
-    opened = text.find("![", line)
-    for address in _IMAGE_ADDRESS.finditer(text, line):
-        if address[1] and -1 < opened < address.start():
-            opened = text.find("![", address.end())
-    return opened
 
 
 class SSERehydrationBuffer:
@@ -879,14 +861,15 @@ class SSERehydrationBuffer:
         self, vault: Vault, max_output_bytes: Optional[int] = None, canary: Optional[str] = None
     ) -> None:
         self.vault: Vault = vault
+        # Restored text not sent yet: a Markdown image that is not finished, whose address is
+        # checked whole. `_mark` is the "!" sent last, which a "[" may make an image.
+        self._image: str = ""
+        self._mark: str = ""
         # The model's text not sent yet, as it came: nothing restored is kept here.
         self.content_buffer: str = ""
         # The end of the model's text already sent. A stand-in at the start of the buffer is
         # read with what came before it, as in a whole reply.
         self._sent_end: str = ""
-        # Characters at the start of the buffer held only because an image is open (see
-        # `_restore_start`). The reply scan has read them, and does not read them again.
-        self._held_for_image: int = 0
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
@@ -896,89 +879,59 @@ class SSERehydrationBuffer:
         self.canary: Optional[str] = canary or None
 
     @property
-    def held(self) -> str:
+    def is_holding(self) -> bool:
+        """Whether text is not sent yet."""
+        return bool(self.content_buffer or self._image)
+
+    @property
+    def image_is_open(self) -> bool:
+        """Whether the text so far ends in a Markdown image that is not finished."""
+        return bool(self._image or (self._mark and self.content_buffer.startswith("[")))
+
+    @property
+    def held(self) -> Tuple[str, str, str]:
         """The text not sent yet, to put back after an event that failed and is sent whole."""
-        return self.content_buffer
+        return self.content_buffer, self._image, self._mark
 
     @held.setter
-    def held(self, text: str) -> None:
-        self.content_buffer = text
-        self._held_for_image = 0
+    def held(self, state: Tuple[str, str, str]) -> None:
+        self.content_buffer, self._image, self._mark = state
         self.forget_sent()
 
     def forget_sent(self) -> None:
         """For text that reached the client past this buffer: what the buffer sent last is no
-        longer what stands before its next text, which is read as the start of a text. Only a "!"
-        is kept: the client may still join it to the "[" of an image."""
-        self._sent_end = "!" if self._sent_end.endswith("!") else ""
+        longer what stands before its next text, which is read as the start of a text."""
+        self._sent_end = ""
+
+    def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
+        """`restored` after the text held before it, with its images checked as in a whole reply,
+        up to an image that is not finished. That one is held, up to MAX_HELD_IMAGE characters."""
+        text, start = self.vault.check_images(self._mark + self._image + restored)
+        if is_final:
+            start = len(text)
+        elif len(text) - start > MAX_HELD_IMAGE:
+            # No image is finished from here on, so none is cut at a later "![".
+            start = text.find("![", len(text) - MAX_HELD_IMAGE)
+            start = len(text) if start < 0 else start
+        sent = len(self._mark)
+        self._image = text[max(start, sent) :]
+        if start:
+            self._mark = "!" if not self._image and text.endswith("!") else ""
+        return text[sent:start]
 
     def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
-        """Restores the buffer up to the hold and keeps the rest, as it came.
-
-        A Markdown image that is still open is held too, so its address is checked whole. The
-        restored text says whether it is open: a stand-in may hold the ")" that ends an address.
-        """
-
-        def restore(hold: int, start: int = 0) -> Tuple[str, int]:
-            restored, consumed = self.vault.restore_prefix(
-                self.content_buffer[start:],
-                retention_length=hold,
-                max_output_bytes=self.max_output_bytes,
-                preceding=text_before_next(self._sent_end + self.content_buffer[:start]) if start else self._sent_end,
-            )
-            return restored, start + consumed
-
-        # Only the new text is read when the buffer is an open image that it cannot end.
-        known = self._held_for_image
-        if is_final or self.content_buffer[:known] == "!":
-            known = 0
-        restored, consumed = restore(retention_length, known)
-        still_open = known > 0 and "\n" not in restored and ")" not in restored
-        if known and not still_open:
-            restored, consumed = restore(retention_length)
-        ready = consumed
+        """Restores the buffer up to the hold and keeps the rest, as it came."""
+        restored, consumed = self.vault.restore_prefix(
+            self.content_buffer,
+            retention_length=retention_length,
+            max_output_bytes=self.max_output_bytes,
+            preceding=self._sent_end,
+        )
         if self.vault.token_to_original:
-            # The "!" of an image may have been sent already.
-            mark = "!" if self._sent_end.endswith("!") else ""
-            if not is_final:
-                read = mark + self.content_buffer
-                end = consumed + len(mark)
-                # The "[" after a "!" may be held already, as the start of a stand-in.
-                after = "[" if self.content_buffer.startswith("[", consumed) else ""
-                start = read.find("![", max(0, end - MAX_HELD_IMAGE), end + 1)
-                if start >= 0 and not still_open:
-                    opened = _open_image(mark + restored + after)
-                    start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened >= 0 else -1
-                # From `start` on no address is finished, so none is cut when the limit is passed.
-                if start >= 0:
-                    start = max(0, start - len(mark))
-                    restored, consumed = restore(len(self.content_buffer) - start) if start else ("", 0)
-                elif still_open:
-                    restored, consumed = restore(retention_length)
-            if "![" in mark + restored and any(address[1] for address in _IMAGE_ADDRESS.finditer(restored)):
-                restored = self.vault.block_image_exfiltration(mark + restored)[len(mark) :]
+            restored = self._hold_unfinished_image(restored, is_final)
             self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
         self.content_buffer = self.content_buffer[consumed:]
-        self._held_for_image = ready - consumed
         return restored
-
-    def _place_in_buffer(
-        self, opened: int, read: str, first: int, end: int, restore: Callable[[int], Tuple[str, int]]
-    ) -> int:
-        """The first "![" of `read[first:end]` that is not before place `opened` of its restored text, or -1.
-
-        `first` is the first "![" there, and most often the answer. `read` is the buffer, after the "!" sent before it, if any.
-        """
-        mark = len(read) - len(self.content_buffer)
-
-        def place(at: int) -> int:
-            return mark + len(restore(len(read) - at)[0]) if at else 0
-
-        if place(first) >= opened:
-            return first
-        starts = [first + match.start() for match in re.finditer(r"!\[", read[first:end])]
-        found = bisect.bisect_left(starts, opened, key=place)
-        return starts[found] if found < len(starts) else -1
 
     def _response_retention_length(self, text: str) -> int:
         """Characters to hold back so a detectable value cannot straddle the boundary.
@@ -1095,15 +1048,13 @@ class SSERehydrationBuffer:
         one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
-            held = min(len(self.content_buffer), MAX_HELD_IMAGE)
             self.content_buffer += delta_text
 
             if self.canary and text_holds_canary(self.content_buffer, self.canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
 
-            # Enforce maximum safety length on the buffer. Text held for an open image does not
-            # make a chunk too long that would be read without it.
-            if len(self.content_buffer) > 64 * 1024 + held:
+            # Enforce maximum safety length on the buffer
+            if len(self.content_buffer) > 64 * 1024:
                 raise StreamCapacityExceeded("SSE buffer exceeded maximum safety threshold (backpressure protection)")
 
             # Fast path: with nothing to restore and no response scan, there is no work.
@@ -1124,17 +1075,15 @@ class SSERehydrationBuffer:
                 # Widen the hold-back so a MODEL-originated value cannot straddle the
                 # emit boundary. The vault bound covers only this session's own
                 # tokens, and a value the model invented is not among them.
-                scanned = self._held_for_image
                 retention_length = max(
-                    retention_length, self._response_retention_length(self.content_buffer[scanned:])
+                    retention_length, self._response_retention_length(self.content_buffer)
                 )
                 # Everything from here on is unscanned and must stay held below.
                 response_hold = retention_length
                 scanned_to = len(self.content_buffer) - retention_length
-                if scanned_to > scanned:
+                if scanned_to > 0:
                     self.content_buffer = (
-                        self.content_buffer[:scanned]
-                        + self._redact_model_originated(self.content_buffer[scanned:scanned_to])
+                        self._redact_model_originated(self.content_buffer[:scanned_to])
                         + self.content_buffer[scanned_to:]
                     )
 
@@ -1167,24 +1116,21 @@ class SSERehydrationBuffer:
                     self.content_buffer = self.content_buffer[-retention_length:]
                     emitted_parts.append(emitted)
 
-        if is_final and self.content_buffer:
+        if is_final and self.is_holding:
             # The retained tail has never been scanned. At end of stream no further
             # context is coming, so scan it now or it leaves the proxy unexamined --
             # which is exactly where a value deliberately placed at the end would sit.
             # This holds on the final call too: a caller that passes its last text with
             # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
             if settings.ENABLE_RESPONSE_PII_REDACTION:
-                scanned = self._held_for_image
-                self.content_buffer = self.content_buffer[:scanned] + self._redact_model_originated(
-                    self.content_buffer[scanned:]
-                )
+                self.content_buffer = self._redact_model_originated(self.content_buffer)
             if one_pass:
                 emitted_parts.append(self._restore_start(0, is_final=True))
             else:
                 emitted_parts.append(self.vault.rehydrate(self.content_buffer, retention_length=0))
             self.content_buffer = ""
         if is_final:
-            self._sent_end = ""
+            self._sent_end = self._mark = ""
 
         return "".join(emitted_parts)
 
@@ -1264,7 +1210,7 @@ async def rehydrate_sse_stream(
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
         # fails is then sent whole, so its text is taken out of the windows again.
-        held_before: Dict[_WindowKey, str] = {}
+        held_before: Dict[_WindowKey, Tuple[str, str, str]] = {}
 
         def _buffer_for(key: _WindowKey) -> SSERehydrationBuffer:
             """The retention window for one channel, created on first sight."""
@@ -1617,7 +1563,7 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.held = held_before.get(window_key, "")
+                    window.held = held_before.get(window_key, ("", "", ""))
             if data:
                 _sent_past_windows()
             return await _restore_unread(data, received, sibling_tails)
@@ -1956,7 +1902,7 @@ async def rehydrate_sse_stream(
                                     for choice, as_received in with_logprobs:
                                         # Tokens of a text that changed, or that is still held.
                                         index = _entry_index(choice)
-                                        held = any(w.content_buffer for key, w in buffers.items() if key[0] == index)
+                                        held = any(w.is_holding for key, w in buffers.items() if key[0] == index)
                                         changed = held or event_json(without_logprobs(choice)) != as_received
                                         match_text(choice, changed, _restore_whole)
                                     if sibling_buffer is None:

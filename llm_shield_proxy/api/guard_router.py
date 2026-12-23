@@ -66,7 +66,7 @@ from llm_shield_proxy.engines.vault import (
     vault_store,
 )
 from llm_shield_proxy.security.credentials import match_configured_key
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
+from llm_shield_proxy.streaming.streaming import MAX_HELD_IMAGE, SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -732,7 +732,14 @@ async def guard_rehydrate_stream(
         logger.error("guard.rehydrate_stream failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
-    return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
+    kept = buffer.content_buffer
+    if buffer.image_is_open:
+        # The carry is the model's own text, so the step that opens an image is kept whole.
+        if len(carry) + len(text) <= MAX_HELD_IMAGE:
+            emitted, kept = "", carry + text
+        else:
+            emitted += buffer.held[1]
+    return JSONResponse(content={"text": emitted, "carry": kept})
 
 
 # The real guard routes. Any other path under /v1/guard/, or one that ends in a guard
