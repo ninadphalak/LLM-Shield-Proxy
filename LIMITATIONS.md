@@ -94,7 +94,8 @@ reports may add narrower constraints; none should imply a broader assurance than
     the heading of a table with two or more columns (`name,ssn`) does not. So a label that stands over
     other text in the model's message (`Phone numbers`, then `Ana has none.`) still makes a number in
     the next short message look like an answer, and it is replaced.
-    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    Not caught: a question that names no kind of number ("What's your number?"), a list after a
+    request (`Please provide:`) whose lines have no `-`, `*` or number in front, an answer that
     comes after the model has said something else, the requests of a batch, and a conversation sent
     as one string.
 
