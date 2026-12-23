@@ -71,8 +71,9 @@ def test_a_number_under_the_heading_of_any_table_is_replaced(table, between, tab
         f"phone\tvisits\tcity\n{PHONE}\t12\tReno\n\n\tname\tssn\n0\tGrace\t{SSN}\n",
         f"| phone | visits | city |\n|---|---|---|\n| {PHONE} | 12 | Reno |\n\n| # | name | ssn |\n|---|---|---|\n| 1 | Grace | {SSN} |",
         f"Here is the phone list, as asked:\nname,ssn\nGrace,{SSN}\n",
+        f"city,phone,visits\nReno,{PHONE},12\n\nname,Q1 2025,ssn\nGrace,12,{SSN}\n",
     ],
-    ids=["CRLF", "quotes", "tabs, first heading empty", "a # column", "a sentence before the first table"],
+    ids=["CRLF", "quotes", "tabs, first heading empty", "a # column", "a sentence before the first table", "a year in a heading"],
 )
 def test_other_forms_of_a_second_heading(text, httpx_mock):
     sent = _forwarded(text, httpx_mock)
