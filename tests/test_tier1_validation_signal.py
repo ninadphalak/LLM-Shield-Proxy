@@ -6,8 +6,7 @@ Those results are deliberately retained because issuer tables and checksums cann
 prove a card-shaped value is non-PII.
 
 Likewise, a bare 12--15 digit value can be an international telephone number written
-without a leading plus. Punctuation is not an enforcement boundary, so native PHONE
-matches are never dropped by structural classification either.
+without a leading plus, so structural classification never drops a native PHONE match.
 
 The false positives are deliberate and are NOT a bug to be optimised away:
 
@@ -23,10 +22,11 @@ The false positives are deliberate and are NOT a bug to be optimised away:
 
 The coverage floor is the point of the design: Luhn alone is never a gate, because a real
 card with one transposed digit fails Luhn and must never reach an upstream. Since 1.13.0
-one narrow case is sent unchanged in request text by default (REDACT_LOOKALIKES=false): a
+two cases are sent unchanged in request text by default (REDACT_LOOKALIKES=false): a
 card-shaped number whose digits start no known issuer prefix, that fails Luhn, and that has
-no card word ("card", "visa", "payment", ...) near it. That takes three strings below off
-the list; REDACT_LOOKALIKES=true puts them back.
+no card word ("card", "visa", "payment", ...) near it; and a bare number that is no US or
+Canadian phone number, with no phone, identity or card word near it. That takes six strings
+below off the list; REDACT_LOOKALIKES=true puts them back.
 """
 
 from __future__ import annotations
@@ -107,8 +107,8 @@ def _over_redaction(engine):
 def test_over_redaction_rate_on_ordinary_business_text(engine):
     """Record the honest precision cost of keeping every plausible card shape."""
     dirty, spans = _over_redaction(engine)
-    assert dirty == 14, f"documented corpus result changed: {dirty}/{len(NON_PII)} strings"
-    assert spans == 15, f"documented corpus result changed: {spans} spans"
+    assert dirty == 11, f"documented corpus result changed: {dirty}/{len(NON_PII)} strings"
+    assert spans == 12, f"documented corpus result changed: {spans} spans"
 
 
 def test_redact_lookalikes_restores_the_1_12_rate(engine, monkeypatch):
