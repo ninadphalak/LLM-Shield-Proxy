@@ -30,7 +30,7 @@ from pydantic import TypeAdapter, ValidationError
 from llm_shield_proxy.adapters.provider_factory import resolve_provider
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
-from llm_shield_proxy.core.policy_file import ROLE_KEYS, PolicyFileError, read_policies
+from llm_shield_proxy.core.policy_file import ROLE_KEYS, PolicyFileError, _names, read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
 from llm_shield_proxy.engines.masking import MaskingMode
@@ -260,7 +260,8 @@ def _loads(path: Path, name: str, value: object) -> bool:
     return True
 
 
-@pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *MASKING_NAMES, "ALLOWED_MASKING_MODES"}))
+# _names() holds every name a role can hold, so one that is added there only cannot be missed.
+@pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *_names()}))
 def test_every_name_is_checked_for_its_words_or_listed_as_not_checked(tmp_path, name):
     checked = name != "ALLOWED_ISSUERS" and not _loads(tmp_path / "policies.yaml", name, "no-word-of-any-setting")
     assert checked is not (name in NOT_CHECKED), "check its words (policy_file._words) or add it to NOT_CHECKED"

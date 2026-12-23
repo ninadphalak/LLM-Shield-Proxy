@@ -65,7 +65,8 @@ Put `"off"` in quotes for `DOCUMENT_SCAN` and `REFERENCE_FIELD_SCAN`, because YA
 
 No other value is checked. It is used as written. Write true and false settings without quotes, because
 `"false"` in quotes counts as on. The start does not stop for an unknown word in `egress_mode`, which then acts
-as `ALLOWLIST_ONLY`, or in `allowed_masking_modes`, where it allows nothing.
+as `ALLOWLIST_ONLY` (with nothing after the colon it acts as `DEFAULT_BLOCK`, the default), or in
+`allowed_masking_modes`, where it allows nothing.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
