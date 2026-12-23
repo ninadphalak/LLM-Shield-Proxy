@@ -11,6 +11,7 @@ import json
 import random
 import re
 import time
+import tracemalloc
 from typing import List
 
 import pytest
@@ -306,9 +307,20 @@ def test_one_long_line_is_checked_in_linear_time(piece):
     assert time.perf_counter() - started < 1.0  # a few milliseconds; seconds when every "![" reads the line again
 
 
-def test_no_group_of_the_image_pattern_is_possessive():
-    """Python 3.11.0 to 3.11.4 compile `(...)*+` and `(?>...)` and then match some of them wrongly
-    (python/cpython#106052). With `*+` on the group, those versions find no finished image."""
-    possessive_group = re.compile(r"(?<!\\)\)(?:[*+?]|\{[\d,]*\})\+|\(\?>")
-    assert possessive_group.search("(?:a|b)*+") and possessive_group.search("(?>a)")
-    assert not possessive_group.search(vault_module._IMAGE.pattern)
+def test_the_image_pattern_repeats_no_group():
+    """Python 3.11.0 to 3.11.4 match a possessive group, `(...)*+`, wrongly (python/cpython#106052) and
+    found no finished image with one. A plain group, `(...)*`, takes memory for every round."""
+    repeated_group = re.compile(r"(?<!\\)\)(?:[*+]|\{)|\(\?>")
+    assert all(repeated_group.search(pattern) for pattern in ("(?:a|b)*+", "(?:a|b)*", "(a){2,}", "(?>a)"))
+    assert not repeated_group.search(vault_module._ADDRESS.pattern)
+
+
+def test_a_long_line_takes_little_memory_to_check():
+    vault = _vault()
+    text = "![" + "a]" * 250_000
+    tracemalloc.start()
+    try:
+        assert vault.check_images(text) == (text, 0)
+        assert tracemalloc.get_traced_memory()[1] < 4 * len(text)  # 75 times the text with a plain group
+    finally:
+        tracemalloc.stop()

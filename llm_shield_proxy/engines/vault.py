@@ -383,16 +383,10 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 
-# A Markdown image with an http(s) address or, with no second group, the rest of a line after a
-# "![" that no such address follows. The image text runs to the first address that ends in ")":
-# an address that does not is part of it, and is read once. The group is not repeated with "*+":
-# Python 3.11.0 to 3.11.4 match that wrongly (python/cpython#106052). What follows the group always
-# matches where it stops, so nothing is tried twice.
-_IMAGE = re.compile(
-    r"!\[((?:[^\]\n]++|\]\(https?://[^\s)]++(?!\))|\](?!\(https?://[^\s)]))*)"
-    r"(?:\]\((https?://[^\s)]++)\)|$)",
-    re.MULTILINE,
-)
+# An http(s) address after "](", with ")" as the second group when it ends in one, or a line break.
+# No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
+# (python/cpython#106052), and a plain one takes memory for every round.
+_ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
@@ -1029,21 +1023,25 @@ class Vault:
 
     def check_images(self, text: str) -> Tuple[str, int]:
         """`text` with the address of each Markdown image that could carry a value out replaced,
-        and where in it an image starts that more text could still finish (its length if none)."""
-        if "![" not in text:
-            return text, len(text)
-        unfinished = 0
+        and where in it an image starts that more text could still finish (its length if none).
 
-        def checked(image: re.Match[str]) -> str:
-            nonlocal unfinished
-            address = image[2]
-            if address is None:
-                unfinished = len(image[0]) if image.end() == len(text) else 0
-            elif "?" in address or "leak" in address.lower() or self._holds_a_value(address):
-                return f"![{image[1]}]([IMAGE_EXFILTRATION_BLOCKED])"
-            return image[0]
-
-        result = _IMAGE.sub(checked, text)
+        An image runs from a "![" to the first address on its line that ends in ")". The text is
+        read once: an address that does not end so is passed over whole.
+        """
+        pieces: list[str] = []
+        done = 0
+        at = image = text.find("![")
+        while image >= 0 and (found := _ADDRESS.search(text, at)):
+            at = found.end()
+            address = found[1]
+            if address and not found[2]:
+                continue
+            if address and ("?" in address or "leak" in address.lower() or self._holds_a_value(address)):
+                pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
+                done = found.end(1)
+            at = image = text.find("![", at)
+        unfinished = len(text) - image if image >= 0 else 0
+        result = "".join(pieces) + text[done:]
         return result, len(result) - unfinished
 
 
