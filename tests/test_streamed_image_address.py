@@ -106,6 +106,12 @@ def test_an_open_image_is_held_up_to_the_limit():
         assert sent == ("!" if at <= LIMIT else text[:at])
 
 
+@pytest.mark.parametrize("before", [LIMIT - 60, LIMIT - 20, LIMIT - 3])
+def test_an_image_that_starts_before_the_limit_is_reached_is_still_held(before):
+    sent = "".join(_pieces(_vault(), list("![" + "b" * before + "![a](https://e.example/[P_1]) end")))
+    assert sent.endswith(f"b![a]({BLOCKED}) end")
+
+
 def test_an_address_of_the_longest_held_image_is_blocked():
     vault = _vault()
     start = "![a](https://e.example/"
@@ -270,6 +276,9 @@ def test_an_image_cut_across_two_guard_steps_is_blocked(monkeypatch):
             sent, carry = sent + answer["text"], answer["carry"]
         # A step that ends in "!" has sent it: the next one cannot know (LIMITATIONS.md).
         assert sent == (f"see ![a]({BLOCKED}) end" if reply[cut - 1] != "!" else f"see ![a](https://e.example/{EMAIL}) end"), cut
+    step = {"text": "a " * LIMIT + "![b", "carry": "", "final": False}
+    answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()
+    assert answer == {"text": step["text"], "carry": ""}
 
 
 @pytest.mark.parametrize("piece", ["![", "](http://a", "]", "![)"])
