@@ -1261,14 +1261,26 @@ def labeled_field_kind(label: Any) -> Optional[str]:
 
 # The label of the JSON field whose string value the engine is scanning (request_walk), or None.
 _FIELD_LABEL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("labeled_field", default=None)
+# names_a_number of the JSON field whose string value the engine is scanning: whether its name says
+# what a bare number is ("phone", "contactMobile", "national_id", "tax"; see _lookalike).
+_FIELD_NAMES_A_NUMBER: contextvars.ContextVar[str] = contextvars.ContextVar("number_field", default="")
 
 
 @contextmanager
 def field_label(label: Any) -> Iterator[None]:
     """Scan the string value of a JSON field named `label`: when the label names a password or
-    a key, the whole value is replaced as one (see _field_label_span)."""
+    a key, the whole value is replaced as one (see _field_label_span). A label that names a phone
+    or an identity number is remembered for _lookalike."""
     if labeled_field_kind(label) is None:
-        yield
+        named = names_a_number(label)
+        if named:
+            number = _FIELD_NAMES_A_NUMBER.set(named)
+            try:
+                yield
+            finally:
+                _FIELD_NAMES_A_NUMBER.reset(number)
+        else:
+            yield
         return
     reset = _FIELD_LABEL.set(label)
     try:
@@ -2079,17 +2091,71 @@ _PRIVATE_HOST_SUFFIXES = frozenset({"internal", "local", "localhost", "localdoma
 
 # Words that say a nearby bare number is a phone, or a US, Canadian or tax identity number.
 # A number with one of these near it is replaced whatever its shape.
+# Latin letters, for the end of a word: "tel" is no part of "h\u00f4tel".
+_LATIN = r"a-z\u00e0-\u00f6\u00f8-\u024f"
 _PHONE_WORDS = re.compile(
-    r"(?i)(?<![a-z])(?:phone|tel|telephone|call|calling|mobile|cell|whatsapp|sms|text me|fax|dial|"
-    r"ring|contact|reach me|landline)(?![a-z])"
+    r"(?i)(?<![" + _LATIN + r"])(?:"
+    r"(?:tele|cell|mobile|work|home|hand|office)?phones?(?:no|nr|num|number)?|"
+    r"(?:tel|mob|mobile|cell|fax|contact)(?:no|nr|num|number)|"
+    r"tel|t\u00e9l|mobile|mob|mbl|cel|celular|cellulare|mobiel|m[o\u00f3]vil|landline|msisdn|gsm|whatsapp|viber|imessage|"
+    r"wa\.me|fax|sms|dial|ring|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
+    r"(?:handy|mobil|mobilfunk|telefon|telefoon|fax|ruf)(?:nr|nummer)|mobil|"
+    r"t[e\u00e9]l[e\u00e9](?:f|ph)[o\u00f3]+n[a-z]{0,9}|"
+    # Not "rpc call took 1204500 us", "call_id", "cell_count" or "contact center", but "contact center: ".
+    r"(?<!rpc )(?<!api )(?<!tool )(?<!http )(?<!system )(?<!function )call(?![ _-]?(?:took|ids?|counts?|duration|time|volume|"
+    r"stack|returned|completed|failed|finished|(?:log|cent(?:er|re))(?!\"? ?:)))|"
+    r"cell(?![ _-]?(?:has|ids?|counts?|lines?|types?|size))|contact(?![ _-]?(?:ids?|counts?|cent(?:er|re)(?!\"? ?:)))"
+    r")(?![" + _LATIN + r"])"
+    r"|(?<![\u0400-\u04ff])(?:\u0442\u0435\u043b|\u043c\u043e\u0431|\u0442\u0435\u043b\u0435\u0444\u043e\u043d|"
+    r"\u043c\u043e\u0431\u0438\u043b\u044c\u043d\u044b\u0439)(?![\u0400-\u04ff])"
+    r"|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|\u0647\u0627\u062a\u0641|"
+    r"\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb(?:\u03ad\u03c6\u03c9\u03bd\u03bf)?|[\u260e\u260f\u2706\U0001f4de\U0001f4f1\U0001f4f2]"
+    # One capital letter with its colon, right before the number, as in the signature of a mail.
+    r"|(?-i:(?:\A|[^\w.-])[MTPF]\.?: ?\Z)"
+    # Part of a name in camel case: "homePhone", "phoneNumber". An iPhone is none.
+    r"|(?-i:(?<=[a-z][a-z])(?:Phone|Mobile|Fax|Tel)(?![a-z])|(?<![A-Za-z])(?:[pP]hone|[mM]obile|[fF]ax|[tT]el)(?=[A-Z][a-z]))"
 )
 _IDENTITY_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:ssn|ssns|social|security|sin|tin|itin|ein|taxpayer|tax id|tax number|"
-    r"national id|id number|identity|tax|taxes|irs|w-2|w2|1099)(?![a-z])"
+    r"national id|id number|identity|tax|taxes|irs|w-2|w2|(?<![0-9.,])1099(?![0-9]))(?![a-z])"
 )
 _CARD_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:card|cards|visa|mastercard|amex|discover|cc|ccn|pan|credit|debit|payment|"
     r"billing|charge)(?![a-z])"
+)
+# The words that say a bare number is an identity, account or card number whatever its length. Tax
+# and payment words are not among them: "Tax 1204500" is an amount.
+_NUMBER_WORDS = re.compile(
+    r"(?i)(?<![" + _LATIN + r"])(?:"
+    r"ssns?|ss ?\#|ss[ _]?(?:no|num|number)|s\.s\.n|soc(?:ial)?[ ._]{0,2}sec(?:urity)?(?:[ ._]{0,2}(?:no|num|number))?|"
+    r"sin(?!\()|tin|itin|f?ein|w-?9|taxpayer|tax[ _-]?(?:payer[ _-]?)?(?:id|no|number)|steuer[ _-]?(?:id|nr|nummer)|"
+    r"steueridentifikationsnummer|idnr|"
+    r"national[ _-]?(?:id|identity|insurance)|id[ _-]?(?:no|num|number|card)|identification[ _]?number|identity|"
+    r"nhs[ _](?:no|number)|aadhaar|aadhar|cpf|cnpj|pesel|dni|nif|bsn|burgerservicenummer|curp|c[e\u00e9]dula|cuit|kimlik|"
+    r"personn(?:umme)?r|f[\u00f8o]dselsnummer|s[e\u00e9]curit[e\u00e9] sociale|personal[ _]?number|"
+    r"passport|passeport|pasaporte|reisepass|licen[cs]e[ _]?(?:no|number)|driv(?:er'?s?|ing)[ _]?licen[cs]e|"
+    r"medicare|medicaid|mrn|(?:customer|client|patient|member|employee|emp|student|citizen)[ _-]?(?:id|no|num|number)|"
+    r"(?:policy|insurance|routing)[ _-]?(?:no|num|number)|acct|bank account|account[ _]?(?:no|num|number|id)|iban|"
+    r"konto(?:nr|nummer)?|a/c|cuenta|num[e\u00e9]ro de compte|"
+    # The words before a number only, or alone in a heading: "an account of 1204500 rows" is none.
+    r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
+    # In JSON, over a list, one level down, or with a name before the number in the string.
+    r"(?:account|nhs|nir|rut|cpr)\\?\" ?: ?(?:\{ ?\\?\"(?:value|number|raw|formatted|digits)\\?\" ?: ?)?[^:\n]{0,32}\Z|"
+    r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![" + _LATIN + r"])"
+    r"|(?-i:(?<=[a-z])SSN(?![a-z]))"  # "employeeSSN"
+)
+# In lower case, a part of every word of the four sets: finds in a long table, much faster than the
+# words themselves, where one of them can be. Short parts end a word, for speed.
+_WORD_PART = re.compile(
+    r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
+    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
+    r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
+    r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|\u260e|\u260f|\u2706|\U0001f4de|\U0001f4f1|\U0001f4f2|"
+    r"ssn|ss ?\#|ss[ _]?n|soc|s\.s\.|security|sin(?![a-z])|tin(?![a-z])|ein(?![a-z])|w-?9|w-?2|1099|tax|irs|steuer|national|nummer|personnr|"
+    r"id[ _-]?n|id[ _-]?card|identi|nhs|customer|client|patient|member|employee|emp(?![a-z])|emp[ _-]?[in]|student|citizen|policy|"
+    r"insurance|routing|personal|"
+    r"aadha|cpf|cnpj|pesel|dni|nif|bsn|curp|dula|cuit|kimlik|passe?port|reisepass|pasaporte|licen|medic|mrn|acct|account|compte|"
+    r"iban|konto|a/c|cuenta|nir(?![a-z])|rut(?![a-z])|cpr|card|visa|amex|discover|cc(?![a-z])|ccn|pan(?![a-z])|credit|debit|payment|billing|charge"
 )
 _CONTEXT_BEFORE = 48
 _CONTEXT_AFTER = 24
@@ -2105,11 +2171,286 @@ def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
     return words.search(before) is not None or words.search(after) is not None
 
 
-def _lookalike(text: str, span: _Span) -> bool:
+def names_a_number(label: Any) -> str:
+    """"any" when `label`, the name of a JSON field, names a phone, identity or card number, "nine"
+    when it names one only for nine digits ("tax"), else ""."""
+    if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS or _WORD_PART.search(label.lower()) is None:
+        return ""
+    return "any" if _says_a_number(label, False) else "nine" if _says_a_number(label, True) else ""
+
+
+def _says_a_number(words: str, nine: bool) -> bool:
+    """Whether `words` name a phone, identity, account or card number. Nine digits may be an SSN or a
+    tax id, so for them more words count ("Tax", "Payment"), as they do on the same line."""
+    sets = (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if nine else (_PHONE_WORDS, _NUMBER_WORDS)
+    return any(one.search(words) is not None for one in sets)
+
+
+# A line longer than this is no heading and no row of a table.
+_MAX_ROW_CHARS = 2_000
+_MAX_HEADING_CHARS = 60
+_QUOTED_CELL = r'[ ]*"(?:[^"]|"")*"[ ]*(?=%s|\Z)|[^%s]*'
+_CELLS = {joint: re.compile(_QUOTED_CELL % (re.escape(joint), re.escape(joint))) for joint in "\t|,;"}
+# "Fax 555 0132" is no heading: the word is about the number next to it.
+_HOLDS_A_VALUE = re.compile(r"(?i)(?<![0-9])(?<!form )[0-9]{3}")  # not "Form 1099"
+# A line that starts with a number, after a list mark or a quote.
+_NUMBER_LINE = re.compile(r"[^A-Za-z0-9\n]{0,8}[0-9]")
+# The same under a label that ends with a colon, where a name may come first: "Ana Lopez 5550132".
+_NAMED_NUMBER_LINE = re.compile(r"[^0-9\n]{0,48}[0-9]")
+
+
+def _cells(line: str, joint: str) -> List[Tuple[int, int]]:
+    """Where the cells of a table row are in `line`. A joint inside double quotes joins nothing."""
+    if '"' in line:
+        found = [match.span() for match in _CELLS[joint].finditer(line)]
+        # An empty match right after a cell is the end of that cell, not a cell of its own.
+        return [cell for at, cell in enumerate(found) if not at or cell[0] > found[at - 1][1]]
+    cells, start = [], 0
+    for cell in line.split(joint):
+        cells.append((start, start + len(cell)))
+        start += len(cell) + 1
+    return cells
+
+
+def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int, int]]:
+    """The parts of `text` under a heading that names a phone, identity, account or card number, in
+    text order. `places`: where a word of one can be. `nine`: for a number of nine digits.
+
+    A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
+    after it, or a short line of its own over the number that starts the next line (with a colon at its
+    end: over the first number of the next line). A table ends where the number of cells changes. Its rows are not read as headings again, so each line is read once.
+    """
+    found: List[Tuple[int, int]] = []
+    done = 0  # the text before this is read
+    for place in places:
+        if place < done:
+            continue
+        line_start = text.rfind("\n", done, place) + 1 or done
+        line_end = text.find("\n", place)
+        if line_end < 0:
+            break
+        done = line_end + 1
+        if line_end - line_start > _MAX_ROW_CHARS:
+            continue
+        line = text[line_start:line_end]
+        joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
+        heading = _cells(line, joint)
+        columns = [
+            at
+            for at, (first, last) in enumerate(heading)
+            if last - first <= _MAX_HEADING_CHARS
+            and _says_a_number(line[first:last], nine)
+            and _HOLDS_A_VALUE.search(line[first:last]) is None
+        ]
+        blank_line = False
+        number_line = _NAMED_NUMBER_LINE if line.rstrip().endswith(":") else _NUMBER_LINE
+        while columns and done < len(text):
+            row_end = text.find("\n", done, done + _MAX_ROW_CHARS)
+            if row_end < 0:
+                if len(text) - done > _MAX_ROW_CHARS:
+                    break
+                row_end = len(text)
+            row = text[done:row_end]
+            if len(heading) == 1:
+                number = number_line.match(row)
+                if number is not None:
+                    found.append((done, done + number.end()))  # the first number of the line only
+                elif row.strip() or blank_line:
+                    break
+                blank_line = True  # one between the label and the first number
+            elif row.strip(" -+:=|\r"):  # not the line under a heading
+                cells = _cells(row, joint)
+                if len(cells) != len(heading):
+                    break
+                found += [(done + cells[at][0], done + cells[at][1]) for at in columns]
+            done = row_end + 1
+    return found
+
+
+class _WordsAbout:
+    """The words of one text that say what its numbers are. What is asked of the whole text (where
+    such a word can be, and what is under a heading) is asked once, by the first number."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        # Where a word can be (_WORD_PART), in text order.
+        self.places: Optional[List[int]] = None
+        # _labeled_columns, for a number of nine digits and for any other.
+        self.columns: Dict[bool, List[Tuple[int, int]]] = {}
+
+    def _places(self) -> List[int]:
+        if self.places is None:
+            lowered = self.text.lower()
+            if len(lowered) != len(self.text):  # a letter that is two in lower case
+                lowered = "".join(one if len(one := letter.lower()) == 1 else letter for letter in self.text)
+            self.places = [part.start() for part in _WORD_PART.finditer(lowered)]
+        return self.places
+
+    def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
+        """Whether a word of one of the sets is near text[start:end] (_near)."""
+        places = self._places()
+        at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
+        if at == len(places) or places[at] >= end + _CONTEXT_AFTER:
+            return False
+        return any(_near(self.text, start, end, words) for words in word_sets)
+
+    def say(self, start: int, end: int, nine: bool) -> bool:
+        """Whether a word near text[start:end] or the heading over it says it is a phone, identity,
+        account or card number (_says_a_number)."""
+        if self.near(start, end, _PHONE_WORDS, _NUMBER_WORDS, *((_IDENTITY_WORDS, _CARD_WORDS) if nine else ())):
+            return True
+        columns = self.columns.get(nine)
+        if columns is None:
+            columns = self.columns[nine] = _labeled_columns(self.text, self._places(), nine)
+        if not columns:
+            return False
+        at = bisect.bisect_right(columns, (start, len(self.text))) - 1
+        return at >= 0 and start < columns[at][1]
+
+
+# A phone shape that may hold a number of any kind: digits, in groups joined by a space or a dot.
+# With " x 12" after it, it is a factor.
+_PLAIN_NUMBER = re.compile(r"\(?([0-9]+(?:[ .][0-9]+)*)(?: ?[xX] ?[0-9]+)?")
+_US_PHONE_DIGITS = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
+_TRUNK_PHONE_DIGITS = re.compile(r"0[1-9][0-9]{8,10}")
+# Country codes (ITU-T E.164), for a number in groups with no "+".
+_COUNTRY_CODE = re.compile(
+    r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
+)
+# The bounds of 32-bit integers.
+_INTEGER_LIMITS = frozenset({"2147483647", "2147483648", "4294967295", "4294967296"})
+# A time in milliseconds since 1970, from 2017 to 2033.
+_MILLISECONDS = re.compile(r"1[5-9][0-9]{11}")
+_DECIMALS_AFTER = re.compile(r"\.[0-9]")
+_AMOUNT_BEFORE = re.compile(r"[$\u20ac\u00a3\u00a5] ?\Z")
+# The status in an access log, before the size and the time ('" 404 3993815').
+_HTTP_STATUS = re.compile(r"20[0-6]|4(?:0[0-9]|1[0-8]|2[2-9])|50[0-5]")
+# A mobile number with its country code in one run, no "+": India, the United Kingdom, Germany,
+# France, Spain, Italy and China. Few other numbers of 11 to 13 digits start like one.
+_MOBILE_WITH_COUNTRY_CODE = re.compile(
+    r"91[6-9][0-9]{9}|447[0-9]{9}|491[5-7][0-9]{8}|3(?:3[67]|4[67])[0-9]{8}|393[0-9]{9}|861[3-9][0-9]{9}"
+)
+# A phone in groups that is long enough for the card shape: "0049 151 12345678", "86 138 1234 5678".
+_LONG_PHONE_IN_GROUPS = re.compile(
+    r"00(?:" + _COUNTRY_CODE.pattern + r")(?:[ -][0-9]{1,9}){1,5}|86 1[3-9][0-9] [0-9]{4} [0-9]{4}|49 1[5-7][0-9] [0-9]{8}"
+)
+# Groups a phone is written in where the digits alone do not tell: "210 123 4567", "333 1234567",
+# and the start of "138 1234 5678" and "852 9123 4567", of which the pattern takes two groups.
+_PHONE_GROUPS = re.compile(r"[2-9][0-9]{2}([ .])[0-9]{3}\1[0-9]{4}|(?:3[0-9]{2}|210) [0-9]{7}")
+_THIRD_GROUP = re.compile(r" [0-9]{4}(?![0-9])")
+# The digits before belong to another number: a time, a version, an amount.
+_NUMBER_BEFORE = re.compile(r"[0-9][.:,]\Z")
+# The first part of a phone, which its pattern did not take: "+49 (0) ", "(09) ", "020 ".
+_PHONE_BEFORE = re.compile(
+    r"(?:(?<![0-9)] )(?<![0-9)])\+[1-9][0-9]{0,3}[ ().\-/]{1,3}(?:0\)[ ]?)?(?:[0-9]{1,5}[ .\-/])?"
+    r"|\([0-9]{2,5}\)[ ]?|(?<![0-9:.,/\-])0[0-9]{1,4}[ /\-])\Z"
+)
+
+
+def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
+    """Whether a phone shape of digits, spaces and dots only has no more of a phone than its length.
+
+    A phone number is told by its digits (a US or Canadian number, a trunk 0 or, in groups, a
+    country code before ten digits) or by what is written right before it ("+", "(09) ").
+    """
+    if matched.isascii() and matched.isdigit():
+        number = matched
+        groups = [matched]
+    else:
+        shape = _PLAIN_NUMBER.fullmatch(matched)
+        if shape is None:
+            return False
+        number = shape.group(1)
+        groups = re.split("[ .]", number)
+    if "x" in matched.lower() and " x " not in matched.lower():
+        return False  # "5550132x204" is a phone with its extension, "1500000 x 12" a product
+    before = text[max(0, start - 24) : start]
+    if before.endswith((" ", ")", "-", "/", ".")) and _PHONE_BEFORE.search(before) is not None:
+        return False
+    digits = "".join(groups)
+    if before.endswith(("+", "+(")) and len(digits) > 7:
+        return False
+    if len(groups) == 2 and "." in number and len(groups[0]) != 6 and groups[0][0] + groups[0][1:2] != "00":
+        # "37.7749295", "1204500.5001"; "0161.4960000" starts with a trunk 0.
+        return groups[0][0] != "0" or len(groups[0]) == 1
+    if len(groups) > 1 and "." not in number and _NUMBER_BEFORE.search(before) is not None:
+        # "HTTP/1.1 200 1534", "10:11:05 200 1534": the first group is the end of another number.
+        groups = groups[1:]
+        digits = "".join(groups)
+    if len(groups) == 1:
+        if digits in _INTEGER_LIMITS or _DECIMALS_AFTER.match(text, end) or _AMOUNT_BEFORE.search(before):
+            return True
+        phones = (_US_PHONE_DIGITS, _TRUNK_PHONE_DIGITS, _MOBILE_WITH_COUNTRY_CODE)
+        return all(phone.fullmatch(digits) is None for phone in phones)
+    status = _HTTP_STATUS.fullmatch(groups[0]) is not None or before.endswith('" ')
+    if _US_PHONE_DIGITS.fullmatch(digits) is not None:
+        return len(groups[1]) == 7 and status
+    if _PHONE_GROUPS.fullmatch(number) is not None:
+        return status
+    if digits[0] != "0" and len(digits) == 7 and _THIRD_GROUP.match(text, end) is not None:
+        return _COUNTRY_CODE.fullmatch(groups[0]) is None and not "130" <= groups[0] <= "199"
+    if digits[0] == "0":
+        return len(groups[0]) == 1 and _TRUNK_PHONE_DIGITS.fullmatch(digits) is None
+    return len(digits) != len(groups[0]) + 10 or _COUNTRY_CODE.fullmatch(groups[0]) is None
+
+
+# The phone shape within one line and one cell: the pattern also takes a tab or a line break
+# between groups, and joins the numbers of two cells or two lines.
+_PHONE_IN_A_CELL = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + _PHONE_1_8.replace(r"\s", " ")
+    + r"(?:" + _PHONE_EXTENSION + r")?"
+    + _ASCII_RIGHT_BOUNDARY
+)
+_CELL_BREAK = re.compile(r"[^\S ]")
+_FOUR_FOUR_ACROSS = re.compile(r"[0-9]{4}\s[0-9]{4}")
+# The most characters a phone shape has.
+_PHONE_MAX_CHARS = 48
+
+
+def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans`, where a phone shape that takes in a tab or a line break gives way to the phone
+    shapes inside its parts. One that is a phone or a card wrapped at the end of a line stays."""
+    kept: List[_Span] = []
+    pattern = _escape_aware(_PHONE_IN_A_CELL) if "\\" in text else _PHONE_IN_A_CELL
+    for span in raw_spans:
+        start, end, entity_type, matched = span
+        gap = _CELL_BREAK.search(matched) if entity_type == "PHONE" else None
+        if gap is None or _wrapped(text, span, gap.group()):
+            kept.append(span)
+            continue
+        for match in pattern.finditer(text, start, min(len(text), end + _PHONE_MAX_CHARS)):
+            if match.start() >= end:
+                break
+            kept.append((match.start(), match.end(), entity_type, match.group()))
+    return kept
+
+
+def _wrapped(text: str, span: _Span, gap: str) -> bool:
+    start, end, _entity_type, matched = span
+    if ")" in matched:
+        return True
+    if _FOUR_FOUR_ACROSS.fullmatch(matched) is not None:
+        return _near(text, start, end, _CARD_WORDS)
+    if gap == "\t" or sum(character.isdigit() for character in matched) < 10:
+        return False
+    if re.match("[-/:.,]?[0-9]", text[end : end + 2]) is not None:
+        return False  # the next line starts with a date or a longer number
+    return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
+
+
+def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
+    if about is None:
+        about = _WordsAbout(text)
     if entity_type == "PHONE":
-        if any(_near(text, start, end, words) for words in (_PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS)):
+        if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
+            # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
+            number = matched.strip("(")
+            nine = len(number) == 9 and number.isdigit()
+            return _FIELD_NAMES_A_NUMBER.get() not in (("any", "nine") if nine else ("any",)) and not about.say(start, end, nine)
+        if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False
         before = text[max(0, start - 2) : start]
         if "+" in before or "(" in before or "+" in matched or "(" in matched:
@@ -2131,12 +2472,15 @@ def _lookalike(text: str, span: _Span) -> bool:
         # digits and the Luhn check digit is wrong, so it cannot be charged. A number with a
         # known issuer prefix, or one that passes Luhn, is still replaced.
         # Next to a card word it is still replaced, typo or not.
+        # A time in milliseconds passes Luhn one time in ten, and no card of 13 digits starts with 1.
         digits = "".join(character for character in matched if character.isdigit())
         return (
-            not _near(text, start, end, _CARD_WORDS)
+            _LONG_PHONE_IN_GROUPS.fullmatch(matched.rstrip(" -")) is None
+            and _MOBILE_WITH_COUNTRY_CODE.fullmatch(matched) is None
+            and not about.near(start, end, _CARD_WORDS)
             and _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS
             and not _is_payment_iin(digits)
-            and not _luhn_ok(digits)
+            and (not _luhn_ok(digits) or _MILLISECONDS.fullmatch(matched) is not None)
         )
     if entity_type == "EMAIL":
         # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
@@ -2223,20 +2567,38 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     return min(found), max(found), entity_type, text[min(found) : max(found)]
 
 
+_NUMBER_TYPES = frozenset({"PHONE", "SSN", "CREDIT_CARD"})
+
+
+def _digits(value: str) -> str:
+    return "".join(character for character in value if character.isdigit())
+
+
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
-    """`raw_spans` without lookalikes: the user and private host of a URL with a port. Version and
-    build numbers that look like an IP address or a phone are not covered, since text that
-    looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
+    """`raw_spans` without lookalikes: ordinary numbers and the user and private host of a URL with
+    a port. Version and build numbers that look like an IP address or a phone are not covered, since
+    text that looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
-    lookalikes = [_lookalike(text, span) for span in raw_spans]
+    raw_spans = _phones_in_a_cell(text, raw_spans)
+    about = _WordsAbout(text)
+    lookalikes = [_lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):
         return raw_spans
+    # A number that a word gave away is replaced in every place of the text.
+    said = {_digits(span[3]) for span, lookalike in zip(raw_spans, lookalikes) if not lookalike and span[2] in _NUMBER_TYPES}
+    if said:
+        lookalikes = [
+            lookalike and not (span[2] in _NUMBER_TYPES and _digits(span[3]) in said)
+            for span, lookalike in zip(raw_spans, lookalikes)
+        ]
     # For the spans that start before a position: the largest end, with its type, and the
     # largest end among the other types. So each span is checked without reading all the others.
-    by_start = sorted(raw_spans)
+    # Two lookalikes over each other ("1204500 1350750", two numbers and a card shape over both)
+    # say nothing for each other.
+    by_start = sorted(span for span, lookalike in zip(raw_spans, lookalikes) if not lookalike)
     starts = [span[0] for span in by_start]
     reach = [("", -1, -1)]
     for _start, end, entity_type, _matched in by_start:
@@ -3780,9 +4142,9 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        # The value of a field named like a password is read with its label, which the key of a
-        # cached scan does not hold.
-        if _FIELD_LABEL.get() is not None:
+        # The value of a field named like a password or a phone is read with its label, which the key
+        # of a cached scan does not hold.
+        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get():
             return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)

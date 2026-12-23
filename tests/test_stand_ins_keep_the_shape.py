@@ -51,6 +51,8 @@ def synthetic(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
     # These hashes are here to be replaced: the shape of their stand-ins is what is tested.
     monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
+    # So are these numbers, which are sent unchanged by default.
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
 
 
 def _shape(value: str):
