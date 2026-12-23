@@ -281,4 +281,4 @@ def test_held_text_that_could_not_be_restored_ends_what_the_window_remembers(mon
     with monkeypatch.context() as patched:
         patched.setattr(vault, "restore_prefix", lambda *a, **k: 1 / 0)
         assert streaming.drain_window(window) == "Ga"
-    assert window.held == "" and window.process_delta_text("Gary.", is_final=True) == "William."
+    assert not any(window.held) and window.process_delta_text("Gary.", is_final=True) == "William."
