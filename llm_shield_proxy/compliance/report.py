@@ -282,34 +282,24 @@ def verify_worm_log(
                 )
             else:
                 sequence_int = sequence
+                found = {"event": event_name, "found": sequence_int}
                 if summary["first_sequence"] is None:
                     summary["first_sequence"] = sequence_int
                 summary["last_sequence"] = sequence_int
                 if prior_sequence is not None and sequence_int != prior_sequence + 1:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {
-                            "line": line_no,
-                            "reason": "sequence_discontinuity",
-                            "event": event_name,
-                            "expected": prior_sequence + 1,
-                            "found": sequence_int,
-                        }
+                        {"line": line_no, "reason": "sequence_discontinuity", "expected": prior_sequence + 1, **found}
                     )
                 elif prior_sequence is None and sequence_int != 1:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {
-                            "line": line_no,
-                            "reason": "non_initial_sequence_start",
-                            "event": event_name,
-                            "found": sequence_int,
-                        }
+                        {"line": line_no, "reason": "non_initial_sequence_start", **found}
                     )
                 if known_hashes and known_hashes.get(sequence_int, record_hash) != record_hash:
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {"line": line_no, "reason": "checkpoint_mismatch", "event": event_name, "found": sequence_int}
+                        {"line": line_no, "reason": "checkpoint_mismatch", **found}
                     )
                 chain_prior_sequence[chain_key] = sequence_int
             if record_hash:
@@ -619,7 +609,7 @@ def describe_audit_chain(audit_summary: Dict[str, Any]) -> str:
     # A chain that starts with no link at record 1 is not a rotated file.
     rotated = "non_initial_sequence_start" in reasons or "unanchored_chain_start" not in reasons
     if status == CHAIN_BROKEN and reasons <= _NOT_GIVEN and rotated:
-        return "NOT VERIFIED: earlier records of the chain, or a public key, were not given"
+        return "NOT VERIFIED: the log continues records, or is signed with a key, that were not given"
     if status == CHAIN_BROKEN:
         return "TAMPER / DISCONTINUITY DETECTED"
     if status == CHAIN_NOT_CHECKED:

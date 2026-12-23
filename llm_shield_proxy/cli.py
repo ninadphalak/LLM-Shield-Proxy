@@ -198,18 +198,9 @@ def build_audit_verify_parser() -> argparse.ArgumentParser:
         prog="llm-shield-proxy audit-verify",
         description="Verify a hash-chained, Ed25519-signed audit JSONL file.",
     )
-    _add_files(
-        parser,
-        "--audit-log",
-        "Audit JSONL path. Give all files of a rotated log together, in any order.",
-        required=True,
-    )
+    _add_files(parser, "--audit-log", "Audit JSONL path. Give all files of a rotated log, in any order.", required=True)
     _add_files(parser, "--pubkey-file", "Ed25519 public-key PEM path. Give one per key when the signing key changed.")
-    _add_files(
-        parser,
-        "--checkpoint",
-        "Signed checkpoint the logs must continue from, or contain. Needs --checkpoint-pubkey-file.",
-    )
+    _add_files(parser, "--checkpoint", "Signed checkpoint the logs must continue from, or contain.")
     _add_files(parser, "--checkpoint-pubkey-file", "Checkpoint-signing public-key PEM path.")
     parser.add_argument("--json-out", default=None, help="Optional path for the machine-readable verification summary.")
     parser.add_argument(
@@ -325,28 +316,10 @@ def build_audit_checkpoint_parser() -> argparse.ArgumentParser:
         prog="llm-shield-proxy audit-checkpoint",
         description="Verify worker audit chains and create one signed terminal-state checkpoint.",
     )
-    _add_files(
-        parser,
-        "--audit-log",
-        "Audit JSONL path. Give every closed file of every worker chain, in any order.",
-        required=True,
-    )
-    _add_files(
-        parser,
-        "--audit-pubkey-file",
-        "Ed25519 public-key PEM of the audit signing key. Give one per key when the key changed.",
-        required=True,
-    )
-    _add_files(
-        parser,
-        "--previous-checkpoint",
-        "Earlier signed checkpoint. Needed when a file continues one that is not given here.",
-    )
-    _add_files(
-        parser,
-        "--checkpoint-pubkey-file",
-        "Public key of the earlier checkpoints. Default: the public key of --signing-key-file.",
-    )
+    _add_files(parser, "--audit-log", "Audit JSONL path. Give every closed file of every worker.", required=True)
+    _add_files(parser, "--audit-pubkey-file", "Audit public-key PEM. Give one per key if it changed.", required=True)
+    _add_files(parser, "--previous-checkpoint", "Earlier checkpoint, for files that continue one not given here.")
+    _add_files(parser, "--checkpoint-pubkey-file", "Its public key. Default: that of --signing-key-file.")
     parser.add_argument(
         "--signing-key-file",
         required=True,
@@ -391,11 +364,7 @@ def build_checkpoint_verify_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint", required=True, help="Checkpoint JSON path.")
     parser.add_argument("--pubkey-file", required=True, help="Checkpoint-signing public-key PEM path.")
-    _add_files(
-        parser,
-        "--audit-log",
-        "The audit files this checkpoint covers. A missing, changed or extra file makes the exit code 1.",
-    )
+    _add_files(parser, "--audit-log", "The files it covers. A missing, changed or extra one is an error.")
     return parser
 
 
