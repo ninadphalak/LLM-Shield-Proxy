@@ -250,6 +250,33 @@ def test_a_policy_change_that_cannot_be_recorded_still_applies(records, tmp_path
 
 
 @pytest.mark.parametrize("mode", ["required"], indirect=True)
+def test_the_running_proxy_records_a_policy_change_off_the_event_loop(records, tmp_path, monkeypatch):
+    """The record waits for the disk, so the thread that writes it must not be the event loop's."""
+    import threading
+
+    threads: List[int] = []
+    write = AuditLogger.log_policy_changed
+
+    def noted(*arguments: Any) -> None:
+        threads.append(threading.get_ident())
+        write(*arguments)
+
+    async def loop_thread() -> int:
+        return threading.get_ident()
+
+    monkeypatch.setattr(AuditLogger, "log_policy_changed", noted)
+    monkeypatch.setattr(settings, "POLICIES_RELOAD_INTERVAL_SECONDS", 0.05)
+    with TestClient(app) as running:
+        assert running.portal is not None
+        loop = running.portal.call(loop_thread)
+        (tmp_path / "policies.yaml").write_text(POLICY % NO_ROLE, encoding="utf-8")
+        deadline = time.monotonic() + 10
+        while not threads and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert len(threads) == 1 and threads[0] != loop
+
+
+@pytest.mark.parametrize("mode", ["required"], indirect=True)
 def test_the_chain_with_the_new_records_verifies(records, httpx_mock, tmp_path):
     from llm_shield_proxy.cli import audit_verify_main
 

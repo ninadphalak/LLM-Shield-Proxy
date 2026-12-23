@@ -620,7 +620,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     async def _watch_policies() -> None:
         while not app_state.is_draining:
             try:
-                settings.reload_policies()
+                # Off the loop: a durable audit mode waits for the disk to record a change.
+                await asyncio.to_thread(settings.reload_policies)
             except Exception as e:
                 logger.error("Policy reload task error: %s", type(e).__name__)
             try:
@@ -1684,9 +1685,11 @@ async def enforce_key_policy(
     """
     applied_role_name = "global_env"
     resolved_role: Optional[Dict[str, Any]] = None
+    # Asked before the map is read: a reload in another thread sets the map first.
+    active = _policies_active()
     policies = settings._flattened_policies or {}
 
-    if _policies_active():
+    if active:
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
             applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
