@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from llm_shield_proxy.core.config import MASKING_MODES, Settings
+from llm_shield_proxy.core.config import MASKING_MODES, Settings, misspelt_environment_names
 from llm_shield_proxy.engines.masking import MaskingMode
-from tests.test_first_hour_startup import MARKER, _refused, _start_and_stop, app_dir, stub  # noqa: F401
+from tests.test_first_hour_startup import MARKER, _lines_naming, _refused, _start_and_stop, app_dir, stub  # noqa: F401
 
 # --- a wrong word in a setting that takes fixed words ---------------------------------------
 
@@ -57,4 +57,38 @@ def test_a_log_level_that_does_not_exist_is_one_line(app_dir, word):  # noqa: F8
     assert code == 2 and output.strip().splitlines() == [
         "Setting LOG_LEVEL is not valid: Input should be 'critical', 'error', 'warning', 'info', 'debug' or 'trace'. "
         "Fix LOG_LEVEL in the environment or the .env file, or unset it to use the default."
+    ]
+
+
+# --- a setting name in the environment that is nearly right ---------------------------------
+
+
+def test_a_misspelt_name_in_the_environment_gets_one_warning(app_dir, stub):  # noqa: F811
+    """`docker run -e` with a misspelt name started as if the setting had been left out."""
+    output = _start_and_stop(app_dir, stub, ENABLE_RESPONSE_PII_REDACTON=MARKER, SOME_OTHER_PROGRAM=MARKER)
+    (line,) = _lines_naming(output, "ENABLE_RESPONSE_PII_REDACTON")
+    assert line.startswith("WARNING:") and line.endswith(
+        "The environment sets ENABLE_RESPONSE_PII_REDACTON, which is not a setting of this version, so it is ignored. "
+        "Did you mean ENABLE_RESPONSE_PII_REDACTION?"
+    )
+    assert "SOME_OTHER_PROGRAM" not in output and MARKER not in output
+
+
+def test_a_correct_environment_gets_no_warning(app_dir, stub):  # noqa: F811
+    output = _start_and_stop(app_dir, stub, UPSTREAM_MCP_BASE_URL="http://127.0.0.1:9", LOGLEVEL="debug")
+    assert "The environment sets" not in output
+
+
+def test_names_of_other_programs_in_the_environment_are_left_alone(monkeypatch):
+    others = (
+        "LOGLEVEL PORTS WORKER SSL_CERT_FILE REQUESTS_CA_BUNDLE AZURE_OPENAI_API_KEY OPENAI_ADMIN_KEY OPENAI_BASE_URL "
+        "GOOGLE_API_KEY MISTRAL_API_KEY AWS_PROFILE AWS_DEFAULT_REGION VAULT_NAMESPACE REDIS_HOST DATABASE_URL "
+        "KUBERNETES_SERVICE_HOST UPSTREAM_MCP_BASE_URL SHIELD_VIRTUAL_KEY K8S_SIDECAR_IMAGE"
+    ).split()
+    for name in others:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("REDIS_ULR", "x")
+    monkeypatch.setenv("VALID_VIRTUAL_KEY", "")  # no value: nothing was asked for
+    assert [found for found in misspelt_environment_names() if found[0] in {*others, "REDIS_ULR", "VALID_VIRTUAL_KEY"}] == [
+        ("REDIS_ULR", "REDIS_URL")
     ]

@@ -475,24 +475,22 @@ _MOST_NAMES_LISTED = 8
 
 
 def report_unknown_setting_names(settings: Any, log: Any) -> None:
-    """Report the names in a settings file that are not settings. Never the value.
+    """Report the names in a settings file or the environment that are not settings. Never the value.
 
     A name close to a setting (a likely misspelling) gets one warning with the suggestion.
-    The other names of a file, often a shared .env with other programs' names, get one INFO
+    Any other name in the environment is not mentioned. The other names of a file, often a shared .env with other programs' names, get one INFO
     line per file. Never stops start-up: if the scan fails, nothing is logged.
     """
     try:
-        from llm_shield_proxy.core.config import unknown_setting_names
+        from llm_shield_proxy.core.config import misspelt_environment_names, unknown_setting_names
 
+        misspelt = "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?"
+        for name, close in misspelt_environment_names():
+            log.warning(misspelt, "The environment", name, close)
         others: dict[str, list[str]] = {}
         for path, name, close in unknown_setting_names(settings.settings_files_read):
             if close:
-                log.warning(
-                    "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?",
-                    path,
-                    name,
-                    close,
-                )
+                log.warning(misspelt, path, name, close)
             else:
                 others.setdefault(path, []).append(name)
         for path, names in others.items():

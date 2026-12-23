@@ -286,6 +286,11 @@ NAMES_FOR_OTHER_PROGRAMS = frozenset({"SHIELD_VIRTUAL_KEY", "K8S_SIDECAR_IMAGE"}
 # Closest-name cutoff for "did you mean" (difflib ratio, 0 to 1).
 _SUGGESTION_CUTOFF = 0.85
 
+# In the environment a name near one of these settings is more likely another program's (LOGLEVEL),
+# and these names are read or known by others: the MCP route reads the first from the environment.
+_COMMON_SETTING_NAMES = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL", "AWS_REGION"})
+_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | {"UPSTREAM_MCP_BASE_URL", "OPENAI_ADMIN_KEY"}
+
 
 def _names_in_file(path: str) -> list[str]:
     """Every setting name a .env file or config.yaml holds, as written. No value is kept."""
@@ -303,7 +308,7 @@ def _names_in_file(path: str) -> list[str]:
 def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
     """(file, name, closest setting or "") for each name in `paths` that is not a setting.
 
-    Only files are read, never the process environment. Names compare in upper case, as
+    Only files are read; see misspelt_environment_names() for the environment. Names compare in upper case, as
     pydantic-settings does. Never raises: a file that cannot be read names nothing.
     """
     import difflib
@@ -321,6 +326,23 @@ def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
                 continue
             close = difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
             found.append((str(path), name, close[0] if close else ""))
+    return found
+
+
+def misspelt_environment_names() -> list[tuple[str, str]]:
+    """(name, closest setting) for each environment variable that is nearly a setting's name.
+
+    Every other name is another program's and is not reported. No value is kept.
+    """
+    import difflib
+
+    fields = {name.upper() for name in Settings.model_fields}
+    near = sorted(fields - _COMMON_SETTING_NAMES)
+    found: list[tuple[str, str]] = []
+    for name in sorted(name for name, value in os.environ.items() if value):
+        if name.upper() not in fields | _KNOWN_ENVIRONMENT_NAMES:
+            close = difflib.get_close_matches(name.upper(), near, n=1, cutoff=_SUGGESTION_CUTOFF)
+            found += [(name, close[0])] if close else []
     return found
 
 
