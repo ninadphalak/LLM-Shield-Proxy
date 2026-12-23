@@ -186,9 +186,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   other place must have the value exactly as it was found: `555 0132` is not `5550132`. NOT
   replaced in other messages: a value of letters only, or of words of letters joined by one
   space, dot, comma, apostrophe, slash or hyphen (`password: summer`), a day without a year, a
-  year, a value inside a longer word or number, and a number that JSON holds as a number. In the
+  number of fewer than six digits (a year, or a PIN such as `4821` repeated without its label), a
+  value inside a longer word or number, and a number that JSON holds as a number, also where the
+  JSON is text (`{"id": 5550132}` in the arguments of a tool call or in a tool result). In the
   same text a password, key, date or address of 8 characters or more is replaced also when it
-  is one of these. A password such as `1234` is replaced also where 1234 is a count. A request
+  is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
   body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label

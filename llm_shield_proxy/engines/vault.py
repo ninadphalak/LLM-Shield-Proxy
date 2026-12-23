@@ -33,6 +33,7 @@ from faker import Faker
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
+from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -572,6 +573,8 @@ class Vault:
         self._next_start: Optional[re.Pattern[str]] = None
         # The values found by a label or a heading, looked for in every text of the session.
         self.known_values = KnownValues()
+        # Those a shared store holds: value -> "<digest of the detector settings>:<type>".
+        self.stored_known: Dict[str, str] = {}
         # The first four characters of every value that long, with the lengths of the values that
         # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
         self._value_lengths: Dict[str, set[int]] = {}
@@ -829,6 +832,9 @@ class Vault:
         self._saved()
         return token
 
+    def save_known(self, values: Dict[str, str], state: Tuple[Any, ...]) -> None:
+        """Called after each request with the known values. A vault in this process keeps them itself."""
+
     def dump_state(self) -> Dict[str, Any]:
         """The vault's mappings as JSON-serialisable data, for a persistent store."""
         with self._lock:
@@ -849,8 +855,7 @@ class Vault:
             self._one_way_tokens = set(self.one_way_original_to_token.values())
             self.type_counters = state.get("type_counters", {})
             self.max_token_length = state.get("max_token_length", 0)
-        for value, entity_type in state.get("value_types", {}).items():
-            self.known_values.add(value, entity_type)
+            self.stored_known = state.get("stored_known", {})
 
     def _is_word_char(self, c: str) -> bool:
         """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
@@ -1368,7 +1373,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     different values is restored by neither and never handed out again.
     """
     claimed: Dict[str, Tuple[str, str]] = {}
-    value_types: Dict[str, str] = {}
+    stored_known: Dict[str, str] = {}
     minted: Dict[str, int] = {}
     numbering: Dict[str, int] = {}
     if isinstance(fields, dict):
@@ -1382,8 +1387,9 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                 # would match everywhere in every reply.
                 if len(parts) == 3 and parts[0] in ("r", "w") and rest and parts[2]:
                     claimed[rest] = (parts[0], parts[2])
-                    value_types[parts[2]] = parts[1]
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
+            elif prefix == "k" and rest:
+                stored_known[rest] = value
             elif prefix == "c":
                 try:
                     numbering[rest] = int(value)
@@ -1440,7 +1446,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
         "one_way_original_to_token": one_way,
         "type_counters": type_counters,
         "max_token_length": max((len(t) for t in token_to_original), default=0),
-        "value_types": value_types,
+        "stored_known": stored_known,
     }
     seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
     # One-way tokens are taken too, and a second token for a value stays taken.
@@ -1530,6 +1536,19 @@ class RedisVault(Vault):
             return "existing"
         self._reserved_tokens.add(token)
         return None
+
+    def save_known(self, values: Dict[str, str], state: Tuple[Any, ...]) -> None:
+        """Stores the values that are new or found with other settings, in one round trip."""
+        digest = state_digest(state)
+        records = {"k:" + value: f"{digest}:{entity_type}" for value, entity_type in list(values.items())}
+        new = {field: record for field, record in records.items() if self.stored_known.get(field[2:]) != record}
+        if new:
+            with self._client.pipeline(transaction=False) as pipe:
+                for field, record in new.items():
+                    pipe.hset(self._redis_key, field, record)
+                pipe.expire(self._redis_key, self._ttl)
+                pipe.execute()
+            self.stored_known.update({field[2:]: record for field, record in new.items()})
 
     def _reserve_entry(self) -> None:
         """Counts one more entry in the session, atomically; refuses past max_entries.

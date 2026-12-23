@@ -14,7 +14,8 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.request_scan import scan_request_sync
-from llm_shield_proxy.engines.vault import Vault, _parse_redis_vault
+from llm_shield_proxy.engines.vault import RedisVaultStore, Vault, VaultEntryLimitExceeded, VaultStore
+from tests.fake_redis import FakeRedisServer
 
 CHAT = "https://api.openai.com/v1/chat/completions"
 CLAUDE = "https://api.openai.com/v1/messages"  # the default provider host of the tests
@@ -133,15 +134,15 @@ def test_a_value_is_replaced_in_the_text_that_gives_it_away():
 
 @pytest.mark.parametrize(
     "text",
-    ["912345", "12345", "a1234", "1234b", "x_1234", "1234_x", "1234.50", "0.1234", "\u00e91234"],
+    ["9482913", "4829135", "a482913", "482913b", "x_482913", "482913_x", "482913.50", "0.482913", "\u00e9482913"],
 )
 def test_a_value_inside_a_longer_word_or_number_stays(text):
-    assert _sent("password: 1234", f"see {text} here")[1] == f"see {text} here"
+    assert _sent("password: 482913", f"see {text} here")[1] == f"see {text} here"
 
 
-@pytest.mark.parametrize("text", ["(1234)", "1234.", '"1234"', "1234, ok", "pin=1234", "a\\n1234", "1234"])
+@pytest.mark.parametrize("text", ["(482913)", "482913.", '"482913"', "482913, ok", "pin=482913", "a\\n482913", "482913"])
 def test_a_value_that_stands_alone_is_replaced(text):
-    assert _sent("password: 1234", text)[1] == text.replace("1234", "[PASSWORD_1]")
+    assert _sent("password: 482913", text)[1] == text.replace("482913", "[PASSWORD_1]")
 
 
 @pytest.mark.parametrize(
@@ -150,6 +151,8 @@ def test_a_value_that_stands_alone_is_replaced(text):
         ("summer", "We travel this summer."),
         ("blue-river-app", "Restart blue-river-app now."),
         ("2026", "The plan for 2026 is ready."),
+        ("1234", "Room 1234 is free."),
+        ("48291", "The file has 48291 rows."),
         ("ab1", "Row ab1 is empty."),
     ],
 )
@@ -205,11 +208,100 @@ def test_a_session_replaces_a_value_an_earlier_request_gave_away():
     assert _sent("Is hunter2 weak?") == ["Is hunter2 weak?"]
 
 
-def test_a_session_read_from_redis_knows_its_values():
-    state, _reserved, _seed = _parse_redis_vault({"t:[PASSWORD_1]": "r:PASSWORD:hunter2", "c:PASSWORD": "1"}, None)
+def _process(server: FakeRedisServer) -> RedisVaultStore:
+    """The store of one proxy process, on the shared fake server."""
+    store = RedisVaultStore("redis://fake")
+    store._sync_client = server.sync_client()  # type: ignore[assignment]
+    return store
+
+
+CHANGES = {
+    "no change": None,
+    "an allowed value": ("REDACTION_ALLOW_VALUES", "hunter2"),
+    "a type turned off": ("REDACTION_DISABLED_TYPES", "PASSWORD"),
+    "labels turned off": ("DETECT_LABELED_SECRETS", False),
+}
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one process", "two processes on Redis"])
+@pytest.mark.parametrize("change", sorted(CHANGES))
+def test_a_later_request_knows_the_value_until_a_detector_setting_changes(change, shared, monkeypatch):
+    server = FakeRedisServer()
+    first, second = (_process(server), _process(server)) if shared else [VaultStore()] * 2
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    assert _sent("password: hunter2", vault=first.get_vault("s1")) == ["password: [PASSWORD_1]"]
+    if CHANGES[change] is not None:
+        monkeypatch.setattr(settings, *CHANGES[change])
+    sent = _sent("password: hunter2, hunter2", vault=second.get_vault("s1"))
+    alone = _sent("Is hunter2 weak?", vault=second.get_vault("s1"))
+    if change == "no change":
+        assert sent + alone == ["password: [PASSWORD_1], [PASSWORD_1]", "Is [PASSWORD_1] weak?"]
+    else:
+        assert sent + alone == ["password: hunter2, hunter2", "Is hunter2 weak?"]
+
+
+def test_known_values_are_stored_in_redis_once(monkeypatch):
+    server = FakeRedisServer()
+    for _turn in range(3):
+        _sent("password: hunter2", "phone 5550132", vault=_process(server).get_vault("s1"))
+    assert len([key for fields in server.hashes.values() for key in fields if key.startswith("k:")]) == 2
+    before = len(server.writes)
+    vault = _process(server).get_vault("s1")
+    loaded = len(server.writes)
+    _sent("password: hunter2, Is 5550132 right?", vault=vault)
+    assert loaded >= before and len(server.writes) == loaded
+
+
+def test_a_full_session_keeps_no_more_known_values_than_entries():
     vault = Vault(synthetic=False)
-    vault.load_state(state)
-    assert _sent("Is hunter2 weak?", vault=vault) == ["Is [PASSWORD_1] weak?"]
+    vault.max_entries = 10
+    for request in range(20):
+        with pytest.raises(VaultEntryLimitExceeded):
+            _sent("\n".join(f"password: Pw{request:02}{number:03}#x" for number in range(50)), vault=vault)
+    known = vault.known_values
+    assert 0 < len(known.values) <= 10 and len(known._lengths) <= 10
+    assert "Pw19049#x" in known.values  # the newest stay
+
+
+NUMBER = 5550132
+
+
+def _argument_bodies(arguments: str) -> dict:
+    call = {"id": "c1", "type": "function", "function": {"name": "find", "arguments": arguments}}
+    result = json.dumps({"customer_id": str(NUMBER)})
+    return {
+        "chat": ("/v1/chat/completions", {"messages": [
+            {"role": "user", "content": f"Look up {NUMBER}"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": result},
+        ]}, lambda body: body["messages"][1]["tool_calls"][0]["function"]["arguments"]),
+        "chat, function_call": ("/v1/chat/completions", {"messages": [
+            {"role": "user", "content": f"Look up {NUMBER}"},
+            {"role": "assistant", "content": None, "function_call": call["function"]},
+            {"role": "function", "name": "find", "content": result},
+        ]}, lambda body: body["messages"][1]["function_call"]["arguments"]),
+        "responses": ("/v1/responses", {"input": [
+            {"role": "user", "content": f"Look up {NUMBER}"},
+            {"type": "function_call", "call_id": "c1", "name": "find", "arguments": arguments},
+            {"type": "function_call_output", "call_id": "c1", "output": result},
+        ]}, lambda body: body["input"][1]["arguments"]),
+    }
+
+
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG"])
+@pytest.mark.parametrize("name", ["chat", "chat, function_call", "responses"])
+def test_tool_call_arguments_stay_json(name, mode, httpx_mock):
+    sent = {"id": NUMBER, "ids": [1, NUMBER], "note": f'say "{NUMBER}", or: {NUMBER}, now', "text": str(NUMBER)}
+    path, body, arguments_of = _argument_bodies(json.dumps(sent))[name]
+    httpx_mock.add_response(url=f"https://api.openai.com{path}", json={"choices": []})
+    headers = {"Authorization": "Bearer sk-proj-abc123", "X-Shield-Masking-Mode": mode}
+    response = client.post(path, headers=headers, json={"model": "x", **body})
+    assert response.status_code == 200, response.text
+    provider_got = json.loads(httpx_mock.get_requests()[-1].content)
+    arguments = json.loads(arguments_of(provider_got))
+    assert (arguments["id"], arguments["ids"]) == (NUMBER, [1, NUMBER])
+    assert str(NUMBER) not in arguments["note"] + arguments["text"]
+    assert f"Look up {NUMBER}" not in json.dumps(provider_got)
 
 
 @pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])

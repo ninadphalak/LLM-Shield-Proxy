@@ -2008,6 +2008,13 @@ def _known_values(vault: Any) -> KnownValues:
     state = scan_cache._detector_state()
     if known.state is not None and known.state != state:
         known = vault.known_values = KnownValues()
+    known.limit = vault.max_entries
+    if known.state is None and vault.stored_known:
+        found_with = scan_cache.state_digest(state)
+        for value, record in list(vault.stored_known.items()):
+            digest, _, entity_type = record.partition(":")
+            if digest == found_with:
+                known.add(value, entity_type)
     known.state = state
     return known
 
@@ -4166,7 +4173,7 @@ class PIIEngine:
         budget = _scan_budget.get()
         if known is not None and budget is not None:
             if not budget.texts:
-                budget.known_before = len(known.values)
+                budget.known_before = known.added
             budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable))
         return sent, len(spans)
 
@@ -4178,7 +4185,10 @@ class PIIEngine:
         if budget is None or not budget.texts:
             return body
         texts, budget.texts = budget.texts, []
-        later = _known_values(vault).since(budget.known_before)
+        known = _known_values(vault)
+        if isinstance(vault, Vault) and known.state is not None:
+            vault.save_known(known.values, known.state)
+        later = known.since(budget.known_before)
         rebuilt: Dict[int, str] = {}
         for text in texts if later.values else ():
             spans = with_known(text.spans, later.find(text.working))
