@@ -16,6 +16,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+A_NUMBER = "536228147"
 client = TestClient(app)
 
 
@@ -54,6 +55,11 @@ ANSWERS = [
     ("What are the last eight digits of your card?", "1234 5678", "1234 5678"),
     ("What is the number on the card?", "9900123456789015", "9900123456789015"),
     ("\u00bfCu\u00e1l es su n\u00famero de tel\u00e9fono?", "612345678", "612345678"),
+    ("What number should we text?", "5550132", "5550132"),
+    ("What is your account?", "12345678", "12345678"),
+    ("I need your SSN to open the case. Can you share it?", "536228147", "536228147"),
+    ("Please provide:\n- Full name\n- Phone number\n\nAnything else I should know?", "Ana, 5550132", "5550132"),
+    ("Verification step 2 of 3: member ID", "12345678", "12345678"),
     ("I can help with that.\n\nFirst, what is your SSN?\nWe keep it safe.", "536228147\n", "536228147"),
 ]
 
@@ -72,6 +78,11 @@ def test_the_answer_to_a_question_about_a_person_is_replaced(question, answer, n
         ("Which port?", "8080"),
         ("What was the tax?", "1204500"),
         ("Which order is it about?", "857436502"),
+        # The word is in a sentence that asks for nothing.
+        ("I'll call you at the number on file. How many seats do you need?", "1200000"),
+        ("Your SSN is safe with us. What is your salary?", "1204500"),
+        ("Tax is included. What price did you pay?", "536228147"),
+        ("Thanks, I have your phone number. How many rows does the table have?", "1204500"),
         # A longer message says itself what its numbers are.
         ("What is your phone number?", "Let us do that later. First tell me why order 857436502 is not here yet."),
     ],
@@ -85,6 +96,23 @@ def test_only_the_message_right_before_counts(httpx_mock):
     body = _chat("What is your SSN?", "Why do you need it?")
     body["messages"] += [{"role": "assistant", "content": "Never mind. How many units?"}, {"role": "user", "content": "1204500"}]
     assert _sent("/v1/chat/completions", body, httpx_mock)["messages"] == body["messages"]
+
+
+PICTURE = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        [{"role": "system", "content": "Be brief."}, {"role": "user", "content": A_NUMBER}],
+        [{"role": "user", "content": "sure"}, {"role": "user", "content": A_NUMBER}],
+        [{"role": "user", "content": [{"type": "text", "text": A_NUMBER}, PICTURE]}],
+    ],
+    ids=["a system message", "another message of the user", "a picture beside the answer"],
+)
+def test_the_nearest_earlier_message_of_the_model_counts(between, httpx_mock):
+    body = {"model": "m", "messages": [{"role": "assistant", "content": "What is your SSN?"}, *between]}
+    assert A_NUMBER not in json.dumps(_sent("/v1/chat/completions", body, httpx_mock))
 
 
 def test_the_result_of_a_tool_is_no_answer(httpx_mock):
@@ -112,6 +140,18 @@ FORMATS = {
     "cohere v1": ("/v1/chat", {"message": A, "chat_history": [{"role": "USER", "message": "Hi"}, {"role": "CHATBOT", "message": Q}]}),
     "cohere v1, earlier": ("/v1/chat", {"message": "Hi", "chat_history": [
         {"role": "CHATBOT", "message": Q}, {"role": "USER", "message": A}]}),
+    "anthropic, thinking and search": ("/v1/messages", {"model": "m", "max_tokens": 9, "messages": [
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Ask first.", "signature": "c2ln"}, {"type": "redacted_thinking", "data": "ZGF0YQ=="},
+            {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {"query": "x"}},
+            {"type": "web_search_tool_result", "tool_use_id": "s", "content": []}, {"type": "text", "text": Q}]},
+        {"role": "user", "content": A}]}),
+    "converse, reasoning": ("/model/us.anthropic.claude-v1:0/converse", {"messages": [
+        {"role": "assistant", "content": [{"reasoningContent": {"reasoningText": {"text": "Ask."}}}, {"text": Q}]},
+        {"role": "user", "content": [{"text": A}]}]}),
+    "cohere v2, thinking": ("/v2/chat", {"model": "m", "messages": [
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "Ask."}, {"type": "text", "text": Q}]},
+        {"role": "user", "content": A}]}),
     "cohere v2": ("/v2/chat", {"model": "m", "messages": [{"role": "assistant", "content": Q}, {"role": "user", "content": A}]}),
     "ollama": ("/api/chat", {"model": "m", "messages": [{"role": "assistant", "content": Q}, {"role": "user", "content": A}]}),
 }

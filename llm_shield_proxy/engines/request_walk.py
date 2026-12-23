@@ -963,16 +963,16 @@ def _holds_conversation(value: Dict[str, Any]) -> bool:
 
 
 def _message_texts(message: Dict[str, Any]) -> List[str]:
-    """The texts of a message in any provider's shape. None of them when it holds something else too, such
-    as the result of a tool."""
+    """The texts of a message in any provider's shape, without its other parts (a picture, the
+    reasoning, the result of a tool)."""
     content = next((message[key] for key in ("content", "parts", "message", "text") if message.get(key)), "")
     parts = content if isinstance(content, list) else [content]
     texts = [part.get("text") if isinstance(part, dict) else part for part in parts]
-    return [text for text in texts if isinstance(text, str)] if all(isinstance(text, str) for text in texts) else []
+    return [text for text in texts if isinstance(text, str)]
 
 
 def _turns(request: Dict[str, Any]) -> List[Tuple[str, List[str]]]:
-    """Each message of the model with the texts of the user's message right after it."""
+    """The texts of each message of the user, with the nearest earlier message of the model."""
     turns: List[Tuple[str, List[str]]] = []
     for key in (*CONVERSATION_KEYS, "input"):
         messages = request.get(key)
@@ -983,13 +983,13 @@ def _turns(request: Dict[str, Any]) -> List[Tuple[str, List[str]]]:
         question = ""
         for message in messages:
             if not isinstance(message, dict):
-                question = ""
                 continue
             role = str(message.get("role", "user")).lower()
             texts = _message_texts(message)
-            if role == "user" and question and texts:
+            if role in ("assistant", "model", "chatbot"):
+                question = "\n".join(texts) or question
+            elif role == "user" and question and texts:
                 turns.append((question, texts))
-            question = "\n".join(texts) if role in ("assistant", "model", "chatbot") else ""
     return turns
 
 

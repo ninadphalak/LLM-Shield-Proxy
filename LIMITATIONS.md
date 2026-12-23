@@ -84,9 +84,12 @@ reports may add narrower constraints; none should imply a broader assurance than
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
     `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone;
-  - in the message of the model right before it, for a short answer of the user: "What is your
-    Social Security number?", then `536228147`. Short is up to 60 characters. A longer message, the
-    result of a tool and the requests of a batch are read alone.
+  - in the last message of the model before it, for a short answer of the user: "What is your
+    Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
+    ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
+    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    comes after the model has said something else, the requests of a batch, and a conversation sent
+    as one string.
 
   Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
