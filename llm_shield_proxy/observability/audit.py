@@ -179,6 +179,8 @@ async def get_audit_public_key() -> Dict[str, str]:
 # ACCESS_REFUSED records one process writes in a minute. Anyone who can reach the proxy can cause
 # them, and a flood would push other records out of the queue or fill the disk.
 MAX_ACCESS_REFUSED_PER_MINUTE = 60
+# Of these, for one key fingerprint: a client that retries one key must not hide the others.
+MAX_ACCESS_REFUSED_PER_KEY = 5
 
 
 class _AccessRefusedLimit:
@@ -187,19 +189,20 @@ class _AccessRefusedLimit:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._window_start = float("-inf")
-        self._written = 0
+        self._written: Dict[str, int] = {}  # by fingerprint, so at most 60 entries
         self._left_out = 0
 
-    def admit(self) -> Optional[int]:
+    def admit(self, virtual_key_id: str) -> Optional[int]:
         """None: do not record this one. Else the number left out since the last record."""
         now = time.monotonic()
         with self._lock:
             if now - self._window_start >= 60:
-                self._window_start, self._written = now, 0
-            if self._written >= MAX_ACCESS_REFUSED_PER_MINUTE:
+                self._window_start, self._written = now, {}
+            written = self._written.get(virtual_key_id, 0)
+            if written >= MAX_ACCESS_REFUSED_PER_KEY or sum(self._written.values()) >= MAX_ACCESS_REFUSED_PER_MINUTE:
                 self._left_out += 1
                 return None
-            self._written += 1
+            self._written[virtual_key_id] = written + 1
             left_out, self._left_out = self._left_out, 0
             return left_out
 
@@ -930,7 +933,7 @@ class AuditLogger:
     async def log_access_refused(
         route: str, reason: str, status_code: int, virtual_key_id: str, request_id: Optional[str]
     ) -> None:
-        """Records a request refused because of its key, at most MAX_ACCESS_REFUSED_PER_MINUTE.
+        """Records a request refused because of its key, within _AccessRefusedLimit.
 
         `virtual_key_id` is the fingerprint of the value that was sent as the key; nothing
         else of that value is passed here. `route` is the route's fixed template.
@@ -938,7 +941,7 @@ class AuditLogger:
         from llm_shield_proxy.observability.metrics import llm_shield_access_refused_total
 
         llm_shield_access_refused_total.labels(route=route, reason=reason).inc()
-        left_out = AuditLogger._access_refused.admit()
+        left_out = AuditLogger._access_refused.admit(virtual_key_id)
         if left_out is None:
             return
         log_entry: Dict[str, Any] = {

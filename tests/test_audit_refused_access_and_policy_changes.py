@@ -159,6 +159,17 @@ def test_a_flood_is_capped_and_the_next_record_has_the_number_left_out(records, 
     assert _refused("/{path:path}", "unknown_key") - before == 208
 
 
+def test_a_client_that_retries_one_key_does_not_hide_another_refused_key(records):
+    for key in [WRONG] * 80 + [None] * 80 + ["vk-other-removed-key"]:
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        assert client.post("/v1/chat/completions", headers=headers, json=CHAT).status_code == 401
+    written = records.of("ACCESS_REFUSED")
+    assert [r["virtual_key_id"] for r in written] == (
+        [get_virtual_key_id(WRONG)] * 5 + ["anonymous"] * 5 + [get_virtual_key_id("vk-other-removed-key")])
+    assert sum(r["not_recorded"] for r in written) == 150
+    assert len(AuditLogger._access_refused._written) == 3
+
+
 def test_a_changed_policies_file_is_recorded_with_both_digests(records, tmp_path):
     path = tmp_path / "policies.yaml"
 

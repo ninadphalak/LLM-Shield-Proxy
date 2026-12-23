@@ -205,7 +205,7 @@ llm_shield_access_refused_total = Counter(
     (
         "Requests refused because of their key, by route and reason (no_key, unknown_key, "
         "key_without_role). Counts every one; ACCESS_REFUSED audit records are limited to 60 a "
-        "minute per process."
+        "minute per process and 5 per key."
     ),
     ["route", "reason"],
 )
