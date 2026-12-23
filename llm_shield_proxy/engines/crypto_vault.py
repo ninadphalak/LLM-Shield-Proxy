@@ -6,6 +6,8 @@ Provides AES-GCM authenticated envelope encryption for in-band masking.
 from __future__ import annotations
 
 import base64
+import copy
+import json
 import logging
 import os
 import re
@@ -183,6 +185,10 @@ class StatelessCryptoVault:
         # Whether the text this restores is JSON text, as in a body Envoy hands over.
         self.json_text = False
         self.sent_url = ""  # as `Vault.sent_url`
+        # Set by the Envoy listener: tool-call arguments of a stream are restored too, with each
+        # value escaped for the JSON string it stands in (see `for_json`).
+        self.restores_arguments = False
+        self._escapes = False
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Encrypts the original value to a token."""
@@ -199,6 +205,12 @@ class StatelessCryptoVault:
             token = f"[{entity_type}_REDACTED_{len(self._one_way) + 1}]"
             self._one_way[original_val] = token
         return token
+
+    def for_json(self, json_text: bool) -> "StatelessCryptoVault":
+        """This vault for text inside a JSON string."""
+        view = copy.copy(self)
+        view.json_text, view._escapes = json_text, True
+        return view
 
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         """Nothing to store: this vault lives as long as its request."""
@@ -238,7 +250,7 @@ class StatelessCryptoVault:
                 stop = min(stop, token.start())
                 break
             if not url or host is not False or self.own_urls.holds(address):
-                pieces += text[last : token.start()], value
+                pieces += text[last : token.start()], json.dumps(value, ensure_ascii=False)[1:-1] if self._escapes else value
                 last = token.end()
         pieces.append(text[last:stop])
         return "".join(pieces), stop - len(preceding)

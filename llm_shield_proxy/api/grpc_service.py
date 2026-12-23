@@ -7,7 +7,8 @@ import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional
+from typing import Any, AsyncIterator, List, Optional, Tuple
+from urllib.parse import unquote
 
 import betterproto
 import grpclib
@@ -32,11 +33,14 @@ from llm_shield_proxy.api.ext_proc_pb import (
     ProcessingResponse,
     TrailersResponse,
 )
+from llm_shield_proxy.api.upstream_io import client_api_format
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
+from llm_shield_proxy.streaming.native_formats import native_reply_format, native_reply_streams, rehydrate_native_stream
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, rehydrate_sse_stream
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,153 @@ logger = logging.getLogger(__name__)
 # Dynamically sized to prevent event loop starvation under high concurrency.
 MAX_WORKERS = os.cpu_count() or 4
 thread_pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="ext_proc_pool")
+
+
+_FIELD_LINES = (b"event:", b"id:", b"retry:")
+
+
+class _StreamedReply:
+    """A streamed reply, read as events by the HTTP proxy's stream reader.
+
+    The reader pulls its input and Envoy pushes: `feed` gives it the lines of one message and
+    returns what it wrote before it asked for more. Lines in which it changed nothing go on with
+    the provider's own bytes, not written again.
+    """
+
+    def __init__(self, vault: Any, path: Optional[str]) -> None:
+        self._vault = vault
+        self._route = unquote((path or "").partition("?")[0])
+        self._lines: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
+        self._asks = asyncio.Event()
+        self._written: List[bytes] = []
+        self._unread = b""
+        self._reader: "Optional[asyncio.Task[None]]" = None
+
+    def _start(self, lines: bytes) -> "asyncio.Task[None]":
+        """Starts the reader. `lines` hold the first event of the reply."""
+        native = native_reply_format(self._route)
+        if native:
+            reader = rehydrate_native_stream(self._source(), self._vault, native, self._route)
+        else:
+            # The listener converts no request, so Messages events are for a client that reads
+            # them, whatever path Envoy gave the route.
+            client_format = "anthropic" if _messages_event(lines) else client_api_format(self._route)
+            reader = rehydrate_sse_stream(self._source(), self._vault, path=self._route, client_format=client_format)
+        return asyncio.create_task(self._read(reader))
+
+    async def _source(self) -> AsyncIterator[bytes]:
+        while True:
+            self._asks.set()
+            lines = await self._lines.get()
+            if lines is None:
+                return
+            yield lines
+
+    async def _read(self, reader: AsyncIterator[bytes]) -> None:
+        try:
+            async for piece in reader:
+                self._written.append(piece)
+        finally:
+            self._asks.set()
+
+    async def feed(self, body: bytes, is_final: bool) -> bytes:
+        """What the client gets for `body`. The start of a line, and field lines whose data has not
+        arrived, wait for the next message."""
+        self._unread += body
+        end = len(self._unread)
+        if not is_final and end <= settings.MAX_SSE_LINE_LENGTH:
+            end = self._unread.rfind(b"\n") + 1
+            while end:
+                start = self._unread.rfind(b"\n", 0, end - 1) + 1
+                if not self._unread[start:end].startswith(_FIELD_LINES):
+                    break
+                end = start
+        lines, self._unread = self._unread[:end], self._unread[end:]
+        if self._reader is None:
+            if not is_final and all(line[:1] in (b"", b":", b"\r") for line in lines.split(b"\n")):
+                return lines  # comments that keep the connection open, before the first event
+            self._reader = self._start(lines)
+        if self._reader.done():
+            self._reader.result()
+            return b""  # the reader ended the stream: nothing after its last event is sent
+        if not lines and not is_final:
+            return b""
+        # A last line without a line break is read like any other.
+        ending = b"\n\n" if is_final and lines and not lines.endswith(b"\n") else b""
+        await self._asks.wait()
+        self._asks.clear()
+        self._lines.put_nowait(lines + ending)
+        if is_final:
+            self._lines.put_nowait(None)
+            await self._reader
+        else:
+            await self._asks.wait()
+            if self._reader.done():
+                self._reader.result()
+        written = b"".join(self._written)
+        self._written.clear()
+        return lines if _same_events(lines + ending, written) else written
+
+    def close(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+
+
+def _messages_event(lines: bytes) -> bool:
+    """Whether the first event in `lines` is one of the Messages API."""
+    data = next((line for line in lines.split(b"\n") if line.startswith(b"data:")), b"")
+    try:
+        event = json.loads(data.removeprefix(b"data:"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and str(event.get("type")).startswith(("message_", "content_block_"))
+
+
+def _same_events(lines: bytes, written: bytes) -> bool:
+    """Whether the reader changed nothing but how the JSON of an event is spaced or escaped."""
+    if lines == written:
+        return True
+    if settings.ENABLE_RESPONSE_PII_REDACTION:
+        return False  # a key that is there twice was scanned once
+    before, after = lines.split(b"\n"), written.split(b"\n")
+    return len(before) == len(after) and all(map(_same_line, before, after))
+
+
+def _same_line(before: bytes, after: bytes) -> bool:
+    before, after = before.strip(), after.strip()
+    if before == after:
+        return True
+    try:
+        return json.loads(before.removeprefix(b"data:")) == json.loads(after.removeprefix(b"data:"))
+    except (ValueError, RecursionError):
+        return False
+
+
+def _asks_for_a_stream(path: Optional[str], payload: Any) -> Optional[bool]:
+    """Whether the client reads the reply as a stream, whatever type the provider gives it.
+
+    The HTTP proxy's rule, on the request's own `stream` member. None when it cannot be known: the
+    request has no such member, and no path that says which API's default counts.
+    """
+    route, _, query = (path or "").partition("?")
+    route = unquote(route)
+    native = native_reply_format(route)
+    if native:
+        pairs: List[Tuple[str, Optional[str]]] = []
+        for pair in query.split("&"):
+            name, _, value = pair.partition("=")
+            pairs.append((name, value))
+        return native_reply_streams(native, route, payload, pairs)
+    if not route and not (isinstance(payload, dict) and "stream" in payload):
+        return None
+    return isinstance(payload, dict) and bool(payload.get("stream", False))
+
+
+def _header(http_headers: Any, name: str) -> str:
+    for entry in getattr(getattr(http_headers, "headers", None), "headers", None) or []:
+        if (entry.key or "").lower() == name:
+            return (entry.raw_value.decode("latin-1") if entry.raw_value else entry.value).strip().lower()
+    return ""
 
 
 class ExtProcService(ExternalProcessorBase):
@@ -60,11 +211,15 @@ class ExtProcService(ExternalProcessorBase):
         # ext_proc carries no principal, so the vault gets a random per-stream context:
         # tokens decrypt only on the stream that minted them.
         vault: "Vault" = StatelessCryptoVault()  # type: ignore
-        vault.json_text = True  # the reply is restored in its raw body
+        vault.json_text = True  # a reply that is no stream is restored in its raw body
+        vault.restores_arguments = True  # type: ignore[attr-defined]
         sse_buffer = SSERehydrationBuffer(vault)
         # Stateful decoder to prevent multibyte UTF-8 character splitting across chunk boundaries
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         path: Optional[str] = None  # `:path` as the client sent it
+        asks_for_a_stream: Optional[bool] = False
+        is_stream: Optional[bool] = None  # not known before the reply starts
+        reply: Optional[_StreamedReply] = None
 
         try:
             while True:
@@ -105,7 +260,7 @@ class ExtProcService(ExternalProcessorBase):
                     # Request Body Phase (Prompt)
                     # Offload the 3-Tier cascade to threadpool
                     try:
-                        redacted_body = await asyncio.get_running_loop().run_in_executor(
+                        redacted_body, streams = await asyncio.get_running_loop().run_in_executor(
                             thread_pool,
                             self._process_request_body,
                             body,
@@ -125,6 +280,7 @@ class ExtProcService(ExternalProcessorBase):
                         await stream.send_message(_dlp_failure_immediate_response())
                         break
 
+                    asks_for_a_stream = asks_for_a_stream or streams
                     body_mutation = BodyMutation()
                     body_mutation.body = redacted_body
                     common_res = CommonResponse()
@@ -139,18 +295,26 @@ class ExtProcService(ExternalProcessorBase):
 
                 elif phase == "response_body":
                     # Response Body Phase (SSE Chunks)
-                    # Use stateful decoder to prevent data corruption on chunked multibyte sequences
-                    is_final = end_of_stream
-                    chunk_text = decoder.decode(body, final=is_final)
-
                     # Runs on an empty final chunk too, so text held back for a split
                     # placeholder is sent at the end of the stream.
-                    rehydrated_text = sse_buffer.process_delta_text(chunk_text, is_final=is_final)
+                    is_final = end_of_stream
+                    if is_stream is None:  # Envoy was told to send no response headers
+                        # Not known: read as a stream, since that reader takes a whole reply too.
+                        is_stream = asks_for_a_stream is not False
+                    if is_stream and reply is None:
+                        vault.json_text = False  # the reader takes the text out of the events
+                        reply = _StreamedReply(vault, path)
+                    if reply is not None:
+                        restored = await reply.feed(body, is_final)
+                    else:
+                        # Use stateful decoder to prevent data corruption on chunked multibyte sequences
+                        chunk_text = decoder.decode(body, final=is_final)
+                        restored = sse_buffer.process_delta_text(chunk_text, is_final=is_final).encode("utf-8")
 
                     common_res = CommonResponse()
-                    if rehydrated_text:
+                    if restored:
                         body_mutation = BodyMutation()
-                        body_mutation.body = rehydrated_text.encode("utf-8")
+                        body_mutation.body = restored
                         common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                         common_res.body_mutation = body_mutation
                     elif body:
@@ -164,6 +328,9 @@ class ExtProcService(ExternalProcessorBase):
                     await stream.send_message(ProcessingResponse(response_body=BodyResponse(response=common_res)))
 
                 elif phase == "response_headers":
+                    kind = _header(message, "content-type")
+                    is_stream = bool(asks_for_a_stream) or kind.startswith(("text/event-stream", "application/x-ndjson"))
+                    is_stream = is_stream and _header(message, ":status") < "4"
                     # The reply body is restored, so its length changes.
                     common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
                     if _has_content_length(message):
@@ -182,17 +349,22 @@ class ExtProcService(ExternalProcessorBase):
             # Type name only, no traceback: the stream carries request and reply text,
             # and an exception raised while handling it can quote that text.
             logger.error("Error in ext_proc stream: %s", type(exc).__name__)
+        finally:
+            if reply is not None:
+                reply.close()
 
-    def _process_request_body(self, raw_body: bytes, vault: Any, path: Optional[str] = None) -> bytes:
-        """The body to send upstream, from the request scan (runs in the thread pool).
+    def _process_request_body(self, raw_body: bytes, vault: Any, path: Optional[str] = None) -> Tuple[bytes, Optional[bool]]:
+        """The body to send upstream, from the request scan (runs in the thread pool), and whether
+        it asks for a stream.
 
         Any JSON root is scanned. A body that cannot be read or scanned raises
         RequestRefused, with the HTTP listener's status and body: Envoy answers the client
         with it and nothing goes upstream.
         """
-        return request_scan.scan_request_sync(
+        scanned = request_scan.scan_request_sync(
             route=request_scan.ROUTE_EXT_PROC, path=path, raw_body=raw_body, vault=vault
-        ).content
+        )
+        return scanned.content, _asks_for_a_stream(path, scanned.body)
 
 
 def _request_path(http_headers: Any) -> Optional[str]:
