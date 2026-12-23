@@ -33,7 +33,7 @@ flowchart LR
 
 ## Implementation Details & Edge Cases
 * **Graceful Draining (SIGTERM):** During shutdown, the proxy allows existing streams to finish within the `DRAIN_TIMEOUT_SECONDS` window before forcefully severing the `httpx` pool.
-* **Timeout Disciplines:** The client enforces strict connect, read, and write timeouts. Stale sockets or partial network failures rely on standard TCP retransmission and proxy retry logic to recover.
+* **Timeout Disciplines:** The client enforces strict connect, read, and write timeouts. A stale socket or a connection that breaks is recovered by TCP retransmission and the proxy's retries. A request that was sent and got no answer within `HTTP_TIMEOUT_SECONDS` is not sent to the same provider again. A request that times out can end the HTTP/2 connection it shares with others. The others that still have time left are then retried on a new connection, unless their stream has already started to reach the client: such a stream ends with an error event.
 
 ## FAQ
 
