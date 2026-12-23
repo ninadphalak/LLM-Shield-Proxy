@@ -385,9 +385,11 @@ _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 # A Markdown image with an http(s) address or, with no second group, the rest of a line after a
 # "![" that no such address follows. The image text runs to the first address that ends in ")":
-# an address that does not is part of it, and is read once.
+# an address that does not is part of it, and is read once. The group is not repeated with "*+":
+# Python 3.11.0 to 3.11.4 match that wrongly (python/cpython#106052). What follows the group always
+# matches where it stops, so nothing is tried twice.
 _IMAGE = re.compile(
-    r"!\[((?:[^\]\n]++|\]\(https?://[^\s)]++(?!\))|\](?!\(https?://[^\s)]))*+)"
+    r"!\[((?:[^\]\n]++|\]\(https?://[^\s)]++(?!\))|\](?!\(https?://[^\s)]))*)"
     r"(?:\]\((https?://[^\s)]++)\)|$)",
     re.MULTILINE,
 )

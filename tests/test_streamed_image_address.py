@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 from typing import List
 
 import pytest
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import streaming
 from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, _ask, client
@@ -289,3 +291,11 @@ def test_one_long_line_is_checked_in_linear_time(piece):
     result, unfinished = vault.check_images(text)
     assert (result, unfinished) == (text, len(text))  # "Gary" is a stand-in, not a value
     assert time.perf_counter() - started < 1.0  # a few milliseconds; seconds when every "![" reads the line again
+
+
+def test_no_group_of_the_image_pattern_is_possessive():
+    """Python 3.11.0 to 3.11.4 compile `(...)*+` and `(?>...)` and then match some of them wrongly
+    (python/cpython#106052). With `*+` on the group, those versions find no finished image."""
+    possessive_group = re.compile(r"(?<!\\)\)(?:[*+?]|\{[\d,]*\})\+|\(\?>")
+    assert possessive_group.search("(?:a|b)*+") and possessive_group.search("(?>a)")
+    assert not possessive_group.search(vault_module._IMAGE.pattern)
