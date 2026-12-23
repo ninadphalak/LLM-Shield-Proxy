@@ -154,9 +154,13 @@ def test_a_13_digit_card_is_named_a_card_before_a_space(httpx_mock):
     assert sent == "n [CREDIT_CARD_1] (visa)"
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
-def test_what_stands_next_to_a_local_address_is_cut_as_before(address):
-    # The card is cut after the local address is judged by what touches it.
-    text = f"4111111111111111-{address} x"
-    covered = {at for start, end, *_rest in pii_engine.detect_spans(text) for at in range(start, end)}
-    assert covered >= {at for at, character in enumerate(text) if character.isdigit()}
+@pytest.mark.parametrize(
+    "text, address",
+    [("+5583.2981 7780 261206 127.0.0.1 x", "127.0.0.1"), ("5583.2981 7780 261206 0.0.0.0 x", "0.0.0.0")],
+)
+def test_a_local_address_after_a_card_finding_is_judged_before_the_cut(text, address):
+    # A local address is sent unless another finding touches it. Here the card finding does,
+    # with the space that is cut from it, so the cut comes after that rule.
+    found = [(span[2], span[3]) for span in pii_engine.detect_spans(text)]
+    assert ("CREDIT_CARD", " 7780 261206") in found
+    assert found[-1] == ("IP_ADDRESS", address)
