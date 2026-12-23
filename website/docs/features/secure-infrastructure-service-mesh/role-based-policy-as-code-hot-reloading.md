@@ -8,8 +8,8 @@
 ## How It Works
 Waiting for a Kubernetes deployment rollout during an active security incident is too slow.
 
-1. **GitOps Integration:** Policies are defined in a `policies.yaml` file, typically mounted via a Kubernetes ConfigMap.
-2. **Asynchronous Polling:** A background task polls the file or network endpoint for a new SHA-256 hash.
+1. **GitOps Integration:** Policies are defined in a `policies.yaml` file, typically mounted from a Kubernetes ConfigMap. The [deployment guide](/docs/deployment#files-and-disks) shows the Helm values for it.
+2. **Asynchronous Polling:** A background task polls the file for a new SHA-256 hash.
 3. **Validated Replacement:** When a change is detected, the proxy validates the new YAML structure. If valid, it atomically swaps the in-memory policy reference.
 4. **Request-Scoped Transition:** Existing in-flight requests finish using the policy they started with. New requests immediately use the new policy. This holds for the MCP tool rules of a role too (`allowed_tools`, `blocked_tools`, `allowed_resources` and the egress keys), unless [another source](/docs/pluggable-rbac-engine#which-source-answers) such as OPA answers for them.
 
@@ -28,11 +28,12 @@ flowchart LR
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
+| `POLICIES_FILE_PATH` | The path of the policies file (default `policies.yaml` in the working folder). In Kubernetes, the path inside the mounted ConfigMap. | [View in deployment.md](/docs/deployment#files-and-disks) |
 | `POLICIES_RELOAD_INTERVAL_SECONDS` | The polling interval to check for file changes (default 5s). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Validation Safety:** If a malformed YAML file is pushed (for example invalid syntax, or a role with a misspelled setting name), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
-* **Propagation Delay:** Reload time includes the polling interval plus the time it takes Kubernetes to propagate ConfigMap updates to the mounted pod volume (which can take up to a minute).
+* **Propagation Delay:** Reload time includes the polling interval plus the time it takes Kubernetes to propagate ConfigMap updates to the mounted pod volume (which can take up to a minute). Mount the ConfigMap as a folder: Kubernetes never updates a file mounted with `subPath`.
 
 ## FAQ
 
