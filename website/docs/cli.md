@@ -93,5 +93,5 @@ needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` f
 | `audit-checkpoint` | Checkpoints and signs closed audit chains. | [Immutable retention](immutable-retention.md) |
 | `audit-checkpoint-verify` | Verifies a signed checkpoint. | [Immutable retention](immutable-retention.md) |
 | `compliance-report` | Builds a compliance evidence pack. | [Compliance pack](features/enterprise-auditing-compliance/compliance-pack-cli-export.md) |
-| `subscribe` | Signs up for security announcements. It asks first. | [Security announcements](security-announcements.md) |
+| `subscribe` | Signs up for security announcements by email (from 1.13.0). It asks first. | [Security announcements](security-announcements.md) |
 | `adopters` | Says how to add yourself to the list of users. | [Who runs it](adopters.md) |
