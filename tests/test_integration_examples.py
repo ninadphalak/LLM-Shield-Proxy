@@ -40,6 +40,15 @@ def test_openwebui_compose_uses_openai_compatible_v1_boundary():
     assert all(port.startswith("127.0.0.1:") for port in compose["services"]["open-webui"]["ports"])
 
 
+def test_n8n_compose_keeps_the_provider_key_on_the_shield():
+    services = _yaml("n8n/docker-compose.yml")["services"]
+    shield_env = services["llm-shield"]["environment"]
+    assert "SHIELD_CLIENT_KEY" in shield_env["VALID_VIRTUAL_KEYS"]
+    assert "OVERRIDE_CLIENT_AUTH" not in shield_env
+    assert "OPENAI_API_KEY" not in str(services["n8n"])
+    assert all(port.startswith("127.0.0.1:") for port in services["n8n"]["ports"])
+
+
 def test_envoy_example_is_fail_closed_and_uses_documented_body_modes():
     envoy = _yaml("envoy/envoy.yaml")
     filters = envoy["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"][

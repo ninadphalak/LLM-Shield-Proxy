@@ -41,7 +41,7 @@ def run_tool(name: str, *arguments: str, folder: Path, **env: str) -> str:
     command = shutil.which(name)
     assert command, f"{name} is not installed"
     work = folder / "empty-project"
-    work.mkdir()
+    work.mkdir(exist_ok=True)
     done = subprocess.run(
         [command, *arguments],
         cwd=work,
@@ -93,6 +93,39 @@ models:
     out = run_tool("cn", "-p", PROMPT, "--config", str(config), folder=tmp_path, CONTINUE_TELEMETRY_ENABLED="0")
     assert EMAIL in out
     assert route in [path for path, _ in stub.requests]
+    stub.assert_only_stand_ins()
+
+
+def test_cline_cli(stub, proxy, tmp_path):
+    env = {"CLINE_TELEMETRY_DISABLED": "1", "CLINE_TRUST_WORKSPACE": "1"}
+    data = str(tmp_path / "cline-data")
+    login = ["auth", "-p", "openai-compatible", "-k", CLIENT_KEY, "-m", MODEL, "-b", f"{proxy}/v1"]
+    run_tool("cline", *login, "--data-dir", data, folder=tmp_path, **env)
+    out = run_tool("cline", "--json", "--plan", "--data-dir", data, PROMPT, folder=tmp_path, **env)
+    assert EMAIL in out.replace(PROMPT, "")
+    stub.assert_only_stand_ins()
+
+
+def test_aider(stub, proxy, tmp_path):
+    out = run_tool(
+        "aider",
+        "--model",
+        f"openai/{MODEL}",
+        "--message",
+        PROMPT,
+        "--chat-mode",
+        "ask",
+        "--no-git",
+        "--yes-always",
+        "--no-check-update",
+        "--no-show-model-warnings",
+        "--analytics-disable",
+        "--no-pretty",
+        folder=tmp_path,
+        OPENAI_API_BASE=f"{proxy}/v1",
+        OPENAI_API_KEY=CLIENT_KEY,
+    )
+    assert f"Send it to {EMAIL}" in out
     stub.assert_only_stand_ins()
 
 

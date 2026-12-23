@@ -1,6 +1,6 @@
 name: Tool recipes
 
-# The recipes in website/docs/coding-agents.md and website/docs/guides/open-webui.md, run with
+# The recipes that website/docs/use-with-your-tools.md lists, run with
 # the real tools against the proxy in this checkout and a stub provider. The newest release of
 # each tool is installed on purpose: a change on their side is what this looks for. No real
 # provider is called, no key is needed and none is given.
@@ -14,6 +14,7 @@ on:
     branches: [main]
     paths:
       - "examples/integrations/openwebui/**"
+      - "examples/integrations/n8n/**"
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
       - ".github/workflows/tool-recipes.yml"
@@ -21,6 +22,7 @@ on:
     branches: [main]
     paths:
       - "examples/integrations/openwebui/**"
+      - "examples/integrations/n8n/**"
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
       - ".github/workflows/tool-recipes.yml"
@@ -30,7 +32,7 @@ permissions:
 
 jobs:
   base-url:
-    name: Claude Code, Continue and the SDKs
+    name: Coding agents and the SDKs
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -55,15 +57,62 @@ jobs:
           python -m pip install --upgrade pip
           pip install ./pii-leak-benchmark
           pip install -e . openai anthropic pytest pytest-asyncio pytest-httpx pytest-mock
-          npm install --global @anthropic-ai/claude-code @continuedev/cli
+          npm install --global @anthropic-ai/claude-code @continuedev/cli cline
+          # Aider pins old versions of packages the proxy uses, so it gets an environment of its own.
+          pipx install aider-chat
           claude --version
           cn --version
+          cline --version
+          aider --version
           pip list | grep -E "^(openai|anthropic) "
 
       - name: Run the recipes
         env:
           RUN_TOOL_RECIPES: "true"
-        run: python -m pytest tests/integrations/tools/test_tools_through_the_base_url.py -v -p no:cacheprovider
+        run: >-
+          python -m pytest tests/integrations/tools/test_tools_through_the_base_url.py
+          tests/integrations/tools/test_openrouter.py -v -p no:cacheprovider
+
+  frameworks:
+    name: Vercel AI SDK, LangChain and LlamaIndex
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+
+      - name: Install the proxy from this checkout and the libraries
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./pii-leak-benchmark
+          pip install -e . langchain langchain-openai langchain-anthropic llama-index-core llama-index-llms-openai pytest pytest-asyncio pytest-httpx pytest-mock
+          pip list | grep -E "^(langchain|llama-index)"
+          mkdir "$RUNNER_TEMP/vercel-ai"
+          cd "$RUNNER_TEMP/vercel-ai"
+          npm init -y
+          npm install ai @ai-sdk/openai @ai-sdk/anthropic @openrouter/ai-sdk-provider zod
+          npm ls --depth 0
+
+      - name: Run the recipes
+        env:
+          RUN_TOOL_RECIPES: "true"
+        run: >-
+          VERCEL_AI_DIR="$RUNNER_TEMP/vercel-ai" python -m pytest
+          tests/integrations/tools/test_vercel_ai_sdk.py
+          tests/integrations/tools/test_agent_frameworks.py -v -p no:cacheprovider
 
   open-webui:
     name: Open WebUI
@@ -95,3 +144,34 @@ jobs:
           RUN_OPEN_WEBUI_RECIPE: "true"
           SHIELD_IMAGE: shield:checkout
         run: python -m pytest tests/integrations/tools/test_open_webui.py -v -s -p no:cacheprovider
+
+  n8n:
+    name: n8n
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install the test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./pii-leak-benchmark
+          pip install -e . pytest pytest-asyncio pytest-httpx pytest-mock
+
+      - name: Build the proxy image from this checkout
+        run: docker build -t shield:checkout .
+
+      - name: Run the recipe
+        env:
+          RUN_N8N_RECIPE: "true"
+          SHIELD_IMAGE: shield:checkout
+        run: python -m pytest tests/integrations/tools/test_n8n.py -v -s -p no:cacheprovider

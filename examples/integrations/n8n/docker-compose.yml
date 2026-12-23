@@ -1,0 +1,28 @@
+# n8n with the Shield between its OpenAI nodes and the model provider.
+# Steps: https://llmshieldproxy.com/docs/guides/n8n
+#
+#   export OPENAI_API_KEY=your-openai-key
+#   export SHIELD_CLIENT_KEY="sk-shield-$(openssl rand -hex 24)"
+#   docker compose up -d        # then open http://localhost:5678
+services:
+  llm-shield:
+    image: ${SHIELD_IMAGE:-ghcr.io/ninadphalak/llm-shield-proxy:latest}
+    environment:
+      UPSTREAM_BASE_URL: ${UPSTREAM_BASE_URL:-https://api.openai.com}
+      # The provider key stays here. n8n never gets it.
+      UPSTREAM_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY}
+      # The key you type into n8n's OpenAI credential.
+      VALID_VIRTUAL_KEYS: ${SHIELD_CLIENT_KEY:?Set SHIELD_CLIENT_KEY}
+
+  n8n:
+    image: ${N8N_IMAGE:-docker.n8n.io/n8nio/n8n:latest}
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    volumes:
+      - n8n-data:/home/node/.n8n
+    depends_on:
+      llm-shield:
+        condition: service_healthy
+
+volumes:
+  n8n-data:

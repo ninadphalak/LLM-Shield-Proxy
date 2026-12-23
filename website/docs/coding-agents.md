@@ -9,9 +9,9 @@ description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at L
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. Claude Code, Codex CLI, the Continue CLI and the OpenAI and
-Anthropic SDKs were also run through it: see [Tested recipes](#tested-recipes). The other agents
-were not run. Their settings come from their own public documentation, so check it for your version.
+proxy with a local stand-in provider. Claude Code, Codex CLI, the Continue and Cline CLIs, Aider and
+the OpenAI and Anthropic SDKs were also run through it: see [Tested recipes](#tested-recipes). The
+editor extensions were not run. Their settings come from their own public documentation, so check it for your version.
 
 ## One command for Claude Code and Codex CLI
 
@@ -156,6 +156,32 @@ Then run `cn -p "Repeat this address: sarah@example.com"`. The editor extension 
 file; it was not run here.
 
 Tested with the Continue CLI 1.5.47 on 2026-12-23
+
+### Cline
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`.
+
+```bash
+cline auth -p openai-compatible -k sk-my-agent-key -m gpt-4o-mini -b http://127.0.0.1:8000/v1
+cline --plan "Repeat this address: sarah@example.com"
+```
+
+The editor extension has the same settings under **API Provider**, **OpenAI Compatible**. It was
+not run here.
+
+Tested with the Cline CLI 3.0.77 on 2026-12-23
+
+### Aider
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`.
+
+```bash
+export OPENAI_API_BASE=http://127.0.0.1:8000/v1
+export OPENAI_API_KEY=sk-my-agent-key
+aider --model openai/gpt-4o-mini --chat-mode ask --message "Repeat this address: sarah@example.com"
+```
+
+Tested with Aider 0.86.2 on 2026-12-23
 
 ### OpenAI and Anthropic SDKs
 
