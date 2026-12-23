@@ -205,8 +205,9 @@ Other providers were not tested.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an
   Azure AI Foundry host (`*.services.ai.azure.com`). A client key is read from
-  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, on the provider routes and on
-  `/v1/guard/*`. A browser's CORS preflight may name any of them. See `UPSTREAM_KEY_HEADER`.
+  `X-Shield-Virtual-Key`, then `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, on the
+  provider routes and on `/v1/guard/*`. A browser's CORS preflight may name the last four. See
+  `UPSTREAM_KEY_HEADER`.
 - **google-genai with its default settings.** Point `base_url` at the proxy. The default
   `api_version` (`v1`) and `api_version="v1beta"` both work: on a Gemini upstream, a Gemini API
   call (`:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`,

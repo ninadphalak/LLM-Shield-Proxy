@@ -89,8 +89,30 @@ roles:
     allowed_audiences: ["https://shield.example.com"]
 ```
 
-The role's `agent_identity_enforcer` is applied on the proxy routes, on the `/v1/guard/*` API and on `/v1/mcp`. On `/v1/mcp`, send the proxy key in
-`X-Shield-Virtual-Key`, because `Authorization` carries the agent's token.
+The key must also be in `VALID_VIRTUAL_KEYS`, here `VALID_VIRTUAL_KEYS=vk_tenant_alpha`. The role's
+`agent_identity_enforcer` is applied on the provider routes (chat, messages, responses, embeddings
+and every other path the proxy forwards), on the `/v1/guard/*` API and on `/v1/mcp`.
+
+Send three headers on each request: the proxy key in `X-Shield-Virtual-Key`, the agent's token in
+`Authorization: Bearer`, and a new proof in `DPoP`:
+
+```bash
+curl https://shield.example.com/v1/chat/completions \
+  -H "X-Shield-Virtual-Key: vk_tenant_alpha" \
+  -H "Authorization: Bearer $AGENT_TOKEN" \
+  -H "DPoP: $DPOP_PROOF" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+The proof's `htm` is `POST` and its `htu` is `https://shield.example.com/v1/chat/completions`. The
+proxy puts the provider's key in place of the agent's token and removes `X-Shield-Virtual-Key`, so
+neither reaches the provider.
+
+A key from `VALID_VIRTUAL_KEYS` in `X-Shield-Virtual-Key` is used before a key in any other header.
+The role, the limits and the provider key all come from that one key. On the provider routes and
+`/v1/guard/*`, a value that is not such a key counts as not sent, and the proxy reads the key from
+the other headers. On `/v1/mcp` it is refused with `401`.
 
 ## DPoP Replay Protection (RFC 9449 §11.1)
 

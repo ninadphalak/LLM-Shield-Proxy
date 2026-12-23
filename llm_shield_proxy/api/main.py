@@ -48,6 +48,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
+    key_in_virtual_key_header,
     provider_key_header,
     put_provider_key,
 )
@@ -1920,11 +1921,12 @@ async def _proxy_catch_all_internal(
         client_auth = headers.get(key_name, "").strip()
         client_key_header = key_name
 
-    valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False
     virtual_key_id = "BYOK"
 
-    matched_key = match_configured_key(client_auth, valid_keys) if valid_keys else None
+    matched_key = key_in_virtual_key_header(headers) or match_configured_key(
+        client_auth, settings.valid_virtual_keys_set
+    )
 
     if matched_key:
         is_virtual_key = True
@@ -1942,7 +1944,7 @@ async def _proxy_catch_all_internal(
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
     else:
-        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
+        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth, headers))
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},

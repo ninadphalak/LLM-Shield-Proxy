@@ -41,7 +41,7 @@ import functools
 import logging
 import time
 import weakref
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Tuple
 
 import orjson
 from fastapi import APIRouter, Header, Request
@@ -49,7 +49,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
-from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER, key_in_virtual_key_header
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -204,10 +204,10 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     """Logs why a 401 was answered: no key header, or which header held a key not listed.
 
     The answer itself is the same for both, so a caller learns nothing. Only ``route`` (a
-    fixed label) and ``header`` (a name from KEY_HEADERS, or None) reach the line, never
+    fixed label) and ``header`` (a name from KEY_HEADERS, VIRTUAL_KEY_HEADER or None) reach the line, never
     the key or anything else from the request. Rate limited like the 413 lines.
     """
-    if header in KEY_HEADERS:
+    if header in KEY_HEADERS or header == VIRTUAL_KEY_HEADER:
         reason = f"the key sent in header {header} is not in VALID_VIRTUAL_KEYS"
         if not settings.valid_virtual_keys_set:
             reason += " (VALID_VIRTUAL_KEYS is empty)"
@@ -220,12 +220,15 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     _warn_rate_limited((route, header or "no-key"), "%s refused a request with 401: %s.", route, reason)
 
 
-def key_header_for_log(header: str, client_auth: str) -> Optional[str]:
+def key_header_for_log(header: str, client_auth: str, headers: Mapping[str, str]) -> Optional[str]:
     """The header to name in a 401 line, or None when no key was sent.
 
     A value that is only an auth scheme counts as no key: ``Authorization: Bearer $KEY``
     with KEY unset reaches the app as ``Bearer``, because the server strips trailing spaces.
+    A value in X-Shield-Virtual-Key is named first: next to it, ``Authorization`` is an agent's token.
     """
+    if headers.get(VIRTUAL_KEY_HEADER, "").strip():
+        return VIRTUAL_KEY_HEADER
     if not client_auth or client_auth.lower() in ("bearer", "basic"):
         return None
     return header
@@ -273,9 +276,7 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
         client_auth = headers.get(name, "").strip()
         key_header = name
 
-    valid_keys = settings.valid_virtual_keys_set
-
-    matched = match_configured_key(client_auth, valid_keys) if valid_keys else None
+    matched = key_in_virtual_key_header(headers) or match_configured_key(client_auth, settings.valid_virtual_keys_set)
     if matched is not None:
         from llm_shield_proxy.api.main import get_virtual_key_id
 
@@ -288,7 +289,7 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
 
     from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE
 
-    note_refused_key(route, key_header_for_log(key_header, client_auth))
+    note_refused_key(route, key_header_for_log(key_header, client_auth, headers))
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
