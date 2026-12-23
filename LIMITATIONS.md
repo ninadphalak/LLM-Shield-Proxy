@@ -98,10 +98,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them or in that question. A number that a word gave away is replaced in
-  every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in a later one is sent, unless it answers
-  a question as above. A phone or card
+  Two groups of four digits need the word near them or in that question. A number that a word gave
+  away is replaced in every text of the request and in later requests of the session, where it is
+  written the same and stands alone. With no session and no labelled place in the request, it is
+  sent, unless it answers a question as above. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
 
@@ -193,10 +193,20 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
-- A password, key, date of birth or address found after its label is also
-  replaced where the same value, 8 characters or longer, stands again without the label in
-  the same text (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). A repeat in another
-  field or message, a shorter value, or a repeat inside a longer word is NOT replaced.
+- A password, key, date of birth, address, phone, SSN or card number that is found by what
+  stands beside it (a label, a heading, the name of its JSON field) is also replaced where the
+  same value of 4 characters or more stands alone in any other text of the request, and in later
+  requests of the same session (`DB_PASS=Winter2025!` and later `log in with Winter2025!`). The
+  other place must have the value exactly as it was found: `555 0132` is not `5550132`. NOT
+  replaced in other messages: a value of letters only, or of words of letters joined by one
+  space, dot, comma, apostrophe, slash or hyphen (`password: summer`), a day without a year, a
+  number of fewer than six digits (a year, or a PIN such as `4821` repeated without its label), and a
+  value inside a longer word or number. A number in a typed JSON field (`"id": 5550132` in an
+  Anthropic tool input) is checked for a card only. In JSON that is text, such as the arguments of
+  an OpenAI tool call, a known number is replaced like any other, and the text stays valid JSON. In the
+  same text a password, key, date or address of 8 characters or more is replaced also when it
+  is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
+  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
@@ -317,10 +327,24 @@ reports may add narrower constraints; none should imply a broader assurance than
   `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
   before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
   space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
-  `>`. So a value written right after a URL with no space between them is not restored either, nor is
+  `>`, and when a link or image starts inside it, to the end of that one too. So a value written right
+  after a URL with no space between them is not restored either, nor is
   one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
   or an email is the common case. In tool-call arguments the end of the JSON
   string also ends the URL.
+- A value inside a link or image address of an HTML tag shows a placeholder, also in a relative link
+  such as `/users/NAME`; `mailto:` and `tel:` links keep the value, and so does an address that is
+  wholly a URL the caller sent (see below). The name of the attribute decides: `href`, `src`,
+  `srcset` and `style` on any tag, and others on their own tag, such as `action` on `form`, `data` on
+  `object` and `content` on `meta`. The text of a `<style>` element shows placeholders too. Text
+  between other tags and attributes such as `title` and `alt` follow the rule above.
+- A value inside the address of a Markdown link or image shows a placeholder, also in a relative link
+  such as `/users/NAME`, and so does one in the title of the link or in the address of a definition
+  (`[1]: address`). `mailto:` and `tel:` links keep the value, and so does an address that is wholly a
+  URL the caller sent. A value that comes first in the address is restored too, because the address
+  then names no server: a labelled line such as `[Speaker 1]: NAME` keeps its value. Code in which a
+  call follows a square bracket at once, as in `handlers[name]` and then `("NAME")`, is written like a
+  link, so a value there that something else precedes, here the quote, shows a placeholder.
 - The host of a URL is restored when it is an IP address and nothing else, as in
   `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
   rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
