@@ -11,7 +11,7 @@ The supported path is the first two rows: the HTTP proxy, with the base URL of t
 Anthropic SDK changed. This page says how that path and every other one is tested on the main branch.
 
 - **Tested with the real client in CI**: a CI job runs the real program on the other
-  side of the proxy, such as the SDK, LiteLLM or the Redis server.
+  side of the proxy, such as the SDK, LiteLLM, the Redis server or a Kubernetes cluster.
 - **Tested with a stand-in for the other side**: a CI job runs the proxy's code, and the test
   plays the other program.
 - **Not yet run against the real thing**: no CI job runs it together with the program or
@@ -33,7 +33,7 @@ what the provider received.
 | **Open WebUI, LangChain, LlamaIndex, Aider, Continue, Cline** | CI does not run them. They can use the OpenAI format of the first row. Send one test request through the proxy and check its log before you rely on it. | none | Not yet run against the real thing |
 | **MCP gateway** (`/v1/mcp`), a [subset of MCP](integrations.md#mcp-integration-boundary) | The tests send JSON-RPC requests and play the MCP server. No MCP SDK is run. | [Lint, Security Scan & Test](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with a stand-in for the other side |
 | **Redis**, shared by several workers or replicas | Two copies of the session store share one Redis 7 server. Clusters, Sentinel and TLS to Redis are not run. | [Lint, Security Scan & Test](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
-| **Helm chart** for Kubernetes | The chart is rendered with Helm and its alert rules are checked with promtool. CI does not install it on a cluster. Until it does, run the container image of the quick start. | [Helm Render & Prometheus Rule Verification](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Not yet run against the real thing |
+| **Helm chart** for Kubernetes | The chart is installed on a Kubernetes cluster inside the CI job, with the image built from the commit: once with its default values, and once with the "Files and disks" example of the [deployment guide](deployment.md). Each time a request goes through the chart's Service, and a stand-in plays the provider. | [Helm Chart Installs on a Cluster](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with the real client in CI |
 | **Terraform for AWS**: ECS and ElastiCache | The ECS module is validated and planned against a mocked AWS. CI does not apply either module. Read the plan, and try it in a test account first. | [Helm Render & Prometheus Rule Verification](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Not yet run against the real thing |
 | **Envoy `ext_proc` listener** | The tests call the listener's code with messages they write. No Envoy is run. Use the HTTP proxy instead. | [Lint, Security Scan & Test](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Not yet run against the real thing |
 | **Detection by pattern and entropy** | The proxy's recall and precision are measured on [labeled synthetic text](features/detection-scorecard.md) on every pull request, and the job fails if a figure drops. Your own traffic will differ. | [Proxy figures do not drop](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/scorecard.yml) | Tested with a stand-in for the other side |
