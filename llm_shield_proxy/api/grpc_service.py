@@ -1,7 +1,6 @@
 """Envoy ext_proc gRPC service for configured LLM payload transformation over UDS."""
 
 import asyncio
-import codecs
 import json
 import logging
 import os
@@ -14,7 +13,7 @@ import betterproto
 import grpclib
 import grpclib.server
 
-from llm_shield_proxy.api import file_upload
+from llm_shield_proxy.api import file_upload, upstream_io
 from llm_shield_proxy.api.ext_proc_pb import (
     BodyMutation,
     BodyResponse,
@@ -36,11 +35,17 @@ from llm_shield_proxy.api.ext_proc_pb import (
 from llm_shield_proxy.api.upstream_io import client_api_format
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
-from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
+from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX, StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming.native_formats import native_reply_format, native_reply_streams, rehydrate_native_stream
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, rehydrate_sse_stream
+from llm_shield_proxy.security.canary import reply_may_be_text
+from llm_shield_proxy.streaming.native_formats import (
+    OLLAMA,
+    native_reply_format,
+    native_reply_streams,
+    rehydrate_native_stream,
+)
+from llm_shield_proxy.streaming.streaming import rehydrate_sse_stream
 
 logger = logging.getLogger(__name__)
 
@@ -206,20 +211,19 @@ class ExtProcService(ExternalProcessorBase):
     async def process(self, stream: "grpclib.server.Stream[ProcessingRequest, ProcessingResponse]") -> None:
         """Bidirectional async generator handling the Envoy stream."""
 
-        # Instantiate a stateful SSERehydrationBuffer per Envoy stream
         # Using StatelessCryptoVault by default for high-throughput UDS deployments.
         # ext_proc carries no principal, so the vault gets a random per-stream context:
         # tokens decrypt only on the stream that minted them.
         vault: "Vault" = StatelessCryptoVault()  # type: ignore
-        vault.json_text = True  # a reply that is no stream is restored in its raw body
         vault.restores_arguments = True  # type: ignore[attr-defined]
-        sse_buffer = SSERehydrationBuffer(vault)
-        # Stateful decoder to prevent multibyte UTF-8 character splitting across chunk boundaries
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         path: Optional[str] = None  # `:path` as the client sent it
         asks_for_a_stream: Optional[bool] = False
         is_stream: Optional[bool] = None  # not known before the reply starts
+        is_json = False
+        is_read = True  # False: the reply goes on as the provider sent it
         reply: Optional[_StreamedReply] = None
+        pieces: List[bytes] = []  # a reply that is no stream, held until it is complete
+        held = 0
 
         try:
             while True:
@@ -294,46 +298,67 @@ class ExtProcService(ExternalProcessorBase):
                     await stream.send_message(ProcessingResponse(request_body=BodyResponse(response=common_res)))
 
                 elif phase == "response_body":
-                    # Response Body Phase (SSE Chunks)
-                    # Runs on an empty final chunk too, so text held back for a split
-                    # placeholder is sent at the end of the stream.
+                    # Every message is answered, and one whose text is held is cleared. Runs on an
+                    # empty final message too, so what is held is sent at the end.
                     is_final = end_of_stream
                     if is_stream is None:  # Envoy was told to send no response headers
                         # Not known: read as a stream, since that reader takes a whole reply too.
                         is_stream = asks_for_a_stream is not False
-                    if is_stream and reply is None:
-                        vault.json_text = False  # the reader takes the text out of the events
-                        reply = _StreamedReply(vault, path)
-                    if reply is not None:
+                    if is_stream and is_json and reply is None and body.lstrip()[:1] in (b"{", b"["):
+                        is_stream = False  # one JSON reply to a request for a stream
+                    restored: Optional[bytes] = body
+                    if not is_read:
+                        pass
+                    elif is_stream:
+                        reply = reply or _StreamedReply(vault, path)
                         restored = await reply.feed(body, is_final)
                     else:
-                        # Use stateful decoder to prevent data corruption on chunked multibyte sequences
-                        chunk_text = decoder.decode(body, final=is_final)
-                        restored = sse_buffer.process_delta_text(chunk_text, is_final=is_final).encode("utf-8")
+                        restored = b""
+                        pieces.append(body)
+                        held += len(body)
+                        if _passes_reply_limit(held):
+                            await stream.send_message(_reply_too_large_immediate_response())
+                            break
+                        if is_final:
+                            restored = await asyncio.get_running_loop().run_in_executor(
+                                thread_pool, _restore_whole_reply, b"".join(pieces), vault
+                            )
+                            if restored is None:
+                                message = "The upstream reply expands past the gateway's rehydration limit."
+                                await stream.send_message(_immediate_json(502, "upstream_error", message))
+                                break
 
                     common_res = CommonResponse()
-                    if restored:
+                    if restored == body:
+                        common_res.status = CommonResponseStatus.CONTINUE
+                    elif restored:
                         body_mutation = BodyMutation()
                         body_mutation.body = restored
                         common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                         common_res.body_mutation = body_mutation
-                    elif body:
+                    else:
                         # Hold the chunk (don't emit incomplete tokens)
                         body_mutation = BodyMutation()
                         body_mutation.clear_body = True
                         common_res.status = CommonResponseStatus.CONTINUE_AND_REPLACE
                         common_res.body_mutation = body_mutation
-                    else:
-                        common_res.status = CommonResponseStatus.CONTINUE
                     await stream.send_message(ProcessingResponse(response_body=BodyResponse(response=common_res)))
 
                 elif phase == "response_headers":
                     kind = _header(message, "content-type")
                     is_stream = bool(asks_for_a_stream) or kind.startswith(("text/event-stream", "application/x-ndjson"))
                     is_stream = is_stream and _header(message, ":status") < "4"
-                    # The reply body is restored, so its length changes.
+                    # As on the HTTP proxy: one JSON body is no stream, except on the Ollama routes.
+                    route = unquote((path or "").partition("?")[0])
+                    is_json = kind.partition(";")[0].strip() == "application/json" and native_reply_format(route) != OLLAMA
+                    # Audio, images and files are not read, nor is a body still compressed.
+                    is_read = reply_may_be_text(kind) and _header(message, "content-encoding") in ("", "identity")
+                    length = _header(message, "content-length")
+                    if is_read and not is_stream and length.isdecimal() and _passes_reply_limit(int(length)):
+                        await stream.send_message(_reply_too_large_immediate_response())
+                        break
                     common_res = CommonResponse(status=CommonResponseStatus.CONTINUE)
-                    if _has_content_length(message):
+                    if is_read and length:  # the body is restored, so its length changes
                         _remove_content_length(common_res)
                     # A provider upload address would send the client's file around the proxy.
                     _remove_upload_url_headers(message, common_res)
@@ -349,6 +374,9 @@ class ExtProcService(ExternalProcessorBase):
             # Type name only, no traceback: the stream carries request and reply text,
             # and an exception raised while handling it can quote that text.
             logger.error("Error in ext_proc stream: %s", type(exc).__name__)
+            # To Envoy a stream that ends without an error means "no more changes", and the
+            # request goes on as the client sent it. An error status refuses it.
+            raise grpclib.GRPCError(grpclib.Status.INTERNAL, "ext_proc failure") from None
         finally:
             if reply is not None:
                 reply.close()
@@ -373,6 +401,30 @@ def _request_path(http_headers: Any) -> Optional[str]:
         if entry.key == ":path":
             return entry.raw_value.decode("utf-8", "surrogateescape") if entry.raw_value else entry.value
     return None
+
+
+def _passes_reply_limit(size: int) -> bool:
+    return 0 < settings.MAX_UPSTREAM_RESPONSE_BYTES < size
+
+
+def _reply_too_large_immediate_response() -> ProcessingResponse:
+    """The HTTP proxy's 502. Envoy sends it when the reply has not started, else cuts the reply off."""
+    message = upstream_io.UPSTREAM_REPLY_TOO_LARGE.format(limit=settings.MAX_UPSTREAM_RESPONSE_BYTES)
+    return _immediate_json(502, "upstream_error", message, "upstream_reply_too_large")
+
+
+def _restore_whole_reply(content: bytes, vault: Any) -> Optional[bytes]:
+    """A reply that is no stream, as the HTTP proxy restores one; `content` itself when there is
+    nothing to do, None when the values restored in it pass the proxy's limit."""
+    from llm_shield_proxy.api.main import RehydratedOutputTooLarge, _redact_passthrough_reply
+
+    redact = bool(settings.ENABLE_RESPONSE_PII_REDACTION)
+    if not redact and TOKEN_PREFIX.encode() not in content:
+        return content
+    try:
+        return _redact_passthrough_reply(content, vault, redact, True)
+    except RehydratedOutputTooLarge:
+        return None
 
 
 def _has_content_length(http_headers: Any) -> bool:
@@ -400,8 +452,9 @@ def _remove_upload_url_headers(http_headers: Any, common: CommonResponse) -> Non
     common.header_mutation = mutation
 
 
-def _immediate_json(status: int, error_type: str, message: str) -> ProcessingResponse:
-    body = json.dumps({"error": {"message": message, "type": error_type}}).encode("utf-8")
+def _immediate_json(status: int, error_type: str, message: str, code: Optional[str] = None) -> ProcessingResponse:
+    error = {"message": message, "type": error_type, **({"code": code} if code else {})}
+    body = json.dumps({"error": error}).encode("utf-8")
     content_type = HeaderValueOption(header=HeaderValue(key="content-type", value="application/json"))
     immediate = ImmediateResponse(
         status=HttpStatus(code=status),
@@ -450,7 +503,8 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
         )
     except request_scan.RequestRefused as refusal:
         return _refusal_immediate_response(refusal)
-    forwarded = scanned.headers
+    # Replies are read, so they must arrive plain: the HTTP proxy drops this header too.
+    forwarded = {name: value for name, value in scanned.headers.items() if name != "accept-encoding"}
 
     mutation = HeaderMutation(
         set_headers=[

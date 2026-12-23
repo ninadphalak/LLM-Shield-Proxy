@@ -367,7 +367,7 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The Envoy `ext_proc` listener reads a streamed reply as events, with the same reader as the HTTP
   proxy. An event in which a value is restored is written again, so the spaces in its JSON can
   differ from the provider's. Any other reply, also a Gemini reply that arrives as one JSON array,
-  is restored there as one JSON text.
+  is held until it is complete and restored as a reply that is not streamed.
 - A URL is read within one text field. One that starts in one content block or field of a reply and
   goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
@@ -563,8 +563,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   tables of the installed `idna` package, so a character newer than those tables is not mapped.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
-- On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
-  `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there.
+- On Envoy `ext_proc` a request is refused with `HTTP 503` when the scan of its URL or body fails:
+  unlike the HTTP listener, `SHIELD_FAILURE_MODE=FAIL_OPEN` has no text-level fallback there. When the
+  scan of the headers fails, `FAIL_CLOSED` refuses the request with `HTTP 503`, and `FAIL_OPEN` removes
+  the headers it could not scan and lets the request go on, as on the HTTP listener.
+- On Envoy `ext_proc` any other error in the listener, or an answer later than Envoy's
+  `message_timeout`, is left to Envoy's `failure_mode_allow`. With `false` Envoy answers `HTTP 500`, or
+  `504` for the late answer, and forwards nothing. With `true` it forwards the request unprocessed.
+- On Envoy `ext_proc` the listener sees only what Envoy sends it: with `request_body_mode: NONE` nothing
+  in the body is replaced, and with `request_header_mode: SKIP` nothing in the URL and the headers.
+- On Envoy `ext_proc` only text and JSON replies are read. A reply of another type, or one that is
+  compressed although the listener removes `accept-encoding`, passes through as it is.
+  That needs `response_header_mode: SEND`, as in the samples: without the headers of the reply the
+  listener cannot tell its type, and can change its bytes.
+- On Envoy `ext_proc` a reply that is not streamed and ends with HTTP trailers reaches the client as `200`
+  with an empty body. Envoy drops the trailers of an HTTP/1.1 provider unless `enable_trailers` is set.
 
 ## Audit and attestation evidence is bounded
 
