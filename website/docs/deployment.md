@@ -139,13 +139,17 @@ that line as a warning and reports name redaction as unknown.
 
 Every worker compares the content of these files with what it last read, every
 `POLICIES_RELOAD_INTERVAL_SECONDS` (default `5`), and reads the settings again when it differs. It
-does not matter how the file was saved: in place, as a new file renamed over the old one, or by a
-Kubernetes ConfigMap or Secret update of a mounted folder. (Kubernetes never updates a file mounted with
-`subPath`.) To remove a client key, take it out of `VALID_VIRTUAL_KEYS` in the file. New requests
+does not matter how the file was saved: in place, as a new file renamed over the old one, or by an
+update of a Kubernetes ConfigMap or Secret that is mounted as a folder. To remove a client key, take it out of `VALID_VIRTUAL_KEYS` in the file. New requests
 with that key get a 401 after the next check. A request that is already running goes on to its end.
 
 Save by rename: write a new file, then move it over the old one. A file written in place can be read
 half-written, and its settings then apply until the next check.
+
+With the Helm chart, a changed client key needs new pods. The working folder of the container image is
+`/app`. It holds the program, so do not mount a folder over it, and Kubernetes never updates a single file mounted with `subPath`. Keep the keys in the Secret,
+and restart the pods after you change it (`kubectl rollout restart deployment/<name>`). The policies
+file can be mounted as a folder and is applied without a restart: see [Files and disks](#files-and-disks).
 
 - Each worker logs one line for a change it applied, with the file, the first 8 characters of the
   file's SHA-256 and how many client keys are accepted now: `Settings reloaded after a change in
@@ -479,6 +483,11 @@ set `webhook.sidecarSecretName` to the Secret each injected sidecar should load 
 from. The chart runs as the image's non-root user, adds a PodDisruptionBudget, and requests
 128Mi of memory with a 256Mi limit: the proxy holds about 75-100 MiB idle.
 
+`service.httpPort` is the port the Service answers on (8000 by default). The proxy always listens
+on 8000 inside the pod, and the health checks use that port, so do not set `PORT` in `extraEnv`.
+The Service has no port for the Envoy listener, which is a
+[Unix socket in the pod](features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md).
+
 From a release on, the chart is also published to GHCR, signed, under the release version.
 `helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version X.Y.Z`
 installs it without a checkout; [Signed supply chain](features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security.md)
@@ -487,6 +496,104 @@ shows how to check its signature and the image's first.
 This is the only chart. The second one that lived in `charts/llm-shield-proxy` was removed in
 1.6.8; its values map to this one as `env.UPSTREAM_API_KEY` and `config.VALID_VIRTUAL_KEYS`
 to keys in the Secret above.
+
+### Files and disks
+
+The container's own file system is read-only. Mount every file the proxy reads, and every
+folder it writes to, with `extraVolumes` and `extraVolumeMounts`. Both are lists written as in
+a pod spec, and both are empty by default. A mount only makes the file visible: a setting has
+to name its path.
+
+This example gives the proxy a policies file and a disk for the audit log. First create both:
+
+```bash
+kubectl create configmap llm-shield-policies --from-file=policies.yaml
+
+kubectl apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: llm-shield-audit
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+YAML
+```
+
+Then save this as `values-files.yaml`:
+
+```yaml
+extraVolumes:
+  - name: policies
+    configMap:
+      name: llm-shield-policies
+  - name: audit
+    persistentVolumeClaim:
+      claimName: llm-shield-audit
+
+extraVolumeMounts:
+  - name: policies
+    mountPath: /etc/llm-shield
+    readOnly: true
+  - name: audit
+    mountPath: /var/lib/llm-shield
+
+extraEnv:
+  - name: POLICIES_FILE_PATH
+    value: /etc/llm-shield/policies.yaml
+  - name: AUDIT_DURABILITY
+    value: required
+  - name: AUDIT_DURABLE_PATH
+    value: /var/lib/llm-shield/audit-{instance_id}-{pid}.jsonl
+```
+
+and install:
+
+```bash
+helm install llm-shield deploy/helm/llm-shield-proxy \
+  --set "envFrom[0].secretRef.name=llm-shield-keys" \
+  -f values-files.yaml
+```
+
+To change the policy, update the ConfigMap. The proxy applies the new file
+[without a restart](policies.md#in-kubernetes):
+
+```bash
+kubectl create configmap llm-shield-policies --from-file=policies.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+About the audit disk:
+
+- `{instance_id}` is the pod's name, so each new pod starts a file of its own. The proxy never
+  deletes a file. Watch the free space: with `required`, a record that cannot be written fails
+  the request.
+- A `ReadWriteOnce` claim attaches to one node. With more than one replica, or when an update
+  starts the new pod on another node, the second pod waits for the disk. Use a storage class that
+  offers `ReadWriteMany` for more than one replica.
+- The pod runs as user and group 10001. Kubernetes gives most disks to that group (`fsGroup`). For
+  a network share that ignores it, make the folder writable for group 10001 yourself.
+
+Which setting goes with which mount (names in capitals go in `extraEnv`):
+
+| File or folder | Setting | Volume |
+| :--- | :--- | :--- |
+| Policies file | `POLICIES_FILE_PATH` | ConfigMap, read-only |
+| Audit log | `AUDIT_DURABILITY` and `AUDIT_DURABLE_PATH` | PersistentVolumeClaim, writable |
+| Audit signing key | `AUDIT_SIGNING_KEY_FILE` | Secret, read-only |
+| Private CA for the provider | `CA_BUNDLE_FILE` | ConfigMap or Secret, read-only. The file replaces the public list of authorities, so it must hold every CA the proxy needs. |
+| Client certificate and key | `mTLS.enabled=true` with `mTLS.clientCertPath` and `mTLS.clientKeyPath` in the values | Secret, read-only |
+| Custom patterns | `CUSTOM_REGEX_PATH` | ConfigMap, read-only |
+| Local name model, with `tokenizer.json` beside it | `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` | A read-only volume that already holds both files. The stock image cannot run the model: build one with the `ner` extra, and raise the memory limit. |
+
+Of these files, only the policies file is read again while the proxy runs. Restart the pods after you change any
+other file in the table (`kubectl rollout restart deployment/<name>`).
+
+Nothing else needs a writable path. The chart already mounts a 64Mi temporary folder at `/tmp`
+and the Envoy socket folder at `/var/run/llm-shield`, and the proxy downloads no model, so it has
+no cache folder. Do not mount over those two paths or over `/app`, which holds the program.
 
 ### More than one replica
 
