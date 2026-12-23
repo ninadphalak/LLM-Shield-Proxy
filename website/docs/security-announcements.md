@@ -27,7 +27,7 @@ That is a few announcements a year. Nothing else is sent.
 
 <SecurityListForm />
 
-From a terminal where the proxy is installed:
+From a terminal where version 1.13.0 or later of the proxy is installed:
 
 ```bash
 llm-shield-proxy subscribe you@example.org
