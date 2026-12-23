@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
-import {ADOPTERS_END, ADOPTERS_START, hasPublishedArticle, readAdopters, securityListFormAction} from './site-fields.mjs';
+import {ADOPTERS_END, ADOPTERS_START, hasPublishedArticle, readAdopters, readArticles, securityListFormAction} from './site-fields.mjs';
 
 const table = (...rows) =>
   [
@@ -83,4 +85,33 @@ test('drafts do not count as published articles', () => {
   assert.equal(hasPublishedArticle([]), false);
   assert.equal(hasPublishedArticle([draft, draft.replace(/\n/g, '\r\n')]), false);
   assert.equal(hasPublishedArticle([draft, published]), true);
+});
+
+test('articles are found as flat files and as folders', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'articles-'));
+  const put = (path, text) => {
+    mkdirSync(join(dir, path, '..'), {recursive: true});
+    writeFileSync(join(dir, path), text);
+  };
+  const draft = '---\ntitle: A\ndraft: true\n---\n';
+  const published = '---\ntitle: B\n---\n';
+  try {
+    put('authors.yml', 'someone: {}');
+    put('_notes.md', published);
+    put('_partials/index.md', published);
+    assert.deepEqual(readArticles(dir), []);
+    put('flat.md', draft);
+    put('in-a-folder/index.mdx', draft);
+    put('in-a-folder/picture.png', '');
+    assert.equal(readArticles(dir).length, 2);
+    assert.equal(hasPublishedArticle(readArticles(dir)), false);
+    for (const path of ['one/index.mdx', 'two/index.md', '2026/12/deep.md']) {
+      put(path, published);
+      assert.equal(hasPublishedArticle(readArticles(dir)), true, path);
+      rmSync(join(dir, path));
+    }
+    assert.equal(hasPublishedArticle(readArticles(dir)), false);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

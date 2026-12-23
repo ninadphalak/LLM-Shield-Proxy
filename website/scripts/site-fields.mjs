@@ -5,6 +5,9 @@
 // is sent. So each is reduced to plain strings here, and a link is kept only when it is a plain
 // https URL. React escapes the strings when it renders them.
 
+import {readdirSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
+
 export const ADOPTERS_START = '<!-- adopters:start -->';
 export const ADOPTERS_END = '<!-- adopters:end -->';
 
@@ -72,6 +75,20 @@ export function securityListFormAction(value) {
     );
   }
   return url;
+}
+
+/**
+ * Read the source of every article under `dir`: flat files and `<slug>/index.md(x)` alike. The
+ * blog plugin takes `.md` and `.mdx` files at any depth and leaves out names that start with an
+ * underscore, so this does the same.
+ */
+export function readArticles(dir) {
+  return readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
+    if (entry.name.startsWith('_')) return [];
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return readArticles(path);
+    return /\.mdx?$/.test(entry.name) ? [readFileSync(path, 'utf8')] : [];
+  });
 }
 
 /**
