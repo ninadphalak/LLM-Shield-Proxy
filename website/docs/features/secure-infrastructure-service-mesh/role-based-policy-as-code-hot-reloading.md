@@ -37,7 +37,7 @@ flowchart LR
 ## FAQ
 
 **Q: Can I use this to hot-reload TLS certificates or core regex rules?**
-A: No. TLS certificates and core `google-re2` C++ compilations currently require a graceful pod restart. Hot-reloading strictly applies to the RBAC roles and tool governance settings defined in `policies.yaml`.
+A: No. TLS certificates and compiled regex patterns currently require a graceful pod restart. Hot-reloading strictly applies to the RBAC roles and tool governance settings defined in `policies.yaml`.
 
 ## Practical Effect
 This feature allows rapid iteration and incident response for RBAC and tool governance policies without dropping active proxy connections or requiring full deployment rollouts.
