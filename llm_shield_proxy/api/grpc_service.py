@@ -64,6 +64,7 @@ class ExtProcService(ExternalProcessorBase):
         sse_buffer = SSERehydrationBuffer(vault)
         # Stateful decoder to prevent multibyte UTF-8 character splitting across chunk boundaries
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        path: Optional[str] = None  # `:path` as the client sent it
 
         try:
             while True:
@@ -80,6 +81,7 @@ class ExtProcService(ExternalProcessorBase):
                 end_of_stream = bool(getattr(message, "end_of_stream", False))
 
                 if phase == "request_headers":
+                    path = _request_path(request.request_headers)
                     # Envoy forwards the client's headers itself: the reply says which to
                     # remove and which to rewrite, or answers the client and forwards nothing.
                     try:
@@ -108,6 +110,7 @@ class ExtProcService(ExternalProcessorBase):
                             self._process_request_body,
                             body,
                             vault,  # type: ignore
+                            path,
                         )
                     except request_scan.RequestRefused as refusal:
                         # Envoy answers the client itself; nothing goes upstream.
@@ -180,14 +183,24 @@ class ExtProcService(ExternalProcessorBase):
             # and an exception raised while handling it can quote that text.
             logger.error("Error in ext_proc stream: %s", type(exc).__name__)
 
-    def _process_request_body(self, raw_body: bytes, vault: Any) -> bytes:
+    def _process_request_body(self, raw_body: bytes, vault: Any, path: Optional[str] = None) -> bytes:
         """The body to send upstream, from the request scan (runs in the thread pool).
 
         Any JSON root is scanned. A body that cannot be read or scanned raises
         RequestRefused, with the HTTP listener's status and body: Envoy answers the client
         with it and nothing goes upstream.
         """
-        return request_scan.scan_request_sync(route=request_scan.ROUTE_EXT_PROC, raw_body=raw_body, vault=vault).content
+        return request_scan.scan_request_sync(
+            route=request_scan.ROUTE_EXT_PROC, path=path, raw_body=raw_body, vault=vault
+        ).content
+
+
+def _request_path(http_headers: Any) -> Optional[str]:
+    entries = getattr(getattr(http_headers, "headers", None), "headers", None) or []
+    for entry in entries:
+        if entry.key == ":path":
+            return entry.raw_value.decode("utf-8", "surrogateescape") if entry.raw_value else entry.value
+    return None
 
 
 def _has_content_length(http_headers: Any) -> bool:

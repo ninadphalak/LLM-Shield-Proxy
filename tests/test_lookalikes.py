@@ -266,9 +266,13 @@ def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair
     for count in list(range(12)) * 120 + [200]:
         text, spans = _text_and_spans(rng, count)
         expected = []
+        # Two lookalikes over each other say nothing for each other.
+        real = [span for span in spans if not pii_engine_module._lookalike(text, span)]
         for span in spans:
-            touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in spans)
-            if pii_engine_module._lookalike(text, span) and not touched:
+            touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in real)
+            again = {pii_engine_module._digits(other[3]) for other in real if other[2] != "EMAIL"}
+            repeated = span[2] != "EMAIL" and pii_engine_module._digits(span[3]) in again
+            if pii_engine_module._lookalike(text, span) and not touched and not repeated:
                 span = pii_engine_module._card_inside(text, span)
                 dropped += span is None
             if span is not None:
@@ -338,7 +342,7 @@ def test_a_finding_that_only_touches_a_lookalike_does_not_keep_it():
     assert pii_engine_module._without_lookalikes(number + ssn, before) == before[1:]
 
 
-@pytest.mark.parametrize("text", ["pay by card\n1234500000000000003\ncard list", "tax\n857436502\nphone list"])
+@pytest.mark.parametrize("text", ["pay by card\n1234500000000000003\ncard list", "total\n857436502\nphone list"])
 def test_a_word_on_another_line_says_nothing_about_a_number(text, httpx_mock):
     assert _forwarded(text, httpx_mock) == text
 

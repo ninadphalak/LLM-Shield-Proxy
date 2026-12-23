@@ -85,7 +85,11 @@ def note_new_value(entity_type: str) -> None:
 
 
 def note_value_seen(original_val: str, entity_type: str) -> None:
-    """For a vault that stores nothing: counts a value once per call, the first time."""
+    """For a vault that stores nothing: counts a value once per call, the first time. As a
+    replaced value (`counting_replaced_values`) every occurrence counts."""
+    replaced = _replaced_values_ctx.get()
+    if replaced is not None:
+        replaced.counts[entity_type] = replaced.counts.get(entity_type, 0) + 1
     counter = _new_values_ctx.get()
     if counter is not None and (entity_type, original_val) not in counter.seen:
         counter.seen.add((entity_type, original_val))
@@ -106,6 +110,47 @@ def counting_new_values() -> Iterator[Dict[str, int]]:
         yield counter.counts
     finally:
         _new_values_ctx.reset(token)
+
+
+class _ReplacedValues:
+    """The values replaced in one request, by entity type (see `counting_replaced_values`)."""
+
+    __slots__ = ("counts", "seen")
+
+    def __init__(self) -> None:
+        self.counts: Dict[str, int] = {}
+        # (one-way, value) pairs already counted. Dropped with the request; never logged.
+        self.seen: Set[Tuple[bool, str]] = set()
+
+
+_replaced_values_ctx: contextvars.ContextVar[Optional[_ReplacedValues]] = contextvars.ContextVar(
+    "vault_replaced_values", default=None
+)
+
+
+def _note_replaced_value(original_val: str, entity_type: str, one_way: bool) -> None:
+    """A session vault is asked for the stand-in of a value, new or already stored."""
+    replaced = _replaced_values_ctx.get()
+    if replaced is not None and (one_way, original_val) not in replaced.seen:
+        replaced.seen.add((one_way, original_val))
+        replaced.counts[entity_type] = replaced.counts.get(entity_type, 0) + 1
+
+
+@contextlib.contextmanager
+def counting_replaced_values() -> Iterator[Dict[str, int]]:
+    """Yields a dict that counts, by type, the values replaced while the block runs.
+
+    A session vault counts a value once per block, also when an earlier request of the session
+    stored it. So a request has the same count with a session as without one. A vault that
+    stores nothing counts every occurrence. Kept in a context variable, as
+    `counting_new_values` is, so requests that share a vault do not count each other's values.
+    """
+    replaced = _ReplacedValues()
+    token = _replaced_values_ctx.set(replaced)
+    try:
+        yield replaced.counts
+    finally:
+        _replaced_values_ctx.reset(token)
 
 
 _SYNTHETIC_SEED_KEY: Optional[bytes] = None
@@ -751,6 +796,7 @@ class Vault:
         Returns:
             A deterministic session-unique token or synthetic word string.
         """
+        _note_replaced_value(original_val, entity_type, one_way=False)
         with self._lock:
             if original_val in self.original_to_token:
                 return self.original_to_token[original_val]
@@ -776,6 +822,7 @@ class Vault:
         caller also sends on a restorable path gets a separate restorable token, never
         this one, so typing the value cannot unlock this occurrence.
         """
+        _note_replaced_value(original_val, entity_type, one_way=True)
         with self._lock:
             if original_val in self.one_way_original_to_token:
                 return self.one_way_original_to_token[original_val]
