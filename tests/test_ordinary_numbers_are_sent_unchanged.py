@@ -8,6 +8,7 @@ sent unchanged, unless its digits form a phone number of 10 or 11 digits.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -287,3 +288,18 @@ def test_the_scan_cache_does_not_answer_for_a_field_named_as_a_phone(fields, htt
         sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"][field]
         # Once a request of the session gave the number away, it is replaced in every field.
         assert ("5550132" in sent) == ("phone" not in fields[: at + 1]), (field, sent)
+
+
+def test_the_time_for_a_table_under_a_phone_heading_grows_with_its_length():
+    """Eight times the rows take about eight times as long. The bound leaves room for a busy machine."""
+
+    def seconds(rows):
+        text = "name,phone,total\n" + "".join(f"Ana,{5550000 + row},{1204500 + row}\n" for row in range(rows))
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            pii_engine.detect_spans(text)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert seconds(8000) < 24 * seconds(1000)

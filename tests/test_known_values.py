@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.known_values import KnownValues
+from llm_shield_proxy.engines.known_values import KnownValues, with_known
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.request_scan import scan_request_sync
 from llm_shield_proxy.engines.vault import RedisVaultStore, Vault, VaultEntryLimitExceeded, VaultStore
@@ -299,9 +299,56 @@ def test_tool_call_arguments_stay_json(name, mode, httpx_mock):
     assert response.status_code == 200, response.text
     provider_got = json.loads(httpx_mock.get_requests()[-1].content)
     arguments = json.loads(arguments_of(provider_got))
-    assert (arguments["id"], arguments["ids"]) == (NUMBER, [1, NUMBER])
-    assert str(NUMBER) not in arguments["note"] + arguments["text"]
-    assert f"Look up {NUMBER}" not in json.dumps(provider_got)
+    stand_in = str(arguments["id"])
+    assert arguments["ids"][0] == 1 and str(arguments["ids"][1]) == stand_in
+    assert arguments["note"] == f'say "{stand_in}", or: {stand_in}, now' and arguments["text"] == stand_in
+    assert f"Look up {stand_in}" in json.dumps(provider_got)
+    assert str(NUMBER) not in json.dumps(provider_got)
+
+
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG"])
+@pytest.mark.parametrize("label_first", [True, False])
+def test_a_known_number_in_a_message_or_tool_result_that_is_json_is_replaced(label_first, mode, httpx_mock):
+    httpx_mock.add_response(url=CHAT, json={"choices": []}, is_reusable=True)
+    call = {"id": "c1", "type": "function", "function": {"name": "find", "arguments": "{}"}}
+    label = {"role": "user", "content": f"My phone is {NUMBER}, remember it."}
+    messages = [
+        {"role": "user", "content": f'[{NUMBER}, "note"]'},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": f'{{"rows": [{{"id": {NUMBER}, "n": -{NUMBER}}}]}}'},
+    ]
+    messages = [label, *messages] if label_first else [*messages, label]
+    headers = {"Authorization": "Bearer sk-proj-abc123", "X-Shield-Masking-Mode": mode, "X-Session-ID": f"json-{label_first}-{mode}"}
+    stand_ins = set()
+    for _turn in range(2):
+        response = client.post("/v1/chat/completions", headers=headers, json={"model": "x", "messages": messages})
+        assert response.status_code == 200, response.text
+        got = [m["content"] for m in json.loads(httpx_mock.get_requests()[-1].content)["messages"]]
+        assert str(NUMBER) not in json.dumps(got)
+        named, listed, result = (got[0], got[1], got[3]) if label_first else (got[3], got[0], got[2])
+        row = json.loads(result)["rows"][0]
+        stand_ins |= {str(json.loads(listed)[0]), str(row["id"]), str(row["n"])[1:], named[12:-14]}
+        messages = [*messages, {"role": "user", "content": f"Is {NUMBER} right?"}]
+    assert len(stand_ins) == 1
+
+
+@pytest.mark.parametrize(
+    "spans, known, expected",
+    [
+        ([(5, 15)], (0, 12), [(0, 15)]),
+        ([(0, 8)], (3, 15), [(0, 15)]),
+        ([(0, 4), (8, 12)], (2, 10), [(0, 12)]),
+        ([(0, 12)], (3, 9), [(0, 12)]),
+        ([(0, 4)], (4, 9), [(0, 4), (4, 9)]),
+    ],
+)
+def test_a_known_value_over_part_of_a_detection_leaves_no_part_out(spans, known, expected):
+    text = "abcdefghijklmnop"
+    found = with_known(
+        text, [(start, end, "PERSON", text[start:end]) for start, end in spans], [(*known, "PASSWORD", text[slice(*known)])]
+    )
+    assert [span[:2] for span in found] == expected
+    assert all(text[start:end] == value for start, end, _type, value in found)
 
 
 @pytest.mark.parametrize("mode", ["SCRUB", "HMAC"])

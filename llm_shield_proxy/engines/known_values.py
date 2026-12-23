@@ -10,8 +10,6 @@ rewrite "this summer". It is replaced beside its label only.
 
 from __future__ import annotations
 
-import bisect
-import json
 import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,24 +31,6 @@ _ORDINARY = re.compile(
 _AT_A_START = r"(?s:(?<!\w.)(?<![0-9]\.[0-9])|(?<=\\[bfnrt].))"
 # The same after its last character.
 _AT_AN_END = re.compile(r"(?!\w)(?!(?<=[0-9])\.[0-9])")
-
-
-# JSON text, and the strings in it.
-_JSON_START = re.compile(r"\s*[{\[]")
-_JSON_STRING = re.compile(r'(?s)"[^"\\]*(?:\\.[^"\\]*)*"')
-
-
-def _without_json_numbers(text: str, found: List[Span]) -> List[Span]:
-    """`found` without the numbers of a JSON text: {"id": [PHONE_1]} would not be JSON any more."""
-    if not found or _JSON_START.match(text) is None:
-        return found
-    try:
-        json.loads(text)
-    except (ValueError, RecursionError):
-        return found
-    strings = [string.span() for string in _JSON_STRING.finditer(text)]
-    starts = [start for start, _end in strings]
-    return [span for span in found if (at := bisect.bisect_left(starts, span[0])) and span[1] < strings[at - 1][1]]
 
 
 class KnownValues:
@@ -122,25 +102,26 @@ class KnownValues:
                     found.append((start, start + length, entity_type, value))
                     done = start + length
                     break
-        return _without_json_numbers(text, found)
+        return found
 
 
-def with_known(spans: List[Span], known: List[Span]) -> List[Span]:
-    """`spans` (in order, none over another) and the `known` ones that touch none of them. A known
-    value that holds a shorter detection whole takes its place."""
+def with_known(text: str, spans: List[Span], known: List[Span]) -> List[Span]:
+    """`spans` of `text` (in order, none over another) and the `known` ones. A known value inside one
+    of the spans adds nothing; one that reaches past the spans it touches is replaced with them."""
     if not known:
         return spans
-    merged: List[Span] = []
+    merged = list(spans)
     at = 0
-    for one in known:
-        while at < len(spans) and spans[at][1] <= one[0]:
-            merged.append(spans[at])
+    for start, end, entity_type, value in known:
+        while at < len(merged) and merged[at][1] <= start:
             at += 1
         over = at
-        while over < len(spans) and spans[over][0] < one[1]:
+        while over < len(merged) and merged[over][0] < end:
             over += 1
-        held = spans[at:over]
-        if not held or (one[0] <= held[0][0] and held[-1][1] <= one[1] and held[0][:2] != one[:2]):
-            merged.append(one)
-            at = over
-    return merged + spans[at:]
+        if at < over:
+            first, last = min(start, merged[at][0]), max(end, merged[over - 1][1])
+            if (first, last) == merged[at][:2]:
+                continue
+            start, end, value = first, last, text[first:last]
+        merged[at:over] = [(start, end, entity_type, value)]
+    return merged
