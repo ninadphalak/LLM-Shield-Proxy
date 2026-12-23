@@ -397,6 +397,9 @@ class FakeRedis:
         if cmd == "GET":
             v = d.get(args[1])
             return self._bulk(v if isinstance(v, str) else None)
+        if cmd == "MGET":
+            values = [d.get(name) for name in args[1:]]
+            return b"*%d\r\n" % len(values) + b"".join(self._bulk(v if isinstance(v, str) else None) for v in values)
         if cmd in ("SET",):
             d[args[1]] = args[2]
             return b"+OK\r\n"

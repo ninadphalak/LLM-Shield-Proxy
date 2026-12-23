@@ -46,6 +46,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
+    VIRTUAL_KEY_HEADER,
     provider_key_header,
     put_provider_key,
 )
@@ -83,12 +84,14 @@ from llm_shield_proxy.observability.tracing import framework_telemetry_off, prop
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
+    StreamAnswer,
     breaker_applies,
     digest_key,
     record_breaker_step,
+    record_step_answered,
 )
 from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
-from llm_shield_proxy.security.egress_guard import is_public_ip
+from llm_shield_proxy.security.egress_guard import check_authority, is_public_ip, port_is_plain
 
 # Re-exported: existing importers of these names from main keep working.
 from llm_shield_proxy.security.key_fingerprint import (
@@ -231,9 +234,11 @@ def _parse_client_base_url(value: str) -> Optional[ParseResult]:
     try:
         parsed = urlparse(value)
         parsed.port  # parses the port; a malformed one raises here, not later
+        check_authority(parsed.netloc)
         if "[" in parsed.netloc:
-            # Only an IPv6 address belongs in brackets; urlparse checks it since Python 3.11.4.
-            ipaddress.IPv6Address(parsed.hostname or "")
+            ipaddress.IPv6Address(parsed.hostname or "")  # not RFC 3986's `v1.x`
+        if not port_is_plain(parsed.netloc):
+            return None
     except ValueError:
         return None
     # The host goes into the Host header, which takes ASCII only (an IDN in its punycode form).
@@ -1610,6 +1615,29 @@ def _role_with_normalized_keys(role: Any) -> Optional[Dict[str, Any]]:
     return role
 
 
+def written_role_name(name: Any, virtual_key_id: str) -> str:
+    """`name` as an audit record may hold it, or the key's fingerprint: an operator can put a
+    key into a role's name."""
+    if not isinstance(name, (str, int)):
+        return virtual_key_id
+    name = str(name)
+    is_key = name != "default_role" and name in (settings._flattened_policies or {})
+    may_write = not is_key and request_scan.may_name_role(name, settings.valid_virtual_keys_set)
+    return name if may_write else virtual_key_id
+
+
+def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
+    """The name audit records give the role a key is mapped to: its `role_name`, or else its
+    name under `roles`. The key's fingerprint when that name may not be written or is not
+    known."""
+    named_role, name = settings._policy_role_names.get(key, (None, None))
+    if named_role is not role:
+        name = None  # the maps are of two loads of the file
+    if isinstance(role, dict) and isinstance(role.get("role_name"), str):
+        name = role["role_name"] or name
+    return written_role_name(name, virtual_key_id)
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1631,8 +1659,8 @@ async def enforce_key_policy(
          `take_rate_token` is False: the caller then takes a token from its own bucket.
 
     Args:
-        request: the incoming request. Sets request.state.applied_role_name (a role
-            label or fingerprint, never a raw key) and request.state.resolved_role.
+        request: the incoming request. Sets request.state.applied_role_name (the
+            role's name, "default_role" or "global_env", never a raw key) and request.state.resolved_role.
         virtual_key_id: get_virtual_key_id() of the caller's key, or "anonymous".
         matched_key: the entry of VALID_VIRTUAL_KEYS the caller presented, or None for
             BYOK / override callers. Used only for the lookup; never logged.
@@ -1648,10 +1676,10 @@ async def enforce_key_policy(
     if _policies_active():
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
-            applied_role_name = virtual_key_id  # the fingerprint, never the raw key
+            applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
         elif virtual_key_id in policies:
             resolved_role = policies[virtual_key_id]
-            applied_role_name = virtual_key_id
+            applied_role_name = _role_label(virtual_key_id, resolved_role, virtual_key_id)
         elif "default_role" in policies:
             resolved_role = policies["default_role"]
             applied_role_name = "default_role"
@@ -1909,8 +1937,9 @@ async def _proxy_catch_all_internal(
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
 
     # Extract client authorization
-    client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
-    client_key_header = KEY_HEADERS[0]
+    shield_key = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    client_auth = shield_key or headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = VIRTUAL_KEY_HEADER if shield_key else KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -1926,7 +1955,7 @@ async def _proxy_catch_all_internal(
     if matched_key:
         is_virtual_key = True
         virtual_key_id = get_virtual_key_id(matched_key)
-    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and client_auth.startswith(settings.byok_key_prefixes):
+    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and not shield_key and client_auth.startswith(settings.byok_key_prefixes):
         # Direct genuine BYOK provider key passthrough. Gated behind ENABLE_OPEN_BYOK_PASSTHROUGH
         # (default False): a prefix match alone doesn't authenticate the caller as an entitled
         # proxy user -- without this flag, an unrecognized key falls through to the 401 below
@@ -1938,6 +1967,12 @@ async def _proxy_catch_all_internal(
     elif settings.OVERRIDE_CLIENT_AUTH:
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
+        if shield_key:
+            # An unknown caller, as on /v1/mcp. What the other key headers hold may be a proxy key
+            # or an agent's token: it is not read, and it must not reach the provider either.
+            client_auth = ""
+            for key_name in KEY_HEADERS:
+                headers.pop(key_name, None)
     else:
         note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
         return JSONResponse(
@@ -2035,6 +2070,21 @@ async def _proxy_catch_all_internal(
 
         if resolved_key:
             put_provider_key(headers, resolved_key, key_header)
+        elif shield_key and settings.ENABLE_OPEN_BYOK_PASSTHROUGH and any(
+            headers.get(name, "").removeprefix("Bearer ").startswith(settings.byok_key_prefixes) for name in KEY_HEADERS
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": (
+                            "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
+                            "it. Leave X-Shield-Virtual-Key out to use your own provider key."
+                        ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         else:
             return JSONResponse(
                 status_code=500,
@@ -2134,7 +2184,7 @@ async def _proxy_catch_all_internal(
             content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
         )
 
-    # The agent breaker compares digests the scan makes from the body as received; the key
+    # The agent breaker compares a digest the scan makes from the body as received; the key
     # is fetched first (it can live in Redis). Nothing of the request is read for this.
     breaker_on = bool(x_session_id) and request.method == "POST" and breaker_applies(
         request.headers.get("x-shield-bypass-breaker")
@@ -2180,11 +2230,15 @@ async def _proxy_catch_all_internal(
             is_v3 = scanned.body_kind == "jsonrpc"
             v3_cipher = scanned.cipher
             entities_detected = scanned.entities
+            # Set for an agent step: counted once the provider has answered it.
+            breaker_ticket = None
             if x_session_id and breaker_key is not None:
                 try:
-                    # Digests of the request as received, made by the scan: the 1.8.0
-                    # comparison in every masking mode, with no request text here.
-                    await record_breaker_step(x_session_id, scanned.breaker_digests, virtual_key_id, breaker_key)
+                    # A digest of the request as received, made by the scan: one comparison
+                    # in every masking mode, with no request text here.
+                    breaker_ticket = await record_breaker_step(
+                        x_session_id, scanned.breaker_step, virtual_key_id, breaker_key
+                    )
                 except CircuitBreakerTrippedException as cb_exc:
                     AuditLogger.log_circuit_breaker_tripped(
                         session_id=session_ref,
@@ -2200,7 +2254,13 @@ async def _proxy_catch_all_internal(
                             "reason": "agent_loop_detected",
                             "consecutive_turns": cb_exc.consecutive_turns,
                         },
-                        headers={"X-Shield-Circuit-Breaker": "TRIPPED", "Retry-After": "60"},
+                        headers={
+                            "X-Shield-Circuit-Breaker": "TRIPPED",
+                            "Retry-After": "60",
+                            # Without it the OpenAI and Anthropic SDKs wait and send the step
+                            # again by themselves, and the looping agent never sees the refusal.
+                            "X-Should-Retry": "false",
+                        },
                     )
 
             # Pre-flight Watermark Check
@@ -2459,7 +2519,7 @@ async def _proxy_catch_all_internal(
                 # like every other outcome: 499 client gone, 502 reply too large, 503 drain.
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     status_code,
@@ -2573,6 +2633,9 @@ async def _proxy_catch_all_internal(
                             dispatch_telemetry(settings.TELEMETRY_ENDPOINT_URL, _tel_payload, http_client)
                         )
 
+                    if upstream_res.is_success and not (isinstance(res_json, dict) and res_json.get("error")):
+                        # A reply of status 200 that holds an error is no answer.
+                        await record_step_answered(breaker_ticket)
                     return JSONResponse(
                         content=rehydrated_res,
                         status_code=upstream_res.status_code,
@@ -2727,7 +2790,7 @@ async def _proxy_catch_all_internal(
                             pass
                     AuditLogger.log_redaction_event(
                         session_ref,
-                        vault.type_counters,
+                        scanned.replaced_values,
                         path,
                         virtual_key_id,
                         status_code,
@@ -2760,7 +2823,7 @@ async def _proxy_catch_all_internal(
 
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     upstream_res.status_code,
@@ -2797,7 +2860,9 @@ async def _proxy_catch_all_internal(
                                 hide_added_usage=hide_added_usage,
                                 finish=finish,
                             )
+                        answer = StreamAnswer(breaker_ticket, done_line_counts=not converted_to_anthropic)
                         async for b_chunk in reader:
+                            await answer.sending(b_chunk)
                             yield b_chunk
                     except upstream_io.UpstreamStreamStopped as stopped:
                         # The provider failed or the stream ran out of time. The client gets
@@ -2805,15 +2870,10 @@ async def _proxy_catch_all_internal(
                         logger.warning("Upstream stream stopped early (%s)", stopped.code)
                         yield upstream_io.stream_error_frames(client_format, stopped)
                     except (GeneratorExit, asyncio.CancelledError):
+                        # The session keeps its stand-ins: a later reply can still hold one that the
+                        # client never sends again. SESSION_TTL_SECONDS ends the session, as after a
+                        # reply that was read to its end.
                         logger.info("Client disconnected mid-stream. Cleaning up SSE stream and upstream socket.")
-                        if x_session_id:
-                            try:
-                                if hasattr(vault_store, "clear_session_async"):
-                                    await vault_store.clear_session_async(x_session_id, virtual_key_id)
-                                else:
-                                    vault_store.clear_session(x_session_id, virtual_key_id)
-                            except Exception as exc:  # noqa: BLE001  # the store may be the reason
-                                logger.warning("Could not clear the session vault on disconnect (%s)", type(exc).__name__)
                         return
                     finally:
                         llm_shield_sse_active_streams.dec()
@@ -2913,7 +2973,7 @@ async def _proxy_catch_all_internal(
                     status_code = upstream_res.status_code if upstream_res is not None else 503
                     AuditLogger.log_redaction_event(
                         session_ref,
-                        vault.type_counters,
+                        scanned.replaced_values,
                         path,
                         virtual_key_id,
                         status_code,
@@ -2931,7 +2991,7 @@ async def _proxy_catch_all_internal(
 
                 AuditLogger.log_redaction_event(
                     session_ref,
-                    vault.type_counters,
+                    scanned.replaced_values,
                     path,
                     virtual_key_id,
                     upstream_res.status_code,
