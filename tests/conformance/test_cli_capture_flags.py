@@ -13,7 +13,6 @@ variable is preferred and wins over the flag.
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -27,19 +26,15 @@ from pii_leak_benchmark.http_profile import (
     run_http_conformance,
 )
 
+from tests.held_port import held_port
+
 TOKEN = "s3cret-capture-token-do-not-publish"
 # Per-request now; see extract_fixture.
 
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
 def capture_port():
-    return _free_port()
+    return held_port()
 
 
 def _gateway(port, token=None):
@@ -138,7 +133,7 @@ def test_non_loopback_bind_error_names_the_cli_flag():
     """The message must name something a CLI user can type."""
     with pytest.raises(ValueError) as excinfo:
         run_http_conformance(
-            "http://127.0.0.1:1/v1", iterations=1, capture_host="0.0.0.0", capture_port=_free_port()
+            "http://127.0.0.1:1/v1", iterations=1, capture_host="0.0.0.0", capture_port=held_port()
         )
     message = str(excinfo.value)
     assert "--capture-public-url" in message
@@ -151,7 +146,7 @@ def test_missing_token_error_names_the_cli_flag():
             "http://127.0.0.1:1/v1",
             iterations=1,
             capture_host="0.0.0.0",
-            capture_port=_free_port(),
+            capture_port=held_port(),
             capture_public_url="https://tunnel.example/v1",
         )
     message = str(excinfo.value)
