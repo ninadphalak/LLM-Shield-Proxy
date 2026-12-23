@@ -160,3 +160,14 @@ error with the path and the reason. A corrected file is applied at the next
 check. Each change that is put in force leaves a `POLICY_CHANGED`
 [audit record](features/enterprise-auditing-compliance/worm-compliant-audit-logging-with-hash-chaining.md#refused-keys-and-policy-changes)
 with the SHA-256 of the old and the new file.
+
+### In Kubernetes
+
+Mount the ConfigMap that holds `policies.yaml` as a folder and point `POLICIES_FILE_PATH` at the
+file in it. The deployment guide has a [complete example](deployment.md#files-and-disks) for the
+Helm chart. Kubernetes updates a mounted ConfigMap by moving a link to a folder with the new
+files. The proxy compares the content of the file at each check, so it applies the new version,
+and it never reads a half-written one.
+
+Do not mount the file on its own with `subPath`. Kubernetes never updates such a mount, so the
+proxy would keep the old policy until the pod is replaced.
