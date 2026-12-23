@@ -89,7 +89,7 @@ One person writes or accepts each change, decides that it can merge, and publish
 There is no second human approver. There is no separation of duties between development and
 release.
 
-The substitute is required checks that run automatically, and a record kept for each release:
+The substitute is checks that run automatically, and a record kept for each release:
 the tag, the notes, the checksums and the signatures. A substitute is not the same as a second
 person. If your policy needs two-person approval from a supplier, this project does not give it.
 Your own review and testing before an upgrade is the control you can add.
