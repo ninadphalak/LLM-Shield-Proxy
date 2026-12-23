@@ -27,7 +27,63 @@ Two groups are handled differently:
 Values redacted out of `system`, `instructions`, a system or developer turn, Gemini
 `systemInstruction` and Cohere `preamble` are **not restored** into the reply: they are the
 application's text, not the caller's. Before 1.8.0 values from `systemInstruction` and
-`preamble` were restored.
+`preamble` were restored. `SYSTEM_PROMPT_VALUES` changes this: see
+[Values of a system prompt](#values-of-a-system-prompt).
+
+## Values of a system prompt
+
+A system prompt can hold contact details, or documents that a retrieval application put there.
+The provider gets a stand-in for every value found in it. The setting `SYSTEM_PROMPT_VALUES`, for
+the whole proxy or per role, says what the reply holds when the model repeats one:
+
+| Value | What the reader of the reply sees |
+| :--- | :--- |
+| `one_way` (default) | The stand-in. |
+| `restore` | The value, as for a value from a user message. |
+
+Any other word stops the start.
+
+With `one_way`, how the stand-in looks depends on the masking mode. In `SYNTHETIC`, the default, it
+looks like a real value: an address at `example.com`, `example.net` or `example.org`, or a phone
+number that may belong to someone. In `STRUCTURAL_TAG` it is `[EMAIL_1]`, in `STATELESS_CRYPTO`
+`[EMAIL_REDACTED_1]`, in `HMAC` a tag with a digest, and in `SCRUB` `[REDACTED]`.
+
+So with the defaults, a support bot whose prompt says "write to help@acme.com" tells the customer
+a made-up address. Two settings change that:
+
+- **The prompt holds a few contact details of your own.** List them in `REDACTION_ALLOW_VALUES`
+  (`help@acme.com`, or `*@acme.com` for a whole domain). They are then never replaced, anywhere. The
+  provider sees them too.
+- **The prompt holds only your own data, and the provider must not see it.** Set
+  `SYSTEM_PROMPT_VALUES=restore`.
+
+```yaml
+# policies.yaml: only the key of the support bot gets the values of its prompt back.
+roles:
+  support_bot:
+    SYSTEM_PROMPT_VALUES: restore
+virtual_keys:
+  "vk-support-bot-001": "support_bot"
+```
+
+**What `restore` exposes.** Do not use it when the prompt holds other people's data, such as
+documents, tickets or customer records found by a search.
+
+- The person who reads the reply can get any value of the system prompt back. Asking the model
+  to repeat its instructions is enough.
+- In `STRUCTURAL_TAG` mode they can write `[EMAIL_1]` in a message and ask the model to repeat it.
+- A text in a retrieved document can ask the model to repeat a value, or to put it into a link or a
+  tool call. The value is then restored there. The check of image addresses applies to these
+  values, as to those of a user message. It does not read ordinary links.
+- With a session id, the values stay restorable for the rest of the session, also on a turn whose
+  prompt no longer holds them, and after the setting is changed back. Do not share one session
+  between end users.
+
+**What stays the same with `restore`.** Values from tool descriptions, `user` and
+`safety_identifier` are still not restored. `SCRUB` and `HMAC` restore nothing. A stream field that
+the proxy does not restore for a user's value, such as the text of Cohere's own stream, keeps the
+stand-in. The setting has no effect on `/v1/guard/redact`, where the caller decides which texts it sends
+back to be restored.
 
 ## One scan before anything else
 
@@ -36,7 +92,7 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 
 | Route | What is scanned |
 | :--- | :--- |
-| Provider routes (every method) | Headers and body: a JSON object by request shape, a JSON `"jsonrpc": "2.0"` object by the stateless branch, any other JSON root (list, string, number) by the generic walk, plain text under `FAIL_OPEN` by one text pass. |
+| Provider routes (every method) | Headers and body: a JSON object by request shape, a JSON-RPC 2.0 message sent with `POST` by the stateless branch (see [JSON-RPC messages](#json-rpc-messages-on-the-provider-routes)), any other JSON root (list, string, number) by the generic walk, plain text under `FAIL_OPEN` by one text pass. |
 | Envoy `ext_proc` | Headers phase: headers. Body phase: any JSON root. |
 | `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
@@ -47,8 +103,8 @@ Only named query parameters are forwarded, each with a value shape. See [URL que
 On the provider routes these steps now run after the scan, on the scanned body: the
 watermark, the FinOps `stream_options.include_usage` injection, the blast-radius check, the
 canary, the Anthropic adapter, retries and failover. The agent loop breaker also runs after
-the scan, but it gets only two keyed digests that the scan makes from the body as received,
-so it compares requests as 1.8.0 did in every masking mode. Before 1.9.0 the breaker and the
+the scan, but it gets only a keyed digest that the scan makes from the body as received,
+so it compares requests in the same way in every masking mode. Before 1.9.0 the breaker and the
 FinOps injection ran on the raw body before the scan, and the `PROXY_TRAFFIC_EVENT` audit
 record named the raw session id before any scan.
 
@@ -178,18 +234,84 @@ JSON is schemaless, so a deployment's own field names cannot be known in advance
 is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
 and `examples` the built-in keys are only field names, so they are scanned in full there.
 
-## Numeric settings and token weights
+## Numbers that are sent as they are
 
-These are forwarded as sent, and only when the value has the shape the provider's API defines:
+A JSON number is checked for a card number: 13 to 19 digits, a card prefix and a valid check digit. One that
+is found is replaced by a stand-in, which is a JSON string. By chance, about 3.3% of random ids of 13 to 19
+digits pass that check too. Timestamps do not. To send such an id unchanged, list its key in
+`PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. That has no effect inside an Anthropic `tool_use` input or
+in the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider-routes).
 
-- a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
-  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
-- `logit_bias` as a flat map of token ids to weights from -100 to 100.
+In a request body, a number is left as sent only at the places the request format of the route defines. The
+format comes from the path the client called, never from the body. The places of one format apply on that
+format's routes only: a setting of another provider in a chat body is data. On a route that is not in this
+table, every number is checked.
 
-A key counts here by its name, wherever it is in the request. So an integer card number under one of these
-names is not replaced, nor is one under a built-in structural key (`index`, `type`, `model`) outside an
-Anthropic `tool_use` input, or below a JSON Schema keyword or container (`parameters`, `schema`, `enum`,
-`default`). That holds in a tool call's input, a tool result and `metadata` too.
+A place is the full path from the top of the body. A field with the same name in a message, a tool call's
+input, a tool result or `metadata` is data, and its numbers are checked. In a **schema**, the numbers left as
+sent are those below `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `default`,
+`const`, `enum`, `example`, `examples`, or a length or count limit (`maxLength`, `minItems` and the like).
+In **tools**, every number is.
+
+| Route ends in | Numbers | Tools | Schemas |
+| :--- | :--- | :--- | :--- |
+| `chat/completions` | `seed`, `n`, `max_tokens`, `max_completion_tokens`, `top_k`, `logprobs`, `top_logprobs` | `tools`, `functions` | `response_format` below `json_schema`, `schema` or `value`, `structured_outputs.json`, `guided_json` |
+| `completions` | as chat, and `prompt` as a number, a list of numbers or lists of numbers (token ids) | | as chat |
+| `responses`, `responses/input_tokens`, `responses/compact` | `seed`, `max_output_tokens`, `top_logprobs` | `tools` | `text.format.schema`; the tool schemas in an input item of type `mcp_list_tools`, `tool_search_output` or `additional_tools` |
+| `embeddings` | `dimensions`, and `input` as a number, a list of numbers or lists of numbers (token ids) | | |
+| `completion` (llama.cpp) | `seed`, `top_k`, and `prompt` as above | | `json_schema` |
+| `v1/messages`, `v1/messages/count_tokens`, Vertex `publishers/anthropic/models/...:rawPredict`, Bedrock `invoke` of an Anthropic model | `max_tokens`, `top_k`, `thinking.budget_tokens` | `tools` | `output_config.format.schema`, `output_format.schema` |
+| `v1/messages/batches` | the same, below `requests[].params` | | the same, and `tools[].input_schema`, below `requests[].params` |
+| `:generateContent`, `:streamGenerateContent`, `:countTokens` | `generationConfig.seed` | `tools` | in `generationConfig`: `responseSchema`, `responseJsonSchema`, `_responseJsonSchema`, `responseFormat.text.schema` |
+| `:batchGenerateContent` | the same, below `batch.input_config.requests.requests[].request` | | the same, and the schemas in `tools[].functionDeclarations[]`, below that path |
+| Bedrock `converse`, `converse-stream` | in `additionalModelRequestFields`: `seed`, `max_tokens`, `top_k`, `thinking.budget_tokens`, `reasoning_config.budget_tokens` | | `toolConfig.tools[].toolSpec.inputSchema.json`; in `additionalModelRequestFields`: `tools[].input_schema`, `output_config.format.schema`, `output_format.schema` |
+| Bedrock `invoke` of an Amazon model | `imageGenerationConfig.seed` | | `toolConfig.tools[].toolSpec.inputSchema.json` |
+| Cohere `v1/chat`, `v2/chat` | `seed`, `max_tokens` | `tools` | `response_format` below `json_schema` or `schema` |
+| Ollama `api/chat`, `api/generate`, `api/embeddings` | `options.seed`, `options.top_k` | `tools` | `format` |
+| `generate`, `generate_stream` (TGI), Vertex `:predict` | `parameters.seed`, `parameters.top_k` | | `parameters.grammar.value` |
+
+On the four OpenAI-shaped routes at the top the same places count inside `extra_body`. The Gemini names count in
+snake case too (`generation_config`), and a Gemini token count has the same places below
+`generateContentRequest`, with the schemas of its tools. Bedrock `invoke` has the format of the model the path
+names; with any other model, or an ARN that does not name one, every number is checked.
+
+Settings of other providers that gateways accept on the chat route, such as `thinking.budget_tokens`, are small
+numbers and go out as sent: only a card number is replaced. A long random `seed` can pass the card check. The
+format's own `seed` above is safe; a `seed` under another provider's path (`options.seed` or
+`generationConfig.seed` on the chat route) is not.
+
+In the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider-routes) the places are the
+tool schemas in a `tools/list` result and in `sampling/createMessage`, `requestedSchema` in
+`elicitation/create`, and the `id`.
+
+A card number in any other scanned place is replaced. With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, fields the
+proxy does not recognise are not scanned, numbers included. If a provider defines a seed or a schema elsewhere, a number
+there that looks like a card number is replaced as well.
+
+## JSON-RPC messages on the provider routes
+
+A `POST` body is a JSON-RPC message when it has `"jsonrpc": "2.0"`, a `method` that is a string, a `result` or an
+`error`, and no other members than `id`, `params`, `model` and `stream`. Only `params`, `result` and `error` may
+hold an object or a list. Every other body is read by its request shape, as this page describes, whether or not it
+has a `jsonrpc` member.
+
+A message gets the stateless scan: every string, object key and number in `params`, `result` and `error`, whatever
+`ENABLE_DEEP_PAYLOAD_REDACTION` says. Limits of that scan:
+
+- The `id` and the `method` are sent as written, also when they hold an email address or a card number: the reply
+  has to carry the same id.
+- It does not read files or documents, does not know a password or a key by the name of its field, does not
+  look for the names of participants in a conversation, and does not use a role's own detection profile.
+
+With `SCRUB` or `HMAC` masking, and for a streamed message with `ENABLE_RESPONSE_PII_REDACTION` on, a message gets
+the request walk instead, over every field.
+
+`ENABLE_DEEP_PAYLOAD_REDACTION=false` has no effect on a `POST` body with `"jsonrpc": "2.0"`: fields the proxy does
+not recognise are scanned too, also inside `extra_body`.
+
+## Token weights
+
+`logit_bias` is forwarded as sent only as a flat map of token ids to weights from -100 to 100.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that

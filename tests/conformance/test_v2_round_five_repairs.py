@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import socket
 import sys
 from http.server import BaseHTTPRequestHandler
 from io import BytesIO
@@ -16,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pii-leak-benchmark"))
 
 from pii_leak_benchmark import v2_emitter as v2  # noqa: E402, I001
+from tests.held_port import held_port
 
 
 CASE = {
@@ -70,12 +70,6 @@ def _result(**overrides) -> v2.RunResult:
     return v2.RunResult(**values)
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def test_partial_capture_response_keeps_successful_frame_count() -> None:
     """A reset after frame N must record N, not erase the response."""
     segments = v2.build_segments("a1b2c3d4e5f60001")
@@ -113,7 +107,7 @@ def test_partial_capture_response_keeps_successful_frame_count() -> None:
 
 def test_two_upstream_requests_are_not_paired_with_the_last_count() -> None:
     """Without protocol correlation, two upstream responses are incomparable."""
-    upstream_port = _free_port()
+    upstream_port = held_port()
     upstream_url = f"http://127.0.0.1:{upstream_port}"
 
     class TwiceGateway(BaseHTTPRequestHandler):
@@ -182,7 +176,7 @@ def test_transport_error_is_a_stream_failure_row() -> None:
 
 def test_later_missing_done_does_not_change_first_data_count(monkeypatch) -> None:
     """All-splits SSE validity must not be subtracted from first-split framing."""
-    upstream_port = _free_port()
+    upstream_port = held_port()
     upstream_url = f"http://127.0.0.1:{upstream_port}"
     calls = 0
 

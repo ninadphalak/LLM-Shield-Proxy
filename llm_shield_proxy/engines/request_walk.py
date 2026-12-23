@@ -30,18 +30,19 @@ whole (kept on purpose).
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Pattern, Tuple, Union
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines import document_scan
 from llm_shield_proxy.engines.pii_engine import (
+    _SCHEMA_NUMBER_KEYWORDS,
     _THOUGHT_SIGNATURE_KEYS,
     BLOB_BOUNDARY_SCAN_CHARS,
     INDIRECT_PROMPT_INJECTION_PATTERN,
-    NO_NUMBER_SCAN_KEYS,
     SCHEMA_CONTAINER_KEYS,
     CompiledProfile,
     UnmappedBlobError,
@@ -52,10 +53,13 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_media_field,
     _reference_memo,
     _token_minter,
+    answers_in,
     field_label,
     is_binary,
     is_text_format,
     is_text_media_type,
+    labeled_field_kind,
+    names_a_number,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -73,7 +77,8 @@ INJECTION_FILTER_MARK = "[SYSTEM_OVERRIDE_BLOCKED]"
 
 # Turns the application writes, not the caller. Their values are redacted one-way, like a
 # tool description: a caller who gets the model to echo the placeholder must receive the
-# placeholder, not the application's value.
+# placeholder, not the application's value. SYSTEM_PROMPT_VALUES=restore turns this off for the
+# system prompt: these turns, the `one_way` rows and ONE_WAY_PROVIDER_TEXT_KEYS (_one_way_prompt).
 PRIVILEGED_ROLES: frozenset[str] = frozenset({"system", "developer"})
 
 # The request fields the rows of REQUEST below walk by shape. The rest of the request (and
@@ -110,14 +115,16 @@ PROVIDER_TOOL_KEYS: frozenset[str] = frozenset({"toolConfig", "tool_config", "to
 # request when one of the first holds a list with a message in it (_holds_conversation).
 CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
 MESSAGE_KEYS: frozenset[str] = frozenset({"role", "content", "parts", "message", "text", "tool_calls", "function_call"})
+# Field names that say nothing of what their value is.
+VALUE_KEYS: frozenset[str] = frozenset({"value", "number", "raw", "formatted", "digits"})
 _SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
 
 # The application's own instructions in those shapes, one-way like `system` and
 # `instructions`: a model that echoes a placeholder from them gets the placeholder back.
 ONE_WAY_PROVIDER_TEXT_KEYS: frozenset[str] = frozenset({"systemInstruction", "system_instruction", "preamble"})
 
-# Numeric request settings whose value is never an identifier, wherever they appear. A
-# random `seed` is routinely 9+ digits and would otherwise read as a phone number.
+# Numeric request settings. A random `seed` can pass every check of a card number, so a number is left as
+# sent at the places the table below lists, and only there.
 NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     {
         "seed", "max_tokens", "max_completion_tokens", "max_output_tokens", "budget_tokens",
@@ -125,13 +132,221 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# ---------------------------------------------------------------------------------------------
+# The table of places: where a number is left as sent. Everywhere else it is data and is checked.
+# ---------------------------------------------------------------------------------------------
+#
+# There is one table per request format, and the ROUTE says which one a request gets
+# (request_format): never the body. A route no format is known for gets none, so every number is checked.
+#
+# A place is a full path from the real request body, as the provider's API defines it. The walk
+# starts at the format's table (BODIES) and takes one step in it per field or list item (field_place,
+# item_place). A step the table does not have leads to None, and nothing leads back from None:
+# a field of the same name in a message, a tool's input or metadata has no place.
+#
+# In a path `a.b` is the field `b` of the object `a`, `a[]` an item of the list `a`, and
+# `a[x]` an item whose own `type` is `x`. Kinds of place:
+# - NUMBER: a number directly here is left as sent (a setting, a token id).
+# - SCHEMA: a JSON schema. Numbers below a schema keyword (bounds, `default`, `enum`) are.
+# - TOOLS: a list of tool definitions. Every number is.
+NUMBER, SCHEMA, TOOLS = "number", "schema", "tools"
+
+
+class Place:
+    """One place of the table: its kind (None: on the way to one) and the places below it."""
+
+    __slots__ = ("kind", "fields", "items", "typed_items")
+
+    def __init__(self) -> None:
+        self.kind: Optional[str] = None
+        self.fields: Dict[str, Place] = {}
+        self.items: Optional[Place] = None
+        self.typed_items: Dict[str, Place] = {}
+
+    def add(self, path: str, kind: str) -> None:
+        place = self
+        for segment in re.findall(r"\[[^\]]*\]|[^.\[\]]+", path):
+            if segment == "[]":
+                place.items = place.items or Place()
+                place = place.items
+            elif segment.startswith("["):
+                place = place.typed_items.setdefault(segment[1:-1], Place())
+            else:
+                place = place.fields.setdefault(segment, Place())
+        place.kind = kind
+
+
+Rows = Tuple[Tuple[str, Tuple[str, ...]], ...]
+
+
+def _below(body: str, rows: Rows) -> Rows:
+    """The rows of a body that is itself at the path `body`."""
+    return tuple((kind, tuple(f"{body}.{path}" for path in paths)) for kind, paths in rows)
+
+
+_TOKEN_IDS = tuple(f"{field}{items}" for field in ("prompt", "input") for items in ("", "[]", "[][]"))
+_CHAT_SETTINGS = ("seed", "n", "max_tokens", "max_completion_tokens", "top_k", "logprobs", "top_logprobs")
+# `response_format` in the OpenAI, Cohere and TGI shapes, and the schema fields vLLM adds to its OpenAI routes.
+_OPENAI_SCHEMAS = (
+    "response_format.json_schema", "response_format.schema", "response_format.value", "structured_outputs.json",
+    "guided_json",
+)
+_ANTHROPIC: Rows = (
+    (NUMBER, ("max_tokens", "top_k", "thinking.budget_tokens")),
+    (SCHEMA, ("output_config.format.schema", "output_format.schema")),
+)
+_GEMINI: Rows = tuple(
+    (kind, tuple(f"{config}.{path}" for config in ("generationConfig", "generation_config") for path in paths))
+    for kind, paths in (
+        (NUMBER, ("seed",)),
+        (SCHEMA, (
+            "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema",
+            "responseFormat.text.schema", "response_format.text.schema",
+        )),
+    )
+)
+# The schemas of the tools of a body inside a batch: the walk reads other numbers of those tools as data.
+_GEMINI_NESTED: Rows = (*_GEMINI, (SCHEMA, tuple(
+    f"tools[].{declarations}[].{schema}"
+    for declarations in ("functionDeclarations", "function_declarations")
+    for schema in (
+        "parameters", "response", "parametersJsonSchema", "parameters_json_schema", "responseJsonSchema",
+        "response_json_schema",
+    )
+)))
+_CONVERSE_TOOLS = "toolConfig.tools[].toolSpec.inputSchema.json"
+
+FORMAT_PLACES: Dict[str, Rows] = {
+    "openai chat": ((NUMBER, _CHAT_SETTINGS), (TOOLS, ("tools", "functions")), (SCHEMA, _OPENAI_SCHEMAS)),
+    "openai completions": ((NUMBER, (*_CHAT_SETTINGS, *_TOKEN_IDS[:3])), (SCHEMA, _OPENAI_SCHEMAS)),
+    # Input items that list tools: functions, MCP tools, and functions in a namespace.
+    "openai responses": (
+        (NUMBER, ("seed", "max_output_tokens", "top_logprobs")),
+        (TOOLS, ("tools",)),
+        (SCHEMA, (
+            "text.format.schema", "input[mcp_list_tools].tools[].input_schema",
+            "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
+            "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
+        )),
+    ),
+    "openai embeddings": ((NUMBER, ("dimensions", *_TOKEN_IDS[3:])),),
+    "llama.cpp completion": ((NUMBER, ("seed", "top_k", *_TOKEN_IDS[:3])), (SCHEMA, ("json_schema",))),
+    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",))),
+    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+    "gemini": (*_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED)),
+    "gemini batch": (
+        *_below("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
+        *_below("batch.inputConfig.requests.requests[].request", _GEMINI_NESTED),
+    ),
+    # The fields of the model's own API go in `additionalModelRequestFields`.
+    "bedrock converse": (
+        *_below("additionalModelRequestFields", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+        (NUMBER, ("additionalModelRequestFields.seed", "additionalModelRequestFields.reasoning_config.budget_tokens")),
+        (SCHEMA, (_CONVERSE_TOOLS,)),
+    ),
+    "amazon": ((NUMBER, ("imageGenerationConfig.seed",)), (SCHEMA, (_CONVERSE_TOOLS,))),
+    "cohere": (
+        (NUMBER, ("seed", "max_tokens")),
+        (TOOLS, ("tools",)),
+        (SCHEMA, ("response_format.json_schema", "response_format.schema")),
+    ),
+    "ollama": ((NUMBER, ("options.seed", "options.top_k")), (TOOLS, ("tools",)), (SCHEMA, ("format",))),
+    "tgi, vertex predict": ((NUMBER, ("parameters.seed", "parameters.top_k")), (SCHEMA, ("parameters.grammar.value",))),
+}
+
+# The route of each format, by the end of the path the client called: a base URL may put a prefix before
+# it (`/openai/v1/...`, `/api/v1/...`). The first match counts. Bedrock's invoke route names the model.
+_ROUTES: Tuple[Tuple[Pattern[str], str], ...] = tuple(
+    (re.compile(rf"(?:.*/)?(?:{route})", re.DOTALL), name)
+    for route, name in (
+        ("chat/completions", "openai chat"),
+        ("completions", "openai completions"),
+        ("responses(?:/input_tokens|/compact)?", "openai responses"),
+        ("api/(?:chat|generate|embeddings)", "ollama"),
+        ("embeddings", "openai embeddings"),
+        ("completion", "llama.cpp completion"),
+        ("v1/messages(?:/count_tokens)?", "anthropic"),
+        ("v1/messages/batches", "anthropic batch"),
+        ("publishers/anthropic/models/[^/]*:(?:rawPredict|streamRawPredict)", "anthropic"),
+        ("[^/]+:(?:generateContent|streamGenerateContent|countTokens)", "gemini"),
+        ("[^/]+:batchGenerateContent", "gemini batch"),
+        ("model/[^/]+(?:/[^/]+)?/converse(?:-stream)?", "bedrock converse"),
+        (r"model/(?:[^/]+/)?(?:[^/]*\.)?anthropic\.[^/]*/invoke(?:-with-response-stream)?", "anthropic"),
+        (r"model/(?:[^/]+/)?(?:[^/]*\.)?amazon\.[^/]*/invoke(?:-with-response-stream)?", "amazon"),
+        ("v[12]/chat", "cohere"),
+        ("generate|generate_stream|[^/]+:predict", "tgi, vertex predict"),
+    )
+)
+
+
+def request_format(path: Optional[str]) -> Optional[str]:
+    """The request format of a route (a key of FORMAT_PLACES), or None: `path` is decoded, without its query.
+    A path longer than any route is not read."""
+    route = (path or "").strip("/")
+    if len(route) > 1024:
+        return None
+    return next((name for pattern, name in _ROUTES if pattern.fullmatch(route)), None)
+
+
+def _places(*rows: Tuple[str, str]) -> Place:
+    root = Place()
+    for kind, path in rows:
+        root.add(path, kind)
+    return root
+
+
+def _body_table(name: str) -> Place:
+    rows = FORMAT_PLACES[name]
+    if name.startswith("openai"):  # a gateway merges `extra_body` into the request it sends
+        rows = (*rows, *_below("extra_body", rows))
+    return _places(*((kind, path) for kind, paths in rows for path in paths))
+
+
+BODIES: Dict[str, Place] = {name: _body_table(name) for name in FORMAT_PLACES}
+
+# A JSON-RPC body (stateless_mutation_engine/ast_mutator.py): the schemas MCP defines, by method. A
+# result has no method.
+RPC_PLACES: Dict[Optional[str], Place] = {
+    None: _places((SCHEMA, "result.tools[].inputSchema"), (SCHEMA, "result.tools[].outputSchema")),
+    "sampling/createMessage": _places((SCHEMA, "params.tools[].inputSchema"), (SCHEMA, "params.tools[].outputSchema")),
+    "elicitation/create": _places((SCHEMA, "params.requestedSchema")),
+}
+
+
+def field_place(place: Optional[Place], key: Any) -> Optional[Place]:
+    """The place of the field `key` of an object at `place`. A schema is one down to its leaves."""
+    if place is None or place.kind == SCHEMA:
+        return place
+    return place.fields.get(key)
+
+
+def item_place(place: Optional[Place], item: Any) -> Optional[Place]:
+    """The place of `item`, an element of a list at `place`."""
+    if place is None or place.kind == SCHEMA:
+        return place
+    kind = item.get("type") if place.typed_items and isinstance(item, dict) else None
+    return (place.typed_items.get(kind) if isinstance(kind, str) else None) or place.items
+
+
+def leaves_numbers(place: Optional[Place], key: Any, value: Any) -> bool:
+    """True when the numbers in `value`, the field `key` of an object at `place`, are left as sent:
+    a number at a NUMBER place, or anything below a schema keyword of a SCHEMA place."""
+    if place is None:
+        return False
+    if place.kind == SCHEMA:
+        return key in _SCHEMA_NUMBER_KEYWORDS
+    below = place.fields.get(key)
+    return below is not None and below.kind == NUMBER and _is_number(value)
+
+
 # `logit_bias` maps token ids to weights. It is left as sent only when it is such a map (see
 # _is_token_weights); any other value under the key is walked like an unknown field.
 TOKEN_WEIGHT_KEYS: frozenset[str] = frozenset({"logit_bias"})
 _TOKEN_ID = re.compile(r"[0-9]{1,8}")
 
-# Paths (walk labels) whose integer elements are token ids: legacy `prompt`, embeddings `input`.
-TOKEN_ID_PATH = re.compile(r"(?:prompt|input)(?:\[\d+\])*")
+# A number under one of these is checked where it stands, unless its place says otherwise: the
+# rules for the key (a setting, a structural key) are about other values.
+NAMED_NUMBER_KEYS: frozenset[str] = NUMERIC_SETTING_KEYS | DEFAULT_PROTECTED_PAYLOAD_KEYS
 
 # Inside a tool definition, the keywords that hold caller-authored prose. Values redacted
 # out of them are one-way. Everything else in a definition stays restorable, because `enum`,
@@ -184,8 +399,10 @@ CONVERSE_BYTES_KEY = "bytes"
 # that has a field the media shape does not name (GEMINI_PART). Elsewhere the names are ordinary data.
 PART_FILE_KEYS: frozenset[str] = frozenset({"file_data", "file", "images", "result"})
 # The walk labels of a Gemini part: in a body's text fields, a function response, or a batch.
+# A key of the body can be long and is part of a label, so the names are repeated in atomic
+# groups of up to 500: a plain repeat of a group keeps memory for each round.
 GEMINI_PART = re.compile(
-    r"(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.)*"
+    r"(?:(?>(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.){1,500}))*"
     r"(?:contents?|systemInstruction|system_instruction)(?:\[\d+\])?\.parts(?:\[\d+\])?"
     r"(?:\.(?:functionResponse|function_response)\.parts(?:\[\d+\])?)?"
 )
@@ -284,14 +501,13 @@ class TreeRule:
     `protected`: the request's protected keys apply (else no key is protected). `blob_ceiling`:
     a string past PAYLOAD_MAX_REDACT_STRING_LENGTH that is encoded binary gets the unmapped-blob
     policy (else every string is text). `restorable`: what is found is restorable. `one_way_keys`:
-    strings under these keys are one-way. `numbers`: numbers are scanned.
+    strings under these keys are one-way.
     """
 
     protected: bool = True
     blob_ceiling: bool = True
     restorable: bool = True
     one_way_keys: frozenset[str] = frozenset()
-    numbers: bool = True
 
 
 @dataclass(frozen=True)
@@ -361,9 +577,10 @@ class ByType(Step):
 class Field:
     """One field of a shape: its key, a step per JSON type, and two flags.
 
-    `one_way`: everything found under it is one-way. `unless_protected`: skipped when the
-    key is protected (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`, as read at the
-    shape's READ_SETTINGS row).
+    `one_way`: a system prompt, everything found under it is one-way unless SYSTEM_PROMPT_VALUES
+    says otherwise (_one_way_prompt). `unless_protected`: skipped when the key is protected
+    (PAYLOAD_PROTECTED_KEYS or the role's `payload_skip_keys`, as read at the shape's
+    READ_SETTINGS row).
     """
 
     __slots__ = ("key", "steps", "one_way", "unless_protected")
@@ -476,8 +693,9 @@ KEEP = Keep()
 
 # Tool definitions (`tools`, `functions`): caller prose one-way, the rest restorable (enum
 # values come back as tool arguments). No blob ceiling: it exists to skip base64 attachments,
-# and a definition is text. Numbers are schema bounds, defaults and enums, not personal data.
-TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS, numbers=False)
+# and a definition is text. Numbers there are schema bounds, defaults and enums: left as sent in the
+# body's own tools (the TOOLS places), not in an object that only looks like a body.
+TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS)
 
 # End-user identifiers: one-way whatever their type; only a detected value is replaced.
 END_USER = TreeRule(restorable=False)
@@ -509,7 +727,6 @@ INTERPRETER_OUTPUT = Shape(
 # content parts), a custom_tool_call its `input`, a code_interpreter_call its `code` and
 # `outputs`, a reasoning item quotes the conversation in `summary`. These fields are owned by
 # this row, so a value of another type under one of them is walked as a value of unknown type.
-# A `content` of another type (a number, null) goes out as sent (kept on purpose).
 INPUT_ITEM = Shape(
     "input item",
     fields=(
@@ -650,16 +867,16 @@ REQUEST = Shape(
         # OpenAI / Anthropic messages. Any other type is walked here or not at all.
         Field("messages", array=Each(Enter(MESSAGE)), null=KEEP, otherwise=Value(deeper=1)),
         # Legacy completions prompt: text, a list (token-id lists hold only integers, which the
-        # value walk leaves alone on this label), or a Responses prompt object. A number,
-        # boolean or null directly under `prompt` goes out unscanned (kept on purpose).
+        # value walk leaves alone at this place), or a Responses prompt object. A number directly
+        # under `prompt` of the real body goes out unscanned (kept on purpose).
         Field("prompt", string=TEXT, array=Each(ByType(string=TEXT, otherwise=Value(deeper=1))),
               obj=Enter(PROMPT, deeper=1), otherwise=KEEP),
         # Anthropic top-level system prompt: one-way.
         Field("system", one_way=True, string=TEXT, array=TEXT_BLOCKS, otherwise=Value(deeper=1)),
         # Responses API instructions: one-way like `system`.
         Field("instructions", one_way=True, string=TEXT, array=Each(INPUT_ITEMS), otherwise=Value(deeper=1)),
-        # Embeddings, moderation and Responses input. A number, boolean or null directly under
-        # `input` goes out unscanned (kept on purpose).
+        # Embeddings, moderation and Responses input. A number directly under `input` of the real
+        # body goes out unscanned (kept on purpose).
         Field("input", string=TEXT, array=Each(INPUT_ITEMS), obj=INPUT_ITEMS, otherwise=KEEP),
         # The protected keys and the blob ceiling are read here, once, whatever fields are
         # present, as the walk before this table did (kept on purpose): a settings reload that
@@ -688,7 +905,19 @@ _request_explicit_keys: contextvars.ContextVar[Optional[frozenset[str]]] = conte
     "pii_request_explicit_keys", default=None
 )
 
-_PATH_SEGMENT = re.compile(r"[^.\[\]]+")
+# True while a body is read as if ENABLE_DEEP_PAYLOAD_REDACTION were on, whatever it says (every_field_scope).
+_every_field: contextvars.ContextVar[bool] = contextvars.ContextVar("pii_every_field", default=False)
+
+
+@contextlib.contextmanager
+def every_field_scope(on: bool) -> Iterator[None]:
+    """With `on`, the walk reads every field of a body, also with ENABLE_DEEP_PAYLOAD_REDACTION off, and
+    those of its `extra_body` and of the conversations in it. What the walk finds without it, it finds too."""
+    token = _every_field.set(on)
+    try:
+        yield
+    finally:
+        _every_field.reset(token)
 
 
 @dataclass(frozen=True)
@@ -705,13 +934,8 @@ def _read_settings() -> _Settings:
     )
 
 
-def _path_scans_numbers(json_path: str) -> bool:
-    """False when any key along a walk label is a schema keyword or schema container."""
-    return not any(segment in NO_NUMBER_SCAN_KEYS for segment in _PATH_SEGMENT.findall(json_path))
-
-
-def _is_numeric_setting(key: Any, value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and key in NUMERIC_SETTING_KEYS
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _is_token_weights(value: Any) -> bool:
@@ -757,6 +981,37 @@ def _holds_conversation(value: Dict[str, Any]) -> bool:
     )
 
 
+def _message_texts(message: Dict[str, Any]) -> List[str]:
+    """The texts of a message in any provider's shape, without its other parts (a picture, the
+    reasoning, the result of a tool)."""
+    content = next((message[key] for key in ("content", "parts", "message", "text") if message.get(key)), "")
+    parts = content if isinstance(content, list) else [content]
+    texts = [part.get("text") if isinstance(part, dict) else part for part in parts]
+    return [text for text in texts if isinstance(text, str)]
+
+
+def _turns(request: Dict[str, Any]) -> List[Tuple[str, List[str]]]:
+    """The texts of each message of the user, with the nearest earlier message of the model."""
+    turns: List[Tuple[str, List[str]]] = []
+    for key in (*CONVERSATION_KEYS, "input"):
+        messages = request.get(key)
+        if not isinstance(messages, list):
+            continue
+        if key == "chat_history" and isinstance(request.get("message"), str):
+            messages = [*messages, {"role": "user", "message": request["message"]}]  # Cohere v1
+        question = ""
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role", "user")).lower()
+            texts = _message_texts(message)
+            if role in ("assistant", "model", "chatbot"):
+                question = "\n".join(texts) or question
+            elif role == "user" and question and texts:
+                turns.append((question, texts))
+    return turns
+
+
 def _is_schema_container(key: Any, value: Any) -> bool:
     """True for a field that holds a JSON schema: `response_format`, or a schema container such
     as a tool's `parameters` whose value is a schema and not other data."""
@@ -768,9 +1023,15 @@ def _is_schema_container(key: Any, value: Any) -> bool:
     return isinstance(value.get("properties"), dict) or (isinstance(kind, str) and kind.lower() in _SCHEMA_TYPES)
 
 
-def _is_privileged_role(role: Any) -> bool:
+def _one_way_prompt() -> bool:
+    """True unless SYSTEM_PROMPT_VALUES (the role's value) says the reply gets the values of the
+    system prompt back. Tool descriptions and end-user ids are one-way whatever it says."""
+    return settings.SYSTEM_PROMPT_VALUES != "restore"
+
+
+def _is_one_way_turn(role: Any) -> bool:
     """Type-safe membership: a client can send `role` as a list, which is unhashable."""
-    return isinstance(role, str) and role in PRIVILEGED_ROLES
+    return isinstance(role, str) and role in PRIVILEGED_ROLES and _one_way_prompt()
 
 
 def _policy_skip_keys() -> frozenset[str]:
@@ -850,8 +1111,10 @@ class RequestWalk:
         depth: int = 0,
         max_depth: int = 20,
         every_field: bool = False,
+        place: Optional[Place] = None,
     ) -> Dict[str, Any]:
-        """A redacted copy of a request object; see PIIEngine.redact_payload."""
+        """A redacted copy of a request object; see PIIEngine.redact_payload. `place`: that of the
+        object: the table of the route's format for the body of the request itself, None for data."""
         with request_scan_budget():
             # One reference-scan result per distinct value in this request (_redact_reference).
             memo = _reference_memo.set({}) if _reference_memo.get() is None else None
@@ -861,7 +1124,7 @@ class RequestWalk:
                     # PDF and Word documents: replaced by their text when it holds personal
                     # data, so the walk below redacts it (engines/document_scan.py).
                     payload = document_scan.prepare(payload, self.engine, active_profile)
-                return self._request(payload, vault, active_profile, depth, max_depth, every_field)
+                return self._request(payload, vault, active_profile, depth, max_depth, place, every_field)
             finally:
                 if explicit is not None:
                     _request_explicit_keys.reset(explicit)
@@ -891,6 +1154,7 @@ class RequestWalk:
         profile: Optional[CompiledProfile],
         depth: int,
         max_depth: int,
+        place: Optional[Place],
         every_field: bool = False,
     ) -> Any:
         if depth > max_depth:
@@ -898,9 +1162,12 @@ class RequestWalk:
         if not isinstance(payload, dict):
             return payload
         node = payload.copy()
-        read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "")
-        assert read is not None  # REQUEST has a READ_SETTINGS row
-        return self._request_rest(node, read.protected, read.ceiling, vault, profile, depth, max_depth, every_field)
+        with answers_in(_turns(payload)):
+            read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", place)
+            assert read is not None  # REQUEST has a READ_SETTINGS row
+            return self._request_rest(
+                node, read.protected, read.ceiling, vault, profile, depth, max_depth, place, every_field
+            )
 
     def _conversations(
         self,
@@ -910,6 +1177,7 @@ class RequestWalk:
         profile: Optional[CompiledProfile],
         depth: int,
         max_depth: int,
+        place: Optional[Place],
     ) -> Any:
         """An unrecognised field with the deep walk off: every object in it that holds a
         conversation (_holds_conversation) is walked as a request, the rest goes out as sent. A
@@ -919,16 +1187,19 @@ class RequestWalk:
         """
         if isinstance(value, dict):
             if _holds_conversation(value):
-                return self._request(value, vault, profile, depth, max_depth)
+                return self._request(value, vault, profile, depth, max_depth, place)
             return {
                 key: item if not isinstance(item, (dict, list))
                 or _skips_whole_value(key, item, protected)
                 or _is_schema_container(key, item)
-                else self._conversations(item, protected, vault, profile, depth + 1, max_depth)
+                else self._conversations(item, protected, vault, profile, depth + 1, max_depth, field_place(place, key))
                 for key, item in value.items()
             }
         if isinstance(value, list):
-            return [self._conversations(item, protected, vault, profile, depth + 1, max_depth) for item in value]
+            return [
+                self._conversations(item, protected, vault, profile, depth + 1, max_depth, item_place(place, item))
+                for item in value
+            ]
         return value
 
     def _request_rest(
@@ -940,6 +1211,7 @@ class RequestWalk:
         profile: Optional[CompiledProfile],
         depth: int,
         max_depth: int,
+        place: Optional[Place],
         every_field: bool = False,
     ) -> Dict[str, Any]:
         """Every top-level field no REQUEST row walked, in payload order, then the keys.
@@ -947,34 +1219,44 @@ class RequestWalk:
         The other providers' message text and tool fields (PROVIDER_TEXT_KEYS, PROVIDER_TOOL_KEYS)
         always, everything else unless ENABLE_DEEP_PAYLOAD_REDACTION is off (`every_field`: then
         too). With it off, a conversation nested in one of the others is still walked
-        (_conversations). A string under a built-in structural key gets the reference scan (deep
-        walk on); end-user keys and numeric settings are left alone.
+        (_conversations), and in an every_field_scope the rest of that field as well. A string under a
+        built-in structural key gets the reference scan (deep walk on); end-user keys are left alone,
+        and a number is left as sent where its place says so (leaves_numbers).
         """
         engine = self.engine
-        deep = every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION
+        known_only = not (every_field or settings.ENABLE_DEEP_PAYLOAD_REDACTION)
+        deep = not known_only or _every_field.get()
         for key in list(node):
+            value = node[key]
+            below = field_place(place, key)
+            if _is_number(value) and (key in ("prompt", "input") or (deep and key in NAMED_NUMBER_KEYS)):
+                if not leaves_numbers(place, key, value) and key not in _explicit_keys():
+                    node[key] = engine._redact_number(value, vault, profile)
+                continue
             if key in REQUEST_SHAPE_KEYS or key == "extra_body":
                 continue
-            value = node[key]
             if _skips_whole_value(key, value, protected):
                 if deep and _is_named_structure(key, value):
                     node[key] = engine._redact_reference_field(key, value, vault, profile)
                 continue
             if key in END_USER_ID_KEYS:
                 continue
-            if not deep and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS:
-                if not _is_schema_container(key, value):
-                    node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth)
-                continue
-            if _is_numeric_setting(key, value):
+            unknown = known_only and key not in PROVIDER_TEXT_KEYS and key not in PROVIDER_TOOL_KEYS
+            conversations = unknown and not _is_schema_container(key, value)
+            if unknown and not deep:
+                if conversations:
+                    node[key] = self._conversations(value, protected, vault, profile, depth + 1, max_depth, below)
                 continue
             node[key] = self._tree(
                 value, vault, profile, protected, ceiling, depth + 1, max_depth, key,
-                restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
-                scan_numbers=key not in NO_NUMBER_SCAN_KEYS,
+                restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS or not _one_way_prompt(),
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
+                place=below,
+                # The name of a phone or id only: a setting named like a key keeps its value here.
+                label=key if names_a_number(key) and labeled_field_kind(key) is None else None,
                 # An Ollama generate request's images. `node` is a request here, not a message.
                 file_text=False if key == "images" and "messages" not in node and "model" in node else None,
+                conversations=conversations,
             )
         if deep:
             # A key is forwarded like a value, so an identifier used as a key is scanned.
@@ -994,6 +1276,7 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
+        place: Optional[Place],
     ) -> Optional[_Settings]:
         """The shape's rows, in order, on `node` in place. Returns the settings its READ_SETTINGS
         row read (None when it has none)."""
@@ -1013,7 +1296,8 @@ class RequestWalk:
                 continue
             node[key] = self._do(
                 step, value, vault, profile, depth, max_depth,
-                f"{path}.{key}" if path else key, restorable and not row.one_way, role, read,
+                f"{path}.{key}" if path else key, restorable and not (row.one_way and _one_way_prompt()), role,
+                field_place(place, key), read,
             )
         return read
 
@@ -1028,14 +1312,15 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
+        place: Optional[Place] = None,
     ) -> None:
         """A shape's fields, then its other fields, on `node` (a copy) in place."""
-        self._fields(node, shape, vault, profile, depth, max_depth, path, restorable, role)
+        self._fields(node, shape, vault, profile, depth, max_depth, path, restorable, role, place)
         rest = shape.rest
         if isinstance(rest, Others):
             self._others(
                 node, shape.handled, shape.reference, vault, profile, depth + rest.deeper, max_depth, path,
-                restorable,
+                restorable, place,
             )
 
     def _shape(
@@ -1049,35 +1334,38 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
+        place: Optional[Place] = None,
     ) -> Any:
         if not isinstance(value, dict):
             if shape.restorable == "always":
                 # A tool call or function that is not an object is restorable too, whatever
                 # the role of the turn (kept on purpose, as for an object).
                 restorable = True
-            return self._do(shape.not_object, value, vault, profile, depth, max_depth, path, restorable, role)
+            return self._do(shape.not_object, value, vault, profile, depth, max_depth, path, restorable, role, place)
         variant = shape.variant
         if variant is not None:
             if isinstance(variant, Holding):
                 if variant.key in value:
-                    return self._do(variant.step, value, vault, profile, depth, max_depth, path, restorable, role)
+                    return self._do(
+                        variant.step, value, vault, profile, depth, max_depth, path, restorable, role, place
+                    )
             else:
                 tag = value.get(variant.key)
                 if isinstance(tag, str) and tag in variant.cases:
                     case = variant.cases[tag]
                     if not isinstance(case, Shape):
-                        return self._do(case, value, vault, profile, depth, max_depth, path, restorable, role)
+                        return self._do(case, value, vault, profile, depth, max_depth, path, restorable, role, place)
                     shape = case
         mode = shape.restorable
         if mode == "always":
             restorable = True
         elif mode == "role":
             role = value.get("role", "")
-            restorable = not _is_privileged_role(role)
+            restorable = not _is_one_way_turn(role)
         elif mode == "inherit and role":
-            restorable = restorable and not _is_privileged_role(value.get("role"))
+            restorable = restorable and not _is_one_way_turn(value.get("role"))
         node = value.copy()
-        self._fill(node, shape, vault, profile, depth, max_depth, path, restorable, role)
+        self._fill(node, shape, vault, profile, depth, max_depth, path, restorable, role, place)
         return node
 
     def _do(
@@ -1091,9 +1379,10 @@ class RequestWalk:
         path: str,
         restorable: bool,
         role: Any,
+        place: Optional[Place] = None,
         read: Optional[_Settings] = None,
     ) -> Any:
-        """Applies one step of the table to `value`. `read`: the settings the enclosing shape's
+        """Applies one step of the table to `value`, which is at `place`. `read`: the settings the enclosing shape's
         READ_SETTINGS row read, for a tree step."""
         if isinstance(step, Text):
             return self._text(step, value, vault, profile, restorable, role)
@@ -1102,28 +1391,36 @@ class RequestWalk:
                 depth, max_depth = step.restart, 20
             else:
                 depth += step.deeper
-            return self._shape(step.shape, value, vault, profile, depth, max_depth, step.path or path, restorable, role)
+            return self._shape(
+                step.shape, value, vault, profile, depth, max_depth, step.path or path, restorable, role, place
+            )
         if isinstance(step, Each):
             item = step.item
-            return [self._do(item, element, vault, profile, depth, max_depth, path, restorable, role) for element in value]
+            return [
+                self._do(
+                    item, element, vault, profile, depth, max_depth, path, restorable, role, item_place(place, element)
+                )
+                for element in value
+            ]
         if isinstance(step, Value):
             if step.restart is not None:
                 depth, max_depth = step.restart, 20
             else:
                 depth += step.deeper
-            return self._value(value, vault, profile, depth, max_depth, step.path or path, restorable)
+            return self._value(value, vault, profile, depth, max_depth, step.path or path, restorable, place)
         if isinstance(step, ByType):
             chosen = step.step_for(value)
             if chosen is KEEP:
                 return value
-            return self._do(chosen, value, vault, profile, depth, max_depth, path, restorable, role)
+            return self._do(chosen, value, vault, profile, depth, max_depth, path, restorable, role, place)
         if isinstance(step, Keep):
             return value
         if isinstance(step, Tree):
-            return self._tree_step(step, value, vault, profile, depth, max_depth, path, read)
+            return self._tree_step(step, value, vault, profile, depth, max_depth, path, place, read)
         if isinstance(step, Request):
             return self.redact_payload(
-                value, vault, profile, depth=depth + step.deeper, max_depth=max_depth, every_field=step.every_field
+                value, vault, profile, depth=depth + step.deeper, max_depth=max_depth, every_field=step.every_field,
+                place=place,
             )
         if isinstance(step, EachValue):
             item = step.item
@@ -1172,6 +1469,7 @@ class RequestWalk:
         depth: int,
         max_depth: int,
         path: str,
+        place: Optional[Place],
         read: Optional[_Settings] = None,
     ) -> Any:
         rule = step.rule
@@ -1189,7 +1487,8 @@ class RequestWalk:
             value, vault, profile, protected if rule.protected else frozenset(),
             ceiling if rule.blob_ceiling else None,
             depth, max_depth, step.path or path,
-            one_way_keys=rule.one_way_keys, restorable=rule.restorable, scan_numbers=rule.numbers,
+            one_way_keys=rule.one_way_keys, restorable=rule.restorable,
+            scan_numbers=place is None or place.kind != TOOLS, place=place,
         )
 
     def _nested_blocks(
@@ -1230,8 +1529,10 @@ class RequestWalk:
                     case = variant.cases.get(tag) if isinstance(tag, str) else None
                     if isinstance(case, Shape):
                         shape = case
-                self._fill(block, shape, vault, profile, start, 20, path, restorable, "")
+                # Read first: a number there is replaced by the walk of the block's fields, and a
+                # stand-in must not be scanned again.
                 nested = block.get(step.nested)
+                self._fill(block, shape, vault, profile, start, 20, path, restorable, "")
                 if isinstance(nested, dict):
                     # One block where a list was expected. Walked through a one-element holder
                     # so the object keeps its shape; the walk edits it in place.
@@ -1261,19 +1562,19 @@ class RequestWalk:
         max_depth: int,
         json_path: str,
         restorable: bool = True,
+        place: Optional[Place] = None,
     ) -> Any:
         """A value of unknown type: where a row expected another type, or no row applies.
 
-        Strings are text, numbers are checked (except token ids on a `prompt` or `input` label
-        and numbers below a schema keyword), list items are walked one level deeper, and an
-        object gets the other-fields rule with nothing handled.
+        Strings are text, numbers are checked (except token ids, at the NUMBER places), list items
+        are walked one level deeper, and an object gets the other-fields rule with nothing handled.
         """
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
         if value is None or isinstance(value, bool):
             return value
         if isinstance(value, (int, float)):
-            if TOKEN_ID_PATH.fullmatch(json_path) or not _path_scans_numbers(json_path):
+            if place is not None and place.kind == NUMBER:
                 return value
             return self.engine._redact_number(value, vault, profile, restorable)
         if isinstance(value, str):
@@ -1282,15 +1583,15 @@ class RequestWalk:
             return self.engine.redact_text(value, vault, profile, restorable=False)
         if isinstance(value, list):
             return [
-                self._value(item, vault, profile, depth + 1, max_depth, f"{json_path}[{index}]", restorable)
+                self._value(
+                    item, vault, profile, depth + 1, max_depth, f"{json_path}[{index}]", restorable,
+                    item_place(place, item),
+                )
                 for index, item in enumerate(value)
             ]
         if isinstance(value, dict):
             node = value.copy()
-            self._others(
-                node, frozenset(), frozenset(), vault, profile, depth, max_depth, json_path, restorable,
-                scan_numbers=_path_scans_numbers(json_path),
-            )
+            self._others(node, frozenset(), frozenset(), vault, profile, depth, max_depth, json_path, restorable)
             return node
         return value
 
@@ -1305,7 +1606,7 @@ class RequestWalk:
         max_depth: int,
         json_path: str,
         restorable: bool = True,
-        scan_numbers: bool = True,
+        place: Optional[Place] = None,
     ) -> None:
         """Every field of `node` (in place) no row of its shape handled.
 
@@ -1314,7 +1615,9 @@ class RequestWalk:
         Read by the structured detectors only (the reference scan): a string under a built-in
         structural key, under a handled key in `references`, under OPAQUE_FIELD_KEYS, and the
         fields of a media payload. Text under REPLAYED_TEXT_KEYS is scanned whole; anything else
-        past the blob ceiling gets the unmapped-blob treatment. Then the keys are scanned.
+        past the blob ceiling gets the unmapped-blob treatment. Numbers are checked under built-in
+        structural keys and handled keys too, except the schema bounds of the tools a Responses item
+        lists (`place`). Then the keys are scanned.
         """
         engine = self.engine
         explicit = _explicit_keys()
@@ -1324,11 +1627,13 @@ class RequestWalk:
             return bool(engine.detect_spans(text, profile, formats_of_1_8=True))
 
         for key, value in node.items():
+            if _is_number(value) and (key in NAMED_NUMBER_KEYS or key in handled):
+                if key not in explicit:
+                    node[key] = engine._redact_number(value, vault, profile, restorable)
+                continue
             if _skips_whole_value(key, value, protected):
                 if _is_named_structure(key, value, explicit):
                     node[key] = engine._redact_reference_field(key, value, vault, profile, restorable)
-                continue
-            if _is_numeric_setting(key, value):
                 continue
             if key in handled:
                 if key in TEXT_VALUED_KEYS and isinstance(value, (dict, list)):
@@ -1354,7 +1659,7 @@ class RequestWalk:
                 restorable=restorable,
                 text_keys=REPLAYED_TEXT_KEYS,
                 reference_keys=NESTED_REFERENCE_KEYS,
-                scan_numbers=scan_numbers and key not in NO_NUMBER_SCAN_KEYS,
+                place=field_place(place, key),
                 label=key,
                 file_text=_part_file_field(node, key, json_path)
                 if key in PART_FILE_KEYS and (handled or json_path == "prompt.variables")
@@ -1384,6 +1689,8 @@ class RequestWalk:
         scan_numbers: bool = True,
         label: Optional[str] = None,
         file_text: Optional[bool] = None,
+        place: Optional[Place] = None,
+        conversations: bool = False,
     ) -> Any:
         """Every string beneath `node`, skipping structure and opaque blobs.
 
@@ -1398,10 +1705,12 @@ class RequestWalk:
         (SCHEMA_VALUE_KEYWORDS) no key is a keyword. A string directly under a key in
         `text_keys` is scanned in full, past the blob ceiling too; one directly under a key in
         `reference_keys` gets the reference scan. `scan_numbers` False leaves every number in
-        the subtree unchanged. `label` is the key `node` is the value of: a string under a key
+        the subtree unchanged; `place`, that of `node` in the table of places, says which others are
+        (leaves_numbers). `label` is the key `node` is the value of: a string under a key
         that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
         string here is a file in base64, or an object here holds one in its `file_data` or `data`,
-        and whether it is said to be text.
+        and whether it is said to be text. `conversations`: an object that holds a conversation is
+        walked as a request (see _conversations).
         """
         if depth > max_depth:
             raise ValueError(NESTING_ERROR)
@@ -1422,19 +1731,25 @@ class RequestWalk:
                 return engine.redact_text(node, vault, profile, restorable=False)
 
         if isinstance(node, dict):
+            if conversations and _holds_conversation(node):
+                return self._request(node, vault, profile, depth, max_depth, place)
             redacted: Dict[str, Any] = {}
             file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
-                if structural or (key in reference_keys and isinstance(value, str)):
+                if not keys_are_names and key in NAMED_NUMBER_KEYS and _is_number(value):
+                    listed = key in protected and key in _explicit_keys()
+                    new_value = (
+                        value if listed or not scan_numbers or leaves_numbers(place, key, value)
+                        else engine._redact_number(value, vault, profile, restorable)
+                    )
+                elif structural or (key in reference_keys and isinstance(value, str)):
                     new_value = (
                         engine._redact_reference_field(key, value, vault, profile, restorable)
                         if not structural or _is_named_structure(key, value)
                         else value
                     )
-                elif not keys_are_names and (
-                    _is_numeric_setting(key, value) or (key in TOKEN_WEIGHT_KEYS and _is_token_weights(value))
-                ):
+                elif not keys_are_names and key in TOKEN_WEIGHT_KEYS and _is_token_weights(value):
                     new_value = value
                 elif (
                     not keys_are_names
@@ -1471,12 +1786,15 @@ class RequestWalk:
                         restorable=restorable and (keys_are_names or key not in one_way_keys),
                         text_keys=text_keys,
                         reference_keys=reference_keys,
-                        scan_numbers=scan_numbers and (keys_are_names or key not in NO_NUMBER_SCAN_KEYS),
-                        label=None if keys_are_names else key,
+                        scan_numbers=scan_numbers and (keys_are_names or not leaves_numbers(place, key, value)),
+                        place=field_place(place, key),
+                        # "phone": {"value": "5550132"}: the name of the outer field says what it is.
+                        label=None if keys_are_names else label if key in VALUE_KEYS and names_a_number(label) else key,
                         file_text=file_text if key == file_key
                         else _says_text(value)
                         if key in INLINE_MEDIA_KEYS and isinstance(value, dict) and GEMINI_PART.fullmatch(json_path)
                         else None,
+                        conversations=conversations and not _is_schema_container(key, value),
                     )
                 # A key is forwarded like a value: an email or card number used as a key (or as
                 # a schema property name) is scanned. Structural keywords are not.
@@ -1495,6 +1813,8 @@ class RequestWalk:
                     one_way_keys=one_way_keys, restorable=restorable, text_keys=text_keys,
                     reference_keys=reference_keys, scan_numbers=scan_numbers, label=label,
                     file_text=file_text if isinstance(item, str) else None,
+                    place=item_place(place, item),
+                    conversations=conversations,
                 )
                 for index, item in enumerate(node)
             ]

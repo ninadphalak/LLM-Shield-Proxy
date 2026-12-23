@@ -258,6 +258,9 @@ def test_a_decimal_digit_beats_its_look_alike():
         assert not [
             source for source in table if unicodedata.decimal(source, None) is not None
         ]
+        # Digits since Unicode 17, which is Python 3.15. An older Python does not know them as
+        # digits, so the line above cannot find them there and they are named here.
+        assert not {"\U00011DE0", "\U00011DE1"} & set(table)
     for digits, expected in (("०१२", "012"), ("৪", "4"), ("٩١٤", "914")):
         assert _normalize(digits) == expected
         assert _normalize_confusable_digits(digits) == expected
