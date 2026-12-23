@@ -2357,13 +2357,13 @@ def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans`, where a phone shape that takes in a tab or a line break gives way to the phone
     shapes inside its parts. One that is a phone or a card wrapped at the end of a line stays."""
     kept: List[_Span] = []
+    pattern = _escape_aware(_PHONE_IN_A_CELL) if "\\" in text else _PHONE_IN_A_CELL
     for span in raw_spans:
         start, end, entity_type, matched = span
         gap = _CELL_BREAK.search(matched) if entity_type == "PHONE" else None
         if gap is None or _wrapped(text, span, gap.group()):
             kept.append(span)
             continue
-        pattern = _escape_aware(_PHONE_IN_A_CELL) if "\\" in text else _PHONE_IN_A_CELL
         for match in pattern.finditer(text, start, min(len(text), end + _PHONE_MAX_CHARS)):
             if match.start() >= end:
                 break
@@ -4055,9 +4055,9 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        # The value of a field named like a password is read with its label, which the key of a
-        # cached scan does not hold.
-        if _FIELD_LABEL.get() is not None:
+        # The value of a field named like a password or a phone is read with its label, which the key
+        # of a cached scan does not hold.
+        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get():
             return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)

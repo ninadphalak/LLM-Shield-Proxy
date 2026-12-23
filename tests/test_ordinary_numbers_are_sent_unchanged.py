@@ -225,3 +225,17 @@ def test_the_headings_of_a_text_are_read_once():
     finally:
         pii_engine_module._cells = cells
     assert reads < 10_000
+
+
+@pytest.mark.parametrize("fields", [("note", "phone"), ("phone", "note"), ("note", "phone", "note")])
+def test_the_scan_cache_does_not_answer_for_a_field_named_as_a_phone(fields, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    text = "Ana Lopez, 5550132, office 12 Berlin"
+    httpx_mock.add_response(method="POST", json={"content": []}, is_reusable=True)
+    for field in fields:
+        call = {"type": "tool_use", "id": "t1", "name": "f", "input": {field: text}}
+        body = {"model": "claude-x", "max_tokens": 9, "messages": [{"role": "assistant", "content": [call]}]}
+        response = client.post("/v1/messages", headers={**BYOK, "X-Session-ID": "-".join(fields)}, json=body)
+        assert response.status_code == 200, response.text
+        sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"][field]
+        assert ("5550132" in sent) == (field == "note"), (field, sent)
