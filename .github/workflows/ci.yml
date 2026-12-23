@@ -178,6 +178,9 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-asyncio pytest-httpx pytest-mock faker httpx psutil build detect-secrets==1.5.0
           pip install -e .
+          # The SDKs of the README's quick start. Unpinned: a reader's `pip install` gets the newest.
+          pip install openai anthropic
+          python -c "import anthropic, openai; print('openai', openai.__version__, 'anthropic', anthropic.__version__)"
 
       - name: Confirm Docker is usable
         run: docker version
@@ -187,8 +190,19 @@ jobs:
           # Turns "Docker unavailable" from a skip into a hard failure, so this
           # job cannot pass without having actually started the container.
           SHIELD_REQUIRE_DOCKER: "1"
+          # The same for a missing OpenAI or Anthropic SDK: tests/ootb/test_quick_start_with_real_sdks.py.
+          SHIELD_REQUIRE_SDKS: "1"
         run: |
           pytest -v tests/ootb
+
+      - name: Run the other tests that use the OpenAI SDK
+        # They skip themselves without the SDK, and the test-and-lint job does not install it.
+        run: |
+          pytest -v tests/test_chat_stream_keeps_the_client_shape.py tests/test_converted_claude_requests_with_tools.py -k openai -rs | tee sdk-report.txt
+          if grep -qE '[0-9]+ skipped' sdk-report.txt; then
+            echo "::error::A test that needs the OpenAI SDK was skipped"
+            exit 1
+          fi
 
   supply-chain-dry-run:
     name: Supply Chain Dry Run (local registry, nothing published)

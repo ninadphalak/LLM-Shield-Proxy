@@ -41,6 +41,7 @@ from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import keep_json
+from llm_shield_proxy.engines.known_values import KnownValues, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import Vault
@@ -342,6 +343,32 @@ class _Linear:
         return match if match is not None and match.group(1) is not None else None
 
 
+class _Between:
+    """The text from `first` up to the next `last`, both included, found with str.find.
+
+    Acts as a compiled pattern for the calls the engine makes. `pattern` is only its name.
+    """
+
+    __slots__ = ("first", "last", "pattern")
+
+    def __init__(self, first: str, last: str) -> None:
+        self.first, self.last, self.pattern = first, last, f"{first} ... {last}"
+
+    def match(self, text: str, pos: int = 0) -> Optional["_Found"]:
+        end = text.find(self.last, pos + len(self.first)) if text.startswith(self.first, pos) else -1
+        return _Found(text, pos, end + len(self.last)) if end >= 0 else None
+
+    def finditer(self, text: str) -> Iterator["_Found"]:
+        start = text.find(self.first)
+        # Without a `last` after one `first` there is none after a later one.
+        while start >= 0 and (found := self.match(text, start)) is not None:
+            yield found
+            start = text.find(self.first, found.end())
+
+    def search(self, text: str) -> Optional["_Found"]:
+        return next(self.finditer(text), None)
+
+
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
@@ -402,7 +429,7 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     ),
     (
         "SSH_PRIVATE_KEY",
-        _Linear(re.compile(r"-----BEGIN(?:.*?(PRIVATE KEY-----)|.*)", re.DOTALL)),
+        _Between("-----BEGIN", "PRIVATE KEY-----"),
     ),
     (
         "JWT_TOKEN",
@@ -2037,6 +2064,45 @@ def _token_minter(vault: Any, restorable: bool) -> Callable[[str, str], str]:
 _Span = Tuple[int, int, str, str]
 
 
+def _known_values(vault: Any) -> KnownValues:
+    """The values found by context: the session vault's, or this request's when the vault keeps none.
+    A change of a detector setting starts an empty set: a value is known only as it is found now."""
+    known = getattr(vault, "known_values", None)
+    if not isinstance(known, KnownValues):
+        return (_scan_budget.get() or _ScanBudget()).known
+    state = scan_cache._detector_state()
+    if known.state is not None and known.state != state:
+        known = vault.known_values = KnownValues()
+    known.limit = vault.max_entries
+    if known.state is None and vault.stored_known:
+        found_with = scan_cache.state_digest(state)
+        for value, record in list(vault.stored_known.items()):
+            digest, _, entity_type = record.partition(":")
+            if digest == found_with:
+                known.add(value, entity_type)
+    known.state = state
+    return known
+
+
+def _with_tokens(text: str, spans: List[_Span], tokens: List[str]) -> str:
+    pieces: List[str] = []
+    cursor = 0
+    for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
+        pieces.append(text[cursor:start])
+        pieces.append(token)
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, restorable: bool) -> str:
+    """What the provider gets for `text`. `tokens` as the vault gave them: keep_json quotes here only."""
+    sent = _with_tokens(text, *keep_json(text, spans, tokens))
+    if restorable:
+        note_own_urls(vault, text, sent)
+    return sent
+
+
 def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) -> List[_Span]:
     """`kept` plus the parts of `dropped` spans that no kept span covers, in text order.
 
@@ -3423,6 +3489,17 @@ class NameModelFailed(RuntimeError):
     """
 
 
+@dataclass
+class _ReadText:
+    """A text as redact_text_counted read and sent it."""
+
+    sent: str
+    working: str
+    spans: List[_Span]
+    tokens: List[str]
+    restorable: bool
+
+
 class _ScanBudget:
     """Characters one request may still pass through the detectors.
 
@@ -3431,12 +3508,15 @@ class _ScanBudget:
     PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
     """
 
-    __slots__ = ("_limit", "spent", "allowed")
+    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts")
 
     def __init__(self) -> None:
         self._limit: Optional[int] = None
         self.spent = 0
         self.allowed: Counter[str] = Counter()  # REDACTION_ALLOW_VALUES detections kept, per type
+        self.known = KnownValues()  # for a vault that keeps no values
+        self.texts: List[_ReadText] = []  # the request's texts, for replace_values_found_later
+        self.known_before = 0  # how many values were known when the first of them had been read
 
     @property
     def limit(self) -> int:
@@ -4241,8 +4321,11 @@ class PIIEngine:
             spans = self._request_text_spans(working_text, active_profile)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
-        if not spans:
-            return _as_written(text, working_text), 0
+        known = _known_values(vault) if metered else None
+        if known is not None:
+            for _start, _end, entity_type, matched_text in spans:
+                known.add(matched_text, entity_type)
+            spans = with_known(working_text, spans, known.find(working_text))
         spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
@@ -4253,19 +4336,52 @@ class PIIEngine:
         # took tens of seconds.
         tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
         tokens.reverse()
-        if metered:
-            spans, tokens = keep_json(working_text, spans, tokens)
-        pieces: List[str] = []
-        cursor = 0
-        for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
-            pieces.append(working_text[cursor:start])
-            pieces.append(token)
-            cursor = end
-        pieces.append(working_text[cursor:])
-        redacted = "".join(pieces)
-        if metered and restorable:
-            note_own_urls(vault, working_text, redacted)
-        return redacted, len(spans)
+        if not spans:
+            sent = _as_written(text, working_text)
+        elif metered:
+            sent = _request_text(working_text, spans, tokens, vault, restorable)
+        else:
+            sent = _with_tokens(working_text, spans, tokens)
+        budget = _scan_budget.get()
+        if known is not None and budget is not None:
+            if not budget.texts:
+                budget.known_before = known.added
+            budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable))
+        return sent, len(spans)
+
+    def replace_values_found_later(self, body: Any, vault: Any) -> Any:
+        """`body`, a request as the walk returned it, with each value also replaced in the texts
+        read before the text that gave it away. Nothing is scanned again: those texts are searched
+        for the later values, and one that holds none stays as it is. Changes `body` in place."""
+        budget = _scan_budget.get()
+        if budget is None or not budget.texts:
+            return body
+        texts, budget.texts = budget.texts, []
+        known = _known_values(vault)
+        if isinstance(vault, Vault) and known.state is not None:
+            vault.save_known(known.values, known.state)
+        later = known.since(budget.known_before)
+        rebuilt: Dict[int, str] = {}
+        for text in texts if later.values else ():
+            spans = with_known(text.working, text.spans, later.find(text.working))
+            if spans == text.spans:
+                continue
+            minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
+            mint = _token_minter(vault, text.restorable)
+            tokens = [minted.get(span[:2]) or mint(span[3], span[2]) for span in spans]
+            rebuilt[id(text.sent)] = _request_text(text.working, spans, tokens, vault, text.restorable)
+        # Found by the string object itself, so an equal string at a place no text is read from stays.
+        holder = [body]
+        nodes: List[Any] = [holder] if rebuilt else []
+        while nodes:
+            node = nodes.pop()
+            for key, value in node.items() if isinstance(node, dict) else enumerate(node):
+                if isinstance(value, str):
+                    if id(value) in rebuilt:
+                        node[key] = rebuilt[id(value)]
+                elif isinstance(value, (dict, list)):
+                    nodes.append(value)
+        return holder[0]
 
     def _request_text_spans(
         self, text: str, active_profile: Optional[CompiledProfile]
@@ -4344,7 +4460,9 @@ class PIIEngine:
         from llm_shield_proxy.engines.request_walk import BODIES
 
         place = BODIES.get(request_format) if request_format is not None else None
-        return self._request_walk.redact_payload(payload, vault, active_profile, depth, max_depth, place=place)
+        with request_scan_budget():
+            walked = self._request_walk.redact_payload(payload, vault, active_profile, depth, max_depth, place=place)
+            return self.replace_values_found_later(walked, vault)
 
     def redact_json_value(
         self, value: Any, vault: Vault, active_profile: Optional[CompiledProfile] = None
@@ -4354,7 +4472,9 @@ class PIIEngine:
         Strings are scanned as text, numbers are checked, and list items and object fields
         are walked by the request walk's rules for a value of unknown type.
         """
-        return self._request_walk.redact_value(value, vault, active_profile, 0, 20, "$")
+        with request_scan_budget():
+            walked = self._request_walk.redact_value(value, vault, active_profile, 0, 20, "$")
+            return self.replace_values_found_later(walked, vault)
 
     @property
     def _request_walk(self) -> Any:

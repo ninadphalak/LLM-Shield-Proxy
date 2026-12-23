@@ -5,9 +5,12 @@ The list is a local HTTP stub on 127.0.0.1. Nothing here reaches the network.
 
 from __future__ import annotations
 
+import http.client
 import re
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -153,6 +156,30 @@ def test_a_refusal_from_the_list_is_reported_with_the_other_routes(monkeypatch, 
     assert code == 1
     assert "HTTP 400" in err
     assert cli.RELEASES_FEED in err
+
+
+@pytest.mark.parametrize(
+    "error",
+    [urllib.error.URLError("no route"), TimeoutError(), http.client.BadStatusLine("nonsense")],
+)
+def test_the_shipped_list_gets_only_the_address_and_a_network_error_is_a_message(monkeypatch, capsys, error):
+    sent: list[urllib.request.Request] = []
+
+    class Opener:
+        def open(self, request, timeout):
+            sent.append(request)
+            raise error
+
+    shipped = cli.SECURITY_LIST_SIGNUP_URL
+    assert shipped.startswith("https://buttondown.com/api/emails/embed-subscribe/")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+
+    code, _, err = run(monkeypatch, capsys, "subscribe", ADDRESS, "--yes", url=shipped)
+
+    assert code == 1
+    assert "Could not reach the list" in err
+    assert "Traceback" not in err
+    assert [(r.full_url, r.get_method(), r.data) for r in sent] == [(shipped, "POST", b"email=person%40example.org")]
 
 
 def test_no_list_configured_prints_the_routes_and_succeeds(monkeypatch, capsys):
