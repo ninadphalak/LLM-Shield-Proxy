@@ -31,7 +31,13 @@ def test_openwebui_compose_uses_openai_compatible_v1_boundary():
     compose = _yaml("openwebui/docker-compose.yml")
     webui_env = compose["services"]["open-webui"]["environment"]
     assert webui_env["OPENAI_API_BASE_URL"] == "http://llm-shield:8000/v1"
-    assert webui_env["OPENAI_API_KEY"].startswith("sk-shield-")
+    # Open WebUI gets the Shield's client key, and only the Shield gets the provider key.
+    shield_env = compose["services"]["llm-shield"]["environment"]
+    assert webui_env["OPENAI_API_KEY"] == shield_env["VALID_VIRTUAL_KEYS"]
+    assert "SHIELD_CLIENT_KEY" in webui_env["OPENAI_API_KEY"]
+    assert "OPENAI_API_KEY" in shield_env["UPSTREAM_API_KEY"]
+    assert "OVERRIDE_CLIENT_AUTH" not in shield_env
+    assert all(port.startswith("127.0.0.1:") for port in compose["services"]["open-webui"]["ports"])
 
 
 def test_envoy_example_is_fail_closed_and_uses_documented_body_modes():
