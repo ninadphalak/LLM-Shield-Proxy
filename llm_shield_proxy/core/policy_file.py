@@ -7,7 +7,7 @@ carries text of the file: an entry is named by its position, because a role name
 written in the wrong place. A setting is named only when it is one of the names below.
 
 A role holds settings and the keys in ROLE_KEYS, each written exactly as its reader looks it up.
-The names are checked here, the values are not.
+The names are checked here. Of the values, only those that must be one of a fixed set of words are.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
-from typing import Any, Dict, List, NamedTuple
+from typing import Any, Dict, List, Literal, NamedTuple, Tuple, get_args, get_origin
 
 _MAX_SHOWN_ENTRIES = 5
 
@@ -90,6 +90,46 @@ def _names() -> frozenset[str]:
     return frozenset({*settings, *ROLE_KEYS, "ENFORCED_MASKING_MODE", "ALLOWED_MASKING_MODES"})
 
 
+_MASKING_MODE_NAMES = frozenset({"SHIELD_DEFAULT_MASKING_MODE", "enforced_masking_mode", "ENFORCED_MASKING_MODE"})
+# The readers of these (provider_factory.py, masking.py) take their words in any case, so a role can too.
+_ANY_CASE = _MASKING_MODE_NAMES | {"DEFAULT_UPSTREAM_PROVIDER"}
+
+
+@functools.lru_cache(maxsize=None)  # called with known names only
+def _words(name: str) -> Tuple[Any, ...]:
+    """What `name` takes when its value must be one of a fixed set of words, else nothing.
+
+    The words are those of the setting's own type. The masking modes are typed as text, so theirs are
+    those of the enum that their reader uses.
+    """
+    if name in _MASKING_MODE_NAMES:
+        from llm_shield_proxy.engines.masking import MaskingMode
+
+        return tuple(mode.value for mode in MaskingMode)
+    from llm_shield_proxy.core.config import Settings
+
+    field = Settings.model_fields.get("AGENT_IDENTITY_ENFORCER" if name == "agent_identity_enforcer" else name)
+    if field is None:
+        return ()
+    kinds = (field.annotation, *get_args(field.annotation))  # the type, and the parts of a union
+    words = [word for kind in kinds if get_origin(kind) is Literal for word in get_args(kind)]
+    return (*words, True, False) if words and bool in kinds else tuple(words)
+
+
+def _wrong_word(name: str, value: Any) -> str:
+    """The words `name` takes, when `value` is not one of them. Never says what the value is."""
+    words = _words(name)
+    if not words or (not value and name.lower() == "enforced_masking_mode"):  # empty: no mode is enforced
+        return ""
+    if isinstance(value, str) and name in _ANY_CASE:
+        value = value.upper() if name in _MASKING_MODE_NAMES else value.lower()
+    if isinstance(value, (str, bool)) and value in words:  # the number 1 equals True, but is no word
+        return ""
+    shown = ", ".join(word if isinstance(word, str) else str(word).lower() for word in words)
+    quotes = ' ("off" needs the quotes)' if "off" in words and False not in words else ""
+    return f"{name} must be exactly one of: {shown}{quotes}"
+
+
 def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     import difflib
 
@@ -103,12 +143,14 @@ def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     return f"name {position} in the role is not a setting or a key that a role can hold{hint}"
 
 
-def _name_problems(role: Dict[Any, Any], *, shown: int) -> List[str]:
-    """What is wrong with the names in a role. Only the first `shown` get the search for a close name."""
+def _role_problems(role: Dict[Any, Any], *, shown: int) -> List[str]:
+    """What is wrong in a role. Only the first `shown` problems get the search for a close name."""
     problems: List[str] = []
-    for position, written in enumerate(role, 1):
+    for position, (written, value) in enumerate(role.items(), 1):
         if written not in _names():
             problems.append(_unknown_name(position, written, suggest=len(problems) < shown))
+        elif problem := _wrong_word(written, value):
+            problems.append(problem)
     return problems
 
 
@@ -148,7 +190,7 @@ def read_policies(path: str, *, fail_closed: bool) -> PolicyFile:
         if role and not isinstance(role, dict):
             raise PolicyFileError(f"entry {position} under 'roles' is not a mapping of settings")
         if role:
-            problems = _name_problems(role, shown=_MAX_SHOWN_ENTRIES - len(wrong))
+            problems = _role_problems(role, shown=_MAX_SHOWN_ENTRIES - len(wrong))
             wrong += [f"entry {position} under 'roles': {problem}" for problem in problems]
     if wrong:
         raise PolicyFileError(_found(wrong))
