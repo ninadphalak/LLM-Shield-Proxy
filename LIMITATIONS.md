@@ -367,6 +367,18 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters of text ends the stream with an error event, as on chat completions.
 - `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
   step is read without the text before it: it is restored also when it is the end of a longer word.
+- In a reply, the `http://` or `https://` address of an inline Markdown image is replaced with
+  `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a `?`, the word `leak` or a value of the session of
+  four characters or more, because a client that shows the image fetches the address. This needs a
+  session that holds a value. A stream holds the text back from the `![` until the address is
+  complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
+  counted with the values restored, is not checked in a stream. Not checked at all: an image
+  written as `![text][name]` with its address elsewhere, an address in `<` `>`, one that holds a
+  space or has a title after it, an HTML `<img>` tag, an address that does not start with `http://`
+  or `https://` in small letters, a link a person has to click, and replies in the stateless mode.
+  On `/v1/guard/rehydrate/stream`, an image cut between its `!` and its `[` is not checked, because
+  nothing is kept between two calls, and neither is one that is not finished in a step whose `text`
+  and `carry` together have more than 2,048 characters.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,
