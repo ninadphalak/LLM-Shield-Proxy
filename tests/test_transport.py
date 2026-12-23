@@ -3,11 +3,11 @@ import logging
 from unittest.mock import MagicMock, patch
 
 import httpx
-import orjson
 import pytest
 
 from llm_shield_proxy.compliance.trace_exporter import DecisionTraceExporter
 from llm_shield_proxy.compliance.transport import AsyncWebhookTransport, SidecarFileTransport
+from llm_shield_proxy.core import jsonio
 
 
 @pytest.fixture
@@ -75,8 +75,8 @@ async def test_sidecar_file_transport(tmp_path, oscal_payload):
     lines = log_file.read_text().strip().split("\n")
     assert len(lines) == 2
 
-    parsed1 = orjson.loads(lines[0])
-    parsed2 = orjson.loads(lines[1])
+    parsed1 = jsonio.loads(lines[0])
+    parsed2 = jsonio.loads(lines[1])
     assert parsed1 == oscal_payload
     assert parsed2 == oscal_payload
 

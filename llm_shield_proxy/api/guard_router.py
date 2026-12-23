@@ -43,13 +43,14 @@ import time
 import weakref
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
-import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
+from llm_shield_proxy.api.cors import allowed_origins, preflight_response, route_path
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -86,7 +87,7 @@ MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
 # The carry-over is bounded by what a stream holds back: the start of a stand-in, the reply scan's
-# window, and an open Markdown image (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
+# window, and an open Markdown image or URL (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
 # hostile; either way it must not become an unbounded server-side allocation.
 MAX_CARRY_CHARS = 64 * 1024
 
@@ -417,7 +418,7 @@ async def _read_json(request: Request, route: str = "/v1/guard") -> Tuple[Option
         return None, _error(400, "Could not read request body", "invalid_request_error")
 
     try:
-        payload = orjson.loads(raw) if raw else {}
+        payload = jsonio.loads(raw) if raw else {}
     except Exception:
         return None, _error(400, "Parse error: invalid JSON payload", "invalid_request_error")
 
@@ -738,8 +739,8 @@ async def guard_rehydrate_stream(
         return _error(500, "Rehydration failed", "rehydration_error")
 
     kept = buffer.content_buffer
-    if buffer.image_is_open:
-        # The carry is the model's own text, so the step that opens an image is kept whole.
+    if buffer.image_is_open or buffer.url_is_open:
+        # The carry is the model's own text, so the step that opens an image or a URL is kept whole.
         if len(carry) + len(text) <= MAX_HELD_IMAGE:
             emitted, kept = "", carry + text
         else:
@@ -784,6 +785,8 @@ register_url_convertor("shield_guard_path", _GuardPathConvertor())
 @guard_router.api_route("/{guard_path:shield_guard_path}", methods=_ALL_METHODS, include_in_schema=False)
 async def guard_wrong_path(request: Request) -> Response:
     """404 (405 for a real guard route called with another method); never forwarded."""
+    if request.method == "OPTIONS" and allowed_origins() and route_path(request) in _GUARD_ROUTES:
+        return preflight_response(request)
     if request.url.path in _GUARD_ROUTES:
         return JSONResponse(
             status_code=405,

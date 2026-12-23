@@ -95,7 +95,7 @@ The proxy recognises a document by its bytes and by what the client says it is:
 * **Documents sent by reference.** A `file_id`, URL or `s3Location` source names a file the provider already
   has; its content never passes through the proxy. File uploads (multipart, and Gemini's upload
   API) are refused by the proxy.
-* **The stateless JSON-RPC branch** (`"jsonrpc": "2.0"` bodies) does not read documents.
+* **The stateless JSON-RPC branch** (JSON-RPC 2.0 messages) does not read documents.
 
 ## Unreadable Documents and Limits
 
