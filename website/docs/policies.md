@@ -12,6 +12,8 @@ The following core security features can be overridden on a per-role basis:
 
 1. **`ENABLE_CANARY_TRIPWIRE`** (boolean)
    - Injects a unique cryptographic marker into the system prompt. If this marker appears in the LLM output, it provides a heuristic signal for prompt extraction.
+   - In a role, `true` also needs a token: set `CANARY_TOKEN`, in the role or in the proxy's settings.
+     With no token it does nothing.
 
 2. **`ENABLE_BLAST_RADIUS_LIMITS`** (boolean)
    - Monitors the total count of sensitive entities (e.g., SSNs, credit cards) detected in a single session. Reaching the threshold severs the connection.
@@ -109,7 +111,6 @@ The two keys in this template must also be in the proxy's `VALID_VIRTUAL_KEYS`, 
 # 1. Role Definitions
 roles:
   strict_compliance_role:
-    ENABLE_CANARY_TRIPWIRE: true
     ENABLE_BLAST_RADIUS_LIMITS: true
     ENABLE_FINOPS_METERING: true
     # Names are detected only if the proxy has a local name model or NER_PLUGIN_URL
