@@ -1,4 +1,11 @@
-"""Minimal Envoy ext_proc betterproto dataclasses for grpclib to maintain < 60 MB RSS."""
+"""Minimal Envoy ext_proc betterproto dataclasses for grpclib to maintain < 60 MB RSS.
+
+Written by hand from Envoy's v3 API (envoy/service/ext_proc/v3/external_processor.proto and
+envoy/config/core/v3/base.proto), with only the fields the listener reads or sets. A field's
+number must be the one in those files: with another number Envoy ignores the field and says
+nothing. Every field needs a message class of its own, not betterproto.Message, which cannot be
+turned into bytes.
+"""
 
 from dataclasses import dataclass
 from typing import Dict, List
@@ -10,7 +17,7 @@ import grpclib.server
 @dataclass(eq=False, repr=False)
 class HeaderValueOption(betterproto.Message):
     header: "HeaderValue" = betterproto.message_field(1)
-    append_action: "HeaderValueOptionHeaderAppendAction" = betterproto.enum_field(2)
+    append_action: "HeaderValueOptionHeaderAppendAction" = betterproto.enum_field(3)
 
 
 class HeaderValueOptionHeaderAppendAction(betterproto.Enum):
@@ -30,7 +37,7 @@ class HeaderValue(betterproto.Message):
 @dataclass(eq=False, repr=False)
 class HttpHeaders(betterproto.Message):
     headers: "HeaderMap" = betterproto.message_field(1)
-    end_of_stream: bool = betterproto.bool_field(2)
+    end_of_stream: bool = betterproto.bool_field(3)
 
 
 @dataclass(eq=False, repr=False)
@@ -46,10 +53,10 @@ class HttpBody(betterproto.Message):
 
 @dataclass(eq=False, repr=False)
 class CommonResponse(betterproto.Message):
-    status: int = betterproto.enum_field(1)  # CommonResponseStatus
+    status: "CommonResponseStatus" = betterproto.enum_field(1)
     header_mutation: "HeaderMutation" = betterproto.message_field(2)
     body_mutation: "BodyMutation" = betterproto.message_field(3)
-    clear_route_cache: bool = betterproto.bool_field(4)
+    clear_route_cache: bool = betterproto.bool_field(5)
 
 
 @dataclass(eq=False, repr=False)
@@ -90,8 +97,6 @@ class ProcessingResponse(betterproto.Message):
     request_trailers: "TrailersResponse" = betterproto.message_field(5, group="response")
     response_trailers: "TrailersResponse" = betterproto.message_field(6, group="response")
     immediate_response: "ImmediateResponse" = betterproto.message_field(7, group="response")
-    dynamic_metadata: betterproto.Message = betterproto.message_field(8)  # Struct
-    mode_override: betterproto.Message = betterproto.message_field(9)  # ProcessingMode
 
 
 @dataclass(eq=False, repr=False)
@@ -111,8 +116,9 @@ class TrailersResponse(betterproto.Message):
 
 @dataclass(eq=False, repr=False)
 class HttpStatus(betterproto.Message):
-    # envoy.type.v3.HttpStatus: the StatusCode enum's values are the HTTP status numbers.
-    code: int = betterproto.enum_field(1)
+    # envoy.type.v3.HttpStatus: the StatusCode enum's values are the HTTP status numbers, and an
+    # int32 has the same bytes as an enum.
+    code: int = betterproto.int32_field(1)
 
 
 @dataclass(eq=False, repr=False)
@@ -120,7 +126,6 @@ class ImmediateResponse(betterproto.Message):
     status: HttpStatus = betterproto.message_field(1)
     headers: HeaderMutation = betterproto.message_field(2)
     body: bytes = betterproto.bytes_field(3)
-    grpc_status: betterproto.Message = betterproto.message_field(4)  # GrpcStatus
     details: str = betterproto.string_field(5)
 
 
