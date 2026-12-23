@@ -205,6 +205,9 @@ spec:
             - name: ext-proc-socket
               mountPath: /var/run/llm-shield
             {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -217,6 +220,9 @@ spec:
         {{- if .Values.extProc.enabled }}
         - name: ext-proc-socket
           emptyDir: {}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

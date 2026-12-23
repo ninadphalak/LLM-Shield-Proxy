@@ -212,6 +212,19 @@ extraEnv: []
 #  - name: UPSTREAM_BASE_URL
 #    value: https://api.openai.com
 
+# Files and folders for the container, whose own file system is read-only: a policies file, a
+# private CA, client certificates, an audit signing key, a disk for the audit log. Written as in a
+# pod spec and added after the chart's own volumes. The deployment guide lists the setting that
+# goes with each file and has a complete example.
+extraVolumes: []
+#  - name: policies
+#    configMap:
+#      name: llm-shield-policies
+extraVolumeMounts: []
+#  - name: policies
+#    mountPath: /etc/llm-shield
+#    readOnly: true
+
 config:
   # Redis shared by every replica: session vaults, rate limits and agent-loop counts. Set it
   # whenever more than one pod serves the same clients (replicaCount above 1, or the HPA).
@@ -232,6 +245,8 @@ config:
   auditLogFormat: "RFC6902_DIFF"
   fipsStrictMode: "true"
 
+# Outbound mTLS. The paths are files inside the container: mount them with extraVolumes and
+# extraVolumeMounts. With enabled, both client paths must be set or the pod does not start.
 mTLS:
   enabled: false
   caBundlePath: ""

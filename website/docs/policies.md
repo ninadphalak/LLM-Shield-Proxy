@@ -150,3 +150,14 @@ The proxy checks the `policies.yaml` file for changes every 5 seconds (configura
 be put in force, or has been emptied or deleted, the policy in force stays, and the proxy logs one
 error with the path and the reason. A corrected file is applied at the next
 check.
+
+### In Kubernetes
+
+Mount the ConfigMap that holds `policies.yaml` as a folder and point `POLICIES_FILE_PATH` at the
+file in it. The deployment guide has a [complete example](deployment.md#files-and-disks) for the
+Helm chart. Kubernetes updates a mounted ConfigMap by moving a link to a folder with the new
+files. The proxy compares the content of the file at each check, so it applies the new version,
+and it never reads a half-written one.
+
+Do not mount the file on its own with `subPath`. Kubernetes never updates such a mount, so the
+proxy would keep the old policy until the pod is replaced.

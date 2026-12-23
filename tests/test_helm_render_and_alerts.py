@@ -50,15 +50,17 @@ EXPECTED_ALERTS = {
 }
 
 
-def _helm_template(chart: Path, *set_args: str) -> subprocess.CompletedProcess:
+def _helm_template(chart: Path, *set_args: str, values: Path | None = None) -> subprocess.CompletedProcess:
     command = ["helm", "template", "release", str(chart)]
+    if values is not None:
+        command += ["-f", str(values)]
     for arg in set_args:
         command += ["--set", arg]
     return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
-def _render(chart: Path, *set_args: str) -> list[dict[str, Any]]:
-    result = _helm_template(chart, *set_args)
+def _render(chart: Path, *set_args: str, values: Path | None = None) -> list[dict[str, Any]]:
+    result = _helm_template(chart, *set_args, values=values)
     assert result.returncode == 0, (
         f"helm template failed for {chart.name} {set_args}:\n{result.stderr}"
     )
@@ -311,8 +313,8 @@ def test_probe_paths_are_reported_for_diagnosis(record_property):
 # ---------------------------------------------------------------------------
 
 
-def _deployment(*set_args: str) -> dict:
-    (deployment,) = _by_kind(_render(DEPLOY_CHART, *set_args), "Deployment")
+def _deployment(*set_args: str, values: Path | None = None) -> dict:
+    (deployment,) = _by_kind(_render(DEPLOY_CHART, *set_args, values=values), "Deployment")
     return deployment
 
 
@@ -432,3 +434,67 @@ def test_conflicting_aws_settings_fail_the_render_with_the_reason(set_args, reas
     result = _helm_template(DEPLOY_CHART, *set_args)
     assert result.returncode != 0
     assert reason in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Files and folders for the container (extraVolumes, extraVolumeMounts)
+# ---------------------------------------------------------------------------
+
+DEPLOYMENT_GUIDE = REPO_ROOT / "website" / "docs" / "deployment.md"
+
+
+@pytest.fixture
+def documented_values(tmp_path) -> Path:
+    """The values file in the deployment guide's example, exactly as printed there."""
+    blocks = re.findall(r"```yaml\n(.*?)```", DEPLOYMENT_GUIDE.read_text(encoding="utf-8"), re.S)
+    (example,) = [block for block in blocks if "extraVolumeMounts:" in block]
+    path = tmp_path / "values.yaml"
+    path.write_text(example, encoding="utf-8")
+    return path
+
+
+def test_no_volume_is_added_by_default():
+    pod = _deployment()["spec"]["template"]["spec"]
+    assert [volume["name"] for volume in pod["volumes"]] == ["tmp", "ext-proc-socket"]
+    assert [mount["name"] for mount in pod["containers"][0]["volumeMounts"]] == ["tmp", "ext-proc-socket"]
+
+
+def test_the_documented_example_mounts_the_policies_and_the_audit_disk(documented_values):
+    pod = _deployment(values=documented_values)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+    env = {item["name"]: item.get("value") for item in container["env"]}
+
+    assert volumes["policies"]["configMap"] == {"name": "llm-shield-policies"}
+    assert mounts["policies"]["readOnly"] is True
+    # A subPath mount is never updated, so a changed ConfigMap would not reach the proxy.
+    assert "subPath" not in mounts["policies"]
+    assert env["POLICIES_FILE_PATH"] == mounts["policies"]["mountPath"] + "/policies.yaml"
+
+    assert volumes["audit"]["persistentVolumeClaim"] == {"claimName": "llm-shield-audit"}
+    assert not mounts["audit"].get("readOnly")
+    assert env["AUDIT_DURABILITY"] == "required"
+    assert env["AUDIT_DURABLE_PATH"].startswith(mounts["audit"]["mountPath"] + "/")
+
+    # The chart's own volumes stay, and so does the security context.
+    default = _deployment()["spec"]["template"]["spec"]
+    assert pod["volumes"][:2] == default["volumes"]
+    assert container["volumeMounts"][:2] == default["containers"][0]["volumeMounts"]
+    assert pod["securityContext"] == default["securityContext"]
+    assert container["securityContext"] == default["containers"][0]["securityContext"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_extra_volumes_join_the_webhook_certificate():
+    pod = _deployment(
+        "webhook.enabled=true",
+        "extProc.enabled=false",
+        "extraVolumes[0].name=ca",
+        "extraVolumes[0].secret.secretName=company-ca",
+        "extraVolumeMounts[0].name=ca",
+        "extraVolumeMounts[0].mountPath=/etc/company-ca",
+    )["spec"]["template"]["spec"]
+    assert [volume["name"] for volume in pod["volumes"]] == ["tmp", "webhook-tls", "ca"]
+    assert pod["volumes"][-1]["secret"] == {"secretName": "company-ca"}
+    assert pod["containers"][0]["volumeMounts"][-1] == {"name": "ca", "mountPath": "/etc/company-ca"}
