@@ -6,17 +6,22 @@ behind it, and looks at the status a client gets. No outside network is used.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, List
+from typing import Dict, Iterator, List
 
 import pytest
+from fastapi.testclient import TestClient
 
+from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import Settings
+from llm_shield_proxy.core.config import settings as live_settings
 from tests.fault_harness import free_port, wait_until
 from tests.test_first_hour_startup import (  # noqa: F401 (fixtures)
     CLIENT_KEY,
@@ -250,6 +255,43 @@ def test_a_look_gives_the_settings_a_fresh_start_gives(app_dir, monkeypatch):  #
     assert settings.model_dump() == fresh.model_dump()
     assert settings.model_fields_set == fresh.model_fields_set
     assert (settings.MAX_RETRIES, settings.PORT, settings.HTTP_TIMEOUT_SECONDS) == (4, 9001, 7)
+
+
+def test_a_changed_working_folder_does_not_change_which_file_is_which(app_dir, tmp_path, monkeypatch, caplog):  # noqa: F811
+    monkeypatch.delenv("MAX_RETRIES", raising=False)
+    _in_place(app_dir / "config.yaml", _text("config.yaml", KEPT))
+    _in_place(app_dir / ".env", _text(".env", ADDED, more="MAX_RETRIES=1\n"))
+    settings = _settings(app_dir, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    _in_place(other / "config.yaml", _text("config.yaml", ADDED))
+    monkeypatch.chdir(other)
+    assert not _look(settings) and not caplog.messages
+    _in_place(app_dir / "config.yaml", _text("config.yaml", REMOVED))
+    assert _look(settings)
+    assert (settings.valid_virtual_keys_set, settings.MAX_RETRIES) == ({REMOVED}, 1)
+
+
+def test_files_are_read_and_checked_off_the_event_loop(monkeypatch):
+    """Validating a changed file takes a part of a second. The result is put in force on the loop."""
+    threads: Dict[str, set] = {"read": set(), "apply": set()}
+
+    def read(self):
+        threads["read"].add(threading.get_ident())
+        return "a change"
+
+    def apply(self, change):
+        assert change == "a change"
+        asyncio.get_running_loop()  # raises anywhere but on the loop's thread
+        threads["apply"].add(threading.get_ident())
+
+    monkeypatch.setattr(Settings, "read_changed_files", read)
+    monkeypatch.setattr(Settings, "apply_changed_files", apply)
+    monkeypatch.setattr(live_settings, "POLICIES_RELOAD_INTERVAL_SECONDS", 0.05)
+    with TestClient(app):
+        time.sleep(0.5)  # the look before the first request, and those of the loop after it
+    assert len(threads["apply"]) == 1 and threads["read"]
+    assert not threads["read"] & threads["apply"]
 
 
 def test_an_older_file_put_back_is_applied(app_dir, monkeypatch):  # noqa: F811

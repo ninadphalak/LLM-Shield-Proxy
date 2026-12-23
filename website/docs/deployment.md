@@ -155,7 +155,8 @@ half-written, and its settings then apply until the next check.
 - Only the files found at start-up are read again. A file that appears later, also one in the
   working folder, is not read until a restart. A new `config.yaml` or `.env` in the working folder is
   logged once as a warning.
-- Deleting a file changes nothing, and is logged once as a warning. What it set stays in force, also
+- **Deleting a settings file does not revoke the keys in it.** Save it without them, or restart the
+  proxy. Deleting a file changes nothing, and is logged once as a warning. What it set stays in force, also
   when another settings file changes, until the file is back or the proxy restarts. A `.env` in a
   parent folder does not take its place before a restart. To remove a setting, take its line out of
   the file.
@@ -164,8 +165,10 @@ half-written, and its settings then apply until the next check.
   `envFrom`) passes as environment variables, and the environment wins over `.env`: a key removed
   from `.env` still works while the environment sets `VALID_VIRTUAL_KEYS`.
 - `HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
-- On Windows with more than one worker, a worker with no requests can apply a change only after its
-  next request. Use one worker there, or restart after you remove a key.
+- **On Windows with more than one worker, a removed key can work for longer.** A worker that gets no
+  requests may not look at the files until its next request, however late that is. That request, and
+  others that reach the worker at the same moment, can still be answered with the old settings. On
+  Windows run one worker, or restart the proxy after you remove a key.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.

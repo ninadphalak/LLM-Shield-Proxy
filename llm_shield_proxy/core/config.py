@@ -1391,6 +1391,8 @@ class Settings(BaseSettings):
     # None: these settings come from no file, and none is looked at.
     _watched_files: Optional[dict[str, bytes]] = None  # as last seen, also when it was rejected
     _applied_files: dict[str, bytes] = {}  # as in force
+    _config_path_at_start: str = ""  # config.yaml and .env of the working folder at start, absolute: a later
+    _dotenv_path_at_start: str = ""  # change of the working folder does not change which file is which
     _file_notes: dict[str, str] = {}  # what was last logged about a file that is not read
     _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
 
@@ -1530,6 +1532,7 @@ class Settings(BaseSettings):
 
     def watch_settings_files(self) -> None:
         """Take the files a load reads now as the ones read_changed_files() looks at from here on."""
+        self._config_path_at_start, self._dotenv_path_at_start = os.path.abspath("config.yaml"), os.path.abspath(".env")
         config = _existing_files(["config.yaml"])
         files: dict[str, bytes] = {}
         for path in config + _existing_files(_env_file_paths(bool(config))):
@@ -1561,7 +1564,7 @@ class Settings(BaseSettings):
                 now[path] = Path(path).read_bytes()
             except OSError as exc:
                 notes[path] = f"cannot be read ({type(exc).__name__}). What was last applied from it stays in force."
-        for path in _existing_files(["config.yaml", ".env"]):
+        for path in _existing_files([self._config_path_at_start, self._dotenv_path_at_start]):
             if path not in watched:
                 notes[path] = "was not there when the proxy started and is not read. Restart the proxy to use it."
         for path, note in notes.items():
@@ -1620,7 +1623,7 @@ class Settings(BaseSettings):
         if contents is None:
             has_yaml = os.path.exists(config_path)
         else:
-            config_path = os.path.abspath(config_path)
+            config_path = self._config_path_at_start
             has_yaml = config_path in contents
         # The files the first Settings() reads; a rejected reload keeps only these.
         base_files = _existing_files([_ENV_FILE_PATH, ".env"])
