@@ -2604,6 +2604,25 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     return min(found), max(found), entity_type, text[min(found) : max(found)]
 
 
+# A national number in the groups of other countries: "01 42 68 53 07", "030 901820", "0412 345 678".
+_NATIONAL_PHONE = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"0[1-9][0-9]{0,4}[ ./-][0-9]{2,8}(?:([ .-])[0-9]{2,4}(?:\1[0-9]{2,4}){0,3})?"
+    + _ASCII_RIGHT_BOUNDARY
+)
+
+
+def _labeled_national_phones(text: str) -> List[_Span]:
+    """National phone numbers in groups with a word that says so (_WordsAbout.say). Rows of ordinary
+    numbers have the shape too, so it needs both the trunk 0 and the word."""
+    about = _WordsAbout(text)
+    return [
+        (*match.span(), "PHONE", match.group())
+        for match in _NATIONAL_PHONE.finditer(text)
+        if 9 <= len(_digits(match.group())) <= 12 and about.say(*match.span(), False)
+    ]
+
+
 _NUMBER_TYPES = frozenset({"PHONE", "SSN", "CREDIT_CARD"})
 
 
@@ -4071,6 +4090,8 @@ class PIIEngine:
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
             raw_spans = _without_lookalikes(text, raw_spans)
+            if any(name == "PHONE" for name, _pattern in tier1_patterns):
+                raw_spans += _labeled_national_phones(text)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
         if choices is None:
