@@ -266,8 +266,10 @@ def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair
     for count in list(range(12)) * 120 + [200]:
         text, spans = _text_and_spans(rng, count)
         expected = []
+        # Two lookalikes over each other say nothing for each other.
+        real = [span for span in spans if not pii_engine_module._lookalike(text, span)]
         for span in spans:
-            touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in spans)
+            touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in real)
             if pii_engine_module._lookalike(text, span) and not touched:
                 span = pii_engine_module._card_inside(text, span)
                 dropped += span is None

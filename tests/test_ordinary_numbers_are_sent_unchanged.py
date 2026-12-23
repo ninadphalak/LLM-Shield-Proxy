@@ -1,0 +1,175 @@
+"""Ordinary numbers reach the provider as written, and phone numbers do not, at the HTTP boundary.
+
+A model that is asked about a table has to get the numbers of the table. A bare number with no
+phone, identity or card word near it, over it as a heading or as the name of its JSON field is
+sent unchanged, unless its digits form a phone number of 10 or 11 digits.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as pii_engine_module
+from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
+
+OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
+BYOK = {"Authorization": "Bearer sk-proj-abc123"}
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def default_settings(monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", False)
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", False)
+
+
+def _forwarded_message(message: dict, httpx_mock) -> dict:
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}, message]}
+    response = client.post("/v1/chat/completions", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    return json.loads(httpx_mock.get_requests()[-1].content)["messages"][1]
+
+
+def _forwarded(text: str, httpx_mock) -> str:
+    return _forwarded_message({"role": "user", "content": text}, httpx_mock)["content"]
+
+
+ORDINARY = {
+    "a table with tabs": "Region\tQ1\tQ2\nEast\t1204500\t1350750\nWest\t980000\t14102000\n",
+    "narrow table cells": "Code\tms\n200\t1534\n404\t2210\n500\t120\t1534\n",
+    "a CSV": "order_id,qty,total\n10045,200,1534\n10046,120,1204500\n857436502,415,5551234\n",
+    "a CSV with a number at both ends": "120,ab,415\n5550,cd,200\n1534,ef,300\n1204500,gh,1\n",
+    "one number per line": "120\n4500\n200\n1534\n1204500\n14102000\n",
+    "a Markdown table": "| Year | Revenue |\n|---|---|\n| 2024 | 1204500 |\n| 2025 | 13507500 |\n",
+    "a log line": "2026-12-21 10:11:12,123 INFO GET /report HTTP 200 1534 ms",
+    "an access log": '10:11:05 "GET /a HTTP/1.1" 200 1534 0.012\nHTTP/1.1 200 1534\n',
+    "an epoch time": "ts=1766311872 dur=1204500 ts_ms=1766311872123",
+    "arithmetic": "What is 1500000 / 12?",
+    "a product": "1500000 x 12, 1500000 * 12 and 120 + 1500000",
+    "a call": "time.sleep(1500000); f(12000000, 1204500)",
+    "a decimal": "3.14159265 and 37.7749295, -122.4194155, 1204500.50",
+    "JSON in a message": '{"region": "East", "revenue": 1204500, "cost": 13507500}',
+    "a range": "between 1000000 and 9999999, or 1200000-1350000",
+    "integer limits": "INT_MAX is 2147483647, UINT_MAX is 4294967295",
+    "a date": "backup_20261221.tar and 20261221 or 202612211530",
+    "an amount next to a tax or payment word": "Payment 1204500, tax 1350750, credit 14102000",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ORDINARY))
+def test_ordinary_numbers_reach_the_provider_unchanged(name, httpx_mock):
+    assert _forwarded(ORDINARY[name], httpx_mock) == ORDINARY[name]
+
+
+def test_numbers_in_a_tool_call_and_its_result_are_sent_unchanged(httpx_mock):
+    arguments = json.dumps({"revenue": 1204500, "limit": "13507500", "rows": ["1204500", "980000"]})
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    sent = _forwarded_message({"role": "assistant", "content": None, "tool_calls": [call]}, httpx_mock)
+    assert json.loads(sent["tool_calls"][0]["function"]["arguments"]) == json.loads(arguments)
+
+
+# (text, the value the provider must never see)
+PHONES = {
+    "with a plus": ("Reach Ana at +1 415 555 0132.", "415 555 0132"),
+    "with parentheses": ("Ana (415) 555-0132", "555-0132"),
+    "ten digits": ("Ana 4155550132", "4155550132"),
+    "eleven digits": ("Ana 14155550132", "14155550132"),
+    "in brackets": ("Ana (4155550132)", "4155550132"),
+    "spaces": ("Ana 415 555 0132", "415 555 0132"),
+    "dots": ("Ana 415.555.0132", "415.555.0132"),
+    "seven digits with a dash": ("Ana 555-0132", "555-0132"),
+    "a trunk zero": ("Ana 07700900123", "07700900123"),
+    "a trunk zero in groups": ("Ana 030 123 4567", "030 123 4567"),
+    "a trunk zero, then eight digits": ("Ana 020 79460958", "79460958"),
+    "a country code in groups": ("Ana 91 987 654 3210", "987 654 3210"),
+    "a plus and an unusual form": ("Ana +49 (0) 151 1234567", "1234567"),
+    "after a tab": ("Ana\t200\t4155550132", "4155550132"),
+    "after a tab, with a dash": ("Ana\t200\t415-555-0132 x204", "415-555-0132"),
+    "after a line break": ("120\n415 555 0132\n200", "415 555 0132"),
+    "wrapped after a plus": ("Ana +1 415 555\n0132", "0132"),
+    "wrapped after a phone word": ("call 415 555\n0132", "0132"),
+    "seven digits after 'phone'": ("phone 5550132", "5550132"),
+    "seven digits after 'call'": ("Call me at 5550132", "5550132"),
+    "seven digits after 'tel'": ("tel:5550132", "5550132"),
+    "seven digits after 'mobile'": ("my mobile is 5550132", "5550132"),
+    "seven digits after 'fax'": ("Fax 555 0132", "555 0132"),
+    "seven digits before 'mobile'": ("5550132 (mobile)", "5550132"),
+    "a country code, no plus, after 'WhatsApp'": ("WhatsApp 4915112345678", "4915112345678"),
+    "a link that opens a chat": ("https://wa.me/4915112345678", "4915112345678"),
+    "a JSON name": ('{"phoneNumber": 5550132, "homePhone": "5550133"}', "555013"),
+    "an identity number": ("Aadhaar 234567890124 on file", "234567890124"),
+    "an account number": ("Account: 12345678", "12345678"),
+    "an account heading": ("name,account number\nAna,12345678\n", "12345678"),
+    "other languages": ("Tel\u00e9fono 612345678, Telefon 5550132", "5550132"),
+    "a CSV heading": ("name,phone,total\nAna,5550132,1204500\nBo,5550133,1204500\n", "555013"),
+    "a CSV heading with quotes": ('"name","mobile"\n"Lopez, Ana","4915112345678"\n', "4915112345678"),
+    "a tab-separated heading": ("Name\tMobile\nAna\t5550132\nBo\t4915112345678\n", "4915112345678"),
+    "a Markdown heading": ("| Name | Fax |\n|---|---|\n| Ana | 5550132 |\n", "5550132"),
+    "the line above": ("Phone:\n5550132\n5550133\n", "555013"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PHONES))
+def test_a_phone_number_is_still_replaced(name, httpx_mock):
+    text, value = PHONES[name]
+    sent = _forwarded(text, httpx_mock)
+    assert value not in sent, sent
+
+
+def test_only_the_column_under_the_heading_is_replaced(httpx_mock):
+    text = "name,phone,total\nAna,5550132,1204500\n\nid,total\n7,1204500\n"
+    expected = "name,phone,total\nAna,[PHONE_1],1204500\n\nid,total\n7,1204500\n"
+    assert _forwarded(text, httpx_mock) == expected
+
+
+def test_a_number_in_a_field_named_as_a_phone_is_replaced(httpx_mock):
+    fields = {"contactPhone": "5550132", "mobile": ["4915112345678"], "total": "1204500", "national_id": "12345678"}
+    httpx_mock.add_response(method="POST", json={"content": []})
+    call = {"type": "tool_use", "id": "t1", "name": "f", "input": fields}
+    body = {"model": "claude-x", "max_tokens": 9, "messages": [{"role": "assistant", "content": [call]}]}
+    response = client.post("/v1/messages", headers=BYOK, json=body)
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"]
+    assert "5550132" not in str(sent) and "4915112345678" not in str(sent) and "12345678" not in str(sent)
+    assert sent["total"] == "1204500"
+
+
+def test_redact_lookalikes_replaces_ordinary_numbers_as_before(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
+    for name in ("a table with tabs", "a log line", "arithmetic", "a decimal", "a date"):
+        assert _forwarded(ORDINARY[name], httpx_mock) != ORDINARY[name], name
+
+
+def test_one_phone_number_in_a_table_has_one_stand_in_and_is_restored():
+    text = "name,phone\nAna,5550132\nBo,5550132\nCy,4155550132\n"
+    vault = Vault()
+    sent = pii_engine.redact_text(text, vault)
+    assert sent == "name,phone\nAna,[PHONE_2]\nBo,[PHONE_2]\nCy,[PHONE_1]\n"
+    assert vault.rehydrate(sent) == text
+
+
+def test_the_headings_of_a_text_are_read_once():
+    """Every line names a phone: the rows of a table are read once, not once per line."""
+    reads = 0
+    cells = pii_engine_module._cells
+
+    def counted(line, joint):
+        nonlocal reads
+        reads += 1
+        return cells(line, joint)
+
+    text = "phone,1204500\n" * 2000 + "\n" + "phone\n1204500\n" * 2000
+    pii_engine_module._cells = counted
+    try:
+        pii_engine_module._labeled_columns(text, pii_engine_module._PHONE_WORDS)
+    finally:
+        pii_engine_module._cells = cells
+    assert reads < 10_000
