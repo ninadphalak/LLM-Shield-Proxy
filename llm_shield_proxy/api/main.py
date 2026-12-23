@@ -90,7 +90,7 @@ from llm_shield_proxy.security.circuit_breaker import (
     record_breaker_step,
 )
 from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
-from llm_shield_proxy.security.egress_guard import is_public_ip
+from llm_shield_proxy.security.egress_guard import check_brackets, is_public_ip, port_is_plain
 
 # Re-exported: existing importers of these names from main keep working.
 from llm_shield_proxy.security.key_fingerprint import (
@@ -233,9 +233,11 @@ def _parse_client_base_url(value: str) -> Optional[ParseResult]:
     try:
         parsed = urlparse(value)
         parsed.port  # parses the port; a malformed one raises here, not later
+        check_brackets(parsed.netloc)
         if "[" in parsed.netloc:
-            # Only an IPv6 address belongs in brackets; urlparse checks it since Python 3.11.4.
-            ipaddress.IPv6Address(parsed.hostname or "")
+            ipaddress.IPv6Address(parsed.hostname or "")  # not RFC 3986's `v1.x`
+        if not port_is_plain(parsed.netloc):
+            return None
     except ValueError:
         return None
     # The host goes into the Host header, which takes ASCII only (an IDN in its punycode form).

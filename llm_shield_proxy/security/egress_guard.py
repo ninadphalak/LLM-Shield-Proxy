@@ -339,7 +339,32 @@ def is_public_ip(ip_str: str) -> bool:
     return _blocking_network(ip_str, BASELINE_DENIED_NETWORKS) is None
 
 
+_BRACKETED = re.compile(r"\[([^\[\]]*)\](?::[^\[\]]*)?")
+_IP_FUTURE = re.compile(r"v[0-9a-fA-F]+\..+")  # RFC 3986
+
+
+def check_brackets(netloc: str) -> None:
+    """Raises ValueError unless brackets in `netloc` hold an IPv6 address, or an RFC 3986 `v1.x`, and
+    are the whole host. How much of this `urlsplit` checks depends on the Python version."""
+    if "[" not in netloc and "]" not in netloc:
+        return
+    user, _, host = netloc.rpartition("@")
+    bracketed = _BRACKETED.fullmatch(host)
+    if bracketed is None or "[" in user or "]" in user:
+        raise ValueError("brackets outside an IPv6 host")
+    if not _IP_FUTURE.fullmatch(bracketed.group(1)):
+        ipaddress.IPv6Address(bracketed.group(1))
+
+
+def port_is_plain(netloc: str) -> bool:
+    """Whether the port in `netloc` is missing or only ASCII digits. `int()`, which the first releases of
+    3.11 use for it, also reads `+80` and `8_0`."""
+    port = netloc.rpartition("@")[2].rpartition("]")[2].partition(":")[2]
+    return not port or (port.isascii() and port.isdigit())
+
+
 def extract_host(url: str) -> str:
+    url = url.lstrip(_C0_OR_SPACE)  # as `urlsplit` does since 3.11.4
     # Fail closed on forms where Python's urlsplit and the WHATWG URL Standard disagree
     # about the host. A backslash ends the authority for WHATWG but not for urlsplit
     # (`http://internal\@public/` is `internal` to Node, `public` here), and a scheme
@@ -351,6 +376,7 @@ def extract_host(url: str) -> str:
             raise EgressPolicyViolationError(url=url, host="", reason="non_canonical_url_form")
     try:
         parsed = urlsplit(url)
+        check_brackets(parsed.netloc)
         host = parsed.hostname
     except ValueError:
         raise EgressPolicyViolationError(url=url, host="", reason="malformed_url") from None
@@ -468,8 +494,8 @@ def pin_url_to_ip(url: str, ip: str) -> PinnedTarget:
     A URL whose host is already an IP literal is returned unchanged with empty overrides --
     there is no name to re-resolve, so there is nothing to pin.
     """
-    parsed = urlsplit(url)
     host = extract_host(url)
+    parsed = urlsplit(url.lstrip(_C0_OR_SPACE))
 
     if _literal_ip(host) is not None:
         return PinnedTarget(url=url, headers={}, extensions={}, host=host, ip=host)
@@ -484,6 +510,8 @@ def pin_url_to_ip(url: str, ip: str) -> PinnedTarget:
         port = parsed.port
     except ValueError as exc:
         raise EgressPolicyViolationError(url=url, host=host, reason="invalid_port") from exc
+    if not port_is_plain(parsed.netloc):
+        raise EgressPolicyViolationError(url=url, host=host, reason="invalid_port")
 
     try:
         ip_obj = ipaddress.ip_address(ip)
