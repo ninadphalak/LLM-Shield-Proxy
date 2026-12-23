@@ -85,9 +85,11 @@ from llm_shield_proxy.observability.tracing import framework_telemetry_off, prop
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
+    StreamAnswer,
     breaker_applies,
     digest_key,
     record_breaker_step,
+    record_step_answered,
 )
 from llm_shield_proxy.security.credentials import match_configured_key, secrets_equal
 from llm_shield_proxy.security.egress_guard import is_public_ip
@@ -2137,7 +2139,7 @@ async def _proxy_catch_all_internal(
             content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
         )
 
-    # The agent breaker compares digests the scan makes from the body as received; the key
+    # The agent breaker compares a digest the scan makes from the body as received; the key
     # is fetched first (it can live in Redis). Nothing of the request is read for this.
     breaker_on = bool(x_session_id) and request.method == "POST" and breaker_applies(
         request.headers.get("x-shield-bypass-breaker")
@@ -2183,11 +2185,15 @@ async def _proxy_catch_all_internal(
             is_v3 = scanned.body_kind == "jsonrpc"
             v3_cipher = scanned.cipher
             entities_detected = scanned.entities
+            # Set for an agent step: counted once the provider has answered it.
+            breaker_ticket = None
             if x_session_id and breaker_key is not None:
                 try:
-                    # Digests of the request as received, made by the scan: the 1.8.0
-                    # comparison in every masking mode, with no request text here.
-                    await record_breaker_step(x_session_id, scanned.breaker_digests, virtual_key_id, breaker_key)
+                    # A digest of the request as received, made by the scan: one comparison
+                    # in every masking mode, with no request text here.
+                    breaker_ticket = await record_breaker_step(
+                        x_session_id, scanned.breaker_step, virtual_key_id, breaker_key
+                    )
                 except CircuitBreakerTrippedException as cb_exc:
                     AuditLogger.log_circuit_breaker_tripped(
                         session_id=session_ref,
@@ -2576,6 +2582,9 @@ async def _proxy_catch_all_internal(
                             dispatch_telemetry(settings.TELEMETRY_ENDPOINT_URL, _tel_payload, http_client)
                         )
 
+                    if upstream_res.is_success and not (isinstance(res_json, dict) and res_json.get("error")):
+                        # A reply of status 200 that holds an error is no answer.
+                        await record_step_answered(breaker_ticket)
                     return JSONResponse(
                         content=rehydrated_res,
                         status_code=upstream_res.status_code,
@@ -2800,7 +2809,9 @@ async def _proxy_catch_all_internal(
                                 hide_added_usage=hide_added_usage,
                                 finish=finish,
                             )
+                        answer = StreamAnswer(breaker_ticket, done_line_counts=not converted_to_anthropic)
                         async for b_chunk in reader:
+                            await answer.sending(b_chunk)
                             yield b_chunk
                     except upstream_io.UpstreamStreamStopped as stopped:
                         # The provider failed or the stream ran out of time. The client gets

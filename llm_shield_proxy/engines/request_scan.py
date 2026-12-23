@@ -61,7 +61,7 @@ from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
 from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
 from llm_shield_proxy.observability.audit import AuditLogger
-from llm_shield_proxy.security.circuit_breaker import request_digests
+from llm_shield_proxy.security.circuit_breaker import request_step
 
 logger = logging.getLogger(__name__)
 
@@ -203,9 +203,9 @@ class ScannedRequest:
     cipher: Any = None
     # True when the body went out through FAIL_OPEN's text-level fallback pass.
     fail_open_fallback: bool = False
-    # The agent breaker's keyed digests (tool calls, whole body) of a POST object body as
-    # received, made before any value was replaced; None when not asked for or too short.
-    breaker_digests: Optional[Tuple[str, str]] = None
+    # The agent breaker's keyed digest of the agent step a POST object body is, as received,
+    # made before any value was replaced; "" when not asked for or no agent step.
+    breaker_step: str = ""
 
 
 def profile_for(virtual_key_id: str, role: Optional[Dict[str, Any]]) -> CompiledProfile:
@@ -578,12 +578,12 @@ def _scan_catch_all_body(
         if isinstance(payload, dict):
             # The breaker compares requests as received: a value replaced by the same token
             # (SCRUB) or by a random one (STATELESS_CRYPTO) must not merge or split steps.
-            # Only keyed digests leave the entry.
-            digests = request_digests(payload, breaker_key) if breaker_key is not None else None
+            # Only a keyed digest leaves the entry.
+            step = request_step(payload, breaker_key) if breaker_key is not None else ""
             scanned = _scan_post_object(
                 payload, vault, profile, virtual_key_id, request_id, session_id, masking_mode, client_format
             )
-            scanned.breaker_digests = digests
+            scanned.breaker_step = step
             return scanned
         # A JSON root that is not an object: scanned like the same body on any other method.
         return _scan_json_value(
