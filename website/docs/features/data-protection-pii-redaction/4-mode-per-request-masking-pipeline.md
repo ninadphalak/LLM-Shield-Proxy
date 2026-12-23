@@ -30,7 +30,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | `X-Shield-Masking-Mode` | HTTP header to dynamically set the mode (`SYNTHETIC`, `STRUCTURAL_TAG`, `SCRUB`, `STATELESS_CRYPTO`). | [View in POLICIES.md](/docs/policies) |
 | `SHIELD_DEFAULT_MASKING_MODE` | The global default mode if the client does not specify the header. A role can set its own. | [View in deployment.md](/docs/deployment) |
-| `enforced_masking_mode` (role, `policies.yaml`) | Pins the role to one mode. The header is ignored. An unknown value fails closed to `SCRUB`. | [View in POLICIES.md](/docs/policies) |
+| `enforced_masking_mode` (role, `policies.yaml`) | Pins the role to one mode. The header is ignored. An unknown mode stops the start. | [View in POLICIES.md](/docs/policies) |
 | `allowed_masking_modes` (role, `policies.yaml`) | List of modes a client may pick with the header. A header outside the list is rejected with `403`; with no header the role's default applies. | [View in POLICIES.md](/docs/policies) |
 
 Resolution order: the role's `enforced_masking_mode`, then the header (checked against `allowed_masking_modes` when set), then `SHIELD_DEFAULT_MASKING_MODE`. The same rules apply on the proxy and on the `/v1/guard/*` API.
