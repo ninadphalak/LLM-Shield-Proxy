@@ -78,7 +78,8 @@ def test_the_answer_to_a_question_about_a_person_is_replaced(question, answer, n
         ("Which port?", "8080"),
         ("What was the tax?", "1204500"),
         ("Which order is it about?", "857436502"),
-        # The word is in a sentence that asks for nothing.
+        # The word is about a number of its own, or in a sentence that asks for nothing.
+        ("Subtotal 88898\nTax 731577946\nTotal 742009876", "768338986"),
         ("I'll call you at the number on file. How many seats do you need?", "1200000"),
         ("Your SSN is safe with us. What is your salary?", "1204500"),
         ("Tax is included. What price did you pay?", "536228147"),

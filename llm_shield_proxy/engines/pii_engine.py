@@ -2291,8 +2291,9 @@ _LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
 
 
 def _asking(text: str) -> str:
-    """The sentences of `text` that ask for something, all of it when none does. "Your phone plan is
-    active. How many minutes did you use?" asks for no phone number."""
+    """The sentences of `text` that ask for something ("Your phone plan is active. How many minutes
+    did you use?" asks for no phone number). When none does, those that hold no value of their own:
+    "Member ID:", but not "Tax 1204500"."""
     sentences = [sentence.strip() for sentence in _SENTENCE.findall(text) if sentence.strip()]
     asking: Set[int] = set()
     in_list = False  # of the items after "Please provide:"
@@ -2305,7 +2306,9 @@ def _asking(text: str) -> str:
         if question and at and _POINTS_BACK.search(sentence) is not None:
             asking.add(at - 1)
         in_list = in_list or (asks and sentence.endswith(":"))
-    return "\n".join(sentences[at] for at in sorted(asking)) if asking else text
+    if not asking:
+        return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
+    return "\n".join(sentences[at] for at in sorted(asking))
 
 
 @contextmanager
