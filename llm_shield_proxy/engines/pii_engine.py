@@ -3314,7 +3314,7 @@ class NameModelFailed(RuntimeError):
 
 @dataclass
 class _ReadText:
-    """A text as redact_text_counted read and sent it, and how many values were known then."""
+    """A text as redact_text_counted read and sent it."""
 
     sent: str
     working: str
@@ -3322,7 +3322,6 @@ class _ReadText:
     tokens: List[str]
     profile: Optional[CompiledProfile]
     restorable: bool
-    known: int
 
 
 class _ScanBudget:
@@ -3333,7 +3332,7 @@ class _ScanBudget:
     PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
     """
 
-    __slots__ = ("_limit", "spent", "allowed", "known", "texts")
+    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts")
 
     def __init__(self) -> None:
         self._limit: Optional[int] = None
@@ -3341,6 +3340,7 @@ class _ScanBudget:
         self.allowed: Counter[str] = Counter()  # REDACTION_ALLOW_VALUES detections kept, per type
         self.known = KnownValues()  # for a vault that keeps no values
         self.texts: List[_ReadText] = []  # the request's texts, for replace_values_found_later
+        self.known_before = 0  # how many values were known when the first of them had been read
 
     @property
     def limit(self) -> int:
@@ -4161,9 +4161,9 @@ class PIIEngine:
         sent = _with_tokens(working_text, spans, tokens) if spans else _as_written(text, working_text)
         budget = _scan_budget.get()
         if known is not None and budget is not None:
-            budget.texts.append(
-                _ReadText(sent, working_text, spans, tokens, active_profile, restorable, len(known.values))
-            )
+            if not budget.texts:
+                budget.known_before = len(known.values)
+            budget.texts.append(_ReadText(sent, working_text, spans, tokens, active_profile, restorable))
         return sent, len(spans)
 
     def _find_known(self, known: KnownValues, text: str, active_profile: Optional[CompiledProfile]) -> List[_Span]:
@@ -4189,16 +4189,11 @@ class PIIEngine:
         if budget is None or not budget.texts:
             return body
         texts, budget.texts = budget.texts, []
-        known = _known_values(vault)
-        if len(known.values) == texts[0].known:
-            return body
-        later = known.since(texts[0].known)
+        later = _known_values(vault).since(budget.known_before)
         rebuilt: Dict[int, str] = {}
-        for text in texts:
-            if text.known == len(known.values):
-                break
+        for text in texts if later.values else ():
             spans = with_known(text.spans, self._find_known(later, text.working, text.profile))
-            if len(spans) == len(text.spans) and spans == text.spans:
+            if spans == text.spans:
                 continue
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
             mint = _token_minter(vault, text.restorable)

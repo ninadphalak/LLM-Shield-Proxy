@@ -27,20 +27,11 @@ _MIN_CHARS = 4
 _ORDINARY = re.compile(
     r"[^\W\d]+(?:[ .,'/\-][^\W\d]+)*|[^\W\d]+\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?(?: of)? [^\W\d]+|(?:19|20)\d\d"
 )
-# After the first character of a value: it is not inside a word, or it comes after a JSON escape.
-_AT_A_START = r"(?s:(?<!\w.)|(?<=\\[bfnrt].))"
-
-
-def _stands_alone(text: str, start: int, end: int) -> bool:
-    """Not inside a longer word or number: "1234" is not in "912345", "1234.50" or "a_1234"."""
-    before, after = text[max(0, start - 2) : start], text[end : end + 2]
-    if after and (after[0].isalnum() or after[0] == "_"):
-        return False
-    if after[:1] == "." and after[1:].isdigit() and text[end - 1].isdigit():
-        return False
-    if before[-1:] == "." and before[:-1].isdigit() and text[start].isdigit():
-        return False
-    return not (before[-1:].isalnum() or before[-1:] == "_") or (before[0] == "\\" and before[1:] in tuple("bfnrt"))
+# After the first character of a value: it is not inside a longer word or number ("1234" in "912345",
+# "a_1234" or "0.1234"), or it comes after a JSON escape.
+_AT_A_START = r"(?s:(?<!\w.)(?<![0-9]\.[0-9])|(?<=\\[bfnrt].))"
+# The same after its last character.
+_AT_AN_END = re.compile(r"(?!\w)(?!(?<=[0-9])\.[0-9])")
 
 
 class KnownValues:
@@ -92,7 +83,7 @@ class KnownValues:
             for length in self._lengths.get(text[start : start + _MIN_CHARS], ()) if start >= done else ():
                 value = text[start : start + length]
                 entity_type = self.values.get(value)
-                if entity_type is not None and _stands_alone(text, start, start + length):
+                if entity_type is not None and _AT_AN_END.match(text, start + length):
                     found.append((start, start + length, entity_type, value))
                     done = start + length
                     break
