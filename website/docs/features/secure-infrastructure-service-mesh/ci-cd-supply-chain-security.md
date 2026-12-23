@@ -57,6 +57,14 @@ The `.github/workflows/publish-pypi.yml` workflow runs when a proxy release `vX.
 ### 4. Prompt-Template Linter
 A reusable GitHub Action (`.github/actions/prompt-linter`) allows downstream consumers to run the proxy's regex and entropy checks against their prompt-template files in their own CI pipelines before deployment.
 
+### 5. Dependency and Image Checks
+The `.github/workflows/dependency-check.yml` workflow runs on every pull request, on every push to `main`, and once a day.
+* `pip-audit` checks the Python packages the proxy installs, with its runtime extras.
+* Grype checks the container image, which it builds from the commit under test.
+* A known weakness of high or critical severity that has a fix fails the job. The others are listed in the job log.
+
+The `Dockerfile` names its base image by digest, so a rebuild starts from the same base. The Python packages are not pinned by hash: a rebuild installs the newest versions that `requirements.txt` allows.
+
 ```mermaid
 flowchart LR
     A[Push or release] --> B[benchmark.yml]
@@ -93,6 +101,8 @@ These CI/CD controls provide transparency and cryptographic provenance for the p
 - `benchmarks/conformance.py`
 - `.github/workflows/benchmark.yml`
 - `.github/workflows/docker-publish.yml`
+- `.github/workflows/dependency-check.yml`
+- `scripts/check_dependency_audit.py`
 - `scripts/publish_helm_chart.py`
 - `tests/test_supply_chain_publish.py`
 - `.github/workflows/publish-pypi.yml`

@@ -1,0 +1,87 @@
+name: Dependency & Image Check
+
+# Looks for known weaknesses in the installed Python dependencies and in the container image.
+# A weakness of high or critical severity that has a fix fails the job. The rest are listed in
+# the log. It also runs every day, because a new advisory needs no change in this repository.
+#
+# To accept one finding for a while, add it by ID with the date, the reason and the date to
+# look again in a comment beside it:
+#   - Python: `--ignore-vuln <ID>` on the pip-audit command below.
+#   - Image: an `ignore:` entry in a `.grype.yaml` file at the repository root.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  python-dependencies:
+    name: Known weaknesses in Python dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      # In an environment of its own, so pip-audit's dependencies are not audited as ours.
+      # Everything a user can install: the image's requirements and each runtime extra.
+      - name: Install the proxy with its runtime extras
+        run: |
+          python -m venv "$RUNNER_TEMP/proxy"
+          "$RUNNER_TEMP/proxy/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/proxy/bin/pip" install ./pii-leak-benchmark
+          "$RUNNER_TEMP/proxy/bin/pip" install -r requirements.txt ".[ner,documents,aws,ext-proc,redis]"
+
+      - name: Audit the installed packages
+        run: |
+          pip install pip-audit==2.10.1
+          # pip-audit exits 1 for any finding. The next step decides, and it fails if
+          # pip-audit stopped before it wrote a report.
+          pip-audit --path "$RUNNER_TEMP"/proxy/lib/python3.12/site-packages \
+            --format json --output "$RUNNER_TEMP/audit.json" || true
+
+      - name: Fail on a serious weakness that has a fix
+        run: python scripts/check_dependency_audit.py "$RUNNER_TEMP/audit.json"
+
+  container-image:
+    name: Known weaknesses in the container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build -t llm-shield-proxy:scan .
+
+      # Grype is from the makers of syft, which writes this image's SBOM. The action's
+      # version fixes the Grype version.
+      - name: Install Grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+
+      - name: List every known weakness
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: '"$GRYPE" docker:llm-shield-proxy:scan --output table'
+
+      - name: Fail on a serious weakness that has a fix
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: '"$GRYPE" docker:llm-shield-proxy:scan --output table --only-fixed --fail-on high'
