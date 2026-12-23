@@ -103,8 +103,8 @@ Smaller changes that come with the single scan, with no setting:
   "Failed to redact request payload" moved from `llm_shield_proxy.api.grpc_service` to the
   same logger, and the first now names the error type only. A log filter or alert that
   matches the logger name needs the new name.
-- A per-key value of `AUDIT_SESSION_ID`, `REQUEST_HEADER_FORWARD` or `MCP_KEY_PII_POLICY` in `policies.yaml` that is not one of the documented values is not
-  rejected: it behaves like the default.
+- A per-key value of `AUDIT_SESSION_ID`, `REQUEST_HEADER_FORWARD` or `MCP_KEY_PII_POLICY` in `policies.yaml` that is not one of the documented values stops
+  the start. See [values in a role](../../policies.md#values-in-a-role).
 - On `/v1/mcp` the SSRF check, the `resources/read` resource check and their audit records
   still read the call as sent, as in 1.8.0; the records write a URL only in its redacted form.
 
