@@ -81,6 +81,19 @@ def test_the_preflight_answers_the_same(path):
     assert _allows(_preflight(BAD, path), BAD) is False
 
 
+@pytest.mark.parametrize("path", [CHAT, "/v1/guard/redact"])
+def test_an_allowed_page_may_send_the_headers_it_asks_for(path):
+    asked = "authorization, X-Stainless-Lang,anthropic-version, bad name, x\u00e9".encode("latin-1")
+
+    def answer(origin: str) -> list:
+        response = client.options(path, headers={
+            "Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": asked})
+        return response.headers["access-control-allow-headers"].lower().split(", ")
+
+    base = answer(BAD)
+    assert answer(GOOD) == [*base, "x-stainless-lang", "anthropic-version"]
+
+
 def test_a_reply_without_an_origin_still_varies_by_it(httpx_mock):
     """A shared cache must not hand this copy to a browser."""
     _answer(httpx_mock, False)

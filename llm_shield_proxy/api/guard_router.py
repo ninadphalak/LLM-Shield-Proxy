@@ -772,7 +772,7 @@ async def guard_wrong_path(request: Request) -> Response:
     """404 (405 for a real guard route called with another method); never forwarded."""
     if request.url.path in _GUARD_ROUTES:
         if request.method == "OPTIONS" and allowed_origins():
-            return preflight_response()
+            return preflight_response(request)
         return JSONResponse(
             status_code=405,
             content={"error": {"message": "The guard API accepts POST only.", "type": "invalid_request_error"}},

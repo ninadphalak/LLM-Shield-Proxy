@@ -1823,7 +1823,7 @@ async def _proxy_catch_all_internal(
 
     # CORS Preflight
     if request.method == "OPTIONS":
-        return preflight_response()
+        return preflight_response(request)
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
