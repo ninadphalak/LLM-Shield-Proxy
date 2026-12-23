@@ -300,7 +300,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   so nobody takes that for a real one. A made-up value the model writes in another form, such as
   `name%40example.com`, is not recognised: it stays as the model wrote it, in a URL and outside. This holds for links, images, HTML and plain text, for
   whole replies and streams, in every mode that restores. No setting turns it off. A URL is read as
-  `scheme://...` with any scheme, `http:` or `https:` before a host, or `//host...`, up to the next
+  `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
+  before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
   space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
   `>`. So a value written right after a URL with no space between them is not restored either, nor is
   one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
@@ -321,6 +322,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   received is not known.
 - The rule reads URL text only. An address without a scheme (`www.example.com/...`), a `mailto:` link
   or a scheme written with character references is not read as a URL, so values in it are restored.
+  The same goes for `\\host` in raw HTML, because in text that is an ordinary Windows path.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
   the values.
 - The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
