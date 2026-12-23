@@ -324,3 +324,26 @@ def test_a_long_line_takes_little_memory_to_check():
         assert tracemalloc.get_traced_memory()[1] < 4 * len(text)  # 75 times the text with a plain group
     finally:
         tracemalloc.stop()
+
+
+def test_the_check_finds_what_one_plain_pattern_finds():
+    """The definition of a finished image, written as one pattern (slow on hostile text)."""
+    plain = re.compile(r"!\[(.*?)\]\((https?://[^\s)]+)\)")
+    vault = Vault(synthetic=False)
+    vault._register_restorable("wxyz", "[P_1]")
+    parts = ["![", "](", "](https://e.example/", "https://", "http://a", "[", "]", ")", "(", " ", "!", "\n", "\r", "\u2028", "a"]
+    parts += ["?", "LEAK", "wxyz", "![a](https://e.example/", "![a](https://e.example/wxyz)", "![a](https://e.example/1.png)"]
+    for seed in range(5000):
+        rng = random.Random(seed)
+        text = "".join(rng.choices(parts, k=rng.randint(1, 14)))
+        images = list(plain.finditer(text))
+        expected, done = "", 0
+        for image in images:
+            hit = "?" in image[2] or "leak" in image[2].lower() or "wxyz" in image[2]
+            expected += text[done : image.start(2)] + (BLOCKED if hit else image[2])
+            done = image.end(2)
+        after = max(images[-1].end() if images else 0, text.rfind("\n") + 1)
+        open_at = text.find("![", after)
+        result, start = vault.check_images(text)
+        assert result == expected + text[done:], seed
+        assert len(result) - start == (len(text) - open_at if open_at >= 0 else 0), seed
