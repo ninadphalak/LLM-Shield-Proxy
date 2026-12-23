@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import pii_engine as pe
-from llm_shield_proxy.engines import query_scan, request_walk, url_scan, vault
+from llm_shield_proxy.engines import query_scan, reply_urls, request_walk, url_scan, vault
 from llm_shield_proxy.observability import metrics
 from llm_shield_proxy.security import canary, egress_guard
 
@@ -38,12 +38,13 @@ FROM_ONE_PLACE = {
     pattern.pattern
     for pattern in (
         canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME,
-        metrics._MODEL_NAME, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
+        metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
-# `request_format` does not read a path of more than 1,024 characters, and `Place.add` reads the paths in our own table.
-SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, *(route for route, _ in request_walk._ROUTES))}
+# `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table, and
+# `address_is_host` reads no more than MAX_OWN_URL characters before a host.
+SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh
 # process, so the result does not depend on the other tests.

@@ -302,10 +302,49 @@ reports may add narrower constraints; none should imply a broader assurance than
   written. A `data:` URI of binary data, an image for example, is forwarded as written too. If
   something is found in the decoded text, the part before the comma loses them.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
-  card-length digit run reaches the provider with that segment replaced. The end user still sees the
-  original link once the response is rehydrated, but a model asked to act on the URL -- a tool call
-  that fetches it -- sees the replaced form. There is no URL entity type: hostnames and ordinary path
-  segments are never rewritten.
+  card-length digit run reaches the provider with that segment replaced. A reply that repeats the
+  link exactly gets the original back. A reply that changes it, or that builds a new URL with a
+  replaced value, shows a placeholder in the URL (see the next item), and a model asked to act on
+  the URL sees the replaced form. There is no URL entity type: hostnames and ordinary path segments are
+  never rewritten.
+- In a reply, a stand-in inside a URL is not restored, because a client that loads or opens the URL
+  sends what is in it to a server the provider chose. What a reader sees there is a placeholder: the
+  tag (`[EMAIL_1]`) or the token (`[ENC_v2_...]`) as it is, and in `SYNTHETIC` mode a marker with the
+  type (`[EMAIL_REDACTED]`, or `[REDACTED]` when the type is not known) in place of the made-up value,
+  so nobody takes that for a real one. A made-up value the model writes in another form, such as
+  `name%40example.com`, is not recognised: it stays as the model wrote it, in a URL and outside. This holds for links, images, HTML and plain text, for
+  whole replies and streams, in every mode that restores. No setting turns it off. A URL is read as
+  `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
+  before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
+  space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
+  `>`. So a value written right after a URL with no space between them is not restored either, nor is
+  one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
+  or an email is the common case. In tool-call arguments the end of the JSON
+  string also ends the URL.
+- The host of a URL is restored when it is an IP address and nothing else, as in
+  `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
+  rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
+- The other exception is a URL the caller sent. The proxy remembers, per session, the URLs of the request
+  in which it replaced a value, as the provider received them: the newest 256, up to 2,048
+  characters each and 65,536 in all. A reply gets the values back in exactly such a URL, when a space,
+  punctuation or an HTML tag follows it. In a stream,
+  the rest of the reply waits while a URL can still become one of these. The URLs are kept with
+  the session: in Redis with `REDIS_URL`, so every replica knows them, else in the memory of the one
+  process. A request without a session id, and `STATELESS_CRYPTO` mode, have no stored session. There
+  only the URLs of the same request count, and `/v1/guard/rehydrate`, which is a request of its own,
+  shows a placeholder in every URL. While an earlier version uses the same Redis, a URL that it
+  received is not known.
+- The rule reads URL text only. An address without a scheme (`www.example.com/...`) or a `mailto:` link
+  is not read as a URL, so values in it are restored. A regular expression written between slashes
+  with a backslash right after the first slash (`/\bName\b/`) reads as a URL, so a value in it shows
+  a placeholder.
+  The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
+  the values.
+- The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
+  apply this rule to a URL that goes on from one event to the next. Use the HTTP proxy for streamed
+  replies.
+- A URL is read within one text field. One that starts in one content block or field of a reply and
+  goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
   array leaves. Schema rewriting does not force a model or provider to echo context fields.
 - Provider adapters cover documented subsets. Tool calls, structured output, multimodal blocks,
@@ -377,8 +416,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   match the client's own text when a value in the document was replaced by a stand-in of another
   length. In a stream, the results of server tools (web search, web fetch, code execution), MCP
   tool results, `stop_sequence`, and a citation's `url` and other fields are passed on as the
-  provider sent them. In a reply that is not streamed they are restored like every other string,
-  except the sealed `encrypted_index`.
+  provider sent them. In a reply that is not streamed they are restored like every other string
+  (not inside a URL, see above), except the sealed `encrypted_index`.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. In a stream, values in other output items, such as the queries of a web or
@@ -391,13 +430,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   four characters or more, because a client that shows the image fetches the address. This needs a
   session that holds a value. A stream holds the text back from the `![` until the address is
   complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
-  counted with the values restored, is not checked in a stream. Not checked at all: an image
-  written as `![text][name]` with its address elsewhere, an address in `<` `>`, one that holds a
-  space or has a title after it, an HTML `<img>` tag, an address that does not start with `http://`
-  or `https://` in small letters, a link a person has to click, and replies in the stateless mode.
-  On `/v1/guard/rehydrate/stream`, an image cut between its `!` and its `[` is not checked, because
-  nothing is kept between two calls, and neither is one that is not finished in a step whose `text`
-  and `carry` together have more than 2,048 characters.
+  counted with the values restored, is not checked in a stream. Other written forms of an image and
+  replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a placeholder in the
+  address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for an image cut between
+  its `!` and its `[`.
+- `/v1/guard/rehydrate/stream` returns the text of an open image or URL as `carry` until it ends. In
+  a step whose `text` and `carry` together have more than 2,048 characters it sends the text, and what
+  comes in a later step is not seen as part of that URL.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,
