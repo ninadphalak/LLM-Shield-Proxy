@@ -199,6 +199,9 @@ class StatelessCryptoVault:
             self._one_way[original_val] = token
         return token
 
+    def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
+        """Nothing to store: this vault lives as long as its request."""
+
     def rehydrate(self, text: str, retention_length: int = 0) -> str:
         """Rehydrates by finding and decrypting tokens.
 

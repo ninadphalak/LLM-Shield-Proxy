@@ -1,8 +1,9 @@
-"""A stand-in inside a URL of a reply stays, unless the caller sent that URL.
+"""A stand-in inside a URL of a reply is not restored, unless the caller sent that URL.
 
 A client that loads or opens a URL sends what is in it to the server of the URL, and the text of
 a reply is the provider's. The rule reads the text of the URL, so it holds for links, images,
-HTML and plain text, in every mode that restores, whole and streamed.
+HTML and plain text, in every mode that restores, whole and streamed. The URL shows a tag or a
+token as it is, and a marker such as [EMAIL_REDACTED] for a made-up value.
 """
 
 from __future__ import annotations
@@ -103,7 +104,8 @@ def test_only_the_callers_own_urls_get_values(httpx_mock, mode, size):
     restored = [text for text in RESTORED if mode != "STATELESS_CRYPTO" or OWN not in text]
     text, tag = _chat(httpx_mock, mode, "\n\n".join(KEPT + restored), size)
     assert tag != EMAIL
-    assert text.split("\n\n") == "\n\n".join([t.replace("{}", tag) for t in KEPT] + [t.replace("{}", EMAIL) for t in restored]).split("\n\n")
+    shown = "[EMAIL_REDACTED]" if mode == "SYNTHETIC" else tag
+    assert text.split("\n\n") == "\n\n".join([t.replace("{}", shown) for t in KEPT] + [t.replace("{}", EMAIL) for t in restored]).split("\n\n")
 
 
 def test_a_stateless_token_is_restored_in_the_callers_own_url():
@@ -136,7 +138,8 @@ def test_every_streamed_channel_follows_the_rule(httpx_mock, channel):
         seen.append(tag)
         return [json.dumps(write(piece)) for piece in text % (tag, tag)]
 
-    assert _ask(httpx_mock, channel, lines) == text % (seen[0], EMAIL)
+    assert _ask(httpx_mock, channel, lines) == text % ("[EMAIL_REDACTED]", EMAIL)
+    assert "[" not in seen[0]
 
 
 def _vault(own: str = "") -> Vault:
@@ -198,6 +201,17 @@ def test_a_stream_cut_anywhere_equals_the_whole_reply():
         assert _streamed(vault, list(text)) == whole, text
 
 
+def test_a_url_shows_a_marker_for_a_made_up_value():
+    vault = Vault(synthetic=True)
+    mail, card = vault.get_or_create_token(EMAIL, "EMAIL"), vault.get_or_create_token("4242 4242 4242 4242", "CREDIT_CARD")
+    vault._register_restorable("Mary Poe", "Gary")  # a stand-in whose type is not known
+    vault._register_restorable("Ann Moe", "[PERSON_1]")
+    text = f"x://a/{mail}/{card} y://b/Gary/[PERSON_1] ![](https://c.example/{mail}.png)"
+    expected = "x://a/[EMAIL_REDACTED]/[CREDIT_CARD_REDACTED] y://b/[REDACTED]/[PERSON_1] ![]([IMAGE_EXFILTRATION_BLOCKED])"
+    assert vault.rehydrate(text) == _streamed(vault, list(text)) == expected
+    assert vault.rehydrate("see [EMAIL_REDACTED] and [REDACTED]") == "see [EMAIL_REDACTED] and [REDACTED]"
+
+
 def test_a_long_url_is_followed_to_its_end_and_holds_nothing_back():
     vault = _vault("https://own.example/[P_1]")
     window = SSERehydrationBuffer(vault)
@@ -235,7 +249,8 @@ def test_guard_steps_follow_the_rule(monkeypatch, mode):
     own = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"see {OWN.format(EMAIL)}"]}).json()["texts"][0][4:]
     tag = own.removeprefix(OWN.format(""))
     text = f"[a](https://e.example/{tag}), [b]({own}) {tag} "
-    expected = f"[a](https://e.example/{tag}), [b]({OWN.format(EMAIL)}) {EMAIL} "
+    shown = "[EMAIL_REDACTED]" if mode == "SYNTHETIC" else tag
+    expected = f"[a](https://e.example/{shown}), [b]({OWN.format(EMAIL)}) {EMAIL} "
     assert client.post("/v1/guard/rehydrate", headers=headers, json={"texts": [text]}).json()["texts"] == [expected]
     for cut in range(1, len(text)):
         sent = carry = ""

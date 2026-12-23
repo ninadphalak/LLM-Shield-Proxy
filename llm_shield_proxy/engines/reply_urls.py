@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Dict, Iterator, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 # The longest URL of a request that is remembered, and how much of them one session keeps.
 MAX_OWN_URL = 2048
@@ -139,22 +139,32 @@ class OwnUrls:
         self._characters = 0
         self._lock = threading.Lock()
 
-    def note(self, before: str, after: str) -> None:
-        """Remembers the URLs of `after`, a text of the request, that `before` does not hold."""
+    def note(self, before: str, after: str) -> Tuple[List[str], List[str]]:
+        """Remembers the URLs of `after`, a text of the request, that `before` does not hold.
+        Returns those not remembered before, and those dropped for them."""
         changed = dict.fromkeys(url for url in _urls_of(after) if url and len(url) <= MAX_OWN_URL and _CUT not in url)
         for url in _urls_of(before) if changed else ():
             changed.pop(url, None)
+        return self.add(changed)
+
+    def add(self, urls: Iterable[str]) -> Tuple[List[str], List[str]]:
+        """Remembers `urls`, the newest last."""
+        new: List[str] = []
+        dropped: List[str] = []
         with self._lock:
-            for url in changed:
+            for url in urls:
                 if url in self._urls:
                     del self._urls[url]  # added again as the newest
                 else:
                     self._characters += len(url)
+                    new.append(url)
                 self._urls[url] = None
             while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS:
                 oldest = next(iter(self._urls))
                 del self._urls[oldest]
                 self._characters -= len(oldest)
+                dropped.append(oldest)
+        return new, dropped
 
     def holds(self, url: str) -> bool:
         return len(url) <= MAX_OWN_URL and all(part in self._urls for part in _parts(url))
@@ -180,4 +190,6 @@ def note_own_urls(vault: object, before: str, after: str) -> None:
     """For the request scan: `after` is what the provider gets for `before`."""
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
-        urls.note(before, after)
+        new, dropped = urls.note(before, after)
+        if new:
+            vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]
