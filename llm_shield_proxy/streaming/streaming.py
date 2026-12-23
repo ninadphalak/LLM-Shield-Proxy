@@ -236,6 +236,8 @@ class _JsonStringVaultView:
 def json_escaped_vault(vault: Any, json_text: bool = True) -> Any:
     """A vault whose restored values are escaped for a JSON string context. `json_text` says
     whether the URLs of the text are read as in JSON text too (see `reply_urls`)."""
+    if getattr(vault, "restores_arguments", False):
+        return vault.for_json(json_text)
     return _JsonStringVaultView(vault, json_text)
 
 
@@ -273,8 +275,10 @@ def _is_own_token(matched_text: str, known: Any) -> bool:
     return matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known
 
 
-def redact_model_originated_text(text: str, vault: "Vault") -> str:
+def redact_model_originated_text(text: str, vault: "Vault", raise_on_error: bool = False) -> str:
     """Redact PII the model produced, leaving this vault's own tokens alone.
+
+    A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
 
     Reply text is not request text, so it is not charged to the request's scan budget
     (`metered=False`, here and in the other reply-side scans in this module).
@@ -286,6 +290,8 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
     try:
         spans = pii_engine.detect_spans(text, metered=False)
     except Exception as exc:  # noqa: BLE001
+        if raise_on_error:
+            raise
         # Deliberately NOT fail-closed, unlike the request path. Failing closed here
         # means emitting nothing to the client, which breaks the response for a
         # scanner error rather than for a leak. The text is forwarded and the failure
@@ -325,6 +331,8 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
         try:
             normalized_spans = pii_engine.detect_spans(normalized, metered=False)
         except Exception as exc:  # noqa: BLE001
+            if raise_on_error:
+                raise
             logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
             return redacted
         # Compare OCCURRENCE COUNTS, not membership. The test used to be "does this
@@ -347,7 +355,11 @@ def redact_model_originated_text(text: str, vault: "Vault") -> str:
 
 
 def redact_model_originated_tree(
-    node: Any, vault: "Vault", skip_keys: frozenset = frozenset(), arguments: bool = False
+    node: Any,
+    vault: "Vault",
+    skip_keys: frozenset = frozenset(),
+    arguments: bool = False,
+    raise_on_error: bool = False,
 ) -> Any:
     """Recursively redact model-originated PII in EVERY string a response carries.
 
@@ -368,6 +380,7 @@ def redact_model_originated_tree(
     handled by the retention buffer. The non-streaming caller passes nothing: there is no
     buffer, so content must be scanned here or not at all. `arguments` is True inside a tool
     call's decoded arguments, where a key named `logprobs` is the caller's own.
+    `raise_on_error` is passed to the text scan.
     """
     if isinstance(node, dict):
         sealed = sealed_keys(node)
@@ -376,18 +389,18 @@ def redact_model_originated_tree(
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
                 else redact_model_originated_tree(
-                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments")
+                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments"), raise_on_error
                 )
             )
             for key, value in node.items()
         }
         if not arguments and (node.get("logprobs") or node.get("logprobsResult")):
-            match_text(out, out != node, lambda text: redact_model_originated_text(text, vault))
+            match_text(out, out != node, lambda text: redact_model_originated_text(text, vault, raise_on_error))
         return out
     if isinstance(node, list):
-        return [redact_model_originated_tree(item, vault, skip_keys, arguments) for item in node]
+        return [redact_model_originated_tree(item, vault, skip_keys, arguments, raise_on_error) for item in node]
     if isinstance(node, str):
-        return redact_model_originated_text(node, vault)
+        return redact_model_originated_text(node, vault, raise_on_error)
     return node
 
 
@@ -1239,7 +1252,7 @@ async def rehydrate_sse_stream(
         # Per-path memory for the sibling scan.
         sibling_tails = _SiblingPathTails()
         # One escaping view for the whole stream.
-        json_vault: Optional[_JsonStringVaultView] = None
+        json_vault: Any = None
         # reasoning_details windows -> (text field, the entry's identity fields), so a held
         # tail is flushed as an entry of the same type and index.
         reasoning_detail_shapes: Dict[_WindowKey, Tuple[str, Dict[str, Any]]] = {}
@@ -1254,7 +1267,7 @@ async def rehydrate_sse_stream(
             if key[1] is None or isinstance(key[1], str):
                 return vault
             if json_vault is None:
-                json_vault = _JsonStringVaultView(vault)
+                json_vault = json_escaped_vault(vault)
             return json_vault
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that

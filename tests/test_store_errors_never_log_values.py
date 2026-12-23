@@ -297,7 +297,9 @@ async def test_ext_proc_stream_error_is_logged_without_the_value(caplog):
             _quoting_error()
 
     caplog.set_level(logging.DEBUG)
-    await grpc_service.ExtProcService().process(FailingStream())  # type: ignore[arg-type]
+    with pytest.raises(grpc_service.grpclib.GRPCError) as failed:
+        await grpc_service.ExtProcService().process(FailingStream())  # type: ignore[arg-type]
+    _absent(str(failed.value), "the status Envoy gets")
     _assert_logged_without_value(caplog.records, logging.ERROR)
 
 

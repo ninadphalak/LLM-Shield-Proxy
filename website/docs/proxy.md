@@ -293,3 +293,4 @@ without the proxy. `pip install llm-shield-proxy` also installs `pii-leak-benchm
 | Use it with Open WebUI, LangChain or LlamaIndex | [Integrations](integrations.md) |
 | Put it in front of a coding agent: Claude Code, Codex CLI, Aider, Continue or Cline | [Coding agents](coding-agents.md) |
 | Check it yourself | [Leak benchmark](conformance/index.md) |
+| Read a guide that does not need the product | [Articles](/articles) |
