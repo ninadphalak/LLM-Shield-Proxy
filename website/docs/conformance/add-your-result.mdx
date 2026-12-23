@@ -41,12 +41,29 @@ listens, the command that starts it, and the environment variable it reads for i
 Testing a gateway's source rather than a release? [Test a proxy from your own fork](./source-ci.md)
 builds it from a commit and measures that.
 
+The Action in the CI setup checks what your gateway sends upstream. Its card shows the two
+response checks as not tested. The [fork recipes](./source-ci.md) also measure the response.
+
 **2. Send the result.** Your job summary ends with a link that opens a prefilled submission.
-Click it, add your gateway's name and licence, and submit. Or from wherever the report is:
+Click it, add your gateway's name and licence, and submit. The row is built from a public GitHub
+Actions run, so the submission needs that run's link. A run on your own computer cannot be
+submitted this way.
+
+Or send it from a terminal, next to the report:
 
 ```bash
-pii-leak-benchmark submit
+pii-leak-benchmark submit --name "Your gateway"
 ```
+
+The command first shows the title, the text and the repository it would post to. The submission is
+a public issue under your own GitHub account, and it is sent only after you type `yes`. In a script,
+where nobody can answer, the command prints the text and stops unless you add `--yes`. To see the
+text and nothing else, use `--dry-run`.
+
+`--name` takes the product's name, not its address. A URL, an internal address, a file path or a key
+is refused there, and is left out of the text when it comes from the report. Up to release 0.8.0 the
+command posted at once when the GitHub CLI was signed in: run it with `--dry-run` first on those
+releases.
 
 **3. Wait about three minutes.** Your card appears on the wall on its own, with no maintainer in
 the loop. The issue you opened closes itself with a link that goes straight to your card, ringed

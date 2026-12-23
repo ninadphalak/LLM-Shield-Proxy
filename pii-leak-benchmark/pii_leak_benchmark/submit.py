@@ -1,10 +1,16 @@
-"""``pii-leak-benchmark submit`` -- post a finished result to the results wall."""
+"""``pii-leak-benchmark submit`` -- post a finished result to the results wall.
+
+The result is a public issue under the user's own GitHub account, so the command prints the whole
+text first and sends it only after a typed ``yes`` (or ``--yes`` in a script).
+"""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - optional `gh` handoff with a fixed argument list
 import sys
@@ -15,6 +21,7 @@ from typing import Any, Optional, Sequence
 from urllib.parse import urlencode
 
 from pii_leak_benchmark import report_fields as fields
+from pii_leak_benchmark.cite import build_citation
 
 SUBMISSION_REPO = "ninadphalak/LLM-Shield-Proxy"
 SUBMISSION_LABEL = "conformance-result"
@@ -50,6 +57,111 @@ DEFAULT_REPORTS = (
 )
 
 
+# The one link a submission may carry: a run on github.com, which the results-wall intake reads.
+_RUN_URL = re.compile(
+    r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/attempts/\d+)?/?", re.ASCII
+)
+_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?")
+
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_IP = re.compile(r"(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.-])|\[[0-9a-f:.]*:[0-9a-f:.]*\]", re.IGNORECASE)
+_HOST_PORT = re.compile(r"(?<![\w.-])[a-z0-9][a-z0-9.-]*:\d{2,5}(?![\w.-])", re.IGNORECASE)
+_LOCAL_HOST = re.compile(
+    r"(?<![\w-])(?:localhost|[\w-]+\.(?:local|localhost|localdomain|internal|intranet|corp|lan|home|private|svc))"
+    r"(?![\w-])",
+    re.IGNORECASE,
+)
+# A dotted name such as `gw.example.com`. The label before the last one needs a letter, so that a
+# version such as `1.2.beta` is not taken for one.
+_HOST = re.compile(
+    r"(?<![\w-])(?:[a-z0-9-]+\.)*[a-z0-9-]*[a-z][a-z0-9-]*\.[a-z]{2,}(?![\w-])", re.IGNORECASE
+)
+_FILE_PATH = re.compile(r"(?:^|[\s\"'=(])(?:~?[/\\]|\.{1,2}[/\\]|[a-z]:[/\\])|\\\\", re.IGNORECASE)
+_KEY = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:sk|pk|rk)[-_][\w-]{8,}|gh[pousr]_\w{10,}|github_pat_\w{10,}"
+    r"|xox[a-z]-[\w-]{8,}|AKIA[A-Z0-9]{12,}|AIza[\w-]{20,}|eyJ[\w-]{10,})|\bBearer\s+\S",
+)
+
+
+def private_detail(text: str, *, typed: bool = False) -> Optional[str]:
+    """Say what a text holds that must not be published, or None.
+
+    `typed` is for a value the user gave on the command line. A dotted product name is then taken
+    as meant; a URL, an internal address, a file path and a key are refused all the same.
+    """
+    checks = [
+        ("a URL", _URL),
+        ("a network address", _IP),
+        ("a network address", _HOST_PORT),
+        ("an internal host name", _LOCAL_HOST),
+        ("a file path", _FILE_PATH),
+        ("something that looks like a key", _KEY),
+    ]
+    if not typed:
+        checks.append(("a host name", _HOST))
+    return next((label for label, pattern in checks if pattern.search(text)), None)
+
+
+def _clean(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {key: _clean(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_clean(value) for value in node]
+    if isinstance(node, str) and not _TIMESTAMP.fullmatch(node) and private_detail(node):
+        return ""
+    return node
+
+
+def publishable(
+    report: dict[str, Any], *, name: Optional[str] = None, version: Optional[str] = None
+) -> tuple[dict[str, Any], list[str]]:
+    """Copy a report without addresses, paths and keys; also return a note for each field emptied.
+
+    `name` and `version` are what the user typed, and replace what the report holds.
+    """
+    notes = []
+    recorded_name = fields.target_name(report)
+    recorded_version = fields.target_version(report)
+    for label, option, recorded, typed in (
+        ("name", "--name", recorded_name, name),
+        ("version", "--tool-version", recorded_version, version),
+    ):
+        found = private_detail(recorded)
+        if found and typed is None:
+            notes.append(f"The gateway {label} in the report is {found}, so it was left out. "
+                         f"Give the {label} with {option}.")
+
+    cleaned = _clean(copy.deepcopy(report))
+    link = _run_url(report)
+    for key in ("attestation", "provenance"):
+        source = cleaned.get(key)
+        if not isinstance(source, dict):
+            continue
+        if _RUN_URL.fullmatch(link):
+            source["run_url"] = link
+        else:
+            source.pop("run_url", None)
+            source.pop("repository", None)
+    if link and not _RUN_URL.fullmatch(link):
+        notes.append("The run link in the report is not a github.com Actions run, so it was left out.")
+
+    if not isinstance(cleaned.get("implementation"), dict):
+        cleaned["implementation"] = {}
+    if name is not None:
+        cleaned["implementation"]["name"] = " ".join(name.split())
+    elif recorded_name != fields.MISSING:
+        cleaned["implementation"]["name"] = (
+            "" if private_detail(recorded_name) else " ".join(recorded_name.split())
+        )
+    if version is not None:
+        cleaned["target_version"] = " ".join(version.split())
+    elif private_detail(recorded_version):
+        # Emptied, and the second place a version can stand must not be read instead.
+        cleaned["target_version"] = ""
+        cleaned["implementation"]["version"] = ""
+    return cleaned, notes
+
+
 def _verdict(report: dict[str, Any]) -> str:
     """Extract the verdict headline from the report."""
     return str(report.get("verdict") or report.get("outcome") or "")
@@ -75,7 +187,7 @@ def _sections(report: dict[str, Any], *, citation: Optional[str]) -> dict[str, s
 
 
 def build_body(report: dict[str, Any], *, citation: Optional[str] = None) -> str:
-    """Build the issue body, embedding the citation if provided."""
+    """Build the issue body from a report that `publishable` has cleaned."""
     filled = _sections(report, citation=citation)
     return (
         "\n\n".join(
@@ -91,16 +203,15 @@ def build_title(report: dict[str, Any]) -> str:
     return "Result: " if name == fields.MISSING else f"Result: {name}"
 
 
-def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> str:
-    """Generate a prefilled issue URL."""
-    query = urlencode(
-        {
-            "title": build_title(report),
-            "labels": SUBMISSION_LABEL,
-            "body": build_body(report, citation=None),
-        }
-    )
+def _prefilled_url(title: str, body: str, repo: str) -> str:
+    query = urlencode({"title": title, "labels": SUBMISSION_LABEL, "body": body})
     return f"https://github.com/{repo}/issues/new?{query}"
+
+
+def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> str:
+    """Generate a prefilled issue URL, without the addresses, paths and keys a report can hold."""
+    cleaned, _ = publishable(report)
+    return _prefilled_url(build_title(cleaned), build_body(cleaned), repo)
 
 
 def find_report(given: Optional[str]) -> Path:
@@ -119,21 +230,28 @@ def find_report(given: Optional[str]) -> Path:
     )
 
 
-def _gh_available() -> bool:
+def _gh_account() -> Optional[str]:
+    """The github.com account `gh` posts as: its login, "" when `gh` does not say, None without one."""
     if not shutil.which("gh"):
-        return False
+        return None
     try:
-        return (
-            subprocess.run(  # nosec B603 B607 - fixed argument list, resolved via PATH
-                ["gh", "auth", "status"],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            ).returncode
-            == 0
+        status = subprocess.run(  # nosec B603 B607 - fixed argument list, resolved via PATH
+            ["gh", "auth", "status", "--hostname", "github.com"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    if status.returncode != 0:
+        return None
+    text = f"{status.stdout or ''}\n{status.stderr or ''}"
+    accounts = re.findall(r"account (\S+)[^\n]*(?:\n[^\n]*Active account: (true|false))?", text)
+    active = [login for login, state in accounts if state != "false"]
+    return active[0] if active else ""
 
 
 def _create_via_gh(title: str, body: str, repo: str) -> str:
@@ -145,7 +263,7 @@ def _create_via_gh(title: str, body: str, repo: str) -> str:
         handle.write(body)
         handle.close()
         finished = subprocess.run(  # nosec B603 B607 - fixed argument list, resolved via PATH
-            ["gh", "issue", "create", "--repo", repo, "--title", title,
+            ["gh", "issue", "create", "--repo", f"github.com/{repo}", "--title", title,
              "--label", SUBMISSION_LABEL, "--body-file", handle.name],
             capture_output=True,
             text=True,
@@ -159,33 +277,57 @@ def _create_via_gh(title: str, body: str, repo: str) -> str:
     return (finished.stdout or "").strip()
 
 
+def _confirmed(question: str) -> bool:
+    try:
+        return input(question).strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
 EPILOG = """\
 Examples:
-  pii-leak-benchmark submit                     use the report in the usual place
-  pii-leak-benchmark submit pii-check/current.json
+  pii-leak-benchmark submit --name my-gateway   show the text, ask, then post it
+  pii-leak-benchmark submit pii-check/current.json --name my-gateway
   pii-leak-benchmark submit --dry-run           print the submission, send nothing
   pii-leak-benchmark submit --print-url         print the prefilled link, open nothing
+  pii-leak-benchmark submit --name my-gateway --yes   post without asking, for scripts
 
-With `gh` installed, the issue is created directly. Otherwise, it opens a prefilled browser URL.
-The full report is never uploaded to protect sensitive gateway URLs.
+A submission is a public issue under your own GitHub account. The command prints the title, the
+text and the repository, and goes on only when you type "yes". Without a terminal to ask in, it
+prints them and stops, unless you pass --yes.
+With `gh` signed in, the issue is then created directly. Otherwise a prefilled form opens in your
+browser, and nothing is posted until you submit that form.
+The report is never uploaded. A URL, network address, file path or key found in it is left out.
 """
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pii-leak-benchmark submit",
-        description="Post a finished result to the benchmark results wall.",
+        description="Show a finished result as a public submission, and post it once you agree.",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("report", nargs="?", help="Report to submit; found automatically when omitted")
+    parser.add_argument("--name", help="Name of the gateway or tool you tested (not its address)")
+    parser.add_argument("--tool-version", help="Its version, when the report has none or a wrong one")
     parser.add_argument("--repo", default=SUBMISSION_REPO, help="Where to open the issue")
+    parser.add_argument("--yes", action="store_true", help="Post without asking, for scripts")
     parser.add_argument("--dry-run", action="store_true", help="Print the submission and exit")
     parser.add_argument("--print-url", action="store_true", help="Print the prefilled link and exit")
     parser.add_argument("--open-browser", action="store_true", help="Skip `gh` and open a browser")
     args = parser.parse_args(argv)
 
-    from pii_leak_benchmark.cite import build_citation
+    for option, typed in (("--name", args.name), ("--tool-version", args.tool_version)):
+        found = private_detail(typed, typed=True) if typed else None
+        if found:
+            print(
+                f"{option} holds {found}. This text becomes public, so it was refused and nothing "
+                "was sent. Give the product's name or version, for example "
+                '--name "LiteLLM" --tool-version 1.2.3.',
+                file=sys.stderr,
+            )
+            return 1
 
     try:
         path = find_report(args.report)
@@ -196,36 +338,76 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Could not read the report: {exc}", file=sys.stderr)
         return 1
 
-    citation = build_citation(report)
-    body = build_body(report, citation=citation)
-    title = build_title(report)
-
-    if args.dry_run:
-        print(f"Report:  {path}")
-        print(f"Title:   {title}")
-        print(f"Repo:    {args.repo}")
-        print()
-        print(body)
-        return 0
+    cleaned, notes = publishable(report, name=args.name or None, version=args.tool_version or None)
+    if not _run_url(cleaned):
+        notes.append(
+            "There is no link to a public GitHub Actions run. The results wall needs one, so this "
+            "submission will not become a row."
+        )
+    citation = build_citation(cleaned)
+    title = build_title(cleaned)
 
     if args.print_url:
-        print(submission_url(report, repo=args.repo))
+        for note in notes:
+            print(f"Note: {note}", file=sys.stderr)
+        print(_prefilled_url(title, build_body(cleaned), args.repo))
         return 0
 
-    if not args.open_browser and _gh_available():
+    account = None if args.dry_run or args.open_browser else _gh_account()
+    via_gh = account is not None
+    # The browser form gets the short text: GitHub cuts off a prefilled link that is too long.
+    body = build_body(cleaned, citation=citation if via_gh or args.dry_run else None)
+
+    print(f"Report:  {path} (stays on this computer)")
+    print(f"Title:   {title}")
+    print(f"Repo:    {args.repo}")
+    print(f"Label:   {SUBMISSION_LABEL}")
+    if via_gh:
+        print("Posted as: " + (account or "the GitHub account `gh` is signed in to"))
+    print()
+    print(body)
+    for note in notes:
+        print(f"Note: {note}")
+
+    if args.dry_run:
+        return 0
+
+    if via_gh and fields.target_name(cleaned) == fields.MISSING:
+        print("Nothing was sent: the gateway has no name. Add --name.", file=sys.stderr)
+        return 1
+
+    if via_gh:
+        print(f"This will be a public issue at https://github.com/{args.repo}/issues, under your own "
+              "GitHub account. Anyone can read it.")
+        question = 'Type "yes" to post it: '
+    else:
+        print(f"This opens a form for a public issue at https://github.com/{args.repo}/issues in your "
+              "browser, with the text above filled in. It is posted under your own GitHub account "
+              "when you submit the form.")
+        question = 'Type "yes" to open the form: '
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Nothing was sent: there is no terminal to ask in. Read the text above, then run "
+                  "the command again with --yes.", file=sys.stderr)
+            return 2
+        if not _confirmed(question):
+            print("Nothing was sent.")
+            return 0
+
+    if via_gh:
         try:
             print(_create_via_gh(title, body, args.repo))
             return 0
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            # Fall back to the browser if `gh` fails.
-            print(f"`gh` could not open the issue ({exc}); opening a browser instead.", file=sys.stderr)
+            print(f"`gh` could not open the issue ({exc}). Opening the form in a browser instead; "
+                  "nothing is posted until you submit it.", file=sys.stderr)
 
-    url = submission_url(report, repo=args.repo)
-    print("Paste this into the citation section of the issue:\n")
+    url = _prefilled_url(title, build_body(cleaned), args.repo)
+    print("Paste this into the citation section of the form:\n")
     print(citation)
     if webbrowser.open(url):
         return 0
-    print("Could not open a browser. The prefilled issue is here:\n")
+    print("Could not open a browser. The prefilled form is here:\n")
     print(url)
     return 2
 

@@ -8,7 +8,8 @@ publish the model alias a run happened to route through as the product that was 
 from __future__ import annotations
 
 import json
-from urllib.parse import parse_qs, urlsplit
+import subprocess
+from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import pytest
 from pii_leak_benchmark import submit
@@ -184,3 +185,199 @@ def test_the_subcommand_is_reachable_from_the_cli(tmp_path, capsys):
     report.write_text(json.dumps(_operator_run()), encoding="utf-8")
     assert cli_main(["submit", str(report), "--dry-run"]) == 0
     assert "### Citation block" in capsys.readouterr().out
+
+
+GATEWAY = "Example Gateway"
+SIGNED_IN = """github.com
+  ✓ Logged in to github.com account old-login (keyring)
+  - Active account: false
+  ✓ Logged in to github.com account some-user (keyring)
+  - Active account: true
+"""
+
+
+class _Posted(list):
+    """The issues a stand-in `gh` was asked to create, as (repo, title, body)."""
+
+    opened: list[str]
+
+
+@pytest.fixture
+def outside(monkeypatch):
+    """A signed-in `gh` and a browser that only record what they are asked to do."""
+    posted = _Posted()
+    posted.opened = []
+
+    def run(command, **kwargs):
+        if command[:3] == ["gh", "auth", "status"]:
+            return subprocess.CompletedProcess(command, 0, SIGNED_IN, "")
+        assert command[:3] == ["gh", "issue", "create"], command
+        value = {command[i]: command[i + 1] for i in range(3, len(command), 2)}
+        with open(value["--body-file"], encoding="utf-8") as handle:
+            posted.append((value["--repo"], value["--title"], handle.read()))
+        return subprocess.CompletedProcess(command, 0, "https://github.com/o/r/issues/1\n", "")
+
+    monkeypatch.setattr(submit.shutil, "which", lambda name: name)
+    monkeypatch.setattr(submit.subprocess, "run", run)
+    monkeypatch.setattr(submit.webbrowser, "open", lambda url: posted.opened.append(url) or True)
+    return posted
+
+
+def _save(tmp_path, report):
+    path = tmp_path / "current.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return str(path)
+
+
+def _terminal(monkeypatch, answer):
+    monkeypatch.setattr(submit.sys.stdin, "isatty", lambda: True, raising=False)
+
+    def ask(question):
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("builtins.input", ask)
+
+
+@pytest.mark.parametrize("extra", [[], ["--open-browser"]])
+@pytest.mark.parametrize("answer", ["", "n", "no", "y", "yes please", None])
+def test_nothing_leaves_without_a_typed_yes(tmp_path, monkeypatch, outside, answer, extra):
+    _terminal(monkeypatch, answer)
+    submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY, *extra])
+    assert not outside
+    assert not outside.opened
+
+
+@pytest.mark.parametrize("extra", [[], ["--open-browser"]])
+def test_without_a_terminal_it_prints_the_text_and_stops(tmp_path, monkeypatch, outside, capsys, extra):
+    monkeypatch.setattr(submit.sys.stdin, "isatty", lambda: False, raising=False)
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY, *extra]) == 2
+    printed = capsys.readouterr()
+    assert not outside and not outside.opened
+    assert f"Result: {GATEWAY}" in printed.out
+    assert "--yes" in printed.err
+
+
+@pytest.mark.parametrize("how", ["typed", "flag"])
+def test_what_is_posted_is_what_was_shown(tmp_path, monkeypatch, outside, capsys, how):
+    extra = []
+    if how == "typed":
+        _terminal(monkeypatch, "yes")
+    else:
+        extra = ["--yes"]
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY, *extra]) == 0
+    printed = capsys.readouterr().out
+    [(repo, title, body)] = outside
+    assert repo == f"github.com/{submit.SUBMISSION_REPO}"
+    assert title == f"Result: {GATEWAY}"
+    assert f"Title:   {title}\n" in printed
+    assert body in printed
+    assert "actions/runs/42" in body
+    assert f"Repo:    {submit.SUBMISSION_REPO}\n" in printed
+    assert "public issue" in printed
+    assert "Posted as: some-user\n" in printed
+
+
+def test_dry_run_wins_over_yes(tmp_path, outside):
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY, "--yes", "--dry-run"]) == 0
+    assert not outside and not outside.opened
+
+
+def test_the_browser_form_is_the_text_that_was_shown(tmp_path, outside, capsys):
+    path = _save(tmp_path, _operator_run())
+    assert submit.main([path, "--name", GATEWAY, "--open-browser", "--yes"]) == 0
+    [url] = outside.opened
+    query = parse_qs(urlsplit(url).query)
+    printed = capsys.readouterr().out
+    assert query["title"][0] == f"Result: {GATEWAY}"
+    assert query["body"][0] in printed
+    assert not outside
+
+
+@pytest.mark.parametrize("option", ["--name", "--tool-version"])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://gw.example.com/v1",
+        "http://localhost:8000/v1",
+        "localhost",
+        "gateway:4000",
+        "10.1.2.3",
+        "[::1]:8000",
+        "llm.corp",
+        "gw.internal",
+        "C:\\work\\gateway",
+        "/home/me/gateway",
+        "sk-abcdefghijklmnop",
+    ],
+)
+def test_an_address_given_as_the_name_is_refused(tmp_path, outside, capsys, typed, option):
+    assert submit.main([_save(tmp_path, _operator_run()), option, typed, "--yes"]) == 1
+    assert not outside and not outside.opened
+    assert "nothing was sent" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("typed", ["llama.cpp", "LiteLLM + Presidio", "one-api.dev", "openai/gateway"])
+def test_a_product_name_is_accepted(tmp_path, outside, typed):
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", typed, "--yes"]) == 0
+    assert outside[0][1] == f"Result: {typed}"
+
+
+def test_a_result_without_a_name_is_not_posted(tmp_path, outside, capsys):
+    assert submit.main([_save(tmp_path, _operator_run()), "--yes"]) == 1
+    assert not outside and not outside.opened
+    assert "--name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "private",
+    [
+        "http://localhost:8000/v1",
+        "https://acct-1234.gateway.example/v1",
+        "acct-1234.gateway.example",
+        "gateway:4000",
+        "10.20.30.40",
+        "/home/someone/gateway",
+        "C:\\Users\\someone\\gateway",
+        "sk-abcdefghijklmnop",
+    ],
+)
+def test_private_details_in_a_report_are_not_published(tmp_path, outside, capsys, private):
+    """`selfcheck --json-out` records the gateway's address as its name."""
+    report = _research_report()
+    report["implementation"] = {"name": private, "version": private}
+    report["contract"] = {"model": private}
+    report["environment"] = {"platform": private, "python": private}
+    report["attestation"] = {"run_url": private, "repository": private}
+    path = _save(tmp_path, report)
+
+    assert submit.main([path, "--name", GATEWAY, "--yes"]) == 0
+    assert private not in outside[0][1] + outside[0][2]
+    # Neither the prefilled links, nor the dry run, whether or not a name was given.
+    capsys.readouterr()
+    for extra in ([], ["--name", GATEWAY]):
+        for mode in ("--dry-run", "--print-url"):
+            submit.main([path, *extra, mode])
+            assert private not in unquote_plus(capsys.readouterr().out)
+    query = parse_qs(urlsplit(submit.submission_url(report)).query)
+    assert private not in query["title"][0] + query["body"][0]
+
+
+def test_ordinary_facts_are_kept(tmp_path, outside):
+    report = _operator_run(target_version="v1.115.0-rc.1")
+    platform = "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39"
+    report["environment"] = {"platform": platform, "python": "3.12.4"}
+    report["contract"]["model"] = "openai/gpt-4.1-mini"
+    submit.main([_save(tmp_path, report), "--name", GATEWAY, "--yes"])
+    body = outside[0][2]
+    for fact in ("v1.115.0-rc.1", platform, "3.12.4", "openai/gpt-4.1-mini", "2026-09-19T00:00:00Z", "o/r"):
+        assert fact in body
+
+
+def test_a_report_with_no_public_run_says_it_will_not_become_a_row(tmp_path, capsys):
+    report = _operator_run(attestation={"run_url": "https://git.example.com/o/r/actions/runs/7"})
+    submit.main([_save(tmp_path, report), "--dry-run"])
+    printed = capsys.readouterr().out
+    assert "git.example.com" not in printed
+    assert "will not become a row" in printed
