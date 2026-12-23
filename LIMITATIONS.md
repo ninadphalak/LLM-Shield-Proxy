@@ -186,6 +186,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   the stand-in: it reads as part of a longer word. With `ENABLE_RESPONSE_PII_REDACTION` on, a
   streamed reply may keep a bracket tag there too. Both values are still replaced in the
   request.
+- With synthetic masking, a stand-in in a reply is restored only where it is no part of a longer
+  word. A stand-in that holds a digit, an `@` or a `_` (a card, a phone number, an e-mail address, a
+  key) stays when an ASCII letter, a digit `0` to `9` or `_` touches it. A stand-in that is a plain
+  word (a name) stays also beside a Latin letter with an accent or a digit of any script. Beside a
+  letter of another script both are restored: `для Markа`, `คุณMarkครับ`. So a word that mixes Latin and
+  another script and starts or ends with a stand-in name (`Markетинг`) gets the real name in that place.
+  A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
@@ -204,12 +211,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   service-mesh, and egress controls are required where bypass prevention matters.
 - “Zero egress” in project reports means that declared raw protected fixtures were absent at that
   tested boundary. It does not mean the proxy makes no network requests.
-- The names of the settings in a role of `policies.yaml` are checked at start-up, their values are
-  used as written. For a value that is not one of their words, `MCP_EMPTY_ALLOWLIST_MODE`, `DOCUMENT_SCAN`,
-  `REQUEST_HEADER_PII_POLICY`, `REQUEST_PATH_PII_POLICY` and `REQUEST_HEADER_FORWARD` take the
-  closed option. `UNMAPPED_BLOB_POLICY` acts as `warn`, `SHIELD_DEFAULT_MASKING_MODE` as `SYNTHETIC` and
-  `AUDIT_SESSION_ID` as `auto`. `SHIELD_FAILURE_MODE` in a role must be exactly `FAIL_CLOSED` or
-  `FAIL_OPEN`: any other spelling, lower case included, is read as `FAIL_OPEN` by most of the proxy.
+- In a role of `policies.yaml`, the names are checked at start-up, and so are the values of settings that
+  take one of a fixed set of words, such as `SHIELD_FAILURE_MODE`. Every other value is used as written: a
+  number, a list or a text that the global setting would refuse does not stop the start, and `"false"` in
+  quotes turns a true or false setting on.
 
 ## Storage and memory depend on mode and deployment
 
