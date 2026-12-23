@@ -398,10 +398,10 @@ class ReplyUrls:
         and its first character counts, except in the address of a Markdown link."""
         while self._values and self._values[-1][0] <= place:
             self._open_values.append(self._values.pop())
-        # By address, with the last end of each. Three are enough: one can start at `place`, and two are
+        # By the start of the address, the one that ends last. Three are enough: one can start at `place`, and two are
         # more than one.
-        open_values = {v[:2]: v[2] for v in sorted(self._open_values, key=lambda v: v[2]) if v[2] > place}
-        self._open_values = [(*address, end) for address, end in open_values.items()][-3:]
+        open_values = {v[0]: v for v in sorted(self._open_values, key=lambda v: (v[2], v[1])) if v[2] > place}
+        self._open_values = [*open_values.values()][-3:]
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
         if inside:
