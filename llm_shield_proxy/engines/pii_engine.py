@@ -333,7 +333,7 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         re.compile(_ASCII_LEFT_BOUNDARY + _PHONE_1_8 + _ASCII_RIGHT_BOUNDARY),
     ),
     ("CREDIT_CARD", re.compile(
-        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH_1_8 + r"?){13,19}" + _ASCII_RIGHT_BOUNDARY
+        _ASCII_LEFT_BOUNDARY + r"(?:\d[ ]?" + _DASH_1_8 + r"?){12,18}\d" + _ASCII_RIGHT_BOUNDARY
     )),
     (
         # A digit run longer than any card.
