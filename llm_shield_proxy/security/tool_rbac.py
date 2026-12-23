@@ -2,7 +2,7 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, AsyncGenerator, Dict, Mapping, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, Collection, Dict, Mapping, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -135,9 +135,19 @@ class RedisPolicyResolver(BasePolicyResolver):
         super().__init__(shared_state)
         self.redis_client = redis_client
 
+    @staticmethod
+    def _entry(virtual_key: str) -> str:
+        return f"shield:rbac:{virtual_key}"
+
+    async def keys_with_a_policy(self, virtual_keys: Collection[str]) -> Set[str]:
+        """Those of `virtual_keys` that have a policy of their own, read in one call."""
+        if not virtual_keys:
+            return set()
+        entries = await self.redis_client.mget([self._entry(key) for key in virtual_keys])
+        return {key for key, data in zip(virtual_keys, entries) if data}
+
     async def resolve_policy(self, virtual_key: str) -> dict:
-        key = f"shield:rbac:{virtual_key}"
-        data = await self.redis_client.get(key)
+        data = await self.redis_client.get(self._entry(virtual_key))
         if not data:
             return _role_from_the_policies_file()
         policy = orjson.loads(data)

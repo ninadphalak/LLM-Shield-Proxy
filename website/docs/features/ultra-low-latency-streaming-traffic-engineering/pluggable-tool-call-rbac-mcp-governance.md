@@ -32,7 +32,7 @@ graph LR
 
 ## Implementation Details & Edge Cases
 * **Empty-Policy Default:** If a tenant has no policy defined, the default behavior is `DENY_ALL` (all tool calls are blocked). If you deploy in `BLOCKLIST_ONLY` mode, the proxy will emit a critical warning at startup because an empty policy will implicitly allow everything.
-* **Startup Probe:** The application tests the policy resolver at startup using a sentinel request to verify connectivity and configuration. When the policies file supplies the tool rules, the start-up lines count the roles whose `allowed_tools` is empty or whose tool lists cannot be read.
+* **Startup Probe:** The application tests the policy resolver at startup using a sentinel request to verify connectivity and configuration. When the policies file supplies the tool rules, the start-up lines count the roles in use whose `allowed_tools` is empty or whose tool lists cannot be read.
 
 ## FAQ
 

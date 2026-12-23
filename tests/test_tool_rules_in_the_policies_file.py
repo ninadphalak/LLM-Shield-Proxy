@@ -26,7 +26,7 @@ from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
-from llm_shield_proxy.security.tool_rbac import _OTHER_POLICY_KEYS, _TOOL_KEYS, BasePolicyResolver
+from llm_shield_proxy.security.tool_rbac import _OTHER_POLICY_KEYS, _TOOL_KEYS, BasePolicyResolver, RedisPolicyResolver
 from tests.fake_redis import FakeRedisServer
 from tests.fault_harness import FakeRedis, StubProvider, free_port, wait_until
 
@@ -168,8 +168,8 @@ def test_the_command_applies_the_tool_rules_of_the_file(proxy):
     assert proxy.call(LISTED, "shell_exec", cmd="ls")
 
     log = proxy.log_text()
-    assert "1 of 3 roles in the policies file has no allowed_tools entries" in log  # chat_only
-    assert "the startup resolver" not in log
+    assert "1 of 3 roles in use in the policies file has no allowed_tools entries" in log  # chat_only
+    assert "the startup resolver" not in log and "have no policy in Redis" not in log
     assert not [key for key in (LISTED, BLOCKING, OTHER) if key in log]
 
 
@@ -373,7 +373,7 @@ def test_the_start_counts_the_roles_of_each_kind(load, caplog):
     denying = {"MCP_EMPTY_ALLOWLIST_MODE": "DENY_ALL"}
     load({KEY: shared, UNMAPPED: shared, "a": denying, "b": {"allowed_tools": 7}, "c": {"allowed_tools": [TOOL]}})
     lines = _start_lines(caplog)
-    assert lines.count("1 of 4 roles in the policies file") == 3
+    assert lines.count("1 of 4 roles in use in the policies file") == 3
     assert "permits every tool not explicitly named" in lines
     assert "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed" in lines
     assert "cannot be read" in lines
@@ -390,6 +390,46 @@ def test_the_start_names_keys_without_a_role_when_they_are_served(load, monkeypa
 def test_the_start_reads_the_file_when_redis_holds_sessions_only(load, redis_policies, caplog):
     load({KEY: {"allowed_tools": [TOOL]}})
     assert _start_lines(caplog) == ""
+
+
+@pytest.mark.parametrize("stored, count", [((), 0), ((KEY,), 2), ((KEY, UNMAPPED), 1), ("all", 0)], ids=str)
+def test_the_start_counts_the_keys_that_get_tools_from_the_file_beside_policies_in_redis(
+    load, redis_policies, monkeypatch, caplog, stored, count
+):
+    by_fingerprint, no_tools, unreadable = "vk-file-inside-0003", "vk-file-inside-0004", "vk-file-inside-0005"
+    keys = frozenset({KEY, UNMAPPED, by_fingerprint, no_tools, unreadable})
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", keys)
+    lists_tools = {"allowed_tools": [TOOL]}
+    load({"default_role": lists_tools, get_virtual_key_id(by_fingerprint): lists_tools, KEY: lists_tools,
+          no_tools: BLOCKS, unreadable: {"allowed_tools": 7}})  # fmt: skip
+    for key in keys if stored == "all" else stored:
+        redis_policies({}, key)
+    lines = _start_lines(caplog)
+    assert ("have no policy in Redis" in lines) is bool(count)
+    assert not count or f"{count} of 5 configured keys have no policy in Redis" in lines
+    assert not [key for key in keys if key in lines or get_virtual_key_id(key) in lines]
+
+
+def test_a_failed_count_of_the_policies_in_redis_does_not_stop_the_start(load, redis_policies, monkeypatch, caplog):
+    async def fails(self, keys):
+        raise TimeoutError("vk-secret-in-the-error")
+
+    monkeypatch.setattr(RedisPolicyResolver, "keys_with_a_policy", fails)
+    load({KEY: {"allowed_tools": [TOOL]}})
+    assert _start_lines(caplog) == ""
+
+
+@pytest.mark.parametrize("mode", ["DENY_ALL", "BLOCKLIST_ONLY"])
+def test_the_documented_redis_policy_takes_every_tool_from_a_key(load, redis_policies, monkeypatch, sent, mode):
+    page = REPO / "website/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers.md"
+    documented = '{"allowed_tools": ["none"]}'
+    assert f"`{documented}`" in page.read_text(encoding="utf-8")
+    monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", mode)
+    load({KEY: {"allowed_tools": [TOOL], "allowed_resources": ["*"]}})
+    assert _forwarded()
+    sent.clear()
+    redis_policies(json.loads(documented))
+    assert not _forwarded() and not _forwarded(**READ) and sent == []
 
 
 def test_the_start_says_when_another_source_hides_the_tool_rules_of_the_file(load, monkeypatch, caplog):

@@ -210,11 +210,41 @@ def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
 
     for warning, count in Counter(map(_warning, roles)).items():
         if warning:
-            logger.log(*warning, f"policy of {count} of {len(roles)} roles in the policies file")
+            logger.log(*warning, f"policy of {count} of {len(roles)} roles in use in the policies file")
     if "default_role" not in settings._flattened_policies and settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
         unmapped = _warning({})
         if unmapped:
             logger.log(*unmapped, "policy of a key without a role")
+
+
+async def _warn_for_keys_without_a_redis_policy(resolver: RedisPolicyResolver) -> None:
+    """When Redis holds tool policies, say how many configured keys get tools from the policies file instead.
+
+    Deleting a key's policy in Redis does not take its tools away when its role in the file lists some.
+    """
+    from llm_shield_proxy.core.config import settings
+
+    keys, roles = settings.valid_virtual_keys_set, settings._flattened_policies
+    try:
+        with_policy = await resolver.keys_with_a_policy(keys)
+    except Exception:
+        logger.debug("The MCP tool policies in Redis could not be counted at startup.")
+        return
+    if not with_policy:
+        return  # Redis is there for sessions only
+    count = 0
+    for key in keys - with_policy:
+        # The lookup of enforce_key_policy.
+        role = next((roles[name] for name in (key, get_virtual_key_id(key), "default_role") if name in roles), None)
+        allowed, _ = role_tool_sets(role or {})
+        count += bool(allowed) and FAIL_CLOSED_SENTINEL not in allowed
+    if count:
+        logger.warning(
+            "MCP tool policies: %d of %d configured keys have no policy in Redis (shield:rbac:<key>), and their role "
+            "has allowed_tools. These keys get their role's tools from the policies file.",
+            count,
+            len(keys),
+        )
 
 
 async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
@@ -245,6 +275,8 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
         roles = [role or {} for role in {id(role): role for role in settings._flattened_policies.values()}.values()]
         if isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver)):
             _warn_for_the_policies_file(roles)
+            if isinstance(resolver, RedisPolicyResolver):
+                await _warn_for_keys_without_a_redis_policy(resolver)
             return
         if any(_holds_a_policy_key({**role, "role_name": None}) for role in roles):
             logger.warning(
