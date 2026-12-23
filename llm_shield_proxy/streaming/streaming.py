@@ -908,8 +908,9 @@ class SSERehydrationBuffer:
 
     def forget_sent(self) -> None:
         """For text that reached the client past this buffer: what the buffer sent last is no
-        longer what stands before its next text, which is read as the start of a text."""
-        self._sent_end = ""
+        longer what stands before its next text, which is read as the start of a text. Only a "!"
+        is kept: the client may still join it to the "[" of an image."""
+        self._sent_end = "!" if self._sent_end.endswith("!") else ""
 
     def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
         """Restores the buffer up to the hold and keeps the rest, as it came.
