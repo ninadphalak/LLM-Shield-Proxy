@@ -37,7 +37,7 @@ Up to 1.12.0 a request with an `X-Session-ID` header recorded the running total 
 * An allowed or forbidden tool call on `/v1/mcp` has a record too. See [MCP tool governance](../../guides/mcp-tool-governance.md).
 * A change of `config.yaml` or `.env` has no record. A request refused by the agent identity check has no record.
 * No record holds the caller's IP address. Look the request id up in the access log of your load balancer.
-* With `durable` or `required`, a request whose `ACCESS_REFUSED` or `mcp_tool_allowed` record cannot be written is answered with HTTP 500. A refused request stays refused, and the tool call is not sent. In a JSON-RPC batch only the call whose record cannot be written fails, with error `-32000`; the results of the other calls are returned.
+* With `durable` or `required`, a request whose `ACCESS_REFUSED` or `mcp_tool_allowed` record cannot be written is answered with HTTP 500. A refused request stays refused, and the tool call is not sent. In a JSON-RPC batch only the call whose record cannot be written fails, with error `-32000` and a message that says whether the call was sent; the results of the other calls are returned.
 
 ## Configuration Flags
 

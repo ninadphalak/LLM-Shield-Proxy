@@ -288,8 +288,8 @@ def test_a_record_that_cannot_be_written_refuses_the_request(records, httpx_mock
 
 
 @pytest.mark.parametrize("mode", ["required"], indirect=True)
-@pytest.mark.parametrize("second, sent", [("search", 2), ("shell", 2)])
-def test_in_a_batch_only_the_call_without_a_record_fails(records, httpx_mock, monkeypatch, second, sent):
+@pytest.mark.parametrize("second", ["search", "shell"])
+def test_in_a_batch_only_the_call_without_a_record_fails(records, httpx_mock, monkeypatch, second):
     """The disk is full for the second record only."""
     httpx_mock.add_response(url=SERVER, json={"result": {"ran": True}}, is_reusable=True)
     AuditLogger.wait_for_pending_output(5)
@@ -306,13 +306,56 @@ def test_in_a_batch_only_the_call_without_a_record_fails(records, httpx_mock, mo
     batch = [{**_call(tool), "id": number} for number, tool in enumerate(("search", second, "search"), 1)]
     answer = client.post("/v1/mcp", headers={"Authorization": f"Bearer {KEY}"}, json=batch)
     assert answer.status_code == 200
-    message = "The audit record of this call could not be written"
+    message = "The audit record of this call could not be written. The call was not sent."
     assert answer.json() == [
         {"id": 1, "result": {"ran": True}},
         {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": message}},
         {"id": 3, "result": {"ran": True}},
     ]
-    assert len(httpx_mock.get_requests()) == sent
+    assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("mode", ["required"], indirect=True)
+def test_a_batch_says_when_a_call_without_a_record_was_sent(records, httpx_mock, monkeypatch):
+    """The server fails, and the disk is full for the record of that failure."""
+    httpx_mock.add_response(url=SERVER, status_code=500)
+    AuditLogger.wait_for_pending_output(5)
+    sink = AuditLogger._durable_sink
+    real_append = sink.append
+
+    def append(line: str) -> None:
+        if '"mcp_upstream_failure"' in line:
+            raise AuditPersistenceError("disk full")
+        real_append(line)
+
+    monkeypatch.setattr(sink, "append", append)
+    (answer,) = client.post("/v1/mcp", headers={"Authorization": f"Bearer {KEY}"}, json=[_call()]).json()
+    message = "The audit record of this call could not be written. The call was sent and may have run."
+    assert answer == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": message}}
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_first_policies_file_loaded_during_a_request_does_not_refuse_it(records, httpx_mock, monkeypatch):
+    """The reload runs in a thread, so it can fall between two reads of a request. Here the first
+    file comes into force right after the request asked whether a policy is active."""
+    from llm_shield_proxy.api import main
+
+    httpx_mock.add_response(method="POST", json={"choices": []}, is_reusable=True)
+    ask = main._policies_active
+    for loads_first in (True, False):
+        monkeypatch.setattr(settings, "_flattened_policies", {})
+        monkeypatch.setattr(settings, "_policies_loaded", False)
+
+        def interleaved() -> bool:
+            if loads_first:
+                settings.reload_policies(force=True)
+            active = ask()
+            settings.reload_policies(force=True)
+            return active
+
+        monkeypatch.setattr(main, "_policies_active", interleaved)
+        assert client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"}, json=CHAT).status_code == 200
+    assert records.of("ACCESS_REFUSED") == []
 
 
 @pytest.mark.parametrize("mode", ["required"], indirect=True)

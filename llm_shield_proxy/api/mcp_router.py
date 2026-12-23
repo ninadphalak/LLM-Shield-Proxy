@@ -539,6 +539,10 @@ def _client_gone_response() -> Response:
     return Response(status_code=499)
 
 
+class _SentWithoutRecord(AuditPersistenceError):
+    """The MCP server failed to answer a call, and the record of that could not be written."""
+
+
 # What `tool_name_for_audit` said of the tool names last used, so that a call to a known tool
 # does not run the detectors again: at most 1,024 names of at most 256 characters. The header
 # rules it uses do not depend on the role. Used on the event loop only.
@@ -832,12 +836,15 @@ async def _process_single_call(
     except upstream_io.ClientGone:
         raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
-        AuditLogger.log_security_event(
-            event_type="mcp_upstream_failure",
-            severity="CRITICAL",
-            details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
-            virtual_key_id=audit_id,
-        )
+        try:
+            AuditLogger.log_security_event(
+                event_type="mcp_upstream_failure",
+                severity="CRITICAL",
+                details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
+                virtual_key_id=audit_id,
+            )
+        except AuditPersistenceError as unwritten:
+            raise _SentWithoutRecord() from unwritten
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Upstream MCP server unreachable") if has_id else None
 
     if not isinstance(upstream_json, dict):
@@ -1036,15 +1043,18 @@ async def mcp_gateway(
                         item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
                         client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
                     )
-                except AuditPersistenceError:
+                except AuditPersistenceError as unwritten:
                     # Only this call fails: an HTTP 500 for the batch would lose the results of
                     # the calls that ran, and the client would send those again.
                     logger.error("MCP batch: the audit record of a call was not written, so the call failed")
                     resp = None
                     if isinstance(item, dict) and "id" in item:
-                        resp = _jsonrpc_error(
-                            item["id"], JSONRPC_UPSTREAM_ERROR, "The audit record of this call could not be written"
+                        outcome = (
+                            "The call was sent and may have run" if isinstance(unwritten, _SentWithoutRecord)
+                            else "The call was not sent"
                         )
+                        message = f"The audit record of this call could not be written. {outcome}."
+                        resp = _jsonrpc_error(item["id"], JSONRPC_UPSTREAM_ERROR, message)
                 if resp is not None:
                     responses.append(resp)
         except ScanBudgetExceeded as budget_error:
