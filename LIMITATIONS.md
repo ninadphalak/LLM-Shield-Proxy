@@ -415,8 +415,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   name in a URL inside longer text is not read; only a value or key that is itself the URL is.
 - The URL check on `/v1/mcp` never looks up a name from braces or from a range, which curl expands, or a
   name without a dot after a sign, because such text mostly is a template (`https://{self.host}/`,
-  `https://__HOST__/`). Such a name passes also when it has a private address. Addresses, `localhost`
-  and the metadata names of Google Cloud are refused there; with `ALLOWLIST_ONLY` so is a name with a
+  `https://__HOST__/`). Such a name passes also when it has a private address. Denied
+  addresses, `localhost` or a name that ends in `.localhost`, and the metadata names of Google Cloud are
+  refused there; with `ALLOWLIST_ONLY` so is a name with a
   dot from a list or a range, but not a single name in braces. A number in braces that names `0.0.0.0`
   or another address in `0.0.0.0/8` passes, as in `https://{0}/`.
 - A name with a dot that starts with a sign (`http://_x.example.com/`), or that only some clients read
