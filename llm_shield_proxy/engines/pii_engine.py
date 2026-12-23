@@ -40,6 +40,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
+from llm_shield_proxy.engines.json_text import keep_json
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -4120,6 +4121,8 @@ class PIIEngine:
         # took tens of seconds.
         tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
         tokens.reverse()
+        if metered:
+            spans, tokens = keep_json(working_text, spans, tokens)
         pieces: List[str] = []
         cursor = 0
         for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
