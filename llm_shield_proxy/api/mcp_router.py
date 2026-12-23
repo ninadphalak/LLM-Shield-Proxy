@@ -876,6 +876,7 @@ async def mcp_gateway(
     silently dropped from the response; if a batch yields no responses at all, an empty
     204 is returned rather than an empty JSON array (also per spec).
     """
+    from llm_shield_proxy.api.main import written_role_name
     from llm_shield_proxy.core.config import settings
 
     # Authenticate BEFORE reading or parsing the body, so an unauthenticated caller can
@@ -944,7 +945,9 @@ async def mcp_gateway(
     upstream_url = _resolve_upstream_url(x_shield_upstream_url, authenticated=authenticated)
     allowed, blocked, egress_policy = await _resolve_role(policy_resolver, virtual_key)
     # Records name the role as the other routes do, unless the resolver's policy names its own.
-    egress_policy = {"role_name": request.state.applied_role_name, **egress_policy}
+    own_name = egress_policy.get("role_name")
+    role_name = written_role_name(own_name, audit_id) if own_name else request.state.applied_role_name
+    egress_policy = {**egress_policy, "role_name": role_name}
 
     # SSRF / DNS-Rebinding Gate: a target the client named (X-Shield-Upstream-URL) is the
     # actual destination of the outbound request below -- it must clear the same egress

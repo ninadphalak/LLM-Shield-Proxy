@@ -34,7 +34,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 import orjson
 
@@ -661,9 +661,10 @@ JSONRPC_INVALID_PARAMS = -32602
 
 
 @functools.lru_cache(maxsize=1024)
-def may_name_role(name: str) -> bool:
-    """Whether an audit record may write this role name: not long, no key, no personal data."""
-    if len(name) > 128 or name.startswith("sk-"):
+def may_name_role(name: str, keys: FrozenSet[str]) -> bool:
+    """Whether an audit record may write this role name: not long, none of `keys` in it, and
+    nothing the header rules find."""
+    if len(name) > 128 or name.startswith("sk-") or any(key in name for key in keys):
         return False
     try:
         with request_scan_budget(separate=True):

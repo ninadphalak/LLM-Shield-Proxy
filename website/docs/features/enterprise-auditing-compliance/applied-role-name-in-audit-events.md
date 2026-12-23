@@ -35,7 +35,13 @@ The field is on `PII_REDACTION_EVENT`, `PROXY_TRAFFIC_EVENT`, and the retry, fai
 No separate flag enables this field. It appears automatically on instrumented event paths whenever a role is successfully resolved.
 
 ## Implementation Details & Edge Cases
-* **Names That Are Not Written:** A role's name is replaced by the key's fingerprint when it is a key itself, looks like a key, holds personal data such as an email address, or is longer than 128 characters. The check does not know people's names, so do not name a role after a person.
+* **Names That Are Not Written:** A role's name is your own text, and it is written as it is, except in these cases. Then the field holds the key's fingerprint:
+  * it is a key listed under `virtual_keys`, or it contains a key from `VALID_VIRTUAL_KEYS`;
+  * it starts with `sk-`, or contains an AWS access key id, a GitHub token (`ghp_`, `github_pat_`), a Slack token, a JWT or a private key block;
+  * it contains an email address, an SSN written with dashes, a phone number with separators or a `+`, a card number in groups, an IBAN or a UK National Insurance number, also inside percent-encoded or base64 text;
+  * it is longer than 128 characters.
+
+  Other keys, bare digits, IP addresses and people's names are written. Do not put them in a role's name. The same rule applies to a `role_name` from Redis, OPA or Vault.
 * **Up to 1.12.0:** The field held the key's fingerprint for every listed key. The fingerprint is still in `virtual_key_id`.
 * **Identity Evidence:** This field only records the *applied* role. It does not prove the true identity of the caller or prevent impersonation if the `virtual_key_id` was compromised.
 

@@ -266,7 +266,7 @@ def test_other_routes_name_the_same_role(httpx_mock, audit_file, tmp_path, monke
     assert [r["details"]["applied_role_name"] for r in refused] == ["role_data_scientist"]
 
 
-@pytest.mark.parametrize("name", [MAPPED, OTHER_MAPPED, "ana.lopez@example.com", "sk-proj-" + "Zq8" * 14, "x" * 129])
+@pytest.mark.parametrize("name", [MAPPED, OTHER_MAPPED, f"role-for-{OTHER_MAPPED}", "ana.lopez@example.com", "sk-proj-" + "Zq8" * 14, "x" * 129])
 def test_a_name_that_is_a_key_or_personal_data_is_not_written(httpx_mock, audit_file, tmp_path, monkeypatch, name):
     """An operator can give a role any name, a key's own text too. The fingerprint is written then."""
     _policies(tmp_path, monkeypatch, f"roles:\n  {name}: {{}}\nvirtual_keys:\n  {MAPPED}: {name}\n")
@@ -286,6 +286,33 @@ def test_a_reload_changes_the_name_and_a_role_can_set_its_own(httpx_mock, audit_
     settings.reload_policies()
     _ask("hello")
     assert [r["applied_role_name"] for r in _records(audit_file)] == ["first", "analysts"]
+
+
+def test_a_name_from_another_load_of_the_file_is_not_used(httpx_mock, audit_file, tmp_path, monkeypatch):
+    """The key's role and the names are read from two maps. When they are not of one load, no name is certain."""
+    _policies(tmp_path, monkeypatch, ROLES % (MAPPED, OTHER_MAPPED))
+    monkeypatch.setattr(settings, "_flattened_policies", {MAPPED: {"ENABLE_BLAST_RADIUS_LIMITS": False}})
+    _echo(httpx_mock)
+    _ask("hello")
+    assert [r["applied_role_name"] for r in _records(audit_file)] == [_fingerprint(MAPPED)]
+
+
+@pytest.mark.parametrize("own_name, written", [
+    ("tool-readers", "tool-readers"), ("ana.lopez@example.com", None), (f"team {OTHER_MAPPED}", None),
+    (["x"], None), (None, "role_data_scientist"), ("", "role_data_scientist")])
+def test_a_name_from_the_tool_policy_follows_the_same_rule(audit_file, tmp_path, monkeypatch, own_name, written):
+    from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
+
+    class Resolver:
+        async def resolve_policy(self, _key: str) -> Dict[str, Any]:
+            return {"allowed_tools": ["search"], "role_name": own_name}
+
+    _policies(tmp_path, monkeypatch, ROLES % (MAPPED, OTHER_MAPPED))
+    monkeypatch.setitem(app.dependency_overrides, get_mcp_policy_resolver, Resolver)
+    headers = {"Authorization": f"Bearer {MAPPED}", "X-Shield-Upstream-URL": "http://127.0.0.1:1/mcp"}
+    client.post("/v1/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    (record,) = _records(audit_file, "mcp_egress_policy_violation")
+    assert record["details"]["applied_role_name"] == (written or _fingerprint(MAPPED))
 
 
 # --- the chain ----------------------------------------------------------------------------
