@@ -327,10 +327,24 @@ reports may add narrower constraints; none should imply a broader assurance than
   `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
   before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
   space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
-  `>`. So a value written right after a URL with no space between them is not restored either, nor is
+  `>`, and when a link or image starts inside it, to the end of that one too. So a value written right
+  after a URL with no space between them is not restored either, nor is
   one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
   or an email is the common case. In tool-call arguments the end of the JSON
   string also ends the URL.
+- A value inside a link or image address of an HTML tag shows a placeholder, also in a relative link
+  such as `/users/NAME`; `mailto:` and `tel:` links keep the value, and so does an address that is
+  wholly a URL the caller sent (see below). The name of the attribute decides: `href`, `src`,
+  `srcset` and `style` on any tag, and others on their own tag, such as `action` on `form`, `data` on
+  `object` and `content` on `meta`. The text of a `<style>` element shows placeholders too. Text
+  between other tags and attributes such as `title` and `alt` follow the rule above.
+- A value inside the address of a Markdown link or image shows a placeholder, also in a relative link
+  such as `/users/NAME`, and so does one in the title of the link or in the address of a definition
+  (`[1]: address`). `mailto:` and `tel:` links keep the value, and so does an address that is wholly a
+  URL the caller sent. A value that comes first in the address is restored too, because the address
+  then names no server: a labelled line such as `[Speaker 1]: NAME` keeps its value. Code in which a
+  call follows a square bracket at once, as in `handlers[name]` and then `("NAME")`, is written like a
+  link, so a value there that something else precedes, here the quote, shows a placeholder.
 - The host of a URL is restored when it is an IP address and nothing else, as in
   `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
   rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
