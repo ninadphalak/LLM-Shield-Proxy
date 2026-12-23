@@ -30,6 +30,8 @@ _BLANK = re.compile(r"[\x00-\x20]")
 # In JSON text: an escape, or a character that can end a URL.
 _JSON_STEP = re.compile(r"""\\(?:u[0-9a-fA-F]{4}|.)|["'>\x00-\x20]""", re.DOTALL)
 _JSON_BLANK = re.compile(r"\\(?:[bfnrt]|u00(?:[01][0-9a-fA-F]|20))|[\x00-\x20]")
+# The start of a JSON escape whose end has not arrived.
+_OPEN_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,3}\Z")
 # What prose, Markdown and JSON write right after a URL.
 _AFTER_URL = ".,;:!?)]}*_~`'\"|<>\\"
 # More than the start of any URL that is not recognised yet: a quote, a scheme and "://".
@@ -151,7 +153,7 @@ class OwnUrls:
         """Whether a URL that starts with `start` can still be one of these."""
         if not self._urls or len(start) > MAX_OWN_URL:
             return False
-        *whole, last = _parts(start)
+        *whole, last = _parts(_OPEN_ESCAPE.sub("", start))
         with self._lock:
             return all(part in self._urls for part in whole) and any(url.startswith(last) for url in self._urls)
 
