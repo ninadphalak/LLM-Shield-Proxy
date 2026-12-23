@@ -34,7 +34,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import unquote
 
 import orjson
@@ -61,7 +61,12 @@ from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_qu
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
-from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
+from llm_shield_proxy.engines.vault import (
+    VaultEntryLimitExceeded,
+    counting_new_values,
+    counting_replaced_values,
+    vault_entry_limit_message,
+)
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.circuit_breaker import request_digests
 
@@ -198,6 +203,9 @@ class ScannedRequest:
     findings: List[Any] = field(default_factory=list)
     # Values replaced in the body (0 for the FAIL_OPEN fallback, which cannot count).
     entities: int = 0
+    # The provider routes: values replaced in this request's body, by type, for its audit
+    # record. A value an earlier request of the session stored counts too.
+    replaced_values: Dict[str, int] = field(default_factory=dict)
     # The guard route: values this call stored as new in the session, by type, as the
     # store answered (distinct values of the call for vaults that store nothing).
     new_values: Dict[str, int] = field(default_factory=dict)
@@ -663,6 +671,19 @@ def _scan_ext_proc_body(
 JSONRPC_INVALID_PARAMS = -32602
 
 
+@functools.lru_cache(maxsize=1024)
+def may_name_role(name: str, keys: FrozenSet[str]) -> bool:
+    """Whether an audit record may write this role name: not long, none of `keys` in it, and
+    nothing the header rules find."""
+    if len(name) > 128 or name.startswith("sk-") or any(key in name for key in keys):
+        return False
+    try:
+        with request_scan_budget(separate=True):
+            return not identifier_entities(name)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def tool_name_for_audit(name: Any) -> Tuple[Optional[str], List[str]]:
     """How a security record may name an MCP tool: (the name, []) when it has no finding
     under the identifier rules, else (None, entity types). A name that is not a string, is
@@ -880,20 +901,22 @@ def scan_request_sync(
                 )
                 findings.extend(header_findings)
             if route == ROUTE_CATCH_ALL and raw_body is not None:
-                scanned = _scan_catch_all_body(
-                    method,
-                    raw_body,
-                    vault,
-                    profile,
-                    virtual_key_id,
-                    request_id,
-                    session_id,
-                    masking_mode,
-                    client_format,
-                    breaker_key,
-                    # The path as the client sent it, never a word of the body.
-                    request_format(path),
-                )
+                with counting_replaced_values() as replaced_values:
+                    scanned = _scan_catch_all_body(
+                        method,
+                        raw_body,
+                        vault,
+                        profile,
+                        virtual_key_id,
+                        request_id,
+                        session_id,
+                        masking_mode,
+                        client_format,
+                        breaker_key,
+                        # The path as the client sent it, never a word of the body.
+                        request_format(path),
+                    )
+                scanned.replaced_values = replaced_values
             else:
                 scanned = ScannedRequest(route=route, method=method)
         except RequestRefused as refusal:
