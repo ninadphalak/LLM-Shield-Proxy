@@ -959,7 +959,7 @@ class Vault:
         stop += skipped
         pieces: list[str] = []
         last = skipped  # text[skipped:last] is covered by pieces
-        urls = ReplyUrls(text, self.json_text)
+        urls: Optional[ReplyUrls] = None
         for pos in starts:
             if pos < last:
                 continue  # inside the stand-in just replaced
@@ -990,6 +990,8 @@ class Vault:
                 # Reaches into the held end: leave it, and all after it, for later.
                 stop = pos
                 break
+            if urls is None:
+                urls = ReplyUrls(text, self.json_text)
             if not in_urls and (url := urls.around(pos)):
                 if more and url[1] == length and self.own_urls.may_hold(text[slice(*url)]):
                     stop = pos

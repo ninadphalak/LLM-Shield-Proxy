@@ -21,7 +21,7 @@ import orjson as json
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.reply_urls import after_a_gap, shortened, text_to_keep
+from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
@@ -944,7 +944,9 @@ class SSERehydrationBuffer:
             restored = self._hold_unfinished_image(restored, is_final)
         if tokens or tokens is None:
             sent = self._sent_end + self.content_buffer[:consumed]
-            self._sent_end = shortened(sent[text_to_keep(sent, self.vault.json_text) :], text_before_next(sent))
+            self._sent_end = sent[text_to_keep(sent, self.vault.json_text) :]
+            if len(self._sent_end) > 2 * MAX_OWN_URL:
+                self._sent_end = without_middle(self._sent_end, text_before_next(sent))
         self.content_buffer = self.content_buffer[consumed:]
         return restored
 

@@ -20,8 +20,14 @@ MAX_OWN_URL = 2048
 _MAX_OWN_URLS = 256
 _MAX_OWN_CHARACTERS = 64 * 1024
 
+# Every match starts with one of three signs, so text without them is passed over fast.
+_SIGN = re.compile(r"[:/\\]")
 _START = re.compile(
-    r"https?:[\\/]*(?=[^\W_]|[\[%@:])|:(?:\\?/){2}|(?<![\w:/\\)\]])(?:\\?/){2}(?=[\w\[%@])", re.IGNORECASE
+    r"""[:/\\](?:
+    (?<=:)(?:(?:\\?/){2} | (?:(?<=http:)|(?<=https:))[\\/]*(?=[^\W_]|[\[%@:]))
+    |(?<![\w:/\\)\]][/\\])(?:(?<=/)|(?<=\\)/)\\?/(?=[\w\[%@])
+    )""",
+    re.IGNORECASE | re.VERBOSE,
 )
 _SCHEME = re.compile(r"[A-Za-z0-9+.\-]")
 _LONGEST_SCHEME = 32
@@ -62,7 +68,7 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[int, int, int
         # An escaped quote opens inside a JSON string; a plain one is the start of the string.
         escaped = opened > at and text[opened - 1] == "\\"
         opened, closing = (opened - 1, '\\"') if escaped else (opened, None)
-    for step in _JSON_STEP.finditer(text, start if found[0][0] != ":" else found.end()):
+    for step in _JSON_STEP.finditer(text, found.start()):
         if step[0] == '"' or step[0] == closing or (closing is None and _JSON_BLANK.fullmatch(step[0])):
             return opened, start, step.start()
     return opened, start, len(text)
@@ -85,6 +91,8 @@ class ReplyUrls:
 
 def text_to_keep(text: str, json_text: bool) -> int:
     """Where the end of sent `text` starts that says whether the next character is in a URL."""
+    if not _SIGN.search(text):
+        return max(len(text) - _CONTEXT, 0)
     url = _url_at(text, 0, json_text)
     ended = 0
     while url and url[2] < len(text):
@@ -99,9 +107,9 @@ def text_to_keep(text: str, json_text: bool) -> int:
     return max(run - 1, ended) if keep - run <= _CONTEXT else keep - _CONTEXT + (keep - run) % 2
 
 
-def shortened(text: str, tail: str) -> str:
-    """The sent start of an open URL, as long as it can still be one of the caller's."""
-    return text if len(text) <= MAX_OWN_URL + _CONTEXT else text[:_CONTEXT] + _CUT + tail
+def without_middle(text: str, tail: str) -> str:
+    """The sent start of an open URL that is too long to be one of the caller's."""
+    return text[:_CONTEXT] + _CUT + tail
 
 
 def after_a_gap(text: str, json_text: bool) -> str:
