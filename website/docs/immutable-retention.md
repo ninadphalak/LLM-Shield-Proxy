@@ -75,6 +75,8 @@ llm-shield-proxy audit-checkpoint \
   --out checkpoint-20260831.json
 ```
 
+Always give the earlier checkpoint. Without it, `audit-checkpoint` accepts a current file that was cut and then continued by the proxy, because nothing in the file shows the cut. With it, the command exits with `2`.
+
 `--previous-checkpoint` takes several files. Give all of them when a worker can be idle for a whole period, because the file before may then be older. In place of an earlier checkpoint you can give the earlier files themselves with `--audit-log`. The order of the files does not matter. If the checkpoint key changed, give its earlier public key with `--checkpoint-pubkey-file`.
 
 The command exits with `2` and writes no checkpoint when a file does not verify or when files before it are missing. The message names the file and the record numbers.
@@ -119,7 +121,7 @@ llm-shield-proxy audit-verify \
   --checkpoint-pubkey-file checkpoint-public.pem
 ```
 
-`audit-verify` exits with `0` only when all given files verify. Without `--checkpoint` it still checks the files against each other, but it cannot see that records were cut from the end.
+`audit-verify` exits with `0` only when all given files verify. In a script, use the exit code, or `chain_valid` in the file that `--json-out` writes: it is `true` only for a verified log. Do not search the printed text, because its words can change. Records signed with a key you did not give are counted in `signatures_unverified`, not in `signatures_invalid`. Without `--checkpoint` it still checks the files against each other, but it cannot see that records were cut from the end.
 
 PowerShell and `cmd` do not expand `*`. Write the file names one after another, or repeat the option.
 
@@ -140,7 +142,7 @@ llm-shield-proxy audit-verify \
   --pubkey-file audit-public-old.pem audit-public.pem
 ```
 
-`audit-checkpoint` takes several keys in the same way, after `--audit-pubkey-file`. When a key is missing, the command fails and names its fingerprint. The fingerprint of the current key is in `GET /api/v1/audit/pubkey`. Inside a chain, the key may change only at a `PROXY_RESUME` record. `audit-verify` lists the keys of such a file with the line each one starts at.
+`audit-checkpoint` takes several keys in the same way, after `--audit-pubkey-file`. When a key is missing, the command fails and names its fingerprint. **If that fingerprint is not one of your own keys, treat the records as changed.** Compare it with a list of your keys that you keep somewhere else, and never take a key from the log or from the person who sent it. When not one record of a file is signed by a key you gave, the command prints `TAMPER / DISCONTINUITY DETECTED`. The fingerprint of the current key is in `GET /api/v1/audit/pubkey`. Inside a chain, the key may change only at a `PROXY_RESUME` record. `audit-verify` lists the keys of such a file with the line each one starts at.
 
 ## What the Commands Detect
 
@@ -150,7 +152,7 @@ llm-shield-proxy audit-verify \
 | A whole file missing between two others | Detected | Detected |
 | The first files missing | Detected | Detected by `audit-checkpoint-verify` with `--audit-log`. `audit-verify` starts at the checkpoint you give and accepts the files after it |
 | Records of another worker copied into a file | Detected | Detected |
-| Records signed with another of the keys you gave, without a restart record | Detected | Detected |
+| Records signed with another of the keys you gave, without a restart record | Detected | Detected. After a key change, verify a file together with the file before it: alone, from the checkpoint, a file that goes on with the old key is accepted |
 | Records cut from the end of the last file, or the last files missing | **Not detected** | Detected up to the last record a checkpoint names |
 | All files of one worker missing | **Not detected** | Detected by `audit-checkpoint-verify` with `--audit-log`. `audit-verify` prints a note only |
 

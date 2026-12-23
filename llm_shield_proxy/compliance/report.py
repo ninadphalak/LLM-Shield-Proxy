@@ -145,6 +145,7 @@ def verify_worm_log(
         "authenticity_verified": False,
         "signatures_valid": 0,
         "signatures_invalid": 0,
+        "signatures_unverified": 0,
         "unsigned_events": 0,
         "unanchored_chains": 0,
         "event_counts": {},
@@ -368,6 +369,8 @@ def verify_worm_log(
                         {"line": line_no, "reason": "invalid_signature_encoding", "event": event_name}
                     )
                 verifier_key = verifier_keys.get(fingerprint) if isinstance(fingerprint, str) else None
+                if verifier_keys and verifier_key is None and decoded_signature is not None:
+                    summary["signatures_unverified"] += 1  # no given key can check it
                 if verifier_key is not None and decoded_signature is not None:
                     from cryptography.exceptions import InvalidSignature
 
@@ -473,9 +476,17 @@ _BREAK_TEXTS = {
     "chain_discontinuity": "the record does not follow the record before it",
     "checkpoint_mismatch": "record {found} is not the record the checkpoint names",
     "ends_before_checkpoint": "the checkpoint names record {expected} of this chain, but the logs end at record {found}",
-    "public_key_fingerprint_mismatch": "signed by key {fingerprint}, and no public key with that fingerprint was given",
+    "public_key_fingerprint_mismatch": (
+        "signed by key {fingerprint}, and no public key with that fingerprint was given. "
+        "If it is not one of your own keys, treat the records as changed"
+    ),
     "signing_key_changed_without_restart": "another key signs from here on, but no PROXY_RESUME record starts here",
 }
+
+
+def printable(value: Any) -> str:
+    """A value read from a file, for a terminal: control and other unprintable characters are escaped."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(value))
 
 
 def describe_chain_breaks(audit_summary: Dict[str, Any], limit: int = 10) -> List[str]:
@@ -604,6 +615,9 @@ def describe_audit_chain(audit_summary: Dict[str, Any]) -> str:
     reasons = {item["reason"] for item in audit_summary["chain_breaks"]}
     # A chain that starts with no link at record 1 is not a rotated file.
     rotated = "non_initial_sequence_start" in reasons or "unanchored_chain_start" not in reasons
+    # A log somebody else wrote from the first record to the last looks like this, not like a rotation.
+    if status == CHAIN_BROKEN and audit_summary["signatures_unverified"] and not audit_summary["signatures_valid"]:
+        return "TAMPER / DISCONTINUITY DETECTED: not one record of this file is signed by a key that was given"
     if status == CHAIN_BROKEN and reasons <= _NOT_GIVEN and rotated:
         return "NOT VERIFIED: the log continues records, or is signed with a key, that were not given"
     if status == CHAIN_BROKEN:

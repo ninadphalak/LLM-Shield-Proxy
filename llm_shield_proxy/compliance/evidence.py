@@ -78,6 +78,26 @@ def read_audit_checkpoint(path: str | Path) -> dict[str, Any]:
     return checkpoint
 
 
+_ENTRY_TYPES = {
+    "chain_id": str,
+    "last_sequence": int,
+    "terminal_hash": str,
+    "audit_key_fingerprints": list,
+    "source_name": str,
+    "source_sha256": str,
+}
+
+
+def _checkpoint_entries(checkpoint: dict[str, Any]) -> list[dict[str, Any]]:
+    entries = checkpoint.get("chains")
+    if isinstance(entries, list) and all(
+        isinstance(item, dict) and all(isinstance(item.get(name), kind) for name, kind in _ENTRY_TYPES.items())
+        for item in entries
+    ):
+        return entries
+    raise ValueError("The checkpoint is signed, but a field is missing or has the wrong type")
+
+
 def load_checkpoint_links(paths: Iterable[str | Path], public_key_pems: Sequence[str]) -> dict[str, dict[int, Any]]:
     """The records signed checkpoints name, by chain_id and sequence (see verify_audit_logs).
     A checkpoint that none of the keys signed is refused."""
@@ -88,7 +108,7 @@ def load_checkpoint_links(paths: Iterable[str | Path], public_key_pems: Sequence
         checkpoint = read_audit_checkpoint(path)
         if not any(verify_audit_checkpoint(checkpoint, pem)["valid"] for pem in public_key_pems):
             raise ValueError(f"Checkpoint signature not verified with the given key: {Path(path).name}")
-        for item in checkpoint["chains"]:
+        for item in _checkpoint_entries(checkpoint):
             link = ChainLink(item["last_sequence"], item["terminal_hash"], tuple(item["audit_key_fingerprints"]))
             known = links.setdefault(item["chain_id"], {}).setdefault(link.sequence, link)
             if known.record_hash != link.record_hash:
@@ -98,7 +118,7 @@ def load_checkpoint_links(paths: Iterable[str | Path], public_key_pems: Sequence
 
 def compare_logs_with_checkpoint(checkpoint: dict[str, Any], audit_log_paths: Iterable[str | Path]) -> list[str]:
     """What differs between a verified checkpoint and the files, by content: file names do not matter."""
-    covered = {item["source_sha256"]: str(item["source_name"]) for item in checkpoint["chains"]}
+    covered = {item["source_sha256"]: item["source_name"] for item in _checkpoint_entries(checkpoint)}
     given = {_sha256_file(Path(path)): Path(path).name for path in audit_log_paths}
     problems = [f"{name}: missing or changed" for digest, name in covered.items() if digest not in given]
     return problems + [f"{name}: not in this checkpoint" for digest, name in given.items() if digest not in covered]

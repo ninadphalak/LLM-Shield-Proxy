@@ -219,8 +219,18 @@ def _read_texts(paths: Optional[Sequence[str]]) -> List[str]:
     return [Path(path).read_text(encoding="utf-8") for path in paths or ()]
 
 
+# What a file given to an audit command can raise; each ends in one line and exit code 2.
+_INPUT_ERRORS = (OSError, TypeError, ValueError, RecursionError)
+
+
+def _input_problem(exc: BaseException) -> str:
+    from llm_shield_proxy.compliance.report import printable
+
+    return "the JSON in a file is nested too deeply" if isinstance(exc, RecursionError) else printable(exc)
+
+
 def _print_audit_summary(result: Dict[str, Any]) -> None:
-    from llm_shield_proxy.compliance.report import describe_audit_chain, describe_chain_breaks
+    from llm_shield_proxy.compliance.report import describe_audit_chain, describe_chain_breaks, printable
 
     print(f"Audit events:       {result['total_events']}")
     print(f"Audit chain:        {describe_audit_chain(result)}")
@@ -232,12 +242,13 @@ def _print_audit_summary(result: Dict[str, Any]) -> None:
     if result["signature_checked"]:
         print(f"Valid signatures:   {result['signatures_valid']}")
         print(f"Invalid signatures: {result['signatures_invalid']}")
+        print(f"Unknown key:        {result['signatures_unverified']}")
     # Deleting a suffix leaves a shorter but internally consistent chain. Print the
     # terminal state so it can be compared against an independently held anchor,
     # which is the only way truncation is detectable.
     print(f"Terminal sequence:  {result['last_sequence']}")
-    print(f"Terminal hash:      {result['terminal_hash']}")
-    print(f"Chain ids:          {', '.join(result['chain_ids_seen']) or '(none)'}")
+    print(f"Terminal hash:      {printable(result['terminal_hash'])}")
+    print(f"Chain ids:          {printable(', '.join(result['chain_ids_seen'])) or '(none)'}")
     if len(result["signing_keys"]) > 1:
         for key in result["signing_keys"][:10]:
             print(f"Signing key:        {key['fingerprint']} from line {key['first_line']}")
@@ -259,8 +270,8 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         links = load_checkpoint_links(args.checkpoint or (), _read_texts(args.checkpoint_pubkey_file))
         results = verify_audit_logs(args.audit_log, _read_texts(args.pubkey_file), links)
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"Audit verification failed: {exc}", file=sys.stderr)
+    except _INPUT_ERRORS as exc:
+        print(f"Audit verification failed: {_input_problem(exc)}", file=sys.stderr)
         return 2
     continuous = all(result["chain_valid"] is True for result in results)
     authentic = all(result["authenticity_verified"] for result in results)
@@ -272,7 +283,8 @@ def audit_verify_main(argv: Optional[Sequence[str]] = None) -> int:
 
         destination = Path(args.json_out)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        summary = results[0] if len(results) == 1 else {"files": results}
+        # `chain_valid` is true only for verified logs, in both forms.
+        summary = results[0] if len(results) == 1 else {"chain_valid": continuous and authentic, "files": results}
         destination.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     for result in results:
@@ -346,8 +358,8 @@ def audit_checkpoint_main(argv: Optional[Sequence[str]] = None) -> int:
         links = load_checkpoint_links(args.previous_checkpoint or (), checkpoint_public_keys)
         checkpoint = build_audit_checkpoint(args.audit_log, audit_public_keys, checkpoint_key, links)
         destination = write_audit_checkpoint(checkpoint, args.out)
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"Audit checkpoint failed: {exc}", file=sys.stderr)
+    except _INPUT_ERRORS as exc:
+        print(f"Audit checkpoint failed: {_input_problem(exc)}", file=sys.stderr)
         return 2
 
     print(f"Audit checkpoint written to {destination}")
@@ -375,6 +387,7 @@ def checkpoint_verify_main(argv: Optional[Sequence[str]] = None) -> int:
         read_audit_checkpoint,
         verify_audit_checkpoint,
     )
+    from llm_shield_proxy.compliance.report import printable
 
     problems: List[str] = []
     try:
@@ -383,14 +396,14 @@ def checkpoint_verify_main(argv: Optional[Sequence[str]] = None) -> int:
         result = verify_audit_checkpoint(checkpoint, public_key)
         if result["valid"] and args.audit_log:
             problems = compare_logs_with_checkpoint(checkpoint, args.audit_log)
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"Checkpoint verification failed: {exc}", file=sys.stderr)
+    except _INPUT_ERRORS as exc:
+        print(f"Checkpoint verification failed: {_input_problem(exc)}", file=sys.stderr)
         return 2
 
     print(f"Checkpoint valid: {result['valid']}")
     print(f"Worker chains:    {result['chains']}")
     for problem in problems:
-        print(f"  {problem}")
+        print(f"  {printable(problem)}")
     if not result["valid"]:
         return 1
     if not args.audit_log:

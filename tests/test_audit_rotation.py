@@ -3,6 +3,7 @@ and what each command says when a file was removed, cut, reordered or mixed."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -250,6 +251,7 @@ def test_a_new_signing_key_needs_both_public_keys(rotated, capsys):
     for given, missing in (("old", "new"), ("new", "old")):
         assert _verify(*files, keys=(given,)) == 1
         out = _said(capsys)
+        assert "If it is not one of your own keys, treat the records as changed" in out
         assert f"signed by key {_fingerprint(_key(missing))}, and no public key" in out
         assert f"signed by key {_fingerprint(_key(given))}" not in out
         assert _checkpoint("no.json", *files, keys=(given,)) == 2
@@ -318,6 +320,102 @@ def test_an_unsigned_or_foreign_checkpoint_is_refused(capsys):
     assert "signature not verified with the given key: cp.json" in _said(capsys)
     with pytest.raises(SystemExit):
         _verify(second, extra=("--checkpoint", "cp.json"))
+
+
+def test_a_log_rewritten_with_an_unknown_key_reads_as_tampered(capsys):
+    """Every record is signed, the chain is whole, and no given key signed any of it."""
+    _start("a.jsonl", "stranger")
+    _write()
+    _key("audit")
+    assert _verify("a.jsonl", extra=("--json-out", "out.json")) == 1
+    assert "TAMPER / DISCONTINUITY DETECTED: not one record" in _said(capsys)
+    result = json.loads(Path("out.json").read_text())
+    assert result["chain_valid"] is False and result["chain_status"] == "broken"
+    assert (result["signatures_unverified"], result["signatures_valid"], result["signatures_invalid"]) == (4, 0, 0)
+
+
+def test_records_of_an_unknown_key_after_real_ones_are_counted(capsys):
+    _start("a.jsonl")
+    _write()
+    _start("a.jsonl", "stranger")
+    _start("b.jsonl")
+    assert _verify("a.jsonl", "b.jsonl", extra=("--json-out", "out.json")) == 1
+    result = json.loads(Path("out.json").read_text())
+    assert result["chain_valid"] is False
+    assert [item["signatures_unverified"] for item in result["files"]] == [1, 0]
+    out = _said(capsys)
+    assert "NOT VERIFIED: the log continues" in out and "treat the records as changed" in out
+    assert _verify("a.jsonl", "b.jsonl", keys=("audit", "stranger"), extra=("--json-out", "out.json")) == 0
+    assert json.loads(Path("out.json").read_text())["chain_valid"] is True
+
+
+def test_input_that_cannot_be_read_ends_in_one_line_and_exit_2(capsys):
+    first, *_ = _three_files()
+    assert _checkpoint("cp.json", first) == 0
+    deep = "[" * 200_000 + "]" * 200_000
+    Path("deep.jsonl").write_text('{"chain_id": "a", "sequence": 1, "x": ' + deep + "}\n")
+    Path("deep.json").write_text('{"chains": ' + deep + "}")
+    _said(capsys)
+    for run in (
+        lambda: _verify("deep.jsonl"),
+        lambda: _checkpoint("no.json", "deep.jsonl"),
+        lambda: _verify(first, extra=_from("deep.json")),
+        lambda: _checkpoint_verify("deep.json", first),
+    ):
+        assert run() == 2
+        assert "nested too deeply" in _said(capsys)
+
+    for name in ("terminal_hash", "source_sha256"):
+        signed = json.loads(Path("cp.json").read_text())
+        del signed["chains"][0][name]
+        for field in ("signature", "manifest_hash", "signing_key_fingerprint"):
+            del signed[field]
+        body = json.dumps(signed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        key = _key("checkpoint")
+        signed["manifest_hash"] = hashlib.sha256(body).hexdigest()
+        signed["signature"] = base64.b64encode(key.sign(body)).decode()
+        signed["signing_key_fingerprint"] = _fingerprint(key)
+        Path("short.json").write_text(json.dumps(signed))
+        _said(capsys)
+        assert _verify(first, extra=_from("short.json")) == 2
+        assert "a field is missing" in _said(capsys)
+        assert _checkpoint_verify("short.json", first) == 2
+        assert "a field is missing" in _said(capsys)
+
+
+def test_values_from_a_file_are_printed_without_control_characters(capsys):
+    record = {"chain_id": "a\x1b[2Jb\u202e\nAudit chain: VALID", "sequence": 1, "hash": "\x1b]0;x\x07"}
+    Path("a.jsonl").write_text(json.dumps(record) + "\n")
+    _key("audit")
+    assert _verify("a.jsonl") == 1
+    out = _said(capsys)
+    assert not {"\x1b", "\x07", "\u202e"} & set(out)
+    assert "a\\x1b[2Jb\\u202e\\nAudit chain: VALID" in out
+
+
+def test_a_cut_and_continued_file_needs_the_earlier_checkpoint():
+    """Why the page asks for --previous-checkpoint every time."""
+    _start("a.jsonl")
+    _write()
+    assert _checkpoint("cp.json", "a.jsonl") == 0
+    lines = Path("a.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    Path("a.jsonl").write_text("".join(lines[:2]), encoding="utf-8", newline="\n")
+    _start("a.jsonl")
+    _write()
+    assert _checkpoint("cp2.json", "a.jsonl") == 0
+    assert _checkpoint("cp3.json", "a.jsonl", extra=("--previous-checkpoint", "cp.json")) == 2
+
+
+def test_an_old_key_after_a_checkpointed_change_is_found_with_the_file_before():
+    _start("a.jsonl", "old")
+    _start("a.jsonl", "new")
+    os.replace("a.jsonl", "a-1.jsonl")
+    assert _checkpoint("cp.json", "a-1.jsonl", keys=("old", "new")) == 0
+    audit._AUDIT_SIGNING_KEY = _key("old")
+    audit._AUDIT_PUBLIC_KEY_FINGERPRINT = _fingerprint(_key("old"))
+    _write(1)
+    assert _verify("a.jsonl", keys=("old", "new"), extra=_from("cp.json")) == 0  # the page says so
+    assert _verify("a-1.jsonl", "a.jsonl", keys=("old", "new"), extra=_from("cp.json")) == 1
 
 
 def test_a_changed_checkpoint_key_is_given_by_name():
