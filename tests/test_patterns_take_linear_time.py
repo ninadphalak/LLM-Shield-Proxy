@@ -42,9 +42,10 @@ FROM_ONE_PLACE = {
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
-# `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table, and
-# `address_is_host` reads no more than MAX_OWN_URL characters before a host.
-SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, *(route for route, _ in request_walk._ROUTES))}
+# `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table,
+# `address_is_host` reads no more than MAX_OWN_URL characters before a host, and `_ordinary_number` reads one phone
+# number that the phone pattern found.
+SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, pe._PLAIN_NUMBER, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh
 # process, so the result does not depend on the other tests.
@@ -160,12 +161,15 @@ def _text(parts: tuple, length: int) -> str:
     return start + repeated * (length // len(repeated)) + end
 
 
-def _seconds(run, text: str, times: int) -> float:
+def _seconds(run, text: str, times: int, enough: float = 0) -> float:
+    """The best of `times` runs. One run is enough when it takes no more than `enough`, or over half a second."""
     best = float("inf")
     for _ in range(times):
         started = time.perf_counter()
         run(text)
         best = min(best, time.perf_counter() - started)
+        if best <= enough or best >= 0.5:
+            break
     return best
 
 
@@ -173,16 +177,21 @@ def _grows_too_fast(run, parts: tuple) -> bool:
     """Whether the time of `run` grows clearly faster than the text.
 
     The text gets longer until it takes 5 ms; a linear pattern takes less for 10,000 characters, so
-    most texts are done here. Then it is timed against a text of four times the length: linear is 4
-    times the time and quadratic 16. Each time is the best of a few runs, and the ratio must be over 9
-    three times in a row: a busy machine makes one run slow, not all of them.
+    most texts are done here. Then it is timed against four times the length, and that against four
+    times again: linear is 4 times the time and quadratic 16, and both must be over 9. The time of a
+    linear pattern can jump once, where a longer text needs a larger block of memory, but not twice.
+    Each time is the best of five runs, as another job on the machine makes some of them slow.
     """
     length = 625
-    while _seconds(run, _text(parts, length), 1) < 0.005:
+    while _seconds(run, _text(parts, length), 3, 0.005) <= 0.005:
         length *= 4
         if length > 10_000:
             return False
-    return all(_seconds(run, _text(parts, 4 * length), 2) > 9 * _seconds(run, _text(parts, length), 3) for _ in range(3))
+    for at in (length, 4 * length):
+        limit = 9 * _seconds(run, _text(parts, at), 5)
+        if _seconds(run, _text(parts, 4 * at), 5, limit) <= limit:
+            return False
+    return True
 
 
 def _slow_texts(pattern: str, flags: int) -> list:
