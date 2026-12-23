@@ -83,7 +83,8 @@ def _session(turns: int = 40) -> list:
 def _echo(request):
     import httpx
 
-    text = json.loads(request.content)["messages"][-1]["content"]
+    body = json.loads(request.content)
+    text = body.get("params", body)["messages"][-1]["content"]
     return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]})
 
 
@@ -647,7 +648,7 @@ def test_the_fail_open_fallback_does_not_use_the_cache(monkeypatch, proxy):
 
 
 def test_a_json_rpc_body_on_the_stateless_branch_does_not_use_the_cache(proxy):
-    body = {**_session(4)[-1], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": _session(4)[-1]}
     for _ in range(2):
         assert _post(proxy, body, _headers())[0] == 200
     assert not scan_cache.cache._entries and scan_cache.cache.hits == 0

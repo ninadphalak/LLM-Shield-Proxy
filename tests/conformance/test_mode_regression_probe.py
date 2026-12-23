@@ -20,7 +20,6 @@ The second one is why the probe has its own capture instead of teaching the emit
 from __future__ import annotations
 
 import json
-import socket
 import sys
 from pathlib import Path
 
@@ -32,6 +31,8 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 
 import mode_regression_probe as probe  # noqa: E402
 from pii_leak_benchmark.v2_emitter import instrument_block  # noqa: E402
+
+from tests.held_port import held_port  # noqa: E402
 
 # The digest every round-8 report and sweep carries. Recorded in the manuscript, in
 # `.llm/CONTEXT.md`, and in 168 schema reports.
@@ -169,12 +170,6 @@ def test_a_target_that_refuses_non_streaming_is_inconclusive_not_passing() -> No
     assert any("inconclusive here, not passing" in r for r in verdict["reasons"])
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def test_direct_control_leaks_in_every_condition() -> None:
     """End to end, no gateway: the probe's own passthrough control.
 
@@ -190,7 +185,7 @@ def test_direct_control_leaks_in_every_condition() -> None:
         "request_site": "chat-content",
         "fragmentation": "adversarial",
     }
-    port = _free_port()
+    port = held_port()
     url = f"http://127.0.0.1:{port}{probe.UPSTREAM_PATH_HINT}"
 
     rows = [
