@@ -14,6 +14,20 @@ The proxy operates in different durability modes depending on your availability 
 | `durable` | Blocks the request until the audit event is appended to disk. | Appended and `fsync`'d to local JSONL |
 | `required` | Same as `durable`, but treats any audit failure (e.g., disk full) as an immediate HTTP 500 request failure. | Appended and `fsync`'d to local JSONL |
 
+## What the Counts Mean
+The `PII_REDACTION_EVENT` record of a provider request (a `POST` with a JSON object) holds the values replaced in the body of that request: `entity_breakdown` by type, and `total_entities_redacted` as the sum.
+
+* A value counts once per request, however often the request repeats it.
+* A value that an earlier request of the session already sent counts again when it is replaced again. Chat clients send the whole conversation each time, so the same address counts in each turn. Do not add the records of a session up to get the number of different values.
+* The count is the same with an `X-Session-ID` header and without one.
+* A value in both the system prompt and a user message has two stand-ins and counts twice.
+* With the masking modes `SCRUB`, `HMAC` and `STATELESS_CRYPTO` every occurrence counts, except for values in system prompts and tool definitions under `STATELESS_CRYPTO`, which count once.
+* Values found in the URL or in a header are not in this count. They have records of their own. Other methods, such as `PUT`, have a `PROXY_TRAFFIC_EVENT` without counts. Values that `ENABLE_RESPONSE_PII_REDACTION` replaces in a reply are not in it either.
+
+The metric `llm_shield_pii_redacted_total` is the sum of these counts, by `entity_type`. `/v1/guard/redact` counts differently: only the values that are new in the session. See [LiteLLM integration](../litellm-integration.md).
+
+Up to 1.12.0 a request with an `X-Session-ID` header recorded the running total of its session, and the metric added that total for each request.
+
 ## Configuration Flags
 
 ```dotenv

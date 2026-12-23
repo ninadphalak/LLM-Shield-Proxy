@@ -909,6 +909,8 @@ async def mcp_gateway(
 
     upstream_url = _resolve_upstream_url(x_shield_upstream_url, authenticated=authenticated)
     allowed, blocked, egress_policy = await _resolve_role(policy_resolver, virtual_key)
+    # Records name the role as the other routes do, unless the resolver's policy names its own.
+    egress_policy = {"role_name": request.state.applied_role_name, **egress_policy}
 
     # SSRF / DNS-Rebinding Gate: the upstream routing target itself is client-controlled
     # (X-Shield-Upstream-URL / UPSTREAM_MCP_BASE_URL) and is the actual destination of the
