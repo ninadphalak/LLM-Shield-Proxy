@@ -13,7 +13,7 @@ The proxy operates inside an operator-controlled network (e.g., a VPC). It acts 
 |             | (HTTPS) |                      IN-VPC PROXY                         | (HTTPS)  |               |
 |   Client    |=======> |  +-----------------------------------------------------+  |=======>  | External LLM  |
 | Application |         |  | 1. Ingress Scanning & 3-Tier Cascade Redaction      |  |          | (OpenAI,      |
-|             | <=======|  |    - C++ google-re2 DFA Regex                       |  | <======= |  Anthropic,   |
+|             | <=======|  |    - Pre-compiled Regex                             |  | <======= |  Anthropic,   |
 +-------------+  (SSE)  |  |    - Local Shannon Entropy Scanner                  |  |  (SSE)   |  Gemini,      |
                         |  |    - Quantized ONNX BERT-NER (in-memory)            |  |          |  vLLM)        |
                         |  +-------------------------+---------------------------+  |          +---------------+
@@ -41,7 +41,7 @@ The proxy operates inside an operator-controlled network (e.g., a VPC). It acts 
 
 ### Stage 1: Ingress Scanning
 The proxy applies enabled detectors sequentially to outbound text payloads:
-1. **Tier 1:** Pre-compiled `google-re2` regular expressions for structured identifiers.
+1. **Tier 1:** Pre-compiled regular expressions for structured identifiers. The built-in patterns use Python's `re` engine. Custom patterns (`CUSTOM_REGEX_PATH`) use `google-re2`.
 2. **Tier 2:** Shannon entropy calculation for detecting unstructured secrets.
 3. **Tier 3:** (Optional) Local ONNX BERT-NER model for conversational entity extraction.
 
