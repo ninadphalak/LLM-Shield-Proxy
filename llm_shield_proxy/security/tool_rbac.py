@@ -9,7 +9,7 @@ import httpx
 import orjson
 import redis.asyncio as redis
 
-from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.policy_file import _names as names_a_role_can_hold
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
@@ -123,7 +123,14 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
             return entry[0]
 
 
+def _role_from_the_policies_file() -> dict:
+    """The role `enforce_key_policy` chose for this request, empty lists when there is none."""
+    return request_policy_ctx.get() or {"allowed_tools": [], "blocked_tools": []}
+
+
 class RedisPolicyResolver(BasePolicyResolver):
+    """The key's own policy in Redis. Redis may be there for sessions only, so a key without one gets its role."""
+
     def __init__(self, redis_client: redis.Redis, shared_state: Optional[Dict[str, Any]] = None):
         super().__init__(shared_state)
         self.redis_client = redis_client
@@ -132,7 +139,7 @@ class RedisPolicyResolver(BasePolicyResolver):
         key = f"shield:rbac:{virtual_key}"
         data = await self.redis_client.get(key)
         if not data:
-            return {"allowed_tools": [], "blocked_tools": []}
+            return _role_from_the_policies_file()
         policy = orjson.loads(data)
         try:
             return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
@@ -292,8 +299,10 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
 
 
 class InMemoryPolicyResolver(BasePolicyResolver):
+    """The default: the caller's role in the policies file, which is in memory and follows its reloads."""
+
     async def resolve_policy(self, virtual_key: str) -> dict:
-        return {"allowed_tools": [], "blocked_tools": []}
+        return _role_from_the_policies_file()
 
 
 def build_policy_resolver(
@@ -304,7 +313,8 @@ def build_policy_resolver(
     """Selects the configured RBAC backend.
 
     Single source of truth so the proxy path and the MCP path cannot resolve the
-    same virtual key against different backends.
+    same virtual key against different backends. OPA or Vault answers for every key when
+    set. A policy in Redis answers for its key. The policies file answers for the rest.
     """
     if settings.OPA_URL:
         return OPAPolicyResolver(http_client, settings.OPA_URL, shared_state)

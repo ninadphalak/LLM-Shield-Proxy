@@ -243,7 +243,8 @@ READERS = {
     "MCP_EMPTY_ALLOWLIST_MODE": (
         "DENY_ALL",
         {
-            ("mcp_router.py", '_warn_for_empty_allowlist(policy, settings.MCP_EMPTY_ALLOWLIST_MODE, phase="startup resolver")'),
+            ("mcp_router.py", "return _allowlist_warning(role, settings.MCP_EMPTY_ALLOWLIST_MODE)"),
+            ("mcp_router.py", "warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)"),
             ("mcp_router.py", 'if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":'),
         },
     ),
