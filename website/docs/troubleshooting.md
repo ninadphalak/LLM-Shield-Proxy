@@ -35,7 +35,7 @@ user only the status code. The Shield's log says more. See also
 | A streamed reply stops part-way with "unreachable" | The Shield restarted or was too slow during the stream. | Run more than one replica with `REDIS_URL`. |
 
 ## Checking Name Redaction Status
-Name (PERSON) redaction requires an ONNX NER model and is otherwise completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
+Name (PERSON) redaction needs a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, it is completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
 *   `/health` and `/livez` return `name_redaction: ok` or `name_redaction: unavailable`. 
 *   `/readyz` reports the same under `components` and includes a `warnings[]` entry naming the affected policy profiles if inactive.
 *   The compliance pack includes a "Redaction Coverage In Force" section and a `redaction_coverage.json` file.
