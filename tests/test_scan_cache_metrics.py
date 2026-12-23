@@ -97,11 +97,22 @@ def test_a_reload_during_a_walk_counts_a_skipped_store_for_each_string(monkeypat
     assert not scan_cache.cache._entries
 
 
-def test_a_failed_ner_inference_counts_an_incomplete_skip(proxy, ner):
+def test_a_failed_ner_inference_under_fail_closed_refuses_and_stores_nothing(proxy, ner):
     ner.fail = True
     counts = _Counts()
-    _post(proxy, _chat(NAME_TEXT), _headers())
+    status, sent, _ = _post(proxy, _chat(NAME_TEXT), _headers())
+    assert status == 503 and sent is None
+    assert counts["hits"] == 0 and not scan_cache.cache._entries
+
+
+def test_a_failed_ner_inference_under_fail_open_counts_an_incomplete_skip(monkeypatch, proxy, ner):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    ner.fail = True
+    counts = _Counts()
+    status, sent, _ = _post(proxy, _chat(NAME_TEXT), _headers())
+    assert status == 200 and sent is not None
     assert counts["skip_incomplete"] == 1 and counts["hits"] == 0
+    assert not scan_cache.cache._entries
 
 
 def test_an_entry_larger_than_the_bound_counts_a_too_large_skip(monkeypatch, proxy):
