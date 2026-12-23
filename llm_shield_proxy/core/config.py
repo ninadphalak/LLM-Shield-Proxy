@@ -806,10 +806,10 @@ class Settings(BaseSettings):
     MAX_RETRIES: int = Field(
         default=3,
         description=(
-            "Maximum retries of the same provider after a connection error, a timeout, or a "
+            "Maximum retries of the same provider after a connection error, a connect timeout, or a "
             "provider 408 or 5xx other than 529, unless the provider sends x-should-retry: false "
             "or a retry-after over 10 s. 429 and 529 follow RETRY_ON_RATE_LIMIT. Any other 4xx "
-            "is not retried."
+            "is not retried, and neither is a call that passed HTTP_TIMEOUT_SECONDS after it was sent."
         ),
     )
     RETRY_ON_RATE_LIMIT: bool = Field(
