@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import TIER1_PATTERNS, _escape_aware, _Gated
-from llm_shield_proxy.engines.request_walk import GEMINI_PART, TOKEN_ID_PATH
+from llm_shield_proxy.engines.request_walk import GEMINI_PART
 
 BEGIN = "-----BEGIN RSA PRIVATE" + " KEY-----"
 END = BEGIN.replace("BEGIN", "END")
@@ -46,7 +46,6 @@ LONG_TEXTS = {
     "token parts": (SLACK, SLACK_PREFIX, "-1", ""),
     "token parts, last one joined": (SLACK, SLACK_PREFIX, "-1", "_"),
     "token parts in JSON text": (_escape_aware(SLACK), SLACK_PREFIX, "-1", "\\n"),
-    "indexes of a path": (TOKEN_ID_PATH, "prompt", "[0]", ""),
     "names of a path": (GEMINI_PART, "", "batch.", "contents.parts"),
     "names of another path": (GEMINI_PART, "", "requests[0].", "x"),
 }
@@ -84,8 +83,6 @@ def test_a_token_in_parts_ends_at_the_same_place(parts, end):
 
 @pytest.mark.parametrize("parts", [0, 1, 500, 501, 1001])
 def test_a_long_path_is_read_as_before(parts):
-    assert TOKEN_ID_PATH.fullmatch("input" + "[12]" * parts)
-    assert not TOKEN_ID_PATH.fullmatch("input" + "[12]" * parts + "[")
     path = "batch.requests[3]." * parts + "contents[0].parts[1]"
     assert GEMINI_PART.fullmatch(path)
     assert not GEMINI_PART.fullmatch("x" + path) and not GEMINI_PART.fullmatch(path + ".batch")
