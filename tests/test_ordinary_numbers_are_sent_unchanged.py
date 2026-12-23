@@ -60,6 +60,7 @@ ORDINARY = {
     "a range": "between 1000000 and 9999999, or 1200000-1350000",
     "integer limits": "INT_MAX is 2147483647, UINT_MAX is 4294967295",
     "a date": "backup_20261221.tar and 20261221 or 202612211530",
+    "a product name that ends in phone": "iPhone units: 1204500",
     "an amount next to a tax or payment word": "Payment 1204500, tax 1350750, credit 14102000",
 }
 
@@ -111,6 +112,8 @@ PHONES = {
     "an identity number": ("Aadhaar 234567890124 on file", "234567890124"),
     "an account number": ("Account: 12345678", "12345678"),
     "an account heading": ("name,account number\nAna,12345678\n", "12345678"),
+    "an account column": ('name,account,"total"\nAna,12345678,9\n', "12345678"),
+    "an account in JSON": ('{"account": "12345678", "n": 9}', "12345678"),
     "other languages": ("Tel\u00e9fono 612345678, Telefon 5550132", "5550132"),
     "a CSV heading": ("name,phone,total\nAna,5550132,1204500\nBo,5550133,1204500\n", "555013"),
     "a CSV heading with quotes": ('"name","mobile"\n"Lopez, Ana","4915112345678"\n', "4915112345678"),
@@ -163,6 +166,34 @@ def test_one_phone_number_in_a_table_has_one_stand_in_and_is_restored():
     sent = pii_engine.redact_text(text, vault)
     assert sent == "name,phone\nAna,[PHONE_2]\nBo,[PHONE_2]\nCy,[PHONE_1]\n"
     assert vault.rehydrate(sent) == text
+
+
+WORDS = {
+    "_PHONE_WORDS": (
+        "phone tel telephone call calling mobile cell whatsapp sms text_me fax dial ring contact reach_me landline phones "
+        "cellphone msisdn wa.me caller handy mobil gsm celular movil m\u00f3vil telefon telefono t\u00e9l\u00e9phone homePhone phoneNumber"
+    ),
+    "_IDENTITY_WORDS": (
+        "ssn ssns social security sin tin itin ein taxpayer tax_id tax_number national_id id_number identity tax taxes irs "
+        "w-2 w2 1099"
+    ),
+    "_CARD_WORDS": "card cards visa mastercard amex discover cc ccn pan credit debit payment billing charge",
+    "_NUMBER_WORDS": (
+        "ssn ssns social_security sin tin itin ein taxpayer tax_id tax_number national_id id_number identity "
+        "national_insurance nhs_number nhs_no aadhaar aadhar cpf cnpj pesel dni nif bsn curp personal_number passport "
+        "license_number licence_no driver's_license medicare medicaid mrn patient_id member_number employee_id "
+        "policy_number insurance_number routing_number acct bank_account account_number account_no account card cards visa "
+        "mastercard amex cc ccn pan"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(WORDS))
+def test_every_word_has_its_part_in_the_quick_check(name):
+    words = getattr(pii_engine_module, name)
+    for word in (word.replace("_", " ") for word in WORDS[name].split()):
+        assert words.search(word), word
+        assert pii_engine_module._WORD_PARTS[words].search(word.lower()), word
 
 
 def test_the_headings_of_a_text_are_read_once():

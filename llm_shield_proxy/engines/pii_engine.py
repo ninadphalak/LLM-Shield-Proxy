@@ -2093,9 +2093,8 @@ _PHONE_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:phone|tel|telephone|call|calling|mobile|cell|whatsapp|sms|text me|fax|dial|"
     r"ring|contact|reach me|landline|phones|cellphone|msisdn|wa\.me|caller|handy|mobil|gsm|celular|"
     r"m[o\u00f3]vil|t[e\u00e9]l[e\u00e9](?:f|ph)on[a-z]?)(?![a-z])"
-    # Part of a name in camel case: "phoneNumber", "homePhone".
-    r"|(?-i:(?:(?<![A-Za-z])[a-z]|(?<=[a-z])[A-Z]|(?<![A-Za-z])[A-Z])(?:(?<=[pP])hone|(?<=[mM])obile|(?<=[fF])ax|"
-    r"(?<=[tT])el)(?![a-z]))"
+    # Part of a name in camel case: "homePhone", "phoneNumber". An iPhone is none.
+    r"|(?-i:(?<=[a-z][a-z])(?:Phone|Mobile|Fax|Tel)(?![a-z])|(?<![A-Za-z])(?:[pP]hone|[mM]obile|[fF]ax|[tT]el)(?=[A-Z][a-z]))"
 )
 _IDENTITY_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:ssn|ssns|social|security|sin|tin|itin|ein|taxpayer|tax id|tax number|"
@@ -2112,9 +2111,25 @@ _NUMBER_WORDS = re.compile(
     r"id[ _]?number|identity|national insurance|nhs (?:number|no)|aadhaar|aadhar|cpf|cnpj|pesel|dni|nif|bsn|curp|"
     r"personal[ _]?number|passport|licen[cs]e[ _]?(?:number|no)|driver'?s licen[cs]e|medicare|medicaid|mrn|"
     r"(?:patient|member|employee)[ _]?(?:id|number)|(?:policy|insurance|routing)[ _]?number|acct|bank account|"
-    r"account[ _]?(?:number|no|id)|account(?= ?[:#=]? ?\Z)|"
+    r"account[ _]?(?:number|no|id)|account(?=[ \"':#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![a-z])"
 )
+# In lower case, a part of every word of a set: finds in a long table, much faster than the words
+# themselves, where one of them can be.
+_WORD_PARTS: Dict[Any, "re.Pattern[str]"] = {
+    _PHONE_WORDS: re.compile(
+        r"phon|fon|tel|call|mobil|cell|whatsapp|sms|text me|fax|dial|ring|contact|reach me|landline|msisdn|wa\.me|"
+        r"handy|gsm|celular|vil"
+    ),
+    _IDENTITY_WORDS: re.compile(
+        r"ssn|social|security|sin|tin|ein|tax|national id|id number|identity|irs|w-2|w2|1099"
+    ),
+    _CARD_WORDS: re.compile(r"card|visa|amex|discover|cc|pan|credit|debit|payment|billing|charge"),
+    _NUMBER_WORDS: re.compile(
+        r"ssn|social|sin|tin|ein|tax|national|number|nhs|identity|aadha|cpf|cnpj|pesel|dni|nif|bsn|curp|passport|"
+        r"licen|medic|mrn|patient|member|employee|acct|account|card|visa|amex|cc|pan"
+    ),
+}
 _CONTEXT_BEFORE = 48
 _CONTEXT_AFTER = 24
 _FOUR_FOUR = re.compile(r"[0-9]{4}[ .-][0-9]{4}")
@@ -2167,7 +2182,9 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
     """
     found: List[Tuple[int, int]] = []
     done = 0  # the text before this is read
-    for word in words.finditer(text):
+    lowered = text.lower()
+    places = _WORD_PARTS[words].finditer(lowered) if len(lowered) == len(text) else words.finditer(text)
+    for word in places:
         if word.start() < done:
             continue
         line_start = text.rfind("\n", done, word.start()) + 1 or done
@@ -2212,15 +2229,31 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
     return found
 
 
-class _Headings:
-    """_labeled_columns of one text, made when the first number asks."""
+class _WordsAbout:
+    """The words of one text that say what its numbers are. What is asked of the whole text (can it
+    hold such a word at all, and as a heading) is asked once, by the first number."""
 
     def __init__(self, text: str) -> None:
         self.text = text
+        self.lowered = ""
+        self.present: Dict[Any, bool] = {}
         self.columns: Dict[Any, List[Tuple[int, int]]] = {}
 
+    def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
+        """Whether a word of one of the sets is near text[start:end] (_near)."""
+        for words in word_sets:
+            present = self.present.get(words)
+            if present is None:
+                self.lowered = self.lowered or self.text.lower()
+                present = self.present[words] = _WORD_PARTS[words].search(self.lowered) is not None
+            if present and _near(self.text, start, end, words):
+                return True
+        return False
+
     def over(self, start: int, words: "re.Pattern[str]") -> bool:
-        """Whether text[start] is under a heading that holds one of `words`."""
+        """Whether text[start] is under a heading that holds one of `words`. For after `near`."""
+        if not self.present.get(words):
+            return False
         columns = self.columns.get(words)
         if columns is None:
             columns = self.columns[words] = _labeled_columns(self.text, words)
@@ -2272,7 +2305,7 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
     if matched[-1].isdigit() and len(shape.group(0)) > len(number) + 1 and len(groups) > 1 and " x " not in matched.lower():
         return False  # "555 0132 x204" is a phone with its extension
     before = text[max(0, start - 24) : start]
-    if _PHONE_BEFORE.search(before) is not None:
+    if before.endswith((" ", ")", "-", "/", ".")) and _PHONE_BEFORE.search(before) is not None:
         return False
     digits = "".join(groups)
     if before.endswith(("+", "+(")) and len(digits) > 7:
@@ -2343,25 +2376,27 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
 
 
-def _says_what_it_is(text: str, start: int, end: int, headings: "_Headings") -> bool:
+def _says_what_it_is(start: int, end: int, about: _WordsAbout) -> bool:
     """Whether a word near text[start:end], the heading over it or the name of its JSON field says
     it is a phone, identity or card number."""
     return _FIELD_NAMES_A_NUMBER.get() or any(
-        _near(text, start, end, words) or headings.over(start, words) for words in (_PHONE_WORDS, _NUMBER_WORDS)
+        about.near(start, end, words) or about.over(start, words) for words in (_PHONE_WORDS, _NUMBER_WORDS)
     )
 
 
-def _lookalike(text: str, span: _Span, headings: Optional[_Headings] = None) -> bool:
+def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
+    if about is None:
+        about = _WordsAbout(text)
     if entity_type == "PHONE":
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
             if len(matched.strip("(")) != 9 or not matched.strip("(").isdigit():
-                return not _says_what_it_is(text, start, end, headings or _Headings(text))
+                return not _says_what_it_is(start, end, about)
             # Nine digits may be an SSN, so more words count, such as tax.
-            return not any(_near(text, start, end, words) for words in (_PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS))
-        if any(_near(text, start, end, words) for words in (_PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS)):
+            return not about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS)
+        if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False
         before = text[max(0, start - 2) : start]
         if "+" in before or "(" in before or "+" in matched or "(" in matched:
@@ -2386,7 +2421,7 @@ def _lookalike(text: str, span: _Span, headings: Optional[_Headings] = None) -> 
         # A time in milliseconds passes Luhn one time in ten, and no card of 13 digits starts with 1.
         digits = "".join(character for character in matched if character.isdigit())
         return (
-            not _near(text, start, end, _CARD_WORDS)
+            not about.near(start, end, _CARD_WORDS)
             and _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS
             and not _is_payment_iin(digits)
             and (not _luhn_ok(digits) or _MILLISECONDS.fullmatch(matched) is not None)
@@ -2485,8 +2520,8 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
         return raw_spans
 
     raw_spans = _phones_in_a_cell(text, raw_spans)
-    headings = _Headings(text)
-    lookalikes = [_lookalike(text, span, headings) for span in raw_spans]
+    about = _WordsAbout(text)
+    lookalikes = [_lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):
         return raw_spans
     # For the spans that start before a position: the largest end, with its type, and the
