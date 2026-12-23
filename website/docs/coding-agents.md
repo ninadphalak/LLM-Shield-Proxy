@@ -344,7 +344,7 @@ Other providers were not tested.
   `SYSTEM_PROMPT_VALUES=restore` gives your value back. With it, the end user can get back any
   value that stands in the system prompt, a key or password included. See
   [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
-- **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With the default `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
+- **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
 - **Thinking text the model wrote is checked again when the agent sends it back.** A value the
   model wrote in its own thinking, such as an e-mail address it made up, reaches the agent
   unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces

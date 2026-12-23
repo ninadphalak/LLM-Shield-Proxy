@@ -63,6 +63,14 @@ MID_STREAM_ERROR = {
     "message": "Provider disconnected unexpectedly",
     "metadata": {"error_type": "provider_unavailable"},
 }
+RATE_LIMIT_METADATA = {
+    "error_type": "rate_limit_exceeded",
+    "provider_name": "Google AI Studio",
+    "raw": '{"error": {"code": 429, "message": "Resource exhausted"}}',
+    "headers": {"X-RateLimit-Limit": "20", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1741305600000"},
+}
+# Made up. It has the length of a real one, which the proxy's scan takes for a key.
+USER_ID = "user_2kXv9QmT4bLwZ7RfYcN8sHdJ3pA"
 
 
 class OpenRouterStub(StubHandler):
@@ -76,9 +84,14 @@ class OpenRouterStub(StubHandler):
         body = self.server.requests[-1][1]
         base = {"id": "gen-stub", "created": 1, "model": MODEL, "provider": "Anthropic"}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.00014}
+        if "limit this" in body:
+            error = {"code": 429, "message": "Provider returned error", "metadata": RATE_LIMIT_METADATA}
+            self._json({"error": error, "user_id": USER_ID}, 429)
+            return
         if "refuse this" in body:
-            error = {"code": 402, "message": "Insufficient credits", "metadata": {"error_type": "payment_required"}}
-            self._json({"error": error}, 402)
+            # A moderation refusal quotes the request.
+            metadata = {"reasons": ["harassment"], "flagged_input": text, "provider_name": "OpenAI", "model_slug": MODEL}
+            self._json({"error": {"code": 403, "message": "Input was flagged", "metadata": metadata}}, 403)
             return
         if not stream:
             if "fail this" in body:
@@ -202,15 +215,33 @@ def test_an_error_body_with_status_200_is_passed_on(stub, client):
     assert reply.error == MID_STREAM_ERROR
 
 
-def test_an_error_before_the_reply_keeps_its_status_and_message(stub, client):
-    from openai import APIStatusError
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_error_before_the_reply_keeps_its_metadata(stub, client, stream):
+    from openai import RateLimitError
 
-    with pytest.raises(APIStatusError) as failure:
-        ask(client, PROMPT + " refuse this")
-    assert failure.value.status_code == 402
-    assert "Insufficient credits" in str(failure.value)
-    # The proxy writes its own error body here. It holds the code and the message, not `metadata`.
-    assert failure.value.body["code"] == 402
+    with pytest.raises(RateLimitError) as failure:
+        ask(client, PROMPT + " limit this", stream=stream)
+    assert failure.value.status_code == 429
+    assert "Provider returned error" in str(failure.value)
+    assert failure.value.body["code"] == 429
+    assert failure.value.body["metadata"] == RATE_LIMIT_METADATA
+    # The added members are scanned, and a long id looks like a key.
+    assert failure.value.response.json()["user_id"] == "[SECRET_KEY_REDACTED]"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_request_quoted_in_an_error_does_not_come_back_with_real_values(stub, client, stream):
+    from openai import PermissionDeniedError
+
+    with pytest.raises(PermissionDeniedError) as failure:
+        ask(client, PROMPT + " refuse this", stream=stream)
+    metadata = failure.value.body["metadata"]
+    assert metadata["reasons"] == ["harassment"]
+    assert metadata["provider_name"] == "OpenAI"
+    assert metadata["model_slug"] == MODEL
+    assert metadata["flagged_input"] == "Send it to [EMAIL_REDACTED] and wait."
+    assert EMAIL not in failure.value.response.text
+    stub.assert_only_stand_ins()
 
 
 def test_the_generation_id_header_comes_back(stub, stub_and_url):
