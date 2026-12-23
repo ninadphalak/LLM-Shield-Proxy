@@ -379,6 +379,65 @@ jobs:
         run: |
           pytest -v tests/test_terraform_kits.py
 
+  chart-install:
+    name: Helm Chart Installs on a Cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # chart-verification renders the chart. This installs it, with the image built from this
+    # checkout, on a kind cluster inside the runner, and sends requests through its Service.
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.16.3
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./pii-leak-benchmark
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio pytest-httpx pytest-mock
+          pip install -e .
+
+      - name: Install kind
+        env:
+          KIND_VERSION: "0.33.0"
+          KIND_SHA256: "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
+        run: |
+          curl -fsSL -o kind "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum -c -
+          sudo install kind /usr/local/bin/kind
+          kind version
+
+      - name: Build the image
+        run: docker build -t llm-shield-proxy:ci .
+
+      - name: Start the cluster and load the image
+        env:
+          # The node image the kind release above names for this Kubernetes version.
+          NODE_IMAGE: "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
+        run: |
+          kind create cluster --name chart --image "$NODE_IMAGE" --wait 180s
+          kind load docker-image llm-shield-proxy:ci --name chart
+
+      - name: Install the chart and send requests
+        env:
+          # Without a context the tests skip themselves, and the job would pass having installed nothing.
+          SHIELD_CHART_CONTEXT: kind-chart
+          SHIELD_CHART_IMAGE: llm-shield-proxy:ci
+        run: |
+          pytest -v tests/k8s_ootb/test_chart_install.py | tee chart-install.txt
+          grep -qE '2 passed' chart-install.txt
+
   benchmark-floor:
     name: pii-leak-benchmark on Python ${{ matrix.python-version }}
     # ubuntu-latest moved to 26.04, which has no Python 3.9 build for setup-python. The
