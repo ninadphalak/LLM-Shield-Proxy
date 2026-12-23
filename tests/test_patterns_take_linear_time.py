@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from re import _compiler, _constants, _parser
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -281,7 +282,12 @@ LONG = 300_000
 def test_a_long_text_does_not_hold_the_proxy(httpx_mock, monkeypatch, part):
     """The request and its reply both hold the text. Quadratic takes a minute or more here."""
     text = part * (LONG // len(part))
-    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]})
+
+    def reply(request):  # with the stand-in in it, so that the reply is restored
+        message = {"role": "assistant", "content": json.loads(request.content)["messages"][0]["content"]}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": message}]})
+
+    httpx_mock.add_callback(reply, method="POST", url=OPENAI_CHAT)
     started = time.perf_counter()
     response = TestClient(app).post(
         "/v1/chat/completions",
@@ -290,7 +296,7 @@ def test_a_long_text_does_not_hold_the_proxy(httpx_mock, monkeypatch, part):
     )
     assert time.perf_counter() - started < 20
     assert response.status_code == 200, response.text
-    assert response.json()["choices"][0]["message"]["content"] == text
+    assert response.json()["choices"][0]["message"]["content"] == "mail jane@example.com " + text
 
 
 @pytest.mark.parametrize("part", ["?", "m=jane@example.com&sig=1&"])
