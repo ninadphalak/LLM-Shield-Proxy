@@ -3122,8 +3122,13 @@ _DROPPED_REPLY_HEADERS = _FRAMING_HEADERS | file_upload.PROVIDER_UPLOAD_URL_HEAD
 
 
 def _without_framing_headers(upstream_headers: Any) -> Dict[str, str]:
-    """The provider's response headers minus its wire encoding and any upload address."""
-    return {name: value for name, value in upstream_headers.items() if name.lower() not in _DROPPED_REPLY_HEADERS}
+    """The provider's response headers minus its wire encoding, any upload address and its CORS
+    answer (`access-control-*`): which pages may read a reply is the proxy's to say, set or not."""
+    return {
+        name: value
+        for name, value in upstream_headers.items()
+        if name.lower() not in _DROPPED_REPLY_HEADERS and not name.lower().startswith("access-control-")
+    }
 
 
 def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:

@@ -74,8 +74,9 @@ def apply_cors_headers(request: Request, response: Response, own_pages: frozense
 
     A browser checks the reply itself, not only the preflight, so this runs for every reply:
     in the HTTP middleware, and in the handler of an unexpected error, which answers outside
-    the middleware. A provider's own allow headers never decide. Credentials (cookies) are
-    never allowed. With the setting empty the reply is left as it is.
+    the middleware. A provider's own CORS headers are dropped before, where its reply is
+    forwarded. Credentials (cookies) are never allowed. With the setting empty the reply is
+    left as it is.
 
     `own_pages` are the paths where the proxy reports on itself (/metrics, /docs, health).
     They need no key by default, so no page of another site may read them, listed or not.
@@ -83,9 +84,8 @@ def apply_cors_headers(request: Request, response: Response, own_pages: frozense
     allowed = allowed_origins()
     if not allowed:
         return response
-    for name in ("access-control-allow-origin", "access-control-allow-credentials"):
-        if name in response.headers:
-            del response.headers[name]
+    if "access-control-allow-origin" in response.headers:  # the preflight's "null"
+        del response.headers["access-control-allow-origin"]
     if _route_path(request) in own_pages:
         return response
     if "origin" not in (name.strip() for name in response.headers.get("vary", "").lower().split(",")):

@@ -101,9 +101,48 @@ def test_a_reply_without_an_origin_still_varies_by_it(httpx_mock):
     assert _allows(_post(""), "") is False
 
 
+PROVIDER_CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "access-control-allow-credentials": "true",
+    "access-control-allow-methods": "GET, POST",
+    "access-control-allow-headers": "*",
+    "access-control-expose-headers": "x-request-id",
+    "access-control-max-age": "600",
+}
+
+
+def _cors_names(response: httpx.Response) -> list:
+    return [name for name in response.headers if name.startswith("access-control-")]
+
+
+@pytest.mark.parametrize("listed", ["", GOOD, "*"])
+@pytest.mark.parametrize("kind", ["json", "stream", "text", "error", "stream error", "get"])
+def test_the_providers_cors_answer_is_never_passed_on(httpx_mock, monkeypatch, listed, kind):
+    monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", listed)
+    headers = {**PROVIDER_CORS, "x-provider": "kept"}
+    if kind in ("json", "stream"):
+        _answer(httpx_mock, kind == "stream", **headers)
+    elif kind == "text":
+        httpx_mock.add_response(url=UPSTREAM, text="not json", headers=headers)
+    elif kind == "get":
+        httpx_mock.add_response(url="https://api.openai.com/v1/models", json={"data": []}, headers=headers)
+    else:
+        httpx_mock.add_response(url=UPSTREAM, status_code=404, json={"error": {"message": "no"}}, headers=headers)
+    if kind == "get":
+        response = client.get("/v1/models", headers={"Authorization": f"Bearer {KEY}", "Origin": GOOD})
+    else:
+        response = _post(GOOD, kind.startswith("stream"))
+
+    assert response.status_code == (404 if "error" in kind else 200)
+    assert ("x-provider" in response.headers) is ("error" not in kind)
+    assert _cors_names(response) == ([ALLOW] if listed else [])
+    assert response.headers.get(ALLOW) == (listed or None)
+    assert ("vary" in response.headers) is bool(listed)
+
+
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 def test_the_providers_own_cors_headers_do_not_decide(httpx_mock, stream):
-    own = {"access-control-allow-origin": "*", "access-control-allow-credentials": "true", "vary": "Accept-Encoding"}
+    own = {**PROVIDER_CORS, "vary": "Accept-Encoding"}
     _answer(httpx_mock, stream, **own)
     _answer(httpx_mock, stream, **own)
 
