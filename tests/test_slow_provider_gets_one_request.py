@@ -10,6 +10,7 @@ half uses real sockets, the second half pytest-httpx.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -272,7 +273,8 @@ class H2Provider:
         except OSError:
             pass
         finally:
-            writer.close()
+            with contextlib.suppress(RuntimeError):  # the server's loop has ended
+                writer.close()
 
     def close(self) -> None:
         self._loop.run(_close_server(self._server))
