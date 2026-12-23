@@ -29,6 +29,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from llm_shield_proxy.adapters.provider_factory import resolve_provider
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
 from llm_shield_proxy.core.policy_file import ROLE_KEYS, PolicyFileError, _names, read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
@@ -36,6 +37,7 @@ from llm_shield_proxy.engines.header_scan import scan_request_headers
 from llm_shield_proxy.engines.masking import MaskingMode
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 from tests.fault_harness import free_port
 from tests.test_first_hour_startup import (  # noqa: F401
     _chat,
@@ -343,21 +345,37 @@ def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies,
     assert forwarded or reply["error"]["code"] == -32003
 
 
-def test_the_published_resolver_uses_the_role_the_gateway_found(policies, monkeypatch, httpx_mock):  # noqa: F811
+class _ReadsTheRole(BasePolicyResolver):
+    """A resolver wired in Python for policies.yaml, as earlier guides showed it."""
+
+    async def resolve_policy(self, virtual_key: str) -> dict:
+        role = request_policy_ctx.get()
+        return {name: role.get(name, []) for name in ("allowed_tools", "blocked_tools")}
+
+
+@pytest.mark.parametrize("wired", [False, True], ids=["file-only", "wired-as-before"])
+def test_the_role_the_gateway_found_decides(policies, monkeypatch, httpx_mock, wired):  # noqa: F811
     """A role mapped by the key's fingerprint, with a default_role that allows more."""
-    guide = (REPO / "website" / "docs" / "guides" / "mcp-tool-governance.md").read_text(encoding="utf-8")
-    [example] = [b for b in re.findall(r"```python\n(.*?)```", guide, re.S) if "class YamlPolicyResolver" in b]
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
     httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}, is_optional=True)
     roles = "roles:\n  narrow: {allowed_tools: [search_kb]}\n  wide: {allowed_tools: [shell_exec]}\ndefault_role: wide\n"
-    monkeypatch.setattr(app, "dependency_overrides", dict(app.dependency_overrides))
-    exec(compile(example, "guide", "exec"), {"__name__": "guide"})  # noqa: S102
+    monkeypatch.setattr(app, "dependency_overrides", {get_mcp_policy_resolver: _ReadsTheRole} if wired else {})
     policies.write_text(f"{roles}virtual_keys:\n  {get_virtual_key_id(KEY_ONE)}: narrow\n", encoding="utf-8")
     check_before_serving(settings)
     assert _shell_exec()["error"]["code"] == -32003 and not httpx_mock.get_requests()
     policies.write_text(f"{roles}virtual_keys:\n  {KEY_TWO}: narrow\n", encoding="utf-8")
     settings.reload_policies()
     assert "result" in _shell_exec()  # not listed: default_role
+
+
+def test_the_published_resolver_answers_instead_of_the_file(policies, monkeypatch, httpx_mock):  # noqa: F811
+    guide = (REPO / "website" / "docs" / "guides" / "mcp-tool-governance.md").read_text(encoding="utf-8")
+    [example] = [b for b in re.findall(r"```python\n(.*?)```", guide, re.S) if "(BasePolicyResolver)" in b]
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
+    monkeypatch.setattr(app, "dependency_overrides", {})
+    exec(compile(example, "guide", "exec"), {"__name__": "guide"})  # noqa: S102
+    _load(policies, "allowed_tools: [shell_exec]")
+    assert _shell_exec()["error"]["code"] == -32003 and not httpx_mock.get_requests()
 
 
 # --- What reads a role, given a word it does not know ------------------------------------------
@@ -397,7 +415,8 @@ READERS = {
     "MCP_EMPTY_ALLOWLIST_MODE": (
         "DENY_ALL",
         {
-            ("mcp_router.py", '_warn_for_empty_allowlist(policy, settings.MCP_EMPTY_ALLOWLIST_MODE, phase="startup resolver")'),
+            ("mcp_router.py", "return _allowlist_warning(role, settings.MCP_EMPTY_ALLOWLIST_MODE)"),
+            ("mcp_router.py", "warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)"),
             ("mcp_router.py", 'if not allowed and settings.MCP_EMPTY_ALLOWLIST_MODE != "BLOCKLIST_ONLY":'),
         },
     ),
