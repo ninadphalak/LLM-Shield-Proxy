@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
-from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls
+from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.engines.vault import note_value_seen
 from llm_shield_proxy.security.key_strength import (
     decode_key_material,
@@ -227,12 +227,17 @@ class StatelessCryptoVault:
         last = len(preceding)
         for token in self.TOKEN_REGEX.finditer(text, last):
             url = urls.around(token.start())
-            address = text[slice(*url)] if url else ""
-            if token.end() > stop or (url and more and url[1] == len(text) and self.own_urls.may_hold(address)):
+            value = decrypt_from_token(token[0], self._context)
+            address, host = "", None
+            if url:
+                address = text[slice(*url)]
+                host = address_is_host(text[url[0] : token.start()], token[0], text[token.end() : url[1]], value)
+            waits = url and more and url[1] == len(text) and (host is None or self.own_urls.may_hold(address))
+            if token.end() > stop or waits:
                 stop = min(stop, token.start())
                 break
-            if not url or self.own_urls.holds(address):
-                pieces += text[last : token.start()], decrypt_from_token(token[0], self._context)
+            if not url or host is not False or self.own_urls.holds(address):
+                pieces += text[last : token.start()], value
                 last = token.end()
         pieces.append(text[last:stop])
         return "".join(pieces), stop - len(preceding)

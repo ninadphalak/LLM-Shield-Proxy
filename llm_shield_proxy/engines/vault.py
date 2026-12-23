@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls
+from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -978,8 +978,8 @@ class Vault:
         the read where it starts, so a stream never emits part of a stand-in; without one,
         the read stops where those characters begin.
 
-        A stand-in inside a URL is not restored, unless the caller sent that URL (see
-        `reply_urls` and `_in_a_url`).
+        A stand-in inside a URL is not restored, unless the caller sent that URL or it is an IP
+        address and the whole host (see `reply_urls` and `_in_a_url`).
         `more` says that text can follow. Then the read also stops at a stand-in in a URL that
         is not complete and can still be one the caller sent. `in_urls` restores in every URL, to
         look at the result.
@@ -1059,10 +1059,12 @@ class Vault:
             token = text[pos:match_end]
             original = tokens[token]
             if not in_urls and (url := urls.around(pos)):
-                if more and url[1] == length and self.own_urls.may_hold(text[slice(*url)]):
+                address = text[slice(*url)]
+                host = address_is_host(text[url[0] : pos], token, text[match_end : url[1]], original)
+                if more and url[1] == length and (host is None or self.own_urls.may_hold(address)):
                     stop = pos
                     break
-                if not self.own_urls.holds(text[slice(*url)]):
+                if host is False and not self.own_urls.holds(address):
                     original = self._in_a_url(token)
 
             if max_output_bytes is not None:
