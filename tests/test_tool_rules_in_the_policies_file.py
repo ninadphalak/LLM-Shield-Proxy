@@ -196,6 +196,7 @@ def sent(monkeypatch, events):
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
 
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    # Once per test: pytest 9.2 deletes an attribute of app.state on undo, and a second deletion fails.
     monkeypatch.setattr(app.state, "http_client", http_client, raising=False)
     monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({KEY, UNMAPPED}))
     monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", False)
@@ -348,7 +349,7 @@ def test_a_policy_source_set_for_all_keys_wins_over_the_file(load, monkeypatch, 
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
         return httpx.Response(200, json={"result": policy} if source == "opa" else vault_answer)
 
-    monkeypatch.setattr(app.state, "http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    app.state.http_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))  # undone by `sent`
     assert _forwarded()
 
 
@@ -435,7 +436,7 @@ def test_the_documented_redis_policy_takes_every_tool_from_a_key(load, redis_pol
 def test_the_start_says_when_another_source_hides_the_tool_rules_of_the_file(load, monkeypatch, caplog):
     policy = {"result": {"allowed_tools": [TOOL]}}
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=policy))
-    monkeypatch.setattr(app.state, "http_client", httpx.AsyncClient(transport=transport))
+    app.state.http_client = httpx.AsyncClient(transport=transport)  # undone by `sent`
     monkeypatch.setattr(settings, "OPA_URL", "http://opa.test/v1/data/tools")
     load({KEY: {"RATE_LIMIT_RPM": 60}})
     assert _start_lines(caplog) == ""
