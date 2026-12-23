@@ -1090,8 +1090,9 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     unless the provider sent x-should-retry: false, and each wait is at least its
     retry-after; a retry-after over 10 s ends the retries. A connection error is retried
     with backoff, and so is a timeout before the request was sent (connecting, or waiting
-    for a free connection). Once sending has started a timeout is not retried: the wait
-    would start again, and the provider may be working on the request and bill each one.
+    for a free connection). Once sending has started, a request that used up its own time
+    limit is not retried: the wait would start again, and the provider may be working on it
+    and bill each one. (A timeout before that limit is a lost connection, see upstream_io.)
     Failover to the fallback provider is decided by the caller.
     """
     if attempt >= max_retries or isinstance(err, (httpx.ReadTimeout, httpx.WriteTimeout)):

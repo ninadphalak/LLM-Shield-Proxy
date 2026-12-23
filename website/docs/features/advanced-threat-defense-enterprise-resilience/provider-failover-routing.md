@@ -8,7 +8,7 @@
 ## How It Works
 If a primary provider fails, the proxy intercepts specific error codes and retries the request against a configured secondary endpoint.
 
-1. **Error Interception:** The proxy's `httpx` client monitors outbound connections. If it detects a `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout`, or a timeout, it intercepts the failure. A connect timeout is first retried on the primary provider. A call that was sent and passed `HTTP_TIMEOUT_SECONDS` is not: it goes to the fallback provider at once, one time.
+1. **Error Interception:** The proxy's `httpx` client monitors outbound connections. If it detects a `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout`, or a timeout, it intercepts the failure. A connect timeout is first retried on the primary provider. A call that was sent and passed `HTTP_TIMEOUT_SECONDS` is not: it goes to the fallback provider at once.
 2. **Key-Swapping & Rerouting:** For an eligible failure, the proxy selects the configured fallback API key and base URL, then attempts to send the payload to the fallback provider.
 3. **Client-Visible Result:** If the fallback succeeds, the response is streamed back to the client as normal. The proxy surfaces the failover event in its telemetry.
 
