@@ -4,8 +4,12 @@
 # container image includes the listener's gRPC libraries; from PyPI install
 # llm-shield-proxy[ext-proc]. With the setting explicit, a listener that cannot start
 # stops the proxy instead of leaving Envoy without an answer.
+# Both containers mount the directory of the listener's Unix socket. The path at the end of
+# this file must be the proxy's EXT_PROC_SOCK_PATH. Only user and group 10001 can open the
+# socket: run Envoy in that group (ENVOY_GID=10001 with the Envoy image, runAsGroup: 10001 in
+# Kubernetes). Otherwise Envoy answers every request with 500. No encryption key is needed.
 # Keep failure_mode_allow: false. With true, Envoy forwards requests unprocessed, PII
-# included, whenever the listener is unreachable.
+# included, whenever the listener is unreachable or fails.
 
 admin:
   access_log_path: /tmp/admin_access.log
@@ -39,13 +43,14 @@ static_resources:
                   prefix: "/"
                 route:
                   cluster: upstream_service
+                  # Envoy ends a reply after 15 seconds by default, a streamed one too.
+                  timeout: 0s
           http_filters:
           # --- LLM-Shield-Proxy ext_proc filter ---
           - name: envoy.filters.http.ext_proc
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
               failure_mode_allow: false  # keep false: true forwards unprocessed bodies if the proxy is down
-              async_mode: false
               grpc_service:
                 envoy_grpc:
                   cluster_name: llm_shield_ext_proc_cluster
