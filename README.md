@@ -88,6 +88,10 @@ reply = client.chat.completions.create(
 - The provider key stays on the proxy, so clients never hold it.
 - For another provider, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`. All settings are in
   [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md).
+- **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
+  the customer is told a made-up address that looks real. List your own contact details in
+  `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data, set
+  `SYSTEM_PROMPT_VALUES=restore`. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - To confirm it is working, the log shows the type and count of what was replaced, never the value:
   `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
 

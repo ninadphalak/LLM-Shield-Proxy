@@ -186,6 +186,17 @@ def test_the_reply_holds_the_value_with_restore_and_the_stand_in_without(name, s
 
 
 @WHOLE_AND_STREAMED
+def test_an_allowed_contact_detail_of_the_prompt_reaches_the_reader_as_written(stream, httpx_mock, monkeypatch):
+    """The other answer the quick start gives."""
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"{SUPPORT},{PHONE}")
+
+    seen = ask(httpx_mock, FORMATS["chat system"], stream)
+
+    assert seen.prompt == PROMPT and CALLER not in seen.question
+    assert seen.text == f"{PROMPT} | {QUESTION}"
+
+
+@WHOLE_AND_STREAMED
 @pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG", "STATELESS_CRYPTO", "SCRUB", "HMAC"])
 def test_a_masking_mode_that_restores_nothing_still_restores_nothing(mode, stream, httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "w" * 40)

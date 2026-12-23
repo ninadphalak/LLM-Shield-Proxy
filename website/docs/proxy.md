@@ -247,6 +247,20 @@ For another provider, set `UPSTREAM_BASE_URL` and that provider's key:
 [Deployment](deployment.md). For Claude Code and other coding agents, see
 [Coding agents](coding-agents.md).
 
+### If your system prompt holds contact details
+
+A value in your **system prompt** does not come back. A support bot whose prompt says "write to
+help@acme.com" tells the customer a made-up address or phone number that looks real. If your prompt
+holds contact details, choose one:
+
+- List your own contact details, so they are never replaced:
+  `REDACTION_ALLOW_VALUES=help@acme.com,415-555-2671`. This is the simple answer. The provider then sees them.
+- Set `SYSTEM_PROMPT_VALUES=restore` when the prompt holds only your company's own data. The
+  provider sees stand-ins and the reply has the real values. Do not use it when the prompt holds other
+  people's data, such as documents found by a search: whoever reads the reply can get it.
+
+More: [Values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
+
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
 

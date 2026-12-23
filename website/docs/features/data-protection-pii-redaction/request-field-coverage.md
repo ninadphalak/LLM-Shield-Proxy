@@ -27,7 +27,63 @@ Two groups are handled differently:
 Values redacted out of `system`, `instructions`, a system or developer turn, Gemini
 `systemInstruction` and Cohere `preamble` are **not restored** into the reply: they are the
 application's text, not the caller's. Before 1.8.0 values from `systemInstruction` and
-`preamble` were restored.
+`preamble` were restored. `SYSTEM_PROMPT_VALUES` changes this: see
+[Values of a system prompt](#values-of-a-system-prompt).
+
+## Values of a system prompt
+
+A system prompt can hold contact details, or documents that a retrieval application put there.
+The provider gets a stand-in for every value found in it. The setting `SYSTEM_PROMPT_VALUES`, for
+the whole proxy or per role, says what the reply holds when the model repeats one:
+
+| Value | What the reader of the reply sees |
+| :--- | :--- |
+| `one_way` (default) | The stand-in. |
+| `restore` | The value, as for a value from a user message. |
+
+Any other word stops the start.
+
+With `one_way`, how the stand-in looks depends on the masking mode. In `SYNTHETIC`, the default, it
+looks like a real value: an address at `example.com`, `example.net` or `example.org`, or a phone
+number that may belong to someone. In `STRUCTURAL_TAG` it is `[EMAIL_1]`, in `STATELESS_CRYPTO`
+`[EMAIL_REDACTED_1]`, in `HMAC` a tag with a digest, and in `SCRUB` `[REDACTED]`.
+
+So with the defaults, a support bot whose prompt says "write to help@acme.com" tells the customer
+a made-up address. Two settings change that:
+
+- **The prompt holds a few contact details of your own.** List them in `REDACTION_ALLOW_VALUES`
+  (`help@acme.com`, or `*@acme.com` for a whole domain). They are then never replaced, anywhere. The
+  provider sees them too.
+- **The prompt holds only your own data, and the provider must not see it.** Set
+  `SYSTEM_PROMPT_VALUES=restore`.
+
+```yaml
+# policies.yaml: only the key of the support bot gets the values of its prompt back.
+roles:
+  support_bot:
+    SYSTEM_PROMPT_VALUES: restore
+virtual_keys:
+  "vk-support-bot-001": "support_bot"
+```
+
+**What `restore` exposes.** Do not use it when the prompt holds other people's data, such as
+documents, tickets or customer records found by a search.
+
+- The person who reads the reply can get any value of the system prompt back. Asking the model
+  to repeat its instructions is enough.
+- In `STRUCTURAL_TAG` mode they can write `[EMAIL_1]` in a message and ask the model to repeat it.
+- A text in a retrieved document can ask the model to repeat a value, or to put it into a link or a
+  tool call. The value is then restored there. The check of image addresses applies to these
+  values, as to those of a user message. It does not read ordinary links.
+- With a session id, the values stay restorable for the rest of the session, also on a turn whose
+  prompt no longer holds them, and after the setting is changed back. Do not share one session
+  between end users.
+
+**What stays the same with `restore`.** Values from tool descriptions, `user` and
+`safety_identifier` are still not restored. `SCRUB` and `HMAC` restore nothing. A stream field that
+the proxy does not restore for a user's value, such as the text of Cohere's own stream, keeps the
+stand-in. The setting has no effect on `/v1/guard/redact`, where the caller decides which texts it sends
+back to be restored.
 
 ## One scan before anything else
 
