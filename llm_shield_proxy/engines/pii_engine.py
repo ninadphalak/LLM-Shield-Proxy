@@ -334,6 +334,10 @@ class _Linear:
     def search(self, text: str) -> Optional[re.Match[str]]:
         return next(self.finditer(text), None)
 
+    def match(self, text: str, pos: int = 0) -> Optional[re.Match[str]]:
+        match = self.regex.match(text, pos)
+        return match if match is not None and match.group(1) is not None else None
+
 
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
@@ -629,6 +633,9 @@ def _on_an_escape(pattern: Any) -> Any:
                 form, pattern.needs, _checked_past_the_escape(pattern.check), pattern.gate
             )
         return _ON_AN_ESCAPE_FORMS[pattern]
+    if isinstance(pattern, _Linear):
+        form = _on_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _ON_AN_ESCAPE_FORMS:
