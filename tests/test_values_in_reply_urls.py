@@ -137,7 +137,7 @@ def defaults(monkeypatch):
     crypto_vault.zeroize_crypto_material()
 
 
-def _chat(httpx_mock, mode: str, reply: str, size: int, turns: Any = None) -> tuple[str, str]:
+def _chat(httpx_mock, mode: str, reply: str, size: int, turns: Any = None, session: str | None = None) -> tuple[str, str]:
     """The client's text and the stand-in, when the provider answers `reply` with the stand-in in it."""
     seen: List[str] = []
 
@@ -154,6 +154,7 @@ def _chat(httpx_mock, mode: str, reply: str, size: int, turns: Any = None) -> tu
 
     httpx_mock.add_callback(answer, method="POST")
     headers = {"Authorization": "Bearer " + "sk-" + "proj-" + "reply-url-test", "X-Shield-Masking-Mode": mode}
+    headers |= {"X-Session-ID": session} if session else {}
     messages = [{"role": "user", "content": f"mail {EMAIL} end, page {OWN.format(EMAIL)} ok"}, *(turns or [])]
     response = client.post("/v1/chat/completions", headers=headers, json={"model": "m", "stream": bool(size), "messages": messages})
     assert response.status_code == 200, response.text

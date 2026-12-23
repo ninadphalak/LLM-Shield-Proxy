@@ -244,18 +244,20 @@ def _spans(matches, *groups: int) -> list:
 @pytest.mark.parametrize("name, pieces", [
     ("key", [_BEGIN, _END, "PRIVATE KEY", "-----END", " RSA ", "-----", "-", "\n", "\\n", "a"]),
     ("token", ["ey", " ey", "-ey", "=ey", " eyJh.eyJz.Sf-_", " eyA.b.", ".", ".", "-", "_", "+", "/", "9", " ", "\\n", "\\", "\\u0041", "\u00e9"]),
-    ("image", ["![", "]", "](", "](http://", "](https://a.b/c", ")", "a", "?q=1", " ", "\n", "![x](https://e.com/l?k=1)", "(", "[", "\u00a0"]),
+    ("image", ["![", "]", "](", "](http://", "](https://a.b/c", ")", "a", "?q=1", "wxyz", " ", "\n", "![x](https://e.com/l?k=1)", "![x](https://e.com/l?k=wxyz)", "(", "[", "\u00a0"]),
     ("pair", ["?", "&", "=", "#", "a", "sig", "?key=v", "%3D", " "]),
 ])  # fmt: skip
 def test_a_changed_pattern_matches_the_same(name, pieces):
     rng = random.Random(name)
     detectors = dict(pe.TIER1_PATTERNS)
     matched = 0
+    holder = vault.Vault(synthetic=False)
+    holder._register_restorable("wxyz", "[P_1]")
     for index in range(4000):
         text = "".join(rng.choices(pieces, k=rng.choice((3, 6, 12, 25)) if index % 100 else 1500))
         if name == "image":
-            found = vault.Vault().block_image_exfiltration(text)
-            expected = IMAGE.sub(lambda m: f"![{m[1]}]([IMAGE_EXFILTRATION_BLOCKED])" if "?" in m[2] or "leak" in m[2].lower() else m[0], text)
+            found = holder.block_image_exfiltration(text)
+            expected = IMAGE.sub(lambda m: f"![{m[1]}]([IMAGE_EXFILTRATION_BLOCKED])" if "wxyz" in m[2] else m[0], text)
             matched += expected != text
         elif name == "pair":
             found = _spans((m for m in pe._URL_QUERY_PAIR.finditer(text) if m.group(2) is not None), 1, 2)
@@ -273,9 +275,11 @@ def test_a_changed_pattern_matches_the_same(name, pieces):
 
 
 def test_an_image_address_that_carries_a_value_is_still_blocked():
-    text = "see ![a](b) ](https://x.io/ ![logo](https://x.io/l.png) ![x](https://x.io/?v=1) ![no end](https://x.io/?v=1"
-    blocked = "see ![a](b) ](https://x.io/ ![logo](https://x.io/l.png) ![x]([IMAGE_EXFILTRATION_BLOCKED]) ![no end](https://x.io/?v=1"
-    assert vault.Vault().block_image_exfiltration(text) == blocked
+    text = "see ![a](b) ](https://x.io/ ![logo](https://x.io/l.png?v=1) ![x](https://x.io/?v=wxyz) ![no end](https://x.io/?v=wxyz"
+    blocked = "see ![a](b) ](https://x.io/ ![logo](https://x.io/l.png?v=1) ![x]([IMAGE_EXFILTRATION_BLOCKED]) ![no end](https://x.io/?v=wxyz"
+    holder = vault.Vault(synthetic=False)
+    holder._register_restorable("wxyz", "[P_1]")
+    assert holder.block_image_exfiltration(text) == blocked
 
 
 def test_the_signed_parameters_of_a_long_url_are_kept(monkeypatch):
