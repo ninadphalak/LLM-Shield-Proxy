@@ -785,7 +785,7 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
 async def security_and_tracing_middleware(request: Request, call_next: Any) -> Response:
     """Attach request IDs and enterprise security headers."""
     if app_state.is_draining:
-        return apply_cors_headers(request, JSONResponse(
+        return _with_cors(request, JSONResponse(
             status_code=429,
             content={"error": {"message": "Service Unavailable: Pod Draining", "type": "server_error"}},
             headers={"Retry-After": "5"}
@@ -803,7 +803,7 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
         with request_scan_budget():
             response: Response = await call_next(request)
-        return apply_cors_headers(request, apply_security_headers(response, request_id))
+        return _with_cors(request, apply_security_headers(response, request_id))
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
         with app_state.active_requests_lock:
@@ -826,6 +826,17 @@ def _route_paths(routes: Any) -> Iterator[str]:
 def _fixed_paths() -> frozenset:
     """The app's route paths without a parameter (`/health`): written as sent in log lines."""
     return frozenset(path for path in _route_paths(app.routes) if "{" not in path)
+
+
+@functools.lru_cache(maxsize=1)
+def _own_pages() -> frozenset:
+    """The app's fixed paths outside its two client APIs: metrics, health, docs, audit key, webhook."""
+    return frozenset(p for p in _fixed_paths() if p != "/v1/mcp" and not p.startswith("/v1/guard/"))
+
+
+def _with_cors(request: Request, response: Response) -> Response:
+    """CORS headers for the routes a client calls with a key, never for the proxy's own pages."""
+    return apply_cors_headers(request, response, _own_pages())
 
 
 # The ASGI server's access line names the request target as sent; it is written scanned.
@@ -872,7 +883,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         content={"error": {"message": "Internal Server Error", "type": "server_error"}},
     )
     # Don't echo placeholder request ID.
-    return apply_cors_headers(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
+    return _with_cors(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
 try:

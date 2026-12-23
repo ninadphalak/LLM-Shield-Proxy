@@ -1,9 +1,10 @@
-"""With CORS_ALLOWED_ORIGINS set, every reply to an allowed origin says so, not only the preflight.
+"""With CORS_ALLOWED_ORIGINS set, every API reply to an allowed origin says so, not only the preflight.
 
 A browser asks first (the preflight) and then checks the real reply again: a reply without
 `Access-Control-Allow-Origin` is hidden from the page, an error reply too. Covered: each
-router, a whole reply, a stream, each kind of refusal and the last-resort 500. An origin
+client API, a whole reply, a stream, each kind of refusal and the last-resort 500. An origin
 that is not on the list gets no such header anywhere, also when the provider sends one.
+The proxy's own pages, such as /metrics, never name an origin.
 """
 
 from __future__ import annotations
@@ -74,7 +75,7 @@ def test_a_provider_reply_names_an_allowed_origin_only(httpx_mock, stream, origi
     assert _allows(response, origin) is (origin in (GOOD, SECOND))
 
 
-@pytest.mark.parametrize("path", [CHAT, "/v1/guard/redact", "/v1/guard/rehydrate", "/v1/mcp", "/livez"])
+@pytest.mark.parametrize("path", [CHAT, "/v1/guard/redact", "/v1/guard/rehydrate", "/v1/mcp"])
 def test_the_preflight_answers_the_same(path):
     assert _preflight(GOOD, path).status_code == 204
     assert _allows(_preflight(GOOD, path), GOOD) is True
@@ -175,10 +176,53 @@ def test_other_routes_answer_the_same(monkeypatch):
     for origin in (GOOD, BAD):
         guard = _post(origin, key=VIRTUAL_KEY, path="/v1/guard/redact", json={"texts": ["mail a.b@acme-corp.com"]})
         assert guard.status_code == 200, guard.text
-        health = client.get("/livez", headers={"Origin": origin})
-        assert health.status_code == 200
-        for response in (guard, health):
-            assert _allows(response, origin) is (origin == GOOD)
+        assert _allows(guard, origin) is (origin == GOOD)
+
+
+@pytest.mark.parametrize("listed", [f"{GOOD},{SECOND}", "*", f"*,{GOOD}"])
+@pytest.mark.parametrize("root", ["", "/gateway"])
+@pytest.mark.parametrize("path", ["/metrics", "/livez", "/healthz", "/readyz", "/docs", "/openapi.json"])
+def test_the_proxys_own_pages_name_no_origin(monkeypatch, listed, root, path):
+    """/metrics shows token use per key id and needs no key by default."""
+    monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", listed)
+    behind = TestClient(app, root_path=root, raise_server_exceptions=False)
+    reply = behind.get(root + path, headers={"Origin": GOOD})
+    preflight = behind.options(root + path, headers={"Origin": GOOD, "Access-Control-Request-Method": "GET"})
+
+    assert reply.status_code in (200, 503), reply.text
+    assert "x-content-type-options" in reply.headers
+    for response in (reply, preflight):
+        assert ALLOW not in response.headers
+
+
+def test_the_proxys_own_pages_are_the_ones_outside_the_client_apis():
+    assert {"/metrics", "/livez", "/readyz", "/docs", "/openapi.json"} <= proxy_main._own_pages()
+    assert not [p for p in proxy_main._own_pages() if p.startswith(("/v1/guard", "/v1/mcp"))]
+
+
+@pytest.mark.parametrize("names", [50, 51, 6000])
+def test_a_page_that_asks_for_too_many_headers_is_allowed_none(names):
+    asked = ",".join(f"x-h{number}" for number in range(names))
+    response = client.options(CHAT, headers={
+        "Origin": GOOD, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": asked})
+
+    assert response.status_code == 204
+    assert ("x-h49" in response.headers.get("access-control-allow-headers", "")) is (names == 50)
+    assert ("access-control-allow-headers" in response.headers) is (names == 50)
+
+
+def test_long_header_names_count_too():
+    asked = ",".join("x-" + "a" * 60 for _ in range(40))
+    response = client.options(CHAT, headers={
+        "Origin": GOOD, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": asked})
+    assert "access-control-allow-headers" not in response.headers
+
+
+def test_a_listed_origin_may_end_in_a_slash(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", f"{GOOD}/, {SECOND}//")
+    httpx_mock.add_response(url=UPSTREAM, json=chat_reply("ok"), is_reusable=True)
+    assert _allows(_post(GOOD), GOOD) is True
+    assert _allows(_post(SECOND), SECOND) is False
 
 
 def test_a_star_allows_every_origin_without_credentials(httpx_mock, monkeypatch):
