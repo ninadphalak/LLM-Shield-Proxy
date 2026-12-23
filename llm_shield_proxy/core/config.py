@@ -191,6 +191,29 @@ def _existing_files(paths: list[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _settings_file_digests() -> dict[str, str]:
+    """Every settings file reload() may read now, with the SHA-256 of its content.
+
+    By content, as for policies.yaml: a new file renamed over the old one, a symbolic link
+    that points elsewhere and a restored older file all count, whatever their times say.
+    """
+    paths = ["config.yaml", _ENV_FILE_PATH, ".env"]
+    try:
+        from dotenv import find_dotenv
+
+        paths.append(find_dotenv(usecwd=True))
+    except Exception:  # nosec B110 noqa: S110 - as in reload()
+        pass
+    digests = {}
+    for path in _existing_files(paths):
+        try:
+            with open(path, "rb") as f:
+                digests[path] = hashlib.sha256(f.read()).hexdigest()
+        except OSError as exc:
+            digests[path] = type(exc).__name__  # reload() reports the file it cannot read
+    return digests
+
+
 def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str]) -> str:
     """The file a setting came from: config.yaml, else the last .env that names it.
 
@@ -1331,7 +1354,7 @@ class Settings(BaseSettings):
 
     # Dynamic Policies
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
-    POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check policies file")
+    POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check the policies file, config.yaml and .env")
     OPA_URL: Optional[str] = Field(default=None, description="Enterprise OPA server URL for RBAC")
     RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="TTL for stale-while-revalidate RBAC cache")
     MCP_EMPTY_ALLOWLIST_MODE: Literal["DENY_ALL", "BLOCKLIST_ONLY"] = Field(
@@ -1352,6 +1375,9 @@ class Settings(BaseSettings):
     _policies_problem: str = ""  # why the last reload changed nothing, so it is logged once
     _canary_token_generated: bool = False
     _settings_files_read: tuple[str, ...] = ()  # paths only, for the start-up summary
+    # The settings files as last looked at (path -> digest); None: they are not watched.
+    _watched_files: Optional[dict[str, str]] = None
+    _watched_files_gone: frozenset[str] = frozenset()  # deleted files already logged
     _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
 
     # Assignment validation is intentionally disabled. Configuration-file values
@@ -1474,7 +1500,38 @@ class Settings(BaseSettings):
         """Allows direct mutation of valid virtual keys set for testing/dynamic configuration."""
         self._valid_virtual_keys_set = frozenset(keys)
 
-    def reload(self, *, initial: bool = False) -> None:
+    def watch_settings_files(self) -> None:
+        """Take the files as they are now as the start of reload_if_files_changed()."""
+        self._watched_files = _settings_file_digests()
+
+    def reload_if_files_changed(self) -> None:
+        """reload() when the content of config.yaml or a .env file changed; one line per change.
+
+        A deleted file alone changes nothing: some editors move the old file away for a moment
+        while they save, and it can be a mistake that would drop every setting the file made.
+        """
+        before = self._watched_files
+        if before is None:
+            return
+        now = _settings_file_digests()
+        gone = frozenset(before.keys() - now.keys())
+        changed = [path for path in now if now[path] != before.get(path)]
+        if not changed:
+            if gone - self._watched_files_gone:
+                names = ", ".join(sorted(gone))
+                logger.warning("Settings file %s is gone. The settings in force were not changed.", names)
+            self._watched_files_gone = gone
+            return
+        self._watched_files, self._watched_files_gone = now, frozenset()
+        if self.reload():
+            # uvicorn.error has a handler under the default log config; this module's logger does not.
+            logging.getLogger("uvicorn.error").info(
+                "Settings reloaded after a change in %s. Client keys accepted: %d",
+                ", ".join(f"{path} (sha256 {now[path][:8]})" for path in changed),
+                len(self._valid_virtual_keys_set),
+            )
+
+    def reload(self, *, initial: bool = False) -> bool:
         """Rebuild configuration from its sources as one validated, all-or-nothing swap.
 
         The candidate is built the way a fresh start builds it (defaults, then .env,
@@ -1485,7 +1542,7 @@ class Settings(BaseSettings):
         A rejected candidate leaves the live state as it was. With ``initial`` (the load
         at import) the rejection is not logged: one line naming the file and the setting,
         never the value, is kept in ``initial_load_problem``, and the start-up checks
-        refuse to start with it (see core/startup_checks.py).
+        refuse to start with it (see core/startup_checks.py). True when the candidate was applied.
         """
         with _config_reload_lock:
             yaml_overrides: dict[str, Any] = {}
@@ -1510,7 +1567,7 @@ class Settings(BaseSettings):
                         "Rejected configuration reload: config.yaml is unreadable (%s)",
                         type(exc).__name__,
                     )
-                    return
+                    return False
                 if yaml_config is None:
                     yaml_config = {}  # An empty file means no overrides.
                 if not isinstance(yaml_config, dict):
@@ -1554,7 +1611,7 @@ class Settings(BaseSettings):
                     except Exception:  # nosec B110 noqa: S110
                         locs = ""
                 self._rejected(initial, base_files, line, "Rejected configuration reload (%s) %s", type(exc).__name__, locs)
-                return
+                return False
 
             # A reload never installs a key the startup check would refuse. The running key
             # stays; the reason is logged, never the key.
@@ -1575,7 +1632,7 @@ class Settings(BaseSettings):
                         "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
                         reason,
                     )
-                    return
+                    return False
 
             # A token generated at startup stays stable across reloads unless one is configured.
             if candidate._canary_token_generated and self._canary_token_generated and self.CANARY_TOKEN:
@@ -1594,6 +1651,7 @@ class Settings(BaseSettings):
             self._settings_files_read = tuple(
                 _existing_files(env_files + ([config_path] if has_yaml else []))
             )
+            return True
 
     def use_settings_of(self, other: "Settings") -> None:
         """Take every value of `other` in one swap, as reload() does, and no settings file.
@@ -1605,6 +1663,7 @@ class Settings(BaseSettings):
             self._canary_token_generated = other._canary_token_generated
             self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
             self._settings_files_read = ()
+            self._watched_files = None  # these settings come from no file
             self._initial_load_problem = ""
 
     def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
@@ -1760,5 +1819,6 @@ class DynamicSettingsProxy:
         setattr(self._base, name, value)
 
 _global_settings = Settings()
+_global_settings.watch_settings_files()  # before reload() reads them, so no change is missed
 _global_settings.reload(initial=True)
 settings = DynamicSettingsProxy(_global_settings)
