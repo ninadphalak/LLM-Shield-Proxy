@@ -173,6 +173,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
+  replaced, unless they read as code. They read as code, and are left alone, when the last word is a
+  password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
+  behind it after a word such as `this` or `config` (`this.password2`), and, when no digit is in
+  them, when the first word is a single letter or a word such as `config`, `user` or `form`, when the
+  last is a word such as `value` or `name`, when spaces stand around the `=`
+  (`password = blue.summer`) or in the arguments of a call, and after a key or token label. So a
+  password such as `summer.token` or `user.summer`, written without quotes, is NOT found. Without
+  quotes, a value that starts with a name and `(` or `[` (`Blue(77`) reads as a call and is not
+  found either. In quotes all of these are replaced.
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in

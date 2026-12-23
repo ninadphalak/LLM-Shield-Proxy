@@ -1006,6 +1006,32 @@ def _is_dotted_name(value: str) -> bool:
     return len(parts) > 1 and all(_is_identifier(part) for part in parts)
 
 
+# The first word of a dotted name that reads as code: an object that holds the secret.
+_CODE_OBJECTS = frozenset(
+    {
+        "self", "this", "cls", "super", "process", "os", "sys", "env", "environ", "config", "configuration", "conf",
+        "cfg", "settings", "options", "opts", "args", "kwargs", "params", "props", "state", "request", "req",
+        "response", "resp", "res", "event", "ctx", "context", "app", "user", "account", "credentials", "creds",
+        "secrets", "vault", "var", "local", "data", "module", "values", "form", "input", "client", "session",
+    }
+)
+# And its last word: what an object calls the value it holds.
+_CODE_FIELDS = frozenset({"value", "values", "text", "data", "content", "result", "name", "id", "env", "raw", "current"})
+
+
+def _is_code_reference(value: str, kind: str, code: bool) -> bool:
+    """Whether a dotted name reads as code ("settings.DB_PASSWORD", "form.value", "Sequelize.STRING"),
+    not as a password of words joined by a dot. With a digit in it ("Summer.Sun25") only a last word
+    that names a password, a key or a type makes it code. With none, it is code where the label
+    reads as code (`code`, see _labeled_value), after a key label, or when a word of it is code."""
+    first, last = value.split(".")[0].lower(), value.rsplit(".", 1)[1]
+    if last.lower() in _NOT_A_SECRET_VALUE or _label_kind(last) is not None:
+        return True
+    if any(character.isdigit() for character in value):  # "this.password2", "connect(password=pw.password1)"
+        return (code or first in _CODE_OBJECTS) and _label_kind(last.rstrip("0123456789")) is not None
+    return code or kind != "PASSWORD" or len(first) == 1 or first in _CODE_OBJECTS or last.lower() in _CODE_FIELDS
+
+
 def _is_code_call(value: str) -> bool:
     """"os.getenv(", "env[": a name, dots allowed, then "(" or "["."""
     for index, character in enumerate(value):
@@ -1077,10 +1103,11 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
         return False  # "your_password", "YOUR-API-KEY", "enter-token"
     if quoted:
         return True
-    if _is_code_call(value) or _is_dotted_name(value):
+    dotted = _is_dotted_name(value)
+    if _is_code_call(value) or (dotted and _is_code_reference(value, kind, code)):
         return False  # "os.getenv(", "env[", "settings.DB_PASSWORD", "process.env.TOKEN"
-    if _is_identifier(value):
-        if code:
+    if dotted or _is_identifier(value):
+        if code and not dotted:
             return False  # a variable: "password = user_password", "connect(password=pw)"
         if colon and (not line_ends or (value[0].isupper() and _LABEL_WORD.search(value))):
             return False  # a type or prose: "password: PasswordField", "Password: see below"
