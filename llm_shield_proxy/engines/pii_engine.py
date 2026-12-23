@@ -130,6 +130,7 @@ INDIRECT_PROMPT_INJECTION_PATTERN: re.Pattern[str] = re.compile(
 _DASH_1_8 = r"[-\u2010-\u2014\u2212]"
 _DASH = r"[-\u02d7\u2010-\u2015\u2043\u2212\u30fc]"
 _DASHES_ADDED = ("\u02d7", "\u2015", "\u2043", "\u30fc")
+_AFTER_A_CARD = " -\u2010\u2011\u2012\u2013\u2014\u2212" + "".join(_DASHES_ADDED)  # _DASH, and a space
 
 # ASCII-only boundary assertions.
 
@@ -2691,6 +2692,20 @@ def _without_local_addresses(spans: List[_Span]) -> List[_Span]:
     return kept
 
 
+def _ending_on_a_digit(span: _Span) -> _Span:
+    """A card finding in text without the space or the dash the card pattern takes after the last
+    digit: they are no part of the card, and a stand-in for them would touch the next word.
+
+    Not done in the pattern, and not for a header, a URL, an identifier or an object key: the
+    rules there, and the search for a card that digits follow, depend on where the pattern ends.
+    """
+    start, _end, entity_type, matched = span
+    if entity_type != "CREDIT_CARD" or matched[-1:].isdigit():
+        return span
+    card = matched.rstrip(_AFTER_A_CARD) or matched
+    return start, start + len(card), entity_type, card
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -2746,7 +2761,8 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    return _without_local_addresses(completed)
+    spans = _without_local_addresses(completed)
+    return spans if formats_of_1_8 else [_ending_on_a_digit(span) for span in spans]
 
 
 def _without_allowed_values(
@@ -4028,6 +4044,8 @@ class PIIEngine:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
         spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
         if choices.allow:
+            # Compared as they now end: the space cut from a card is not something it grew past.
+            raw_spans = [_ending_on_a_digit(span) for span in raw_spans]
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
         return spans
 
