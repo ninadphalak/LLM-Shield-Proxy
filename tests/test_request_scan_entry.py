@@ -251,22 +251,26 @@ def test_a_post_list_root_is_refused_not_forwarded_when_the_scan_fails_closed(ht
 # Ordering in the catch-all: the breaker, FinOps and the watermark see scanned data only.
 
 
-def test_the_breaker_gets_digests_of_the_request_not_its_text(httpx_mock, vk):
+def _as_step(body: dict) -> dict:
+    """The request as an agent step: it ends in a tool result."""
+    return {**body, "messages": [*body["messages"], {"role": "tool", "tool_call_id": "c1", "content": "no row found"}]}
+
+
+def test_the_breaker_gets_a_digest_of_the_request_not_its_text(httpx_mock, vk):
     """The entry digests the request as received (keyed HMAC); the breaker never sees text."""
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
     seen: list = []
 
-    async def spy(session_id, digests, virtual_key_id, key):
-        seen.append((session_id, digests))
+    async def spy(session_id, step, virtual_key_id, key):
+        seen.append((session_id, step))
 
     with patch("llm_shield_proxy.api.main.record_breaker_step", side_effect=spy):
-        response = client.post("/v1/chat/completions", headers={**vk, "X-Session-ID": "s-1"}, json=_chat())
+        response = client.post("/v1/chat/completions", headers={**vk, "X-Session-ID": "s-1"}, json=_as_step(_chat()))
 
     assert response.status_code == 200
-    [(session_id, digests)] = seen
+    [(session_id, step)] = seen
     assert session_id == "s-1"
-    tool_digest, body_digest = digests
-    assert tool_digest == "" and len(body_digest) == 64
+    assert len(step) == 64
     assert EMAIL not in json.dumps(seen)
 
 
@@ -316,10 +320,10 @@ def _statuses(vk, session: str, mode: str, bodies: list) -> list:
 
 @pytest.mark.parametrize("mode", BREAKER_MODES)
 def test_the_breaker_trips_on_a_real_loop_in_every_masking_mode(httpx_mock, vk, hmac_secret, mode):
-    """Same body three times: the third is refused, as in 1.8.0, whatever the masking mode."""
+    """Same tool step three times: the third is refused, whatever the masking mode."""
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
 
-    assert _statuses(vk, f"loop-{mode}", mode, [_chat()] * 3) == [200, 200, 429]
+    assert _statuses(vk, f"loop-{mode}", mode, [_as_step(_chat())] * 3) == [200, 200, 429]
 
 
 @pytest.mark.parametrize("mode", BREAKER_MODES)
@@ -328,7 +332,7 @@ def test_the_breaker_does_not_trip_on_one_template_with_different_customers(http
     the breaker compares the request as received, so five customers are five steps."""
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
 
-    assert _statuses(vk, f"batch-{mode}", mode, [_template(email) for email in CUSTOMERS]) == [200] * 5
+    assert _statuses(vk, f"batch-{mode}", mode, [_as_step(_template(email)) for email in CUSTOMERS]) == [200] * 5
 
 
 @pytest.mark.parametrize("mode", BREAKER_MODES)
@@ -362,15 +366,15 @@ def test_the_breaker_compares_requests_as_received_under_fail_open_fallback(http
     )
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
 
-    assert _statuses(vk, "fo-batch", "SCRUB", [_template(email) for email in CUSTOMERS]) == [200] * 5
-    assert _statuses(vk, "fo-loop", "SCRUB", [_template(CUSTOMERS[0])] * 3) == [200, 200, 429]
+    assert _statuses(vk, "fo-batch", "SCRUB", [_as_step(_template(email)) for email in CUSTOMERS]) == [200] * 5
+    assert _statuses(vk, "fo-loop", "SCRUB", [_as_step(_template(CUSTOMERS[0]))] * 3) == [200, 200, 429]
     assert all(CUSTOMERS[0] not in request.content.decode() for request in httpx_mock.get_requests())
 
 
 def test_the_breaker_does_not_trip_on_the_json_rpc_branch_with_different_customers(httpx_mock, vk, monkeypatch):
     monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
-    bodies = [{**_template(email), "jsonrpc": "2.0"} for email in CUSTOMERS]
+    bodies = [{**_as_step(_template(email)), "jsonrpc": "2.0"} for email in CUSTOMERS]
 
     assert _statuses(vk, "jsonrpc-batch", "SYNTHETIC", bodies) == [200] * 5
 
@@ -381,19 +385,19 @@ def test_the_breaker_still_trips_on_a_loop_with_personal_data(httpx_mock, vk):
         httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
     headers = {**vk, "X-Session-ID": "loop-session-1"}
 
-    statuses = [client.post("/v1/chat/completions", headers=headers, json=_chat()).status_code for _ in range(3)]
+    statuses = [client.post("/v1/chat/completions", headers=headers, json=_as_step(_chat())).status_code for _ in range(3)]
 
     assert statuses == [200, 200, 429]
 
 
 @pytest.mark.parametrize("mode", ["STATELESS_CRYPTO"])
 def test_the_breaker_still_trips_when_tokens_are_encrypted(httpx_mock, vk, monkeypatch, mode):
-    """Encrypted tokens differ on every request; the breaker compares them as one token."""
+    """Encrypted tokens differ on every request; the breaker compares the request as received."""
     for _ in range(2):
         httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
     headers = {**vk, "X-Session-ID": "loop-session-2", "X-Shield-Masking-Mode": mode}
 
-    statuses = [client.post("/v1/chat/completions", headers=headers, json=_chat()).status_code for _ in range(3)]
+    statuses = [client.post("/v1/chat/completions", headers=headers, json=_as_step(_chat())).status_code for _ in range(3)]
 
     assert statuses == [200, 200, 429]
 
@@ -405,7 +409,7 @@ def test_the_breaker_still_trips_on_the_json_rpc_branch(httpx_mock, vk, monkeypa
     headers = {**vk, "X-Session-ID": "loop-session-3"}
 
     statuses = [
-        client.post("/v1/chat/completions", headers=headers, json=_chat(jsonrpc="2.0")).status_code for _ in range(3)
+        client.post("/v1/chat/completions", headers=headers, json=_as_step(_chat(jsonrpc="2.0"))).status_code for _ in range(3)
     ]
 
     assert statuses == [200, 200, 429]
@@ -416,7 +420,7 @@ def test_the_breaker_trip_audit_names_no_raw_session_id(httpx_mock, vk, audit):
         httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
     headers = {**vk, "X-Session-ID": SESSION_EMAIL}
 
-    statuses = [client.post("/v1/chat/completions", headers=headers, json=_chat()).status_code for _ in range(3)]
+    statuses = [client.post("/v1/chat/completions", headers=headers, json=_as_step(_chat())).status_code for _ in range(3)]
 
     assert statuses[-1] == 429
     tripped = [event for event in audit if event.get("event") == "CIRCUIT_BREAKER_TRIPPED"]
@@ -428,8 +432,8 @@ def test_finops_injects_usage_into_the_scanned_payload(httpx_mock, vk, monkeypat
     monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", True)
     seen: list = []
 
-    async def spy(session_id, digests, virtual_key_id, key):
-        seen.append((digests, key))
+    async def spy(session_id, step, virtual_key_id, key):
+        seen.append((step, key))
 
     httpx_mock.add_response(
         method="POST",
@@ -440,7 +444,7 @@ def test_finops_injects_usage_into_the_scanned_payload(httpx_mock, vk, monkeypat
 
     with patch("llm_shield_proxy.api.main.record_breaker_step", side_effect=spy):
         response = client.post(
-            "/v1/chat/completions", headers={**vk, "X-Session-ID": "s-2"}, json=_chat(stream=True)
+            "/v1/chat/completions", headers={**vk, "X-Session-ID": "s-2"}, json=_as_step(_chat(stream=True))
         )
 
     assert response.status_code == 200
@@ -448,10 +452,10 @@ def test_finops_injects_usage_into_the_scanned_payload(httpx_mock, vk, monkeypat
     assert sent["stream_options"] == {"include_usage": True}
     assert EMAIL not in json.dumps(sent)
     # The breaker compared the request as the client sent it, without the injection.
-    from llm_shield_proxy.security.circuit_breaker import request_digests
+    from llm_shield_proxy.security.circuit_breaker import request_step
 
-    [(digests, key)] = seen
-    assert digests == request_digests(_chat(stream=True), key)
+    [(step, key)] = seen
+    assert step and step == request_step(_as_step(_chat(stream=True)), key)
 
 
 def test_finops_keeps_a_client_stream_options_object(httpx_mock, vk, monkeypatch):
