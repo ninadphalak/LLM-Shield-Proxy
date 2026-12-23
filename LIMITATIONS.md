@@ -391,7 +391,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   customer as another one. List your own contact details in `REDACTION_ALLOW_VALUES`, or set
   `SYSTEM_PROMPT_VALUES=restore`. With `restore`, whoever reads the reply can get any value of the
   system prompt, and a text in a retrieved document can ask the model for one. Use it only
-  when the prompt holds no other person's data.
+  when the prompt holds no other person's data and no key or password.
+- Values in a tool description (every `description` and `title` inside `tools` and `functions`) are
+  replaced one way too. `TOOL_DESCRIPTION_VALUES=restore` restores them, with the same exposure:
+  whoever reads the reply can get any value of the tool descriptions, a key or password included.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
   every provider: Cohere, Bedrock and a provider this proxy does not know included. On a method
   other than POST, the reply is restored only when the request body carried values, as before.

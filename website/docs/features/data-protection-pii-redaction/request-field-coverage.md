@@ -67,20 +67,22 @@ virtual_keys:
 ```
 
 **What `restore` exposes.** Do not use it when the prompt holds other people's data, such as
-documents, tickets or customer records found by a search.
+documents, tickets or customer records found by a search, or a key or password: with `restore` those
+come back in the reply too.
 
 - The person who reads the reply can get any value of the system prompt back. Asking the model
   to repeat its instructions is enough.
 - In `STRUCTURAL_TAG` mode they can write `[EMAIL_1]` in a message and ask the model to repeat it.
-- A text in a retrieved document can ask the model to repeat a value, or to put it into a link or a
-  tool call. The value is then restored there. The check of image addresses applies to these
-  values, as to those of a user message. It does not read ordinary links.
+- A text in a retrieved document can ask the model to repeat a value, or to put it into a tool call.
+  The value is then restored there. A URL in the reply, such as a link or an image address, shows a
+  placeholder instead of the value, unless the request held that URL
+  ([security](../../security.md)).
 - With a session id, the values stay restorable for the rest of the session, also on a turn whose
   prompt no longer holds them, and after the setting is changed back. Do not share one session
   between end users.
 
-**What stays the same with `restore`.** Values from tool descriptions, `user` and
-`safety_identifier` are still not restored. `SCRUB` and `HMAC` restore nothing. A stream field that
+**What stays the same with `restore`.** Values from `user` and `safety_identifier` are still not
+restored. Tool descriptions have [a setting of their own](#values-of-a-tool-description). `SCRUB` and `HMAC` restore nothing. A stream field that
 the proxy does not restore for a user's value, such as the text of Cohere's own stream, keeps the
 stand-in. The setting has no effect on `/v1/guard/redact`, where the caller decides which texts it sends
 back to be restored.
@@ -173,14 +175,40 @@ with `ENABLE_DEEP_PAYLOAD_REDACTION` on or off (`toolConfig` since 1.13.0; befor
 setting on), unless an operator listed the field in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`.
 
 Values redacted out of that text in `tools` and `functions` are **not restored** into the reply. If the model
-repeats the placeholder, the client receives the placeholder. The exception is a value
-the caller also sent on a restorable path, such as their own message: restoring it
-discloses nothing the caller did not send, and it keeps a single placeholder for a
-single value.
+repeats the placeholder, the client receives the placeholder. A value the caller also sent on a
+restorable path, such as their own message, gets a second placeholder there, and that one is
+restored: it discloses nothing the caller did not send. `TOOL_DESCRIPTION_VALUES` changes this: see
+[Values of a tool description](#values-of-a-tool-description). Two places are
+exceptions, whose values are restored whatever the setting says: Bedrock Converse's `toolConfig`, and
+the tools of a Messages batch item (`requests[].params.tools`).
 
 Values the model can send back as tool arguments stay restorable: `enum`, `const`,
 `default` and `examples`. Tool arguments are rehydrated, so the application still
 receives a value its schema allows.
+
+### Values of a tool description
+
+The setting `TOOL_DESCRIPTION_VALUES`, for the whole proxy or per role, says what the reply holds
+when the model repeats a value of a tool's `description`, or of a `description` or `title` in its
+schema:
+
+| Value | What the reader of the reply sees |
+| :--- | :--- |
+| `one_way` (default) | The stand-in. |
+| `restore` | The value, as for a value from a user message. |
+
+Any other word stops the start. The provider gets a stand-in either way.
+
+**What `restore` exposes.** The same as for [a system prompt](#values-of-a-system-prompt): the
+person who reads the reply can get any value of the tool descriptions back by asking the model to
+repeat them, and a text in a retrieved document can ask the model to put one into a tool
+call. A URL in the reply shows a placeholder, as described there. With a session id, the values stay
+restorable for the rest of the session. Do not use it when the descriptions hold other people's data, or a key or password: those come back too.
+
+`SYSTEM_PROMPT_VALUES` and `TOOL_DESCRIPTION_VALUES` are independent: each one covers its own text
+only. `SCRUB` and `HMAC` restore nothing. On the Envoy listener the value for the whole proxy
+applies. The setting has no effect on `/v1/mcp`: a tool description there comes from the MCP
+server's reply, not from the request.
 
 ## Identifiers, type tags and media
 
@@ -909,5 +937,5 @@ detection in it is written as `[key]`.
   `tests/test_request_header_allowlist.py`
 - `benchmarks/payload_walk_latency.py`
 - `tests/test_pii_engine.py`
-- `tests/test_tool_definition_redaction.py`, `tests/test_every_request_field_is_read.py`,
+- `tests/test_tool_definition_redaction.py`, `tests/test_tool_description_values.py`, `tests/test_every_request_field_is_read.py`,
   `tests/test_text_files_in_any_script_are_scanned.py`

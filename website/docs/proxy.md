@@ -157,7 +157,7 @@ phone number can be a real one. If your prompt holds contact details, choose one
   so list every spelling the prompt uses. The provider then sees these values.
 - Set `SYSTEM_PROMPT_VALUES=restore` when the prompt holds only your company's own data. The
   provider sees stand-ins and the reply has the real values. Do not use it when the prompt holds other
-  people's data, such as documents found by a search: the end user can get back any value that
+  people's data, such as documents found by a search, or a key or password: the end user can get back any value that
   stands in the system prompt.
 
 More: [Values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
