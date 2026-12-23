@@ -186,44 +186,49 @@ digits pass that check too. Timestamps do not. To send such an id unchanged, lis
 `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. That has no effect inside an Anthropic `tool_use` input or
 in a JSON-RPC body.
 
-In a request body, a number is left as sent only in the places below. A place is the full path from the top
-of the body. A field with the same name in a message, a tool call's input, a tool result or `metadata` is
-data, and its numbers are checked. The same places count inside an `extra_body` object.
+In a request body, a number is left as sent only at the places the request format of the route defines. The
+format comes from the path the client called, never from the body. The places of one format apply on that
+format's routes only: a setting of another provider in a chat body is data. On a route that is not in this
+table, every number is checked.
 
-This is one list for all supported request formats together, and it applies on every provider route, because
-OpenAI-compatible gateways accept other providers' settings on the same route. A number at one of these places
-is sent as it is whichever route the request uses. A provider's name below says which format defines a place,
-not where the place applies.
+A place is the full path from the top of the body. A field with the same name in a message, a tool call's
+input, a tool result or `metadata` is data, and its numbers are checked. In a **schema**, the numbers left as
+sent are those below `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `default`,
+`const`, `enum`, `example`, `examples`, or a length or count limit (`maxLength`, `minItems` and the like).
+In **tools**, every number is.
 
-- **Settings.** A number directly under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
-  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in one of these objects:
-  - the body itself, `reasoning`, `thinking`, `options` (Ollama), `parameters` (Vertex predict, TGI);
-  - `generationConfig` and its `thinkingConfig` (Gemini);
-  - `inferenceConfig`, `textGenerationConfig`, `imageGenerationConfig`, `additionalModelRequestFields`, and in
-    the last one `thinking`, `reasoning_config` and `inferenceConfig` (Bedrock).
-- **Tool definitions.** Every number in `tools` and `functions` of the body.
-- **Schemas.** A number below `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`,
-  `default`, `const`, `enum`, `example`, `examples`, or a length or count limit (`maxLength`, `minItems` and
-  the like), in one of these schemas:
-  - `response_format` below `json_schema`, `schema` or `value`, `text.format.schema`,
-    `output_config.format.schema`, `output_format.schema`, `format` (Ollama), `guided_json`,
-    `structured_outputs.json`, `json_schema`, `parameters.grammar.value`;
-  - in `generationConfig`: `responseSchema`, `responseJsonSchema`, `_responseJsonSchema`,
-    `responseFormat.text.schema`;
-  - `toolConfig.tools[].toolSpec.inputSchema.json`, and in `additionalModelRequestFields`
-    `tools[].input_schema` and `output_config.format.schema`;
-  - the tools in a Responses input item of type `mcp_list_tools`, `tool_search_output` or `additional_tools`.
-- **Token ids.** A number that is the whole `input` or `prompt`, or is in a list there, or in a list in that list.
+| Route ends in | Numbers | Tools | Schemas |
+| :--- | :--- | :--- | :--- |
+| `chat/completions` | `seed`, `n`, `max_tokens`, `max_completion_tokens`, `top_k`, `logprobs`, `top_logprobs` | `tools`, `functions` | `response_format` below `json_schema`, `schema` or `value`, `structured_outputs.json`, `guided_json` |
+| `completions` | as chat, and `prompt` as a number, a list of numbers or lists of numbers (token ids) | | as chat |
+| `responses`, `responses/input_tokens`, `responses/compact` | `seed`, `max_output_tokens`, `top_logprobs` | `tools` | `text.format.schema`; the tool schemas in an input item of type `mcp_list_tools`, `tool_search_output` or `additional_tools` |
+| `embeddings` | `dimensions`, and `input` as a number, a list of numbers or lists of numbers (token ids) | | |
+| `completion` (llama.cpp) | `seed`, `top_k`, and `prompt` as above | | `json_schema` |
+| `v1/messages`, `v1/messages/count_tokens`, Vertex `publishers/anthropic/models/...:rawPredict`, Bedrock `invoke` of an Anthropic model | `max_tokens`, `top_k`, `thinking.budget_tokens` | `tools` | `output_config.format.schema`, `output_format.schema` |
+| `v1/messages/batches` | the same, below `requests[].params` | | the same, and `tools[].input_schema`, below `requests[].params` |
+| `:generateContent`, `:streamGenerateContent`, `:countTokens` | `generationConfig.seed` | `tools` | in `generationConfig`: `responseSchema`, `responseJsonSchema`, `_responseJsonSchema`, `responseFormat.text.schema` |
+| `:batchGenerateContent` | the same, below `batch.input_config.requests.requests[].request` | | the same, and the schemas in `tools[].functionDeclarations[]`, below that path |
+| Bedrock `converse`, `converse-stream` | in `additionalModelRequestFields`: `seed`, `max_tokens`, `top_k`, `thinking.budget_tokens`, `reasoning_config.budget_tokens` | | `toolConfig.tools[].toolSpec.inputSchema.json`; in `additionalModelRequestFields`: `tools[].input_schema`, `output_config.format.schema`, `output_format.schema` |
+| Bedrock `invoke` of an Amazon model | `imageGenerationConfig.seed` | | `toolConfig.tools[].toolSpec.inputSchema.json` |
+| Cohere `v1/chat`, `v2/chat` | `seed`, `max_tokens` | `tools` | `response_format` below `json_schema` or `schema` |
+| Ollama `api/chat`, `api/generate`, `api/embeddings` | `options.seed`, `options.top_k` | `tools` | `format` |
+| `generate`, `generate_stream` (TGI), Vertex `:predict` | `parameters.seed`, `parameters.top_k` | | `parameters.grammar.value` |
 
-The Gemini names count in snake case too (`generation_config`). The settings and schemas of an Anthropic
-batch (`requests[].params`), a Gemini batch (`batch.input_config.requests.requests[].request`) and a Gemini
-token count (`generateContentRequest`) are at the same places below those bodies, with the input schemas of
-their tools. In a JSON-RPC body the places are the tool schemas in a `tools/list` result and in
-`sampling/createMessage`, `requestedSchema` in `elicitation/create`, and a plain `id`.
+On the four OpenAI-shaped routes at the top the same places count inside `extra_body`. The Gemini names count in
+snake case too (`generation_config`), and a Gemini token count has the same places below
+`generateContentRequest`, with the schemas of its tools. Bedrock `invoke` has the format of the model the path
+names; with any other model, or an ARN that does not name one, every number is checked.
 
-In a JSON-RPC body on a provider route, an `id` that is a string, a number or null and a `method` that is a
-string are sent as written, also when they hold an email address or a card number: the reply has to carry the
-same id. An object or a list under `id` or `method` is scanned like any other.
+Settings of other providers that gateways accept on the chat route, such as `thinking.budget_tokens`, are small
+numbers and go out as sent: only a card number is replaced. A long random `seed` can pass the card check. The
+format's own `seed` above is safe; a `seed` under another provider's path (`options.seed` or
+`generationConfig.seed` on the chat route) is not.
+
+In a JSON-RPC body on a provider route the places are the tool schemas in a `tools/list` result and in
+`sampling/createMessage`, `requestedSchema` in `elicitation/create`, and a plain `id`. An `id` that is a
+string, a number or null and a `method` that is a string are sent as written, also when they hold an email
+address or a card number: the reply has to carry the same id. An object or a list under `id` or `method` is
+scanned like any other.
 
 A card number in any other scanned place is replaced. With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, fields the
 proxy does not recognise are not scanned, numbers included. If a provider defines a seed or a schema elsewhere, a number

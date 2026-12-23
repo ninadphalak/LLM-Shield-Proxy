@@ -1,12 +1,14 @@
 """A number is left as sent only at a place a request format defines as a setting or a schema.
 
-The place is the full path from the real request body, never the name of the key. A tool call's
+The place is the full path from the real request body, never the name of the key, and the format is
+that of the route, never of the body. A tool call's
 input, a tool result, metadata, message content and an object that only looks like a body are data:
 a card number sent there as an integer is replaced.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import re
@@ -18,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, settings
-from llm_shield_proxy.engines import request_walk
+from llm_shield_proxy.engines import request_scan, request_walk
 from llm_shield_proxy.engines.pii_engine import NO_NUMBER_SCAN_KEYS, pii_engine
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 from llm_shield_proxy.engines.vault import Vault
@@ -95,16 +97,27 @@ SETTINGS = {
     "logit_bias": {"50256": -100, "15043": 2.5},
 }
 
-ORDINARY: Dict[str, Dict[str, Any]] = {
-    "chat": {
+# A route of every request format.
+ROUTES = {
+    "openai chat": "/v1/chat/completions", "openai completions": "/v1/completions",
+    "openai responses": "/v1/responses", "openai embeddings": "/v1/embeddings", "llama.cpp completion": "/completion",
+    "anthropic": "/v1/messages", "anthropic batch": "/v1/messages/batches",
+    "gemini": "/v1beta/models/g:generateContent", "gemini batch": "/v1beta/models/g:batchGenerateContent",
+    "bedrock converse": "/model/us.anthropic.claude-v1:0/converse", "amazon": "/model/amazon.nova-canvas-v1:0/invoke",
+    "cohere": "/v1/chat", "ollama": "/api/chat", "tgi, vertex predict": "/generate",
+}
+
+# Ordinary bodies, each with its format.
+ORDINARY: Dict[str, Tuple[str, Dict[str, Any]]] = {
+    "chat": ("openai chat", {
         "model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], **SETTINGS, "max_completion_tokens": 9000,
         "response_format": {"type": "json_schema", "json_schema": {"name": "a", "schema": SCHEMA}},
         "tools": [{"type": "function", "function": {"name": "f", "parameters": SCHEMA}}],
         "functions": [{"name": "f", "parameters": SCHEMA}],
         "extra_body": {"seed": CARD, "top_k": 40, "guided_json": SCHEMA},
-    },
-    "responses": {
-        "model": "gpt-4.1", "max_output_tokens": 256, "reasoning": {"effort": "low", "max_tokens": CARD},
+    }),
+    "responses": ("openai responses", {
+        "model": "gpt-4.1", "max_output_tokens": 256, "reasoning": {"effort": "low"}, "seed": CARD,
         "input": [
             {"type": "mcp_list_tools", "id": "m", "server_label": "s", "tools": [{"name": "f", "input_schema": SCHEMA}]},
             {"type": "tool_search_output", "tools": [
@@ -113,42 +126,42 @@ ORDINARY: Dict[str, Dict[str, Any]] = {
             ]},
         ],
         "text": {"format": {"type": "json_schema", "name": "a", "schema": SCHEMA}},
-    },
-    "embeddings": {"model": "e", "input": "hi", "dimensions": 256},
-    "token ids": {"model": "e", "input": [CARD, 15043]},
-    "lists of token ids": {"model": "e", "prompt": [[CARD, 15043]], "input": [[CARD]]},
-    "anthropic": {
+    }),
+    "embeddings": ("openai embeddings", {"model": "e", "input": "hi", "dimensions": 256}),
+    "token ids": ("openai embeddings", {"model": "e", "input": [CARD, 15043]}),
+    "lists of token ids": ("openai completions", {"model": "e", "prompt": [[CARD, 15043]]}),
+    "anthropic": ("anthropic", {
         "model": "c", "max_tokens": 1024, "messages": [{"role": "user", "content": "hi"}],
         "thinking": {"type": "enabled", "budget_tokens": 2048}, "tools": [{"name": "f", "input_schema": SCHEMA}],
         "output_config": {"format": {"type": "json_schema", "schema": SCHEMA}},
-    },
-    "gemini": {
+    }),
+    "gemini": ("gemini", {
         "contents": [{"parts": [{"text": "hi"}]}],
         "generationConfig": {"seed": CARD, "topK": 40, "responseSchema": SCHEMA, "thinkingConfig": {"thinkingBudget": 1}},
         "tools": [{"functionDeclarations": [{"name": "f", "parameters": SCHEMA}]}],
-    },
-    "gemini batch": {"batch": {"input_config": {"requests": {"requests": [{"request": {
+    }),
+    "gemini batch": ("gemini batch", {"batch": {"input_config": {"requests": {"requests": [{"request": {
         "contents": [{"parts": [{"text": "hi"}]}], "generationConfig": {"seed": CARD, "responseSchema": SCHEMA},
-        "tools": [{"functionDeclarations": [{"name": "f", "parameters": SCHEMA}]}]}}]}}}},
-    "anthropic batch": {"requests": [{"custom_id": "a", "params": {
-        "model": "c", "max_tokens": 9, "seed": CARD, "messages": [{"role": "user", "content": "hi"}],
-        "tools": [{"name": "f", "input_schema": SCHEMA}]}}]},
-    "converse": {
+        "tools": [{"functionDeclarations": [{"name": "f", "parameters": SCHEMA}]}]}}]}}}}),
+    "anthropic batch": ("anthropic batch", {"requests": [{"custom_id": "a", "params": {
+        "model": "c", "max_tokens": 9, "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"name": "f", "input_schema": SCHEMA}]}}]}),
+    "converse": ("bedrock converse", {
         "messages": [{"role": "user", "content": [{"text": "hi"}]}],
         "inferenceConfig": {"maxTokens": 2048, "temperature": 0.5},
         "additionalModelRequestFields": {"seed": CARD, "top_k": 200, "tools": [{"name": "f", "input_schema": SCHEMA}]},
         "toolConfig": {"tools": [{"toolSpec": {"name": "f", "inputSchema": {"json": SCHEMA}}}]},
-    },
-    "cohere": {
+    }),
+    "cohere": ("cohere", {
         "message": "hi", "seed": CARD, "max_tokens": 100,
         "tools": [{"name": "f", "parameter_definitions": {"code": {"type": "int", "default": CARD}}}],
         "response_format": {"type": "json_object", "schema": SCHEMA},
-    },
-    "ollama": {
+    }),
+    "ollama": ("ollama", {
         "model": "l", "messages": [{"role": "user", "content": "hi"}], "format": SCHEMA,
         "options": {"seed": CARD, "num_ctx": 4096, "top_k": 40},
-    },
-    "vertex predict": {"instances": [{"prompt": "hi"}], "parameters": {"seed": CARD, "sampleCount": 1}},
+    }),
+    "vertex predict": ("tgi, vertex predict", {"instances": [{"prompt": "hi"}], "parameters": {"seed": CARD, "sampleCount": 1}}),
 }
 
 
@@ -168,9 +181,9 @@ def vk(monkeypatch):
     return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
 
-def _sent(httpx_mock, vk, body: Any) -> str:
-    httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []})
-    response = client.post("/v1/chat/completions", headers=vk, content=json.dumps(body))
+def _sent(httpx_mock, vk, body: Any, request_format: str = "openai chat") -> str:
+    httpx_mock.add_response(method="POST", json={"choices": []})
+    response = client.post(ROUTES[request_format], headers=vk, content=json.dumps(body))
     assert response.status_code == 200, response.text
     return httpx_mock.get_requests()[-1].content.decode()
 
@@ -219,7 +232,8 @@ def test_a_json_rpc_tool_call(httpx_mock, vk, form):
 @pytest.mark.parametrize("name", ORDINARY)
 def test_settings_and_schemas_are_forwarded_as_sent(httpx_mock, vk, monkeypatch, name, deep):
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
-    assert json.loads(_sent(httpx_mock, vk, ORDINARY[name])) == ORDINARY[name]
+    request_format, body = ORDINARY[name]
+    assert json.loads(_sent(httpx_mock, vk, body, request_format)) == body
 
 
 @pytest.mark.parametrize(
@@ -269,7 +283,7 @@ def test_a_structural_key_of_the_body_is_not_scanned_with_the_deep_walk_off(http
 
 def test_a_structural_key_holds_no_card_number_in_the_body_either(httpx_mock, vk):
     body = {**_message(), "index": CARD, "generationConfig": {"type": CARD, "seed": CARD}}
-    sent = json.loads(_sent(httpx_mock, vk, body))
+    sent = json.loads(_sent(httpx_mock, vk, body, "gemini"))
     assert (sent["index"], sent["generationConfig"]) == ("[CREDIT_CARD_1]", {"type": "[CREDIT_CARD_1]", "seed": CARD})
 
 
@@ -281,59 +295,78 @@ def test_ordinary_numbers_under_structural_keys_are_forwarded_as_sent(httpx_mock
 
 BOUNDS = {"properties": {"code": {"maximum": CARD, "default": CARD, "enum": [CARD]}}}
 
-# Every place the walk may trust, written out by hand from the providers' API references, `[]` for an
-# item of a list. A new one has to be added here too.
-_GEMINI_SETTINGS = [
-    f"{config}{path}" for config in ("generationConfig", "generation_config")
-    for path in ("", ".thinkingConfig", ".thinking_config")
-]
-_GEMINI_SCHEMAS = [
-    f"{config}.{path}" for config in ("generationConfig", "generation_config")
-    for path in (
+# Every place the walk may trust, by format, written out by hand from the providers' API references, `[]`
+# for an item of a list. A new one has to be added here too.
+_GEMINI_CONFIG = {
+    "number": ["seed"],
+    "schema": [
         "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema",
         "responseFormat.text.schema", "response_format.text.schema",
-    )
-]
-_GEMINI_TOOL_SCHEMAS = [
-    f"tools[].{declarations}[].{schema}" for declarations in ("functionDeclarations", "function_declarations")
-    for schema in (
-        "parameters", "response", "parametersJsonSchema", "parameters_json_schema", "responseJsonSchema",
-        "response_json_schema",
-    )
-]
-_IN_BODY = {
-    "settings": [
-        "", "reasoning", "thinking", *_GEMINI_SETTINGS, "inferenceConfig", "textGenerationConfig",
-        "imageGenerationConfig", "additionalModelRequestFields", "additionalModelRequestFields.thinking",
-        "additionalModelRequestFields.reasoning_config", "additionalModelRequestFields.inferenceConfig", "options",
-        "parameters",
     ],
-    "schema": [
-        "response_format.json_schema", "response_format.schema", "response_format.value", "text.format.schema",
-        "input[mcp_list_tools].tools[].input_schema",
-        "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
-        "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
-        "output_config.format.schema", "output_format.schema", *_GEMINI_SCHEMAS,
-        "toolConfig.tools[].toolSpec.inputSchema.json", "additionalModelRequestFields.tools[].input_schema",
-        "additionalModelRequestFields.output_config.format.schema", "format", "structured_outputs.json",
-        "guided_json", "json_schema", "parameters.grammar.value",
-    ],
-    "tools": ["tools", "functions"],
-    "tokens": ["prompt", "prompt[]", "prompt[][]", "input", "input[]", "input[][]"],
 }
-_GEMINI_BODIES = (
-    "generateContentRequest", "batch.input_config.requests.requests[].request",
-    "batch.inputConfig.requests.requests[].request",
+_GEMINI = [
+    (kind, f"{config}.{path}")
+    for config in ("generationConfig", "generation_config") for kind, paths in _GEMINI_CONFIG.items() for path in paths
+]
+_GEMINI_NESTED = [
+    *_GEMINI,
+    *(("schema", f"tools[].{declarations}[].{schema}")
+      for declarations in ("functionDeclarations", "function_declarations")
+      for schema in ("parameters", "response", "parametersJsonSchema", "parameters_json_schema", "responseJsonSchema",
+                     "response_json_schema")),
+]
+_CHAT_NUMBERS = ["seed", "n", "max_tokens", "max_completion_tokens", "top_k", "logprobs", "top_logprobs"]
+_OPENAI_SCHEMAS = [
+    "response_format.json_schema", "response_format.schema", "response_format.value", "structured_outputs.json",
+    "guided_json",
+]
+
+
+def _rows(**kinds: list[str]) -> list[Tuple[str, str]]:
+    return [(kind, path) for kind, paths in kinds.items() for path in paths]
+
+
+def _in(body: str, rows: list[Tuple[str, str]]) -> list[Tuple[str, str]]:
+    return [(kind, f"{body}.{path}") for kind, path in rows]
+
+
+_ANTHROPIC = _rows(
+    number=["max_tokens", "top_k", "thinking.budget_tokens"],
+    schema=["output_config.format.schema", "output_format.schema"],
 )
-TRUSTED_PLACES = {
-    *((kind, path) for kind, paths in _IN_BODY.items() for path in paths),
-    *((kind, f"extra_body.{path}".rstrip(".")) for kind, paths in _IN_BODY.items() for path in paths),
-    ("settings", "requests[].params"), ("settings", "requests[].params.thinking"),
-    ("schema", "requests[].params.output_config.format.schema"), ("schema", "requests[].params.output_format.schema"),
-    ("schema", "requests[].params.tools[].input_schema"),
-    *(("settings", f"{body}.{path}") for body in _GEMINI_BODIES for path in _GEMINI_SETTINGS),
-    *(("schema", f"{body}.{path}") for body in _GEMINI_BODIES for path in _GEMINI_SCHEMAS + _GEMINI_TOOL_SCHEMAS),
+TRUSTED_PLACES: Dict[str, list[Tuple[str, str]]] = {
+    "openai chat": _rows(number=_CHAT_NUMBERS, tools=["tools", "functions"], schema=_OPENAI_SCHEMAS),
+    "openai completions": _rows(number=[*_CHAT_NUMBERS, "prompt", "prompt[]", "prompt[][]"], schema=_OPENAI_SCHEMAS),
+    "openai responses": _rows(
+        number=["seed", "max_output_tokens", "top_logprobs"], tools=["tools"],
+        schema=[
+            "text.format.schema", "input[mcp_list_tools].tools[].input_schema",
+            "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
+            "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
+        ]),
+    "openai embeddings": _rows(number=["dimensions", "input", "input[]", "input[][]"]),
+    "llama.cpp completion": _rows(number=["seed", "top_k", "prompt", "prompt[]", "prompt[][]"], schema=["json_schema"]),
+    "anthropic": [*_ANTHROPIC, ("tools", "tools")],
+    "anthropic batch": _in("requests[].params", [*_ANTHROPIC, ("schema", "tools[].input_schema")]),
+    "gemini": [*_GEMINI, ("tools", "tools"), *_in("generateContentRequest", _GEMINI_NESTED)],
+    "gemini batch": [
+        *_in("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
+        *_in("batch.inputConfig.requests.requests[].request", _GEMINI_NESTED),
+    ],
+    "bedrock converse": [
+        *_in("additionalModelRequestFields", [
+            *_ANTHROPIC, ("schema", "tools[].input_schema"), ("number", "seed"),
+            ("number", "reasoning_config.budget_tokens")]),
+        ("schema", "toolConfig.tools[].toolSpec.inputSchema.json"),
+    ],
+    "amazon": _rows(number=["imageGenerationConfig.seed"], schema=["toolConfig.tools[].toolSpec.inputSchema.json"]),
+    "cohere": _rows(number=["seed", "max_tokens"], tools=["tools"],
+                    schema=["response_format.json_schema", "response_format.schema"]),
+    "ollama": _rows(number=["options.seed", "options.top_k"], tools=["tools"], schema=["format"]),
+    "tgi, vertex predict": _rows(number=["parameters.seed", "parameters.top_k"], schema=["parameters.grammar.value"]),
 }
+for _name in [name for name in TRUSTED_PLACES if name.startswith("openai")]:
+    TRUSTED_PLACES[_name] = [*TRUSTED_PLACES[_name], *_in("extra_body", TRUSTED_PLACES[_name])]
 TRUSTED_RPC_PLACES = {
     (None, "schema", "result.tools[].inputSchema"), (None, "schema", "result.tools[].outputSchema"),
     ("sampling/createMessage", "schema", "params.tools[].inputSchema"),
@@ -365,48 +398,153 @@ def _at(path: str, value: Any) -> Any:
 
 
 # What each kind of place leaves as sent.
-LEFT_AS_SENT = {
-    "settings": {"seed": CARD, "top_k": 4}, "schema": BOUNDS, "tools": [{"name": "f", "parameters": BOUNDS}],
-    "tokens": CARD,
-}
-PLACES = sorted(TRUSTED_PLACES)
+LEFT_AS_SENT = {"number": CARD, "schema": BOUNDS, "tools": [{"name": "f", "parameters": BOUNDS}]}
+PLACES = [(name, kind, path) for name, rows in TRUSTED_PLACES.items() for kind, path in sorted(rows)]
 
 
-def _walked(body: Any) -> Any:
-    return pii_engine.redact_payload(copy.deepcopy(body), Vault(synthetic=False), max_depth=80)
+def _is_trusted(request_format: str, path: str) -> bool:
+    return any(
+        path == own or (kind != "number" and path.startswith((f"{own}.", f"{own}[")))
+        for kind, own in TRUSTED_PLACES[request_format]
+    )
+
+
+def _walked(body: Any, request_format: Any) -> Any:
+    return pii_engine.redact_payload(
+        copy.deepcopy(body), Vault(synthetic=False), max_depth=80, request_format=request_format
+    )
 
 
 def test_the_walk_trusts_the_places_written_here_and_no_other():
-    assert sorted(_trusted(request_walk.BODY)) == PLACES
+    assert {name: sorted(_trusted(body)) for name, body in request_walk.BODIES.items()} == {
+        name: sorted(rows) for name, rows in TRUSTED_PLACES.items()
+    }
     assert {
         (method, *found) for method, place in request_walk.RPC_PLACES.items() for found in _trusted(place)
     } == TRUSTED_RPC_PLACES
 
 
-@pytest.mark.parametrize(("kind", "path"), PLACES)
-def test_a_trusted_place_is_forwarded_as_sent(httpx_mock, vk, kind, path):
+@pytest.mark.parametrize(("request_format", "kind", "path"), PLACES)
+def test_a_trusted_place_is_forwarded_as_sent(httpx_mock, vk, request_format, kind, path):
     body = _at(path, LEFT_AS_SENT[kind])
+    assert json.loads(_sent(httpx_mock, vk, body, request_format)) == body
+
+
+@pytest.mark.parametrize("request_format", TRUSTED_PLACES)
+def test_a_place_of_another_format_is_data(vk, request_format):
+    checked = 0
+    for _, kind, path in PLACES:
+        if not _is_trusted(request_format, path):
+            checked += 1
+            assert _paths(_walked(_at(path, LEFT_AS_SENT[kind]), request_format)) == [], path
+    assert checked > 100
+
+
+def test_a_route_of_no_known_format_has_no_trusted_place(httpx_mock, vk, monkeypatch):
+    for _, kind, path in PLACES:
+        assert _paths(_walked(_at(path, LEFT_AS_SENT[kind]), None)) == [], path
+    for route in ("/v1/some/resource", "/v1/threads/t/messages", "/model/meta.llama3-v1:0/invoke"):
+        monkeypatch.setitem(ROUTES, "unknown", route)
+        for _, body in ORDINARY.values():
+            assert _paths(json.loads(_sent(httpx_mock, vk, body, "unknown"))) == []
+
+
+@pytest.mark.parametrize(("own", "body"), [
+    ("anthropic", {"model": "m", "max_tokens": 9, "messages": [], "thinking": {"type": "enabled", "budget_tokens": CARD}}),
+    ("gemini", {"contents": [], "generationConfig": {"seed": CARD}}),
+])
+def test_a_setting_of_another_provider_on_the_chat_route_is_data(httpx_mock, vk, own, body):
+    assert _paths(json.loads(_sent(httpx_mock, vk, body, "openai chat"))) == []
+    assert json.loads(_sent(httpx_mock, vk, body, own)) == body
+
+
+def test_the_body_does_not_choose_its_format(httpx_mock, vk):
+    names = {"format": "gemini", "request_format": "gemini", "path": ROUTES["gemini"], "route": ROUTES["gemini"]}
+    body = {**names, "contents": [], "generationConfig": {"seed": CARD}, "extra_body": {"generationConfig": {"seed": CARD}}}
+    assert _paths(json.loads(_sent(httpx_mock, vk, body, "openai chat"))) == []
+
+
+# Settings of other providers that gateways accept on the chat route, with values people send.
+GATEWAY_SETTINGS = {
+    "thinking": {"type": "enabled", "budget_tokens": 10000}, "reasoning": {"effort": "high", "max_tokens": 32000},
+    "reasoning_effort": "high", "generationConfig": {"seed": 42, "topK": 40, "thinkingConfig": {"thinkingBudget": 24576}},
+    "options": {"seed": 1234567890, "num_ctx": 131072, "top_k": 40}, "inferenceConfig": {"maxTokens": 64000},
+    "additionalModelRequestFields": {"top_k": 250, "thinking": {"type": "enabled", "budget_tokens": 63999}},
+    "safety_settings": [{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}], "top_k": 50,
+    "min_p": 0.05, "repetition_penalty": 1.1, "best_of": 1, "num_retries": 3, "timeout": 600, "max_input_tokens": 200000,
+    "provider": {"order": ["a", "b"], "max_price": {"prompt": 1, "completion": 2}}, "seed": 2**31 - 1,
+}
+
+
+def test_the_settings_gateways_accept_on_the_chat_route_are_forwarded_as_sent(httpx_mock, vk):
+    body = {**_message(), **GATEWAY_SETTINGS, "extra_body": GATEWAY_SETTINGS}
     assert json.loads(_sent(httpx_mock, vk, body)) == body
+
+
+@pytest.mark.parametrize(("path", "request_format"), [
+    *((route.strip("/"), name) for name, route in ROUTES.items()),
+    ("openai/deployments/x/chat/completions", "openai chat"), ("v1beta/openai/chat/completions", "openai chat"),
+    ("/chat/completions/", "openai chat"), ("v1/responses/input_tokens", "openai responses"),
+    ("anthropic/v1/messages", "anthropic"), ("v1/messages/count_tokens", "anthropic"),
+    ("v1/projects/p/locations/l/publishers/anthropic/models/claude:streamRawPredict", "anthropic"),
+    ("v1/projects/p/locations/l/publishers/mistralai/models/m:rawPredict", None),
+    ("v1/projects/p/locations/l/publishers/google/models/i:predict", "tgi, vertex predict"),
+    ("v1/tunedModels/t:countTokens", "gemini"), ("v1beta/models/g:embedContent", None),
+    ("model/arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-v1:0/converse-stream", "bedrock converse"),
+    ("model/us.anthropic.claude-v1:0/invoke-with-response-stream", "anthropic"),
+    ("model/amazon.titan-image-v1/invoke", "amazon"), ("model/meta.llama3/invoke", None),
+    ("v2/chat", "cohere"), ("v1/embed", None), ("api/generate", "ollama"), ("api/embeddings", "ollama"),
+    ("generate_stream", "tgi, vertex predict"),
+    ("v1/threads/t/messages", None), ("v1/moderations", None), ("v1/responses/resp_1", None),
+    ("v1/chat/completions/x", None), ("v1/xchat/completions2", None), ("", None), (None, None),
+])
+def test_the_format_of_a_route(path, request_format):
+    assert request_walk.request_format(path) == request_format
+
+
+def test_a_body_of_another_method_gets_the_format_of_its_route_too(httpx_mock, vk):
+    body = {"contents": [], "generationConfig": {"seed": CARD}}
+    for name, left in (("gemini", 1), ("openai chat", 0)):
+        httpx_mock.add_response(method="PUT", json={})
+        client.put(ROUTES[name], headers=vk, content=json.dumps(body))
+        assert len(_paths(json.loads(httpx_mock.get_requests()[-1].content))) == left
+
+
+@pytest.mark.parametrize(("path", "left"), [
+    ("/v1beta/models/g:generateContent?alt=sse", 1), ("/v1beta/models/g%3AgenerateContent", 1),
+    ("/v1/chat/completions?x=/v1beta/models/g:generateContent", 0), (None, 0)])
+def test_the_ext_proc_listener_reads_the_format_from_the_path(path, left):
+    body = json.dumps({"contents": [], "generationConfig": {"seed": CARD}}).encode()
+    scanned = request_scan.scan_request_sync(
+        route=request_scan.ROUTE_EXT_PROC, path=path, raw_body=body, vault=Vault(synthetic=False))
+    assert len(_paths(json.loads(scanned.content))) == left
+
+
+def test_the_scan_cache_gives_each_route_its_own_result(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    headers = {**vk, "X-Session-ID": "one-session"}
+    text = "Please write to marta.kowalczyk@example.org about the order of last week."
+    body = {"contents": [{"parts": [{"text": text}]}], "generationConfig": {"seed": CARD}}
+    for name, left in (("gemini", 1), ("openai chat", 0), ("gemini", 1), ("openai chat", 0)):
+        assert len(_paths(json.loads(_sent(httpx_mock, headers, body, name)))) == left
 
 
 @pytest.mark.parametrize("place", DATA_PLACES)
 def test_no_trusted_place_is_one_inside_data(vk, place):
     """The same paths below an object that is data: every number is replaced."""
-    for kind, path in PLACES:
+    for request_format, kind, path in PLACES:
         inner = _at(path, LEFT_AS_SENT[kind])
-        if isinstance(inner, dict):
-            assert _paths(_walked(DATA_PLACES[place]({"x": inner, **inner}))) == [], (kind, path)
+        assert _paths(_walked(DATA_PLACES[place]({"x": inner, **inner}), request_format)) == [], (request_format, path)
 
 
 def test_no_trusted_place_is_one_below_another(vk):
     """Settings and schema names chained in an order no format defines."""
-    known = {path for _, path in PLACES}
-    for outer_kind, outer in PLACES:
-        if outer_kind != "settings" or not outer:
-            continue
-        for kind, inner in PLACES:
-            if kind in ("settings", "schema") and inner and f"{outer}.{inner}" not in known:
-                assert _paths(_walked(_at(f"{outer}.{inner}", LEFT_AS_SENT[kind]))) == [], f"{outer}.{inner}"
+    for request_format, rows in TRUSTED_PLACES.items():
+        for outer in {path.rpartition(".")[0] for kind, path in rows if kind == "number"} - {""}:
+            for kind, inner in {(kind, path) for _, kind, path in PLACES if kind != "tools"}:
+                path = f"{outer}.{inner}"
+                if not _is_trusted(request_format, path):
+                    assert _paths(_walked(_at(path, LEFT_AS_SENT[kind]), request_format)) == [], (request_format, path)
 
 
 def _objects(value: Any, path: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]]:
@@ -420,21 +558,20 @@ def _objects(value: Any, path: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]
 @pytest.mark.parametrize("name", ORDINARY)
 def test_a_card_number_under_every_name_in_every_object_of_a_request(vk, name):
     """Planted in each object of the body in turn. What is left as sent is a setting or in a schema."""
-    schemas = [path for kind, path in PLACES if kind in ("schema", "tools")]
-    settings_places = {path for kind, path in PLACES if kind == "settings"}
-    for path in _objects(ORDINARY[name]):
-        body = copy.deepcopy(ORDINARY[name])
+    request_format, ordinary = ORDINARY[name]
+    for path in _objects(ordinary):
+        body = copy.deepcopy(ordinary)
         node = body
         for key in path:
             node = node[key]
         planted = {key: CARD for key in KEYS if key not in node}
         node.update(planted)
-        sent = _walked(body)
+        sent = _walked(body, request_format)
         for key in path:
             sent = sent[key]
         left = {key for key in planted if sent.get(key) == CARD}
         where = ""
-        node = ORDINARY[name]
+        node = ordinary
         for key in path:
             if isinstance(key, int):
                 kind = node[key].get("type") if where == "input" or where.endswith("extra_body.input") else None
@@ -442,10 +579,7 @@ def test_a_card_number_under_every_name_in_every_object_of_a_request(vk, name):
             else:
                 where += f".{key}" if where else key
             node = node[key]
-        if any(where == place or where.startswith((f"{place}.", f"{place}[")) for place in schemas):
-            continue
-        allowed = request_walk.NUMERIC_SETTING_KEYS if where in settings_places else frozenset()
-        assert left <= allowed, where
+        assert all(_is_trusted(request_format, f"{where}.{key}" if where else key) for key in left), where
 
 
 # The five ways in which the name of a key alone was enough in an earlier version of this rule.
@@ -476,6 +610,8 @@ _IN_MESSAGES = (
 )
 def test_the_name_of_a_key_alone_is_never_enough(httpx_mock, vk, monkeypatch, name, deep):
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
+    for request_format in TRUSTED_PLACES if deep else ("openai chat", "openai responses", "anthropic"):
+        assert _paths(_walked(A_NAME_ALONE[name], request_format)) == [], request_format
     assert _paths(json.loads(_sent(httpx_mock, vk, A_NAME_ALONE[name]))) == []
 
 
@@ -488,9 +624,13 @@ def test_a_number_that_is_a_whole_content_is_replaced(httpx_mock, vk):
 
 
 def test_a_number_that_is_the_whole_input_or_prompt_is_not_read(httpx_mock, vk):
-    # Documented in LIMITATIONS.md: numbers there are token ids. In data they are not.
-    for body in ({"input": CARD}, {"prompt": CARD}, {"input": [[CARD]]}):
-        assert json.loads(_sent(httpx_mock, vk, body)) == body
+    # Documented in LIMITATIONS.md: numbers there are token ids. In data, and on other routes, they are not.
+    for name, body in (
+        ("openai embeddings", {"input": CARD}), ("openai completions", {"prompt": CARD}),
+        ("openai embeddings", {"input": [[CARD]]}),
+    ):
+        assert json.loads(_sent(httpx_mock, vk, body, name)) == body
+        assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
     for data in ({"input": CARD}, {"prompt": CARD}, {"input": [[CARD]]}):
         assert _paths(json.loads(_sent(httpx_mock, vk, _message(messages=[], **data)))) == []
 
@@ -533,24 +673,28 @@ def test_an_elicitation_schema_is_forwarded_as_sent(httpx_mock, vk):
 def test_a_schema_goes_on_below_a_list(httpx_mock, vk, keyword):
     schema = {keyword: [{"const": CARD}, {"properties": {"a": {"maximum": CARD}}}]}
     body = {"contents": [], "generationConfig": {"responseSchema": schema}}
-    assert json.loads(_sent(httpx_mock, vk, body)) == body
+    assert json.loads(_sent(httpx_mock, vk, body, "gemini")) == body
 
 
 def test_an_input_item_whose_type_is_not_a_word_is_data(httpx_mock, vk):
-    sent = _sent(httpx_mock, vk, _item(type=["mcp_list_tools"], tools=[{"input_schema": BOUNDS}]))
+    sent = _sent(httpx_mock, vk, _item(type=["mcp_list_tools"], tools=[{"input_schema": BOUNDS}]), "openai responses")
     assert _paths(json.loads(sent)) == []
 
 
 def test_only_the_numbers_of_a_keyword_are_left_in_a_schema(httpx_mock, vk):
     schema = {"note": CARD, "parameters": {"card": CARD}, "schema": {"seed": CARD}, "properties": {"enum": CARD}}
-    for body in ({"contents": [], "generationConfig": {"responseSchema": schema}}, {**_message(), "format": schema}):
-        assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+    for name, body in (
+        ("gemini", {"contents": [], "generationConfig": {"responseSchema": schema}}),
+        ("ollama", {**_message(), "format": schema}),
+    ):
+        assert _paths(json.loads(_sent(httpx_mock, vk, body, name))) == []
 
 
 @pytest.mark.parametrize("value", [{"card": CARD}, [CARD], [{"seed": CARD}]])
 def test_a_setting_is_a_number_and_not_what_holds_one(httpx_mock, vk, value):
     body = {**_message(), "seed": value, "generationConfig": {"seed": value}, "options": {"top_k": value}}
-    assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+    for name in ("openai chat", "gemini", "ollama"):
+        assert _paths(json.loads(_sent(httpx_mock, vk, body, name))) == []
 
 
 def test_a_conversation_in_data_is_no_body_with_the_deep_walk_off(httpx_mock, vk, monkeypatch):
@@ -562,7 +706,7 @@ def test_a_conversation_in_data_is_no_body_with_the_deep_walk_off(httpx_mock, vk
 def test_an_object_as_a_schema_default_is_forwarded_as_sent(httpx_mock, vk):
     schema = {"type": "object", "default": {"seed": CARD, "index": CARD, "card": CARD}}
     body = {**_message(), "format": schema, "tools": [{"name": "f", "input_schema": schema}]}
-    assert json.loads(_sent(httpx_mock, vk, body)) == body
+    assert json.loads(_sent(httpx_mock, vk, body, "ollama")) == body
 
 
 def test_a_property_name_is_not_a_listed_key(httpx_mock, vk, monkeypatch):
@@ -581,7 +725,7 @@ def test_only_the_schemas_are_trusted_in_the_tools_of_a_token_count(httpx_mock, 
     monkeypatch.setattr(settings, "ENABLE_DEEP_PAYLOAD_REDACTION", deep)
     tools = [{"functionDeclarations": [{"name": "f", "parameters": BOUNDS}], "note": CARD}]
     body = {"generateContentRequest": {"contents": [{"parts": [{"text": "hi"}]}], "tools": tools}}
-    assert _paths(json.loads(_sent(httpx_mock, vk, body))) == [
+    assert _paths(json.loads(_sent(httpx_mock, vk, body, "gemini"))) == [
         f".generateContentRequest.tools.functionDeclarations.parameters.properties.code.{keyword}"
         for keyword in ("maximum", "default", "enum")
     ]
@@ -635,3 +779,29 @@ def test_a_name_in_no_list_gives_no_trust(httpx_mock, vk, name):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": data},
     ):
         assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
+
+
+@pytest.mark.parametrize(("path", "left"), [("/v1beta/models/g:generateContent", 1), ("/v1/chat/completions", 0)])
+@pytest.mark.parametrize("raw", [True, False])
+def test_the_ext_proc_stream_keeps_the_path_for_the_body(path, left, raw):
+    pytest.importorskip("grpclib", reason="ext_proc needs the ext-proc extra")
+    from llm_shield_proxy.api import ext_proc_pb as pb
+    from llm_shield_proxy.api import grpc_service
+
+    entry = pb.HeaderValue(key=":path", raw_value=path.encode()) if raw else pb.HeaderValue(key=":path", value=path)
+    data = json.dumps({"contents": [], "generationConfig": {"seed": CARD}}).encode()
+    messages = [
+        pb.ProcessingRequest(request_headers=pb.HttpHeaders(headers=pb.HeaderMap(headers=[entry]))),
+        pb.ProcessingRequest(request_body=pb.HttpBody(body=data, end_of_stream=True)),
+    ]
+    answers: list[Any] = []
+
+    class Stream:
+        async def recv_message(self) -> Any:
+            return messages.pop(0) if messages else None
+
+        async def send_message(self, answer: Any) -> None:
+            answers.append(answer)
+
+    asyncio.run(grpc_service.ExtProcService().process(Stream()))  # type: ignore[arg-type]
+    assert len(_paths(json.loads(answers[-1].request_body.response.body_mutation.body))) == left
