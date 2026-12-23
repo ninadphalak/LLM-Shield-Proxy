@@ -2135,7 +2135,7 @@ _PHONE_WORDS = re.compile(
     r"(?:tele|cell|mobile|work|home|hand|office)?phones?(?:no|nr|num|number)?|"
     r"(?:tel|mob|mobile|cell|fax|contact)(?:no|nr|num|number)|"
     r"tel|t\u00e9l|mobile|mob|mbl|cel|celular|cellulare|mobiel|m[o\u00f3]vil|landline|msisdn|gsm|whatsapp|viber|imessage|"
-    r"wa\.me|fax|sms|dial|ring|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
+    r"wa\.me|fax|sms|dial|ring|call ?back number|(?:we|i) (?:can |should )?text|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
     r"(?:handy|mobil|mobilfunk|telefon|telefoon|fax|ruf)(?:nr|nummer)|mobil|"
     r"t[e\u00e9]l[e\u00e9](?:f|ph)[o\u00f3]+n[a-z]{0,9}|"
     # Not "rpc call took 1204500 us", "call_id", "cell_count" or "contact center", but "contact center: ".
@@ -2175,7 +2175,7 @@ _NUMBER_WORDS = re.compile(
     r"(?:policy|insurance|routing)[ _-]?(?:no|num|number)|acct|bank account|account[ _]?(?:no|num|number|id)|iban|"
     r"konto(?:nr|nummer)?|a/c|cuenta|num[e\u00e9]ro de compte|"
     # The words before a number only, or alone in a heading: "an account of 1204500 rows" is none.
-    r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
+    r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|?\t\r\n]|\Z))|"
     # In JSON, over a list, one level down, or with a name before the number in the string.
     r"(?:account|nhs|nir|rut|cpr)\\?\" ?: ?(?:\{ ?\\?\"(?:value|number|raw|formatted|digits)\\?\" ?: ?)?[^:\n]{0,32}\Z|"
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![" + _LATIN + r"])"
@@ -2185,7 +2185,7 @@ _NUMBER_WORDS = re.compile(
 # words themselves, where one of them can be. Short parts end a word, for speed.
 _WORD_PART = re.compile(
     r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
-    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
+    r"fax|sms|dial|ring(?![a-z])|we text|i text|we can text|i can text|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
     r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
     r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|\u260e|\u260f|\u2706|\U0001f4de|\U0001f4f1|\U0001f4f2|"
     r"ssn|ss ?\#|ss[ _]?n|soc|s\.s\.|security|sin(?![a-z])|tin(?![a-z])|ein(?![a-z])|w-?9|w-?2|1099|tax|irs|steuer|national|nummer|personnr|"
@@ -2304,12 +2304,82 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
     return found
 
 
+# A short message that answers a question ("What is your SSN?" - "536228147"), as the detectors read
+# it -> the word sets of which the question holds a word (_asking). Set for a request (answers_in).
+_ANSWERS: contextvars.ContextVar[Dict[str, frozenset[Any]]] = contextvars.ContextVar("answers", default={})
+# Longer than this, a message says itself what its numbers are.
+_MAX_ANSWER_CHARS = 60
+_SEVEN_DIGITS = re.compile(r"(?:\d\D*){7}")
+# The end of a question that is read. The question of a long message stands near its end.
+_MAX_QUESTION_CHARS = 2_000
+
+
+_SENTENCE = re.compile(r".+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
+_REQUEST = re.compile(
+    r"(?i)\b(?:(?<!not )(?<!n't )need(?:ed)?|please|provide|enter|confirm|share|(?:send|give|tell) (?:me|us)|missing|required|"
+    r"(?:do not|don't) have)\b"
+)
+# A question that points at the sentence before it: "I need your SSN. Can you share it?"
+_POINTS_BACK = re.compile(
+    r"(?i)\b(?:it|that|this|them|one|those|these|again|the (?:number|digits)|ready)\b|"
+    r"^(?:can|could|would|will) you (?:please )?(?:share|send|provide|enter|tell)\b"
+)
+_LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
+
+
+def _asking(text: str) -> str:
+    """The sentences of `text` that ask for something ("Your phone plan is active. How many minutes
+    did you use?" asks for no phone number). When none does, those that hold no value of their own:
+    "Member ID:", but not "Tax 1204500"."""
+    sentences = [sentence.strip() for sentence in _SENTENCE.findall(text) if sentence.strip()]
+    asking: Set[int] = set()
+    in_list = False  # of the items after "Please provide:"
+    for at, sentence in enumerate(sentences):
+        question = sentence.endswith(("?", "\uff1f"))
+        asks = question or _REQUEST.search(sentence) is not None
+        in_list = in_list and _LIST_ITEM.match(sentence) is not None
+        if asks or in_list:
+            asking.add(at)
+        if question and at and _POINTS_BACK.search(sentence) is not None:
+            asking.add(at - 1)
+        in_list = in_list or (asks and sentence.endswith(":"))
+    if not asking:
+        return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
+    return "\n".join(sentences[at] for at in sorted(asking))
+
+
+@contextmanager
+def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
+    """Read the (question, answer) `turns` of a request together: a number that is most of a short
+    answer is judged by the words of the question too."""
+    found: Dict[str, frozenset[Any]] = {}
+    for question, answer in turns:
+        if sum(len(text.strip()) for text in answer) > _MAX_ANSWER_CHARS or not any(map(_SEVEN_DIGITS.search, answer)):
+            continue
+        question = normalize_and_desmuggle(question[-_MAX_QUESTION_CHARS:])
+        if _WORD_PART.search(question.lower()) is None:
+            continue
+        question = _asking(question)
+        sets = {words for words in (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if words.search(question)}
+        for text in map(normalize_and_desmuggle, answer if sets else ()):
+            found[text] = found.get(text, frozenset()) | sets
+    if not found:
+        yield
+        return
+    reset = _ANSWERS.set({**_ANSWERS.get(), **found})
+    try:
+        yield
+    finally:
+        _ANSWERS.reset(reset)
+
+
 class _WordsAbout:
     """The words of one text that say what its numbers are. What is asked of the whole text (where
     such a word can be, and what is under a heading) is asked once, by the first number."""
 
     def __init__(self, text: str) -> None:
         self.text = text
+        self.asked = _ANSWERS.get().get(text, frozenset())
         # Where a word can be (_WORD_PART), in text order.
         self.places: Optional[List[int]] = None
         # _labeled_columns, for a number of nine digits and for any other.
@@ -2324,7 +2394,10 @@ class _WordsAbout:
         return self.places
 
     def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
-        """Whether a word of one of the sets is near text[start:end] (_near)."""
+        """Whether a word of one of the sets is near text[start:end] (_near), or in the question
+        that the text answers."""
+        if not self.asked.isdisjoint(word_sets):
+            return True
         places = self._places()
         at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
         if at == len(places) or places[at] >= end + _CONTEXT_AFTER:
@@ -4200,9 +4273,9 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        # The value of a field named like a password or a phone is read with its label, which the key
-        # of a cached scan does not hold.
-        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get():
+        # The value of a field named like a password or a phone is read with its label, and an answer
+        # with its question, which the key of a cached scan does not hold.
+        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or text in _ANSWERS.get():
             return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)
