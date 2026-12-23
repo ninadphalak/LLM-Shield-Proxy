@@ -810,27 +810,36 @@ class Vault:
 
         return True
 
+    def _joins(self, edge: str, neighbour: str, side: int, token: str) -> bool:
+        """Whether `neighbour`, next to the end `edge` of `token`, makes it part of a longer word.
+
+        A value beside a letter of another script is found in a request, so its stand-in there
+        has to be restored: "до555-010-7788". The rule never refuses more than `_is_word_char`,
+        which `tail_hold_length` asks. `side` is the end of the neighbour's NFKC form that
+        touches the token: -1 before it, 0 after it.
+        """
+        if not neighbour or not self._is_word_char(edge) or not self._is_word_char(neighbour):
+            return False
+        touching = unicodedata.normalize("NFKC", neighbour)[side]
+        if touching.isascii() and (touching.isalnum() or touching == "_"):
+            return True
+        if any(c in "0123456789@_" for c in token):
+            # A number, an address or a key: no word of any script holds it. The line above has
+            # the characters of the detectors' own boundary (pii_engine._ASCII_LEFT_BOUNDARY).
+            # Beside a digit of another script the restore is wider: a detector can take that
+            # digit into the value, here the value is put back beside it.
+            return False
+        # A plain word, such as a name: "Mark" is part of "Markéting", not of "для Markа".
+        edge_name, *names = (unicodedata.name(c, "") for c in (edge, touching, neighbour))
+        return not edge_name.startswith("LATIN") or touching.isdecimal() or any(n.startswith("LATIN") for n in names)
+
     def _is_boundary_safe_chars(self, before: str, after: str, token: str) -> bool:
-        """`_is_boundary_safe` given the characters around the match ('' at an edge)."""
-        if self._is_word_char(token[0]) and before and self._is_word_char(before):
-            return False
-        if self._is_word_char(token[-1]) and after and self._is_word_char(after):
-            return False
-        return True
+        """Whether `token` stands alone between these two characters ('' at an edge of the text)."""
+        return not self._joins(token[0], before, -1, token) and not self._joins(token[-1], after, 0, token)
 
     def _is_boundary_safe(self, text: str, start: int, end: int, token: str) -> bool:
-        """Ensures token match occurs at word boundaries to prevent sub-word collisions.
-
-        Supports multi-lingual and CJK (Chinese, Japanese, Korean) contexts without
-        falsely requiring whitespace between logographic characters.
-        """
-        if self._is_word_char(token[0]) and start > 0:
-            if self._is_word_char(text[start - 1]):
-                return False
-        if self._is_word_char(token[-1]) and end < len(text):
-            if self._is_word_char(text[end]):
-                return False
-        return True
+        """`_is_boundary_safe_chars` for the token at text[start:end]."""
+        return self._is_boundary_safe_chars(text[start - 1 : start] if start else "", text[end : end + 1], token)
 
     def rehydrate(
         self,
