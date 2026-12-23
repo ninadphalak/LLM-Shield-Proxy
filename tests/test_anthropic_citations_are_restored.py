@@ -142,8 +142,8 @@ def test_every_citation_type_gets_the_callers_values_back(httpx_mock, monkeypatc
     assert result["source"] == f"https://crm.example.com/u/{OTHER}"
     assert web["cited_text"] == f"Page about {EMAIL}" and web["title"] == f"Profile {EMAIL}"
     # In a stream, addresses, opaque references, ids, indices and unknown fields go back as sent.
-    # A whole reply is restored in every string.
-    assert web["url"] == (sent[4]["url"] if stream else sent[4]["url"].replace(stand_in, EMAIL))
+    # A whole reply is restored in every string, but not inside a URL the caller did not send.
+    assert web["url"] == sent[4]["url"] and stand_in in web["url"]
     assert web["encrypted_index"] == sent[4]["encrypted_index"]
     assert char["x_new_field"] == {"note": stand_in if stream else EMAIL}
     for mine, theirs in zip(got, sent):
