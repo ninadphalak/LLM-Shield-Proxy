@@ -12,8 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-import orjson
-
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.stateless_mutation_engine.streaming_lexer import NonStreamingRehydrator
 from llm_shield_proxy.streaming.streaming import event_json
 
@@ -34,7 +33,7 @@ def json_rpc_restorer(cipher: Any) -> Callable[[bytes], bytes]:
         if data.startswith(b"data:"):
             prefix, data = b"data: ", data[5:].lstrip()
         try:
-            return prefix + event_json(rehydrator.rehydrate(orjson.loads(data))).encode("utf-8")
+            return prefix + event_json(rehydrator.rehydrate(jsonio.loads(data))).encode("utf-8")
         except (ValueError, TypeError, AttributeError) as exc:
             # Not JSON, nested too deep, or no ciphertext: it leaves with the replacements, not the values.
             logger.warning("A JSON-RPC stream line was not restored (%s)", type(exc).__name__)

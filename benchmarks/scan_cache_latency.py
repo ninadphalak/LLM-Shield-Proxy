@@ -30,8 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import orjson  # noqa: E402
-
+from llm_shield_proxy.core import jsonio  # noqa: E402
 from llm_shield_proxy.core.config import settings  # noqa: E402
 from llm_shield_proxy.engines import scan_cache  # noqa: E402
 from llm_shield_proxy.engines.pii_engine import pii_engine, request_scan_budget  # noqa: E402
@@ -96,7 +95,7 @@ def run(full: list, turns: list, profile, cached: bool):
         with request_scan_budget(), scan_cache.session_scope("BYOK", "s-measure", profile, "STRUCTURAL_TAG"):
             redacted = pii_engine.redact_payload(request, vault, profile)
         per_turn.append((time.perf_counter() - start) * 1000)
-        outputs.append(orjson.dumps(redacted))
+        outputs.append(jsonio.dumps(redacted))
     cache = scan_cache.cache
     return {"ms_per_turn": [round(x, 1) for x in per_turn], "first_ms": round(per_turn[0], 1),
             "later_median_ms": round(statistics.median(per_turn[1:]), 1), "hits": cache.hits, "misses": cache.misses,
@@ -111,7 +110,7 @@ def main() -> int:
     full = history(args.messages, random.Random(11))
     turns = list(range(args.messages - 20, args.messages + 1, 2))  # each turn adds two messages
     profile = pii_engine.get_profile("BYOK")
-    size = len(orjson.dumps(body(full + [{"role": "user", "content": "continue"}])))
+    size = len(jsonio.dumps(body(full + [{"role": "user", "content": "continue"}])))
     off, out_off = run(full, turns, profile, False)
     on, out_on = run(full, turns, profile, True)
     identical = [a == b for a, b in zip(out_off, out_on)]

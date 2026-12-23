@@ -271,7 +271,8 @@ def test_held_text_that_cannot_be_restored_is_sent_once_and_checked(monkeypatch)
     window = streaming.SSERehydrationBuffer(vault)
     assert window.process_delta_text("![a](https://e.example/[P_1]") == ""
     window.content_buffer = ") Ga"
-    monkeypatch.setattr(vault, "restore_prefix", lambda *a, **k: 1 / 0)
+    restore = vault.restore_prefix
+    monkeypatch.setattr(vault, "restore_prefix", lambda *a, **k: restore(*a, **k) if "in_urls" in k else 1 / 0)
     assert streaming.drain_window(window) == f"![a]({BLOCKED}) Ga"
     assert not any(window.held)
 
@@ -371,8 +372,8 @@ def test_an_image_cut_across_two_guard_steps_is_blocked(monkeypatch):
             step = {"text": text, "carry": carry, "final": final}
             answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()
             sent, carry = sent + answer["text"], answer["carry"]
-        # A step that ends in "!" has sent it: the next one cannot know (LIMITATIONS.md).
-        assert sent == (f"see ![a]({BLOCKED}) end" if reply[cut - 1] != "!" else f"see ![a](https://e.example/{EMAIL}) end"), cut
+        # A step that ends in "!" has sent it: the next one cannot know (LIMITATIONS.md) and keeps the stand-in.
+        assert sent == (f"see ![a]({BLOCKED}) end" if reply[cut - 1] != "!" else reply), cut
     step = {"text": "a " * LIMIT + "![b", "carry": "", "final": False}
     answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()
     assert answer == {"text": step["text"], "carry": ""}
@@ -388,7 +389,8 @@ def test_one_long_line_is_checked_in_linear_time(piece):
     text = "![a](https://e.example/Gary) ![" + piece * (60_000 // len(piece)) + " \n"
     started = time.perf_counter()
     result, unfinished = vault.check_images(text)
-    assert (result, unfinished) == (text, len(text))  # "Gary" is a stand-in, not a value
+    # "Gary" is the stand-in of a value.
+    assert result == text.replace("https://e.example/Gary", BLOCKED) and unfinished == len(result)
     assert time.perf_counter() - started < 1.0  # a few milliseconds; seconds when every "![" reads the line again
 
 

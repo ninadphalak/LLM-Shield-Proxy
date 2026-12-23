@@ -3,9 +3,9 @@ import hashlib
 from typing import Any, Callable, Coroutine, Optional, Set
 
 import httpx
-import orjson
 import redis.asyncio as redis
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.egress_guard import EgressPolicyViolationError, resolve_pinned_target
 from llm_shield_proxy.security.tool_rbac import role_tool_sets
@@ -60,7 +60,7 @@ class MCPDiscoveryPrunerMiddleware:
             return await receive()
 
         try:
-            req_data = orjson.loads(body) if body else {}
+            req_data = jsonio.loads(body) if body else {}
             method = req_data.get("method")
             req_id = req_data.get("id") # May be None for notifications
         except Exception:
@@ -143,7 +143,7 @@ class MCPDiscoveryPrunerMiddleware:
                     },
                     virtual_key_id=virtual_key,
                 )
-                error_payload = orjson.dumps({
+                error_payload = jsonio.dumps({
                     "type": "https://llm-shield.internal/probs/mcp-egress-forbidden",
                     "title": "MCP Upstream Egress Forbidden",
                     "status": 403,
@@ -191,7 +191,7 @@ class MCPDiscoveryPrunerMiddleware:
                         if len(body_bytes) > self.MAX_PAYLOAD_SIZE:
                             raise MemoryError("Upstream payload exceeded strict 85MB limits")
 
-                    upstream_json = orjson.loads(body_bytes)
+                    upstream_json = jsonio.loads(body_bytes)
 
             # Prune tools (O(1) lookups)
             tools = upstream_json.get("result", {}).get("tools", [])
@@ -219,7 +219,7 @@ class MCPDiscoveryPrunerMiddleware:
             ttl_s = ttl_ms / 1000
             ttl_s = max(30, min(3600, int(ttl_s))) # Clamp min 30s, max 3600s
 
-            response_bytes = orjson.dumps(upstream_json)
+            response_bytes = jsonio.dumps(upstream_json)
 
             # Background write with strong task reference
             self._create_task(self.redis_client.set(cache_key, response_bytes, ex=ttl_s))
@@ -239,7 +239,7 @@ class MCPDiscoveryPrunerMiddleware:
                 virtual_key_id=virtual_key
             )
 
-            error_payload = orjson.dumps({
+            error_payload = jsonio.dumps({
                 "type": "https://llm-shield.internal/probs/mcp-upstream-failure",
                 "title": "MCP Upstream Unavailable",
                 "status": 502,
