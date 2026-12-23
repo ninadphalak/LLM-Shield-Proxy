@@ -64,10 +64,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   prefix and fails Luhn. So these reach the provider when no SSN, tax, phone or card word is near
   them: an SSN written without dashes (`536228147`), a phone number of seven, eight or nine
   digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
-  in one run with no `+` (`4915112345678`), and a mistyped store card. For a number that is not
-  nine digits or two groups of four, a phone, identity, account or card word also counts as the
-  heading of its column (CSV, tab-separated or Markdown), on the line above it, or as the name of
-  its JSON field in a tool call. In the other direction, a bare number of 10 digits is replaced
+  in one run with no `+` (`4915112345678`), and a mistyped store card. A phone, identity, account
+  or card word also counts as the heading of the column (CSV, tab-separated or Markdown) or on the
+  line above, except for two groups of four, and as the name of the JSON field in a tool call,
+  except for two groups of four and nine digits (`{"ssn": "536228147"}` is sent). In the other direction, a bare number of 10 digits is replaced
   when it fits a US or Canadian phone number (`4155550132`), so some large amounts and ids are
   too. So are some numbers separated by single spaces, which together have the shape of a card. A card with other digits before or after it
   is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
