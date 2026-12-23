@@ -236,6 +236,8 @@ class _JsonStringVaultView:
 def json_escaped_vault(vault: Any, json_text: bool = True) -> Any:
     """A vault whose restored values are escaped for a JSON string context. `json_text` says
     whether the URLs of the text are read as in JSON text too (see `reply_urls`)."""
+    if getattr(vault, "restores_arguments", False):
+        return vault.for_json(json_text)
     return _JsonStringVaultView(vault, json_text)
 
 
@@ -1250,7 +1252,7 @@ async def rehydrate_sse_stream(
         # Per-path memory for the sibling scan.
         sibling_tails = _SiblingPathTails()
         # One escaping view for the whole stream.
-        json_vault: Optional[_JsonStringVaultView] = None
+        json_vault: Any = None
         # reasoning_details windows -> (text field, the entry's identity fields), so a held
         # tail is flushed as an entry of the same type and index.
         reasoning_detail_shapes: Dict[_WindowKey, Tuple[str, Dict[str, Any]]] = {}
@@ -1265,7 +1267,7 @@ async def rehydrate_sse_stream(
             if key[1] is None or isinstance(key[1], str):
                 return vault
             if json_vault is None:
-                json_vault = _JsonStringVaultView(vault)
+                json_vault = json_escaped_vault(vault)
             return json_vault
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
