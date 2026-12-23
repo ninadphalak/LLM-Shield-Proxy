@@ -697,7 +697,7 @@ class Settings(BaseSettings):
             "the digest differs between processes and restarts. Overridable per virtual key."
         ),
     )
-    CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated allowed CORS origins (empty allows same-origin / configured)")
+    CORS_ALLOWED_ORIGINS: str = Field(default="", description="Comma-separated browser origins that may read the proxy's replies; * allows all, empty allows none")
     ALLOW_CLIENT_UPSTREAM_OVERRIDE: bool = Field(
         default=False,
         description=(

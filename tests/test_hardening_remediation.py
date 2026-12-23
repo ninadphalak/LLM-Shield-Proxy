@@ -414,7 +414,7 @@ def test_cors_preflight_explicit_allowlist_still_reflects_matching_origin():
             "/v1/chat/completions",
             headers={"Origin": "https://not-on-the-list.example.com", "Access-Control-Request-Method": "POST"},
         )
-        assert denied.headers.get("Access-Control-Allow-Origin") == "null"
+        assert "Access-Control-Allow-Origin" not in denied.headers
     finally:
         settings.CORS_ALLOWED_ORIGINS = original
 

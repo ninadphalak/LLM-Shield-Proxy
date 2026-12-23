@@ -43,6 +43,7 @@ from watchdog.observers import Observer
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -784,11 +785,11 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
 async def security_and_tracing_middleware(request: Request, call_next: Any) -> Response:
     """Attach request IDs and enterprise security headers."""
     if app_state.is_draining:
-        return JSONResponse(
+        return apply_cors_headers(request, JSONResponse(
             status_code=429,
             content={"error": {"message": "Service Unavailable: Pod Draining", "type": "server_error"}},
             headers={"Retry-After": "5"}
-        )
+        ))
 
     with app_state.active_requests_lock:
         app_state.active_requests += 1
@@ -802,7 +803,7 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
         with request_scan_budget():
             response: Response = await call_next(request)
-        return apply_security_headers(response, request_id)
+        return apply_cors_headers(request, apply_security_headers(response, request_id))
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
         with app_state.active_requests_lock:
@@ -871,7 +872,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         content={"error": {"message": "Internal Server Error", "type": "server_error"}},
     )
     # Don't echo placeholder request ID.
-    return apply_security_headers(response, request_id if request_id != "n/a" else None)
+    return apply_cors_headers(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
 try:
@@ -916,8 +917,6 @@ _UPSTREAM_ERROR_MAX_MESSAGE_CHARS = 512
 # this prefix can appear in it, and a 64 KiB HTML error page never reaches the detectors.
 _UPSTREAM_ERROR_MAX_SCRUB_CHARS = 2048
 _CREDENTIAL_HEADERS = KEY_HEADERS
-# A browser client may send its key in any of the key headers.
-_CORS_ALLOW_HEADERS = ", ".join(("Authorization", "Content-Type", *KEY_HEADERS[1:], "x-session-id"))
 
 
 def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
@@ -1824,26 +1823,7 @@ async def _proxy_catch_all_internal(
 
     # CORS Preflight
     if request.method == "OPTIONS":
-        origin = request.headers.get("origin", "")
-        allowed_origins = {o.strip() for o in settings.CORS_ALLOWED_ORIGINS.split(",") if o.strip()}
-        if "*" in allowed_origins:
-            allow_origin = "*"
-        elif origin and origin in allowed_origins:
-            allow_origin = origin
-        else:
-            # Strict-by-default: invalid origins get `null`.
-            allow_origin = "null"
-
-        return Response(
-            status_code=204,
-            headers={
-                "Access-Control-Allow-Origin": allow_origin,
-                "Vary": "Origin",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS, PUT, DELETE",
-                "Access-Control-Allow-Headers": _CORS_ALLOW_HEADERS,
-                "Access-Control-Max-Age": "86400",
-            },
-        )
+        return preflight_response()
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
