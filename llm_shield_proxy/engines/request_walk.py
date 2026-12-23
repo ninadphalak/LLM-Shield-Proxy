@@ -349,8 +349,9 @@ _TOKEN_ID = re.compile(r"[0-9]{1,8}")
 NAMED_NUMBER_KEYS: frozenset[str] = NUMERIC_SETTING_KEYS | DEFAULT_PROTECTED_PAYLOAD_KEYS
 
 # Inside a tool definition, the keywords that hold caller-authored prose. Values redacted out of
-# them are one-way, unless TOOL_DESCRIPTION_VALUES=restore (_one_way_tools). Everything else in a definition stays restorable, because `enum`,
-# `const`, `default` and `examples` hold values the model sends back as tool arguments.
+# them are one-way, unless TOOL_DESCRIPTION_VALUES=restore (_one_way_tools). Everything else
+# in a definition stays restorable, because `enum`, `const`, `default` and `examples` hold values the
+# model sends back as tool arguments.
 TOOL_PROSE_KEYS: frozenset[str] = frozenset({"description", "title"})
 
 # JSON Schema keywords whose value maps names to subschemas. The keys of that map are
@@ -691,8 +692,8 @@ KEEP = Keep()
 # The table, part 3: the rows. Read from the bottom (REQUEST) up, or top down from the leaves.
 # ---------------------------------------------------------------------------------------------
 
-# Tool definitions (`tools`, `functions`): caller prose one-way (_one_way_tools), the rest restorable (enum
-# values come back as tool arguments). No blob ceiling: it exists to skip base64 attachments,
+# Tool definitions (`tools`, `functions`): caller prose one-way (_one_way_tools), the rest
+# restorable (enum values come back as tool arguments). No blob ceiling: it exists to skip base64 attachments,
 # and a definition is text. Numbers there are schema bounds, defaults and enums: left as sent in the
 # body's own tools (the TOOLS places), not in an object that only looks like a body.
 TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS)
