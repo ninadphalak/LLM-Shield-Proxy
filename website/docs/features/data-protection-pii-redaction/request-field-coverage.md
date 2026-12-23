@@ -67,14 +67,16 @@ virtual_keys:
 ```
 
 **What `restore` exposes.** Do not use it when the prompt holds other people's data, such as
-documents, tickets or customer records found by a search.
+documents, tickets or customer records found by a search, or a key or password: with `restore` those
+come back in the reply too.
 
 - The person who reads the reply can get any value of the system prompt back. Asking the model
   to repeat its instructions is enough.
 - In `STRUCTURAL_TAG` mode they can write `[EMAIL_1]` in a message and ask the model to repeat it.
-- A text in a retrieved document can ask the model to repeat a value, or to put it into a link or a
-  tool call. The value is then restored there. The check of image addresses applies to these
-  values, as to those of a user message. It does not read ordinary links.
+- A text in a retrieved document can ask the model to repeat a value, or to put it into a tool call.
+  The value is then restored there. A URL in the reply, such as a link or an image address, shows a
+  placeholder instead of the value, unless the request held that URL
+  ([security](../../security.md)).
 - With a session id, the values stay restorable for the rest of the session, also on a turn whose
   prompt no longer holds them, and after the setting is changed back. Do not share one session
   between end users.
@@ -176,8 +178,9 @@ Values redacted out of that text in `tools` and `functions` are **not restored**
 repeats the placeholder, the client receives the placeholder. A value the caller also sent on a
 restorable path, such as their own message, gets a second placeholder there, and that one is
 restored: it discloses nothing the caller did not send. `TOOL_DESCRIPTION_VALUES` changes this: see
-[Values of a tool description](#values-of-a-tool-description). Values from Converse's `toolConfig`
-are restored whatever the setting says.
+[Values of a tool description](#values-of-a-tool-description). Two places are
+exceptions, whose values are restored whatever the setting says: Bedrock Converse's `toolConfig`, and
+the tools of a Messages batch item (`requests[].params.tools`).
 
 Values the model can send back as tool arguments stay restorable: `enum`, `const`,
 `default` and `examples`. Tool arguments are rehydrated, so the application still
@@ -198,9 +201,9 @@ Any other word stops the start. The provider gets a stand-in either way.
 
 **What `restore` exposes.** The same as for [a system prompt](#values-of-a-system-prompt): the
 person who reads the reply can get any value of the tool descriptions back by asking the model to
-repeat them, and a text in a retrieved document can ask the model to put one into a link or a tool
-call. With a session id, the values stay restorable for the rest of the session. Do not use it
-when the descriptions hold other people's data.
+repeat them, and a text in a retrieved document can ask the model to put one into a tool
+call. A URL in the reply shows a placeholder, as described there. With a session id, the values stay
+restorable for the rest of the session. Do not use it when the descriptions hold other people's data, or a key or password: those come back too.
 
 `SYSTEM_PROMPT_VALUES` and `TOOL_DESCRIPTION_VALUES` are independent: each one covers its own text
 only. `SCRUB` and `HMAC` restore nothing. On the Envoy listener the value for the whole proxy
