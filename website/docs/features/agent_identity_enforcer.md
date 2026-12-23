@@ -112,7 +112,8 @@ On every route, when `X-Shield-Virtual-Key` has a value, the proxy reads the key
 no other header. The role, the limits and the provider key all come from that one key. A value that
 is not in `VALID_VIRTUAL_KEYS` is refused with `401`, whatever the other headers hold. An empty value
 counts as not sent. With `OVERRIDE_CLIENT_AUTH=true` a wrong value is not refused: the caller is
-served as `anonymous`.
+served as `anonymous`, and its `Authorization`, `x-api-key`, `x-goog-api-key` and `api-key` headers
+are not passed on. Without `UPSTREAM_API_KEY` the provider then answers `401`.
 
 ## DPoP Replay Protection (RFC 9449 §11.1)
 
