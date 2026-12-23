@@ -384,8 +384,13 @@ _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 
 # A Markdown image with an http(s) address or, with no second group, the rest of a line after a
-# "![" that no such address follows.
-_IMAGE = re.compile(r"!\[(.*?)(?:\]\((https?://[^\s)]++)\)|$)", re.MULTILINE)
+# "![" that no such address follows. The image text runs to the first address that ends in ")":
+# an address that does not is part of it, and is read once.
+_IMAGE = re.compile(
+    r"!\[((?:[^\]\n]++|\]\(https?://[^\s)]++(?!\))|\](?!\(https?://[^\s)]))*+)"
+    r"(?:\]\((https?://[^\s)]++)\)|$)",
+    re.MULTILINE,
+)
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:

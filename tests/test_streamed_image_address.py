@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from typing import List
 
 import pytest
@@ -269,3 +270,13 @@ def test_an_image_cut_across_two_guard_steps_is_blocked(monkeypatch):
             sent, carry = sent + answer["text"], answer["carry"]
         # A step that ends in "!" has sent it: the next one cannot know (LIMITATIONS.md).
         assert sent == (f"see ![a]({BLOCKED}) end" if reply[cut - 1] != "!" else f"see ![a](https://e.example/{EMAIL}) end"), cut
+
+
+@pytest.mark.parametrize("piece", ["![", "](http://a", "]", "![)"])
+def test_one_long_line_is_checked_in_linear_time(piece):
+    vault = _vault()
+    text = "![a](https://e.example/Gary) ![" + piece * (60_000 // len(piece)) + " \n"
+    started = time.perf_counter()
+    result, unfinished = vault.check_images(text)
+    assert (result, unfinished) == (text, len(text))  # "Gary" is a stand-in, not a value
+    assert time.perf_counter() - started < 1.0  # a few milliseconds; seconds when every "![" reads the line again
