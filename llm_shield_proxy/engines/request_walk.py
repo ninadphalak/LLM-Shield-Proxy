@@ -263,9 +263,9 @@ _ROUTES: Tuple[Tuple[Pattern[str], str], ...] = tuple(
         ("publishers/anthropic/models/[^/]*:(?:rawPredict|streamRawPredict)", "anthropic"),
         ("[^/]+:(?:generateContent|streamGenerateContent|countTokens)", "gemini"),
         ("[^/]+:batchGenerateContent", "gemini batch"),
-        ("model/.+/converse(?:-stream)?", "bedrock converse"),
-        (r"model/(?:.*[./])?anthropic\.[^/]*/invoke(?:-with-response-stream)?", "anthropic"),
-        (r"model/(?:.*[./])?amazon\.[^/]*/invoke(?:-with-response-stream)?", "amazon"),
+        ("model/[^/]+(?:/[^/]+)?/converse(?:-stream)?", "bedrock converse"),
+        (r"model/(?:[^/]+/)?(?:[^/]*\.)?anthropic\.[^/]*/invoke(?:-with-response-stream)?", "anthropic"),
+        (r"model/(?:[^/]+/)?(?:[^/]*\.)?amazon\.[^/]*/invoke(?:-with-response-stream)?", "amazon"),
         ("v[12]/chat", "cohere"),
         ("generate|generate_stream|[^/]+:predict", "tgi, vertex predict"),
     )
@@ -273,8 +273,11 @@ _ROUTES: Tuple[Tuple[Pattern[str], str], ...] = tuple(
 
 
 def request_format(path: Optional[str]) -> Optional[str]:
-    """The request format of a route (a key of FORMAT_PLACES), or None: `path` is decoded, without its query."""
+    """The request format of a route (a key of FORMAT_PLACES), or None: `path` is decoded, without its query.
+    A path longer than any route is not read."""
     route = (path or "").strip("/")
+    if len(route) > 1024:
+        return None
     return next((name for pattern, name in _ROUTES if pattern.fullmatch(route)), None)
 
 

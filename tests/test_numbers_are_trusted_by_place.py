@@ -491,6 +491,8 @@ def test_the_settings_gateways_accept_on_the_chat_route_are_forwarded_as_sent(ht
     ("v1/projects/p/locations/l/publishers/google/models/i:predict", "tgi, vertex predict"),
     ("v1/tunedModels/t:countTokens", "gemini"), ("v1beta/models/g:embedContent", None),
     ("model/arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-v1:0/converse-stream", "bedrock converse"),
+    ("model/arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-v1/invoke", "anthropic"),
+    ("model/x/notanthropic.y/invoke", None), ("a/" * 600 + "v1/chat/completions", None),
     ("model/us.anthropic.claude-v1:0/invoke-with-response-stream", "anthropic"),
     ("model/amazon.titan-image-v1/invoke", "amazon"), ("model/meta.llama3/invoke", None),
     ("v2/chat", "cohere"), ("v1/embed", None), ("api/generate", "ollama"), ("api/embeddings", "ollama"),
