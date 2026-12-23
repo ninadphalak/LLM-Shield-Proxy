@@ -130,9 +130,9 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 | :--- | :--- |
 | [LiteLLM guardrail](website/docs/features/litellm-integration.md) (LiteLLM 1.106.0 or later) | Tested with the real client in CI |
 | [Open WebUI](website/docs/guides/open-webui.md), with one compose file | Tested with the real client in CI |
+| [Helm chart](website/docs/deployment.md) for Kubernetes | Tested with the real client in CI |
 | [Claude Code and Codex](website/docs/coding-agents.md), with `llm-shield-proxy agent claude` or `agent codex` | Tested with a stand-in for the other side |
 | [MCP gateway](website/docs/guides/mcp-tool-governance.md), a subset of MCP | Tested with a stand-in for the other side |
-| [Helm chart](website/docs/deployment.md) for Kubernetes | Not yet run against the real thing |
 | [Terraform for AWS](deploy/terraform/aws-ecs/README.md) | Not yet run against the real thing |
 | [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Not yet run against the real thing |
 

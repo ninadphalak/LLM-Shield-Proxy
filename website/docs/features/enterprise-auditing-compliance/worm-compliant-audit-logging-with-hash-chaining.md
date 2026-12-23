@@ -51,6 +51,8 @@ AUDIT_SIGNING_KEY_FILE=/run/secrets/llm-shield-audit-ed25519.pem
 ## Implementation Details & Edge Cases
 * **Process Separation:** Every worker process (`{pid}`) must maintain its own file. Mixing hash chains in a single file invalidates the continuity of all chains.
 * **Restart Recovery:** On restart, the proxy reads the last record in the file to resume the hash chain. Corrupted tails will crash the proxy rather than silently starting a new chain.
+* **Rotation:** Rename the file while the proxy runs. The next record starts a new file that continues the chain. See [Immutable Retention and Checkpoints](/docs/immutable-retention).
+* **Signing key change:** After a restart with a new key, the chain continues with a `PROXY_RESUME` record signed with the new key. Its `previous_public_key_fingerprint` names the old key.
 
 ## Verification
 Use the bundled CLI to verify the chain offline:
@@ -61,13 +63,15 @@ llm-shield-proxy audit-verify \
 ```
 *If you omit the public key, the CLI checks only that the unkeyed hash chain is continuous, which provides no authenticity. It prints `NOT VERIFIED: continuity only` and exits `1`.*
 
+After a rotation, give all files of the log after `--audit-log`, or give one file and the checkpoint before it with `--checkpoint`. A rotated file alone exits `1`, because the records it continues are missing. After a key change, give each public key after `--pubkey-file`.
+
 ## FAQ
 
 **Q: If the file is hash-chained, is it WORM compliant?**
 A: No. Hash chaining only proves tamper-evidence *if the records are present*. An attacker can delete the file or truncate the tail end of the log without breaking the math of the remaining records. You must ship these logs to true WORM storage (e.g., S3 Object Lock) to establish compliance.
 
 ## Practical Effect
-This feature guarantees that any modification to a stored audit log file will be mathematically detected during verification, provided the public key is kept secure and the logs are shipped to immutable storage.
+Verification detects a changed, inserted, moved or missing record inside a stored log, as long as nobody else holds the signing key. It detects records cut from the end only when a checkpoint names them. [What the commands detect](/docs/immutable-retention#what-the-commands-detect) lists each case.
 
 ## Related Tests
-Tests: `tests/test_audit_durability.py`, `tests/test_audit_signing.py`.
+Tests: `tests/test_audit_durability.py`, `tests/test_audit_signing.py`, `tests/test_audit_rotation.py`.

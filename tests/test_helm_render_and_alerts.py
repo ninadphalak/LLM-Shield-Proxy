@@ -546,3 +546,34 @@ def test_no_tcp_port_is_published_for_the_envoy_listener():
     assert [port["name"] for port in container["ports"]] == ["http"]
     assert policy["spec"]["ingress"][0]["ports"] == [{"port": "http"}]
     assert "/var/run/llm-shield" in [mount["mountPath"] for mount in container["volumeMounts"]]
+
+
+# ---------------------------------------------------------------------------
+# The Envoy listener's socket: a folder the proxy can own
+# ---------------------------------------------------------------------------
+
+
+def _socket_path(*set_args: str) -> tuple[str | None, list[str]]:
+    """(the socket path the chart sets, the mounted folders)"""
+    (container,) = _deployment(*set_args)["spec"]["template"]["spec"]["containers"]
+    paths = [item["value"] for item in container["env"] if item["name"] == "EXT_PROC_SOCK_PATH"]
+    assert len(paths) <= 1, "EXT_PROC_SOCK_PATH is set twice"
+    return (paths[0] if paths else None), [mount["mountPath"] for mount in container["volumeMounts"]]
+
+
+def test_the_socket_is_in_a_subfolder_of_the_mounted_folder():
+    """Root owns a mounted emptyDir, and the proxy, user 10001, has to set the mode of the socket's folder."""
+    path, mounts = _socket_path()
+    assert path is not None
+    folder = path.rsplit("/", 1)[0]
+    assert folder not in mounts and folder.rsplit("/", 1)[0] in mounts
+
+
+def test_a_socket_path_in_extra_env_replaces_the_charts():
+    own = "/var/run/llm-shield/mine/ext_proc.sock"
+    assert _socket_path("extraEnv[0].name=EXT_PROC_SOCK_PATH", f"extraEnv[0].value={own}")[0] == own
+
+
+def test_no_socket_path_is_set_without_the_listener():
+    path, mounts = _socket_path("extProc.enabled=false")
+    assert path is None and "/var/run/llm-shield" not in mounts

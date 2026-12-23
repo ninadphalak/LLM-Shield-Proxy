@@ -5,6 +5,9 @@
 // is sent. So each is reduced to plain strings here, and a link is kept only when it is a plain
 // https URL. React escapes the strings when it renders them.
 
+import {readdirSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
+
 export const ADOPTERS_START = '<!-- adopters:start -->';
 export const ADOPTERS_END = '<!-- adopters:end -->';
 
@@ -72,4 +75,29 @@ export function securityListFormAction(value) {
     );
   }
   return url;
+}
+
+/**
+ * Read the source of every article under `dir`: flat files and `<slug>/index.md(x)` alike. The
+ * blog plugin takes `.md` and `.mdx` files at any depth and leaves out names that start with an
+ * underscore, so this does the same.
+ */
+export function readArticles(dir) {
+  return readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
+    if (entry.name.startsWith('_')) return [];
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return readArticles(path);
+    return /\.mdx?$/.test(entry.name) ? [readFileSync(path, 'utf8')] : [];
+  });
+}
+
+/**
+ * True when at least one article source has no `draft: true` in its front matter. A production
+ * build leaves drafts out, so with drafts only the page at /articles is an empty list.
+ */
+export function hasPublishedArticle(sources) {
+  return sources.some((source) => {
+    const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? '';
+    return !/^draft:\s*true\s*$/m.test(frontMatter);
+  });
 }
