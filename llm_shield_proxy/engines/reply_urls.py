@@ -30,7 +30,7 @@ _START = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 # The end of a text that can be the start of an http(s) URL.
-URL_MAY_START = re.compile(r"(?::[/\\]{1,2}|/|(?<![a-z])h(?:t(?:t(?:ps?:?)?)?)?)\Z", re.IGNORECASE)
+URL_MAY_START = re.compile(r"(?:/|(?<![a-z])h(?:t(?:t(?:ps?:?)?)?)?)\Z", re.IGNORECASE)
 _SCHEME = re.compile(r"[A-Za-z0-9+.\-]")
 _LONGEST_SCHEME = 32
 _CLOSING = {'"': '"', "'": "'", "<": ">"}
