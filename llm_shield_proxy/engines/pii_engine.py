@@ -2382,7 +2382,8 @@ _SEVEN_DIGITS = re.compile(r"(?:\d\D*){7}")
 _MAX_QUESTION_CHARS = 2_000
 
 
-_SENTENCE = re.compile(r".+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
+# A list number at the start of a line ("2. SSN") ends no sentence.
+_SENTENCE = re.compile(r"(?m:^[ \t]*[0-9]{1,2}\.[ \t]+)?.+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
 _REQUEST = re.compile(
     r"(?i)\b(?:(?<!not )(?<!n't )need(?:ed)?|please|provide|enter|confirm|share|(?:send|give|tell) (?:me|us)|missing|required|"
     r"(?:do not|don't) have)\b"
