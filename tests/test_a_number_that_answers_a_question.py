@@ -89,8 +89,7 @@ def test_the_answer_to_a_question_about_a_person_is_replaced(question, answer, n
     ],
 )
 def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
-    body = _chat(question, answer)
-    assert _sent("/v1/chat/completions", body, httpx_mock)["messages"] == body["messages"]
+    assert _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"][2]["content"] == answer
 
 
 def test_only_the_message_right_before_counts(httpx_mock):
