@@ -164,3 +164,76 @@ def test_a_local_address_after_a_card_finding_is_judged_before_the_cut(text, add
     found = [(span[2], span[3]) for span in pii_engine.detect_spans(text)]
     assert ("CREDIT_CARD", " 7780 261206") in found
     assert found[-1] == ("IP_ADDRESS", address)
+
+
+# --- REDACTION_ALLOW_VALUES reads the finding as it ends after the cut -------------------------
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("after", [" договор", " ok", " (visa)", "- x", " - x", ".", ", x", ""], ids=ascii)
+def test_an_allowed_card_is_left_alone_whatever_follows_it(httpx_mock, monkeypatch, after, stream):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "4111111111111111")
+    text = f"карта 4111111111111111{after}"
+    assert _echo(httpx_mock, text, "STRUCTURAL_TAG", stream) == (text, text)
+
+
+SEPARATORS = [" ", "  ", "\t", "\n", "\u00a0", "-", " -", "- ", " - ", "\u2013", "\u2015", "\u2015 ", ".", ". ", ", ", ":", "/", "(", " (", "\u060c ", "\u3002"]
+FOLLOWERS = ["договор", "πελάτης", "לקוח", "العميل", "ग्राहक", "ลูกค้า", "客户", "式会社", "고객", "été", "", "\U0001f600", "(visa)", "]"]
+
+
+@pytest.mark.parametrize("card", CARDS, ids=ascii)
+def test_an_allowed_card_before_every_separator_and_follower(monkeypatch, card):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", card)
+    for separator in SEPARATORS:
+        for follower in FOLLOWERS:
+            text = f"n {card}{separator}{follower}"
+            assert pii_engine.detect_spans(text) == [], ascii(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "n 41111111111111112 x",  # one digit glued to it
+        "n 14111111111111111 x",
+        "n 4111111111111111 78 x",  # a number that goes on after a space or a dash
+        "n 4111111111111111-7",
+        "n 4111111111111111 \u0667\u0668 x",
+        "n 4111111111111111411111111111 x",  # inside a longer digit run
+    ],
+    ids=ascii,
+)
+def test_an_allowed_card_inside_a_longer_finding_is_replaced(httpx_mock, monkeypatch, text):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "4111111111111111")
+    sent, got = _echo(httpx_mock, text, "STRUCTURAL_TAG", False)
+    assert "4111111111111111" not in sent
+    assert got == text
+
+
+def test_an_allowed_card_keeps_nothing_else(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "4111111111111111")
+    text = "n 4111111111111111 (415-555-0134, 5555555555554444 (x)"
+    sent, got = _echo(httpx_mock, text, "STRUCTURAL_TAG", False)
+    assert sent == "n 4111111111111111 [PHONE_1], [CREDIT_CARD_1] (x)"
+    assert got == text
+
+
+def test_the_allow_list_outside_text_is_as_before(httpx_mock, monkeypatch):
+    # Headers and object keys do not read the list. An identifier does, but its findings are not
+    # cut, so a card with a space after it is not the allowed value there.
+    card = "4111-1111-1111-1111"
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", card)
+    httpx_mock.add_response(method="POST", json={"id": "c", "choices": []})
+    messages = [{"role": "tool", "tool_call_id": f"{card}{after}", "content": "ok"} for after in ("", " (visa)")]
+    response = client.post(
+        "/v1/chat/completions",
+        headers={**KEY, "X-Customer": f"{card} (visa)", "X-Order": card},
+        json={"model": "m", "metadata": {f"{card} (visa)": "v"}, "messages": messages},
+    )
+    assert response.status_code == 200, response.text
+    request = httpx_mock.get_requests()[-1]
+    body = json.loads(request.content)
+    assert request.headers["X-Customer"] == "[REDACTED_CREDIT_CARD](visa)"
+    assert request.headers["X-Order"] == "[REDACTED_CREDIT_CARD]"
+    assert card not in str(body["metadata"])
+    assert body["messages"][0]["tool_call_id"] == card
+    assert card not in body["messages"][1]["tool_call_id"]

@@ -3682,6 +3682,8 @@ class PIIEngine:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
         spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
         if choices.allow:
+            # Compared as they now end: the space cut from a card is not something it grew past.
+            raw_spans = [_ending_on_a_digit(span) for span in raw_spans]
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
         return spans
 
