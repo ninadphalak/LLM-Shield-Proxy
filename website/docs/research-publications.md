@@ -19,4 +19,6 @@ LLM-Shield-Proxy maintains an open evidence base for streaming privacy gateways,
 
 For the streaming guardrail defect class, cite the report DOI: Phalak, N. (2026). *Split-Boundary Leaks in Streaming Guardrails*. Zenodo. [10.5281/zenodo.22909585](https://doi.org/10.5281/zenodo.22909585). That is a concept DOI and always resolves to the current version.
 
+The second report is Phalak, N. (2026). *Quantifying Latency and Token Overhead in Real-Time LLM Stream Sanitization: A Tiered Detection Approach*. Zenodo. [10.5281/zenodo.21955770](https://doi.org/10.5281/zenodo.21955770). For what this project states about performance today, read [Performance and availability](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md#performance-and-availability-are-environment-specific): no end-to-end latency figure is published.
+
 To cite the software itself, cite the exact repository commit hash used for your evaluation and attach the corresponding conformance report checksum.

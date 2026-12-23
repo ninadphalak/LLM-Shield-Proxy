@@ -508,12 +508,14 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Published microbenchmarks exclude components stated in their report, commonly ASGI, HTTP/TLS,
   networks, provider/model time, concurrency, and durable audit I/O.
-- **No timing figure, speed multiplier, or latency comparison against another gateway is
-  published anywhere in this repository.** An earlier internal diagnostic produced some; its
-  runner and raw samples were not retained and an independent re-measurement of one component
-  found a materially different magnitude, so the numbers were withdrawn rather than caveated. A
-  performance claim here requires a versioned runner committed to the repository, run end to end
-  against every gateway compared, with its raw output published beside it.
+- **No end-to-end latency figure, speed multiplier, or latency comparison against another gateway
+  is published.** The [detection scorecard](website/docs/features/detection-scorecard.md) gives the
+  median detector time per text, measured in process, which is not end-to-end latency. An earlier
+  internal diagnostic produced other figures; its runner and raw samples were not retained and an
+  independent re-measurement of one component found a materially different magnitude, so the
+  numbers were withdrawn rather than caveated. A latency claim here requires a versioned runner
+  committed to the repository, run end to end against every gateway compared, with its raw output
+  published beside it.
 - There is no universal latency, throughput, availability, or memory guarantee. Rate limits,
   retries, failover, load shedding, connection pools, and graceful shutdown reduce selected risks
   but can still reject, duplicate, delay, or interrupt work.

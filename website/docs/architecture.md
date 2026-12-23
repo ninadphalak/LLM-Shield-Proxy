@@ -4,6 +4,38 @@
 
 This document details the technical data flow of the LLM-Shield-Proxy.
 
+## Overview
+
+```mermaid
+flowchart LR
+    subgraph Net["Your network"]
+        App["Your app, agent or RAG service<br/>(OpenAI SDK, LangChain, ...)"]
+        GW["Optional: your AI gateway<br/>(LiteLLM, Kong, Envoy)"]
+        subgraph Shield["LLM-Shield-Proxy"]
+            Detect["1. Detect<br/>patterns, checksums,<br/>entropy, optional NER"]
+            Mask["2. Replace with<br/>stand-ins"]
+            Vault[("Session vault<br/>stand-in to real value<br/>(memory or Redis)")]
+            Restore["4. Restore real values<br/>in the reply, including<br/>split stream events"]
+            Audit[("Audit records<br/>types and counts only,<br/>hash-linked")]
+        end
+    end
+    LLM["LLM provider<br/>(public API or internal<br/>model server)"]
+
+    App -->|"prompt with real data"| GW --> Detect --> Mask
+    Mask -.-> Vault
+    Mask -->|"3. masked prompt"| LLM
+    LLM -->|"reply with stand-ins"| Restore
+    Vault -.-> Restore
+    Restore -->|"reply with real data"| App
+    Mask -.-> Audit
+```
+
+The provider gets the request with every value the detectors found replaced by a stand-in. A value
+they miss is sent as written. The mapping from stand-in to real value stays in the session vault
+inside your network: in memory for one worker, or in Redis when you run several. In
+[air-gapped mode](features/air-gapped-egress.md) the masked request goes to an
+internal model gateway instead of a public provider.
+
 ## Request Path
 
 The proxy operates inside an operator-controlled network (e.g., a VPC). It acts as a transparent reverse proxy between client applications and external LLM providers.
