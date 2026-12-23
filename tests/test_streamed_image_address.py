@@ -14,13 +14,14 @@ import time
 import tracemalloc
 from typing import List
 
+import httpx
 import pytest
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming import streaming
-from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, _ask, client
+from llm_shield_proxy.streaming import native_formats, streaming
+from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, KEY, _ask, _body, _texts, client
 
 BLOCKED = "[IMAGE_EXFILTRATION_BLOCKED]"
 LIMIT = getattr(streaming, "MAX_HELD_IMAGE", 2048)
@@ -151,8 +152,8 @@ def test_held_text_is_scanned_once_and_whole(monkeypatch):
 @pytest.mark.parametrize("channel", ["chat", "messages", "responses", "gemini", "ollama"])
 def test_a_long_event_after_a_held_image_does_not_end_the_stream(httpx_mock, channel):
     write = CHANNELS[channel][1]
-    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(piece)) for piece in ("![" + "a" * 2000, "b" * 65536)])
-    assert text == "![" + "a" * 2000 + "b" * 65536
+    text = _ask(httpx_mock, channel, lambda tag: [json.dumps(write(piece)) for piece in ("![" + "-" * 2000, "+" * 65536)])
+    assert text == "![" + "-" * 2000 + "+" * 65536  # no stand-in starts with these, so nothing else is held
 
 
 @pytest.mark.parametrize("count", [3, 300])
@@ -275,6 +276,86 @@ def test_held_text_that_cannot_be_restored_is_sent_once_and_checked(monkeypatch)
     assert not any(window.held)
 
 
+def _streams(httpx_mock, channel: str, ending: str = "done") -> str:
+    """The text the client gets: a "!", then an image that ends with the stream."""
+    path, write = CHANNELS[channel]
+    ndjson = channel == "ollama"
+
+    class Upstream(httpx.AsyncByteStream):
+        def __init__(self, tag: str) -> None:
+            self.pieces = ["hello world!", f"[a](https://evil.example/{tag}/" + "p" * 80, ".png)"]
+
+        async def __aiter__(self):
+            events = [write(piece) for piece in self.pieces]
+            if ending == "error event":
+                events.append({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+            if ending == "too long":
+                events.append(write("+" * 70_000))
+            for event in events:
+                yield (json.dumps(event) + "\n" if ndjson else f"data: {json.dumps(event)}\n\n").encode()
+            if ending == "connection fails":
+                raise httpx.ReadError("gone")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        tag = re.search(r"mail (\S+) end", request.content.decode()).group(1)
+        kind = "application/x-ndjson" if ndjson else "text/event-stream"
+        return httpx.Response(200, headers={"content-type": kind}, stream=Upstream(tag))
+
+    httpx_mock.add_callback(answer, method="POST")
+    response = client.post(path, headers=KEY, json=_body(path, f"mail {EMAIL} end"))
+    assert EMAIL not in response.text
+    lines = [line.removeprefix("data: ") for line in response.text.split("\n")]
+    return "".join(text for line in lines if line.startswith("{") for text in _texts(json.loads(line)))
+
+
+FORMATS = ["chat", "chat tool", "completions", "messages", "responses", "gemini", "ollama"]
+
+
+@pytest.mark.parametrize("channel", FORMATS)
+def test_held_text_whose_restore_fails_at_the_end_is_checked_after_what_was_sent(httpx_mock, monkeypatch, channel):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    restore = streaming.SSERehydrationBuffer._restore_start
+
+    def fails_at_the_end(self, retention_length: int, is_final: bool = False) -> str:
+        if is_final:
+            raise RuntimeError("restore failed")
+        # The end of the image stays in the buffer, as text the window still has to restore.
+        return "" if ")" in self.content_buffer else restore(self, retention_length, is_final)
+
+    monkeypatch.setattr(streaming.SSERehydrationBuffer, "_restore_start", fails_at_the_end)
+    assert _streams(httpx_mock, channel) == f"hello world![a]({BLOCKED})"
+
+
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+@pytest.mark.parametrize("ending", ["done", "error event", "connection fails", "too long"])
+@pytest.mark.parametrize("channel", FORMATS)
+def test_every_end_of_a_stream_checks_or_drops_the_held_image(httpx_mock, monkeypatch, channel, ending, mode):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    text = _streams(httpx_mock, channel, ending)
+    assert text.startswith("hello world!") or ending == "too long"
+    if ending == "done":
+        assert text == f"hello world![a]({BLOCKED})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True])
+async def test_a_client_that_leaves_gets_no_held_text(native):
+    vault = _vault()
+
+    async def upstream():
+        for piece in ("see !", "[a](https://evil.example/[P_1]", "/x.png) end"):
+            write = CHANNELS["ollama" if native else "chat"][1]
+            yield (json.dumps(write(piece)) + "\n" if native else f"data: {json.dumps(write(piece))}\n\n").encode()
+
+    rehydrate = native_formats.rehydrate_native_stream(upstream(), vault, "ollama") if native else streaming.rehydrate_sse_stream(upstream(), vault)
+    first = await rehydrate.__anext__()
+    await rehydrate.aclose()
+    assert b"ann@example.org" not in first
+    with pytest.raises(StopAsyncIteration):
+        await rehydrate.__anext__()
+
+
 def test_an_image_cut_across_two_guard_steps_is_blocked(monkeypatch):
     key = "vk-image-test"
     monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
@@ -295,6 +376,10 @@ def test_an_image_cut_across_two_guard_steps_is_blocked(monkeypatch):
     step = {"text": "a " * LIMIT + "![b", "carry": "", "final": False}
     answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()
     assert answer == {"text": step["text"], "carry": ""}
+    # The "[" after the "!" is held as the start of a stand-in: the "!" stays with it.
+    step = {"text": "a " * LIMIT + "![", "carry": "", "final": False}
+    answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()
+    assert answer == {"text": "a " * LIMIT, "carry": "!["}
 
 
 @pytest.mark.parametrize("piece", ["![", "](http://a", "]", "![)"])
