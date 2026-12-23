@@ -407,9 +407,12 @@ reports may add narrower constraints; none should imply a broader assurance than
 - `/v1/guard/rehydrate/stream` holds nothing between two calls, so a stand-in at the very start of a
   step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a reply, the `http://` or `https://` address of an inline Markdown image is replaced with
-  `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a `?`, the word `leak` or a value of the session of
-  four characters or more, because a client that shows the image fetches the address. This needs a
-  session that holds a value. A stream holds the text back from the `![` until the address is
+  `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a value of the session of four characters or more, or
+  its stand-in, because a client that shows the image fetches the address. The address is read as
+  written and in the usual encodings, not in every possible one. An address that holds no value is
+  shown, also with a query (a chart, a resized photo, a signed storage link). In a session with many
+  short numbers, a long signature or id can hold one of them by chance, and that image is not shown. A
+  stream holds the text back from the `![` until the address is
   complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
   counted with the values restored, is not checked in a stream. Other written forms of an image and
   replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a placeholder in the

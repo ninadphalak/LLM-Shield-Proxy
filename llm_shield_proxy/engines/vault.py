@@ -1142,10 +1142,12 @@ class Vault:
                 self._value_starts = set()
             if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
                 for value in islice(values, self._values_seen, None):
-                    for part in _parts(value):
-                        if len(part) >= 4:
-                            self._value_lengths.setdefault(part[:4], set()).add(len(part))
-                    self._value_starts.update(_parts(value)[1:])
+                    if len(value) >= 4:
+                        self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                    if ")" in value:
+                        for start in _parts(value)[1:]:
+                            self._value_lengths.setdefault(start[:4], set()).add(len(start))
+                            self._value_starts.add(start)
                 self._values_seen = len(values)
             return any(
                 (part := address[at : at + length]) in values or part in self._value_starts
