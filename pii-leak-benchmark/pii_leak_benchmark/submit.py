@@ -16,6 +16,7 @@ import shutil
 import subprocess  # nosec B404 - optional `gh` handoff with a fixed argument list
 import sys
 import tempfile
+import unicodedata
 import webbrowser
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -126,13 +127,37 @@ def private_detail(text: str, *, version: bool = False) -> Optional[str]:
     return next((label for label, pattern in checks if pattern.search(text)), None)
 
 
+# What any other published text may hold. A list of address shapes is never complete, so this lists
+# what is allowed: no colon, backslash, `@` or `=`, which also rules out every IPv6 address.
+_PLAIN = re.compile(r"[\w .,+()/-]*")
+
+
+def _text_problem(text: str, *, version: bool = False) -> Optional[str]:
+    """Why a text from a report, or a typed version, is not published, or None."""
+    found = private_detail(text, version=version)
+    return found or (None if _PLAIN.fullmatch(text) else "not plain text")
+
+
+def _is_name(text: str) -> bool:
+    """A letter or digit, then letters of any script, digits, spaces and `-_+()`, 64 at most."""
+    return 0 < len(text) <= 64 and text[0].isalnum() and all(
+        char in " -_+()" or unicodedata.category(char)[0] in "LM" or unicodedata.category(char) == "Nd"
+        for char in text
+    )
+
+
+def _name_problem(name: str) -> Optional[str]:
+    """Why a name is not published, or None. `private_detail` still catches keys and `localhost`."""
+    return private_detail(name) or (None if _is_name(name) else "not a plain name")
+
+
 def _clean(node: Any, *, version: bool = False) -> Any:
     if isinstance(node, dict):
         return {key: _clean(value, version=key in ("target_version", "version"))
                 for key, value in node.items()}
     if isinstance(node, list):
         return [_clean(value) for value in node]
-    if isinstance(node, str) and not _TIMESTAMP.fullmatch(node) and private_detail(node, version=version):
+    if isinstance(node, str) and not _TIMESTAMP.fullmatch(node) and _text_problem(node, version=version):
         return ""
     return node
 
@@ -156,7 +181,10 @@ def publishable(
         ("name", "--name", recorded_name, name),
         ("version", "--tool-version", recorded_version, version),
     ):
-        found = private_detail(recorded, version=label == "version")
+        if recorded == fields.MISSING:
+            continue
+        found = (_text_problem(recorded, version=True) if label == "version"
+                 else _name_problem(" ".join(recorded.split())))
         if found and typed is None:
             notes.append(f"The gateway {label} in the report is {found}, so it was left out. "
                          f"Give the {label} with {option}.")
@@ -181,11 +209,11 @@ def publishable(
         cleaned["implementation"]["name"] = " ".join(name.split())
     elif recorded_name != fields.MISSING:
         cleaned["implementation"]["name"] = (
-            "" if private_detail(recorded_name) else " ".join(recorded_name.split())
+            "" if _name_problem(" ".join(recorded_name.split())) else " ".join(recorded_name.split())
         )
     if version is not None:
         cleaned["target_version"] = " ".join(version.split())
-    elif private_detail(recorded_version, version=True):
+    elif _text_problem(recorded_version, version=True):
         # Emptied, and the second place a version can stand must not be read instead.
         cleaned["target_version"] = ""
         cleaned["implementation"]["version"] = ""
@@ -352,12 +380,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
 
     for option, typed in (("--name", args.name), ("--tool-version", args.tool_version)):
-        found = private_detail(typed, version=option == "--tool-version") if typed else None
-        if found == "a host name" and option == "--name":
-            print('--name reads like a host name and this text becomes public, so nothing was sent. '
-                  'Write the product name without the dot or with a space, for example "one-api dev".',
-                  file=sys.stderr)
+        if not typed:
+            continue
+        if option == "--name" and not _is_name(" ".join(typed.split())):
+            print("--name may hold only letters, digits, spaces and - _ + ( ), at most 64 characters, "
+                  "because it becomes public; nothing was sent. Write a dotted product name with a "
+                  'space, for example "one-api dev".', file=sys.stderr)
             return 1
+        found = (private_detail(typed) if option == "--name"
+                 else _text_problem(typed, version=True))
         if found:
             print(
                 f"{option} holds {found}. This text becomes public, so it was refused and nothing "

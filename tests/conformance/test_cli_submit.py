@@ -320,7 +320,7 @@ def test_an_address_given_as_the_name_is_refused(tmp_path, outside, capsys, type
     assert "nothing was sent" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("typed", ["LiteLLM", "LiteLLM + Presidio", "one-api dev", "openai/gateway"])
+@pytest.mark.parametrize("typed", ["LiteLLM", "LiteLLM + Presidio", "one-api dev", "Portkey (self hosted)", "\u0936\u093f\u0932\u094d\u0921 \u0917\u0947\u091f"])
 def test_a_product_name_is_accepted(tmp_path, outside, typed):
     assert submit.main([_save(tmp_path, _operator_run()), "--name", typed, "--yes"]) == 0
     assert outside[0][1] == f"Result: {typed}"
@@ -471,9 +471,10 @@ def test_a_typed_value_that_reads_like_a_host_name_is_refused(tmp_path, outside,
         shown = capsys.readouterr()
         assert shown.out == "" and typed not in shown.err
         [line] = shown.err.splitlines()
-        assert "host name" in line
         if option == "--name":
-            assert "without the dot or with a space" in line
+            assert "only letters, digits, spaces" in line and "with a space" in line
+        else:
+            assert "host name" in line
     assert not outside and not outside.opened
 
 
@@ -527,3 +528,36 @@ def test_the_accepted_version_shape_holds_no_host_address_path_or_key():
         for pattern in (submit._URL, submit._QUAD, submit._HOST_PORT, submit._HOST, submit._FILE_PATH,
                         submit._KEY):
             assert not pattern.search(text), text
+
+
+@pytest.mark.parametrize("address", ["::1", "fe80::1", "fd00::1", "2001:db8::1", "fd00::1/64"])
+def test_an_ipv6_address_is_not_published(tmp_path, outside, capsys, address):
+    path = _save(tmp_path, _operator_run())
+    for option in ("--name", "--tool-version"):
+        assert submit.main([path, "--name", GATEWAY, option, address, "--yes"]) == 1
+    assert not outside and not outside.opened
+    report = _research_report()
+    report["implementation"] = {"name": address, "version": address}
+    report["contract"] = {"model": f"via {address}"}
+    report["environment"] = {"platform": address}
+    path = _save(tmp_path, report)
+    capsys.readouterr()
+    for mode in ("--dry-run", "--print-url"):
+        assert submit.main([path, mode]) == 0
+        shown = capsys.readouterr()
+        assert address not in unquote_plus(shown.out + shown.err)
+        assert "was left out" in shown.out + shown.err
+    assert submit.main([path, "--name", GATEWAY, "--yes"]) == 0
+    assert address not in outside[0][1] + outside[0][2]
+    assert address not in unquote_plus(submit.submission_url(report))
+
+
+def test_the_accepted_name_shape_holds_no_address_or_path():
+    pick = random.Random(452)
+    pieces = list("abZ019 -_+().:/\\@=%[]") + ["gw", "\u00e9", "\u0936\u093f", "::", "fe80", "\uff0e"]
+    accepted = set()
+    while len(accepted) < 5000:
+        text = "".join(pick.choices(pieces, k=pick.randint(1, 12)))
+        if submit._is_name(text):
+            accepted.add(text)
+    assert not [text for text in accepted if set(text) & set(".:/\\@=\uff0e")]
