@@ -76,7 +76,7 @@ the usage count hold `null` in that place, and `llm_shield_tokens_total` does no
 A: No. The proxy acts as a standard Prometheus exporter. You configure your existing observability agent (Prometheus, Datadog, etc.) to scrape the proxy's `/metrics` endpoint. 
 
 **Q: Does this meter track the tokens saved by the PII redaction engine?**
-A: The proxy exposes a `shield_proxy_tokens_saved_total` metric, which calculates the raw character difference between original PII and the injected synthetic substitutes. This is a rough estimation of payload size reduction, not an exact financial ROI calculation.
+A: No. `/metrics` lists a `shield_proxy_tokens_saved_total` metric, but the proxy does not add to it. Do not use it.
 
 ## Practical Effect
 This feature associates raw provider token counts with specific internal identities, enabling organizations to build granular chargeback dashboards in Grafana. It provides an estimation for internal accounting, not a perfect financial audit trail.
