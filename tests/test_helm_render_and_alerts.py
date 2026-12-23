@@ -50,15 +50,17 @@ EXPECTED_ALERTS = {
 }
 
 
-def _helm_template(chart: Path, *set_args: str) -> subprocess.CompletedProcess:
+def _helm_template(chart: Path, *set_args: str, values: Path | None = None) -> subprocess.CompletedProcess:
     command = ["helm", "template", "release", str(chart)]
+    if values is not None:
+        command += ["-f", str(values)]
     for arg in set_args:
         command += ["--set", arg]
     return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
-def _render(chart: Path, *set_args: str) -> list[dict[str, Any]]:
-    result = _helm_template(chart, *set_args)
+def _render(chart: Path, *set_args: str, values: Path | None = None) -> list[dict[str, Any]]:
+    result = _helm_template(chart, *set_args, values=values)
     assert result.returncode == 0, (
         f"helm template failed for {chart.name} {set_args}:\n{result.stderr}"
     )
@@ -311,8 +313,8 @@ def test_probe_paths_are_reported_for_diagnosis(record_property):
 # ---------------------------------------------------------------------------
 
 
-def _deployment(*set_args: str) -> dict:
-    (deployment,) = _by_kind(_render(DEPLOY_CHART, *set_args), "Deployment")
+def _deployment(*set_args: str, values: Path | None = None) -> dict:
+    (deployment,) = _by_kind(_render(DEPLOY_CHART, *set_args, values=values), "Deployment")
     return deployment
 
 
@@ -432,3 +434,115 @@ def test_conflicting_aws_settings_fail_the_render_with_the_reason(set_args, reas
     result = _helm_template(DEPLOY_CHART, *set_args)
     assert result.returncode != 0
     assert reason in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Files and folders for the container (extraVolumes, extraVolumeMounts)
+# ---------------------------------------------------------------------------
+
+DEPLOYMENT_GUIDE = REPO_ROOT / "website" / "docs" / "deployment.md"
+
+
+@pytest.fixture
+def documented_values(tmp_path) -> Path:
+    """The values file in the deployment guide's example, exactly as printed there."""
+    blocks = re.findall(r"```yaml\n(.*?)```", DEPLOYMENT_GUIDE.read_text(encoding="utf-8"), re.S)
+    (example,) = [block for block in blocks if "extraVolumeMounts:" in block]
+    path = tmp_path / "values.yaml"
+    path.write_text(example, encoding="utf-8")
+    return path
+
+
+def test_no_volume_is_added_by_default():
+    pod = _deployment()["spec"]["template"]["spec"]
+    assert [volume["name"] for volume in pod["volumes"]] == ["tmp", "ext-proc-socket"]
+    assert [mount["name"] for mount in pod["containers"][0]["volumeMounts"]] == ["tmp", "ext-proc-socket"]
+
+
+def test_the_documented_example_mounts_the_policies_and_the_audit_disk(documented_values):
+    pod = _deployment(values=documented_values)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+    env = {item["name"]: item.get("value") for item in container["env"]}
+
+    assert volumes["policies"]["configMap"] == {"name": "llm-shield-policies"}
+    assert mounts["policies"]["readOnly"] is True
+    # A subPath mount is never updated, so a changed ConfigMap would not reach the proxy.
+    assert "subPath" not in mounts["policies"]
+    assert env["POLICIES_FILE_PATH"] == mounts["policies"]["mountPath"] + "/policies.yaml"
+
+    assert volumes["audit"]["persistentVolumeClaim"] == {"claimName": "llm-shield-audit"}
+    assert not mounts["audit"].get("readOnly")
+    assert env["AUDIT_DURABILITY"] == "required"
+    assert env["AUDIT_DURABLE_PATH"].startswith(mounts["audit"]["mountPath"] + "/")
+
+    # The chart's own volumes stay, and so does the security context.
+    default = _deployment()["spec"]["template"]["spec"]
+    assert pod["volumes"][:2] == default["volumes"]
+    assert container["volumeMounts"][:2] == default["containers"][0]["volumeMounts"]
+    assert pod["securityContext"] == default["securityContext"]
+    assert container["securityContext"] == default["containers"][0]["securityContext"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_extra_volumes_join_the_webhook_certificate():
+    pod = _deployment(
+        "webhook.enabled=true",
+        "extProc.enabled=false",
+        "extraVolumes[0].name=ca",
+        "extraVolumes[0].secret.secretName=company-ca",
+        "extraVolumeMounts[0].name=ca",
+        "extraVolumeMounts[0].mountPath=/etc/company-ca",
+    )["spec"]["template"]["spec"]
+    assert [volume["name"] for volume in pod["volumes"]] == ["tmp", "webhook-tls", "ca"]
+    assert pod["volumes"][-1]["secret"] == {"secretName": "company-ca"}
+    assert pod["containers"][0]["volumeMounts"][-1] == {"name": "ca", "mountPath": "/etc/company-ca"}
+
+
+# ---------------------------------------------------------------------------
+# The port: the Service answers on service.httpPort, the proxy listens on 8000 in the pod
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("webhook", ["false", "true"], ids=["plain", "webhook"])
+@pytest.mark.parametrize("port", [80, 8080, 8000])
+def test_the_service_port_leads_to_the_port_the_proxy_listens_on(port, webhook):
+    from llm_shield_proxy.core.config import Settings
+
+    documents = _render(DEPLOY_CHART, f"service.httpPort={port}", f"webhook.enabled={webhook}")
+    (service,) = _by_kind(documents, "Service")
+    (deployment,) = _by_kind(documents, "Deployment")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+
+    assert service["spec"]["ports"] == [{"port": port, "targetPort": "http", "protocol": "TCP", "name": "http"}]
+    assert container["ports"] == [{"name": "http", "containerPort": 8000, "protocol": "TCP"}]
+    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert container[probe]["httpGet"]["port"] == "http"
+
+    # The proxy listens on --port, else on the default of the PORT setting.
+    assert "PORT" not in {item["name"] for item in container["env"]}
+    if webhook == "true":
+        assert container["args"][container["args"].index("--port") + 1] == "8000"
+        for config in _by_kind(documents, "MutatingWebhookConfiguration"):
+            assert {hook["clientConfig"]["service"]["port"] for hook in config["webhooks"]} == {port}
+    else:
+        assert "args" not in container
+        assert Settings.model_fields["PORT"].default == 8000
+
+
+def test_a_values_file_that_still_sets_the_removed_grpc_port_renders():
+    assert _render(DEPLOY_CHART, "service.grpcPort=50051") == _render(DEPLOY_CHART)
+
+
+def test_no_tcp_port_is_published_for_the_envoy_listener():
+    """The listener is a Unix socket in the pod, so a TCP port for it would lead nowhere."""
+    documents = _render(DEPLOY_CHART, "networkPolicy.enabled=true", "extProc.enabled=true")
+    (service,) = _by_kind(documents, "Service")
+    (deployment,) = _by_kind(documents, "Deployment")
+    (policy,) = _by_kind(documents, "NetworkPolicy")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert [port["name"] for port in service["spec"]["ports"]] == ["http"]
+    assert [port["name"] for port in container["ports"]] == ["http"]
+    assert policy["spec"]["ingress"][0]["ports"] == [{"port": "http"}]
+    assert "/var/run/llm-shield" in [mount["mountPath"] for mount in container["volumeMounts"]]
