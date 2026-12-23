@@ -54,13 +54,18 @@ close. `description` holds a note and has no effect.
 `allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
 use `REDACTION_DISABLED_TYPES`.
 
-The names are checked, the values are used as written. Write a value exactly as [Deployment](deployment.md) shows
-it, in the same case: the start does not stop for `UNMAPPED_BLOB_POLICY: Block`. Write true and false
-settings without quotes, because `"false"` in quotes counts as on.
+### Values in a role
 
-For a value that is not one of their words, or no value, five settings take the closed option:
-`MCP_EMPTY_ALLOWLIST_MODE` (as `DENY_ALL`), `DOCUMENT_SCAN`, `REQUEST_HEADER_PII_POLICY` and
-`REQUEST_PATH_PII_POLICY` (as `block`), and `REQUEST_HEADER_FORWARD` (as `allowlist`).
+A setting that takes one of a fixed set of words, such as `SHIELD_FAILURE_MODE`, must hold one of them,
+written exactly as [Deployment](deployment.md) shows it. Any other value stops the start, such as
+`fail_closed` in lower case or nothing after the colon, and the message lists the words. This also holds for
+`agent_identity_enforcer`, which takes `true` and `false` too, and for `enforced_masking_mode`, where no value
+means that no mode is enforced. The masking modes and `DEFAULT_UPSTREAM_PROVIDER` can be written in any case.
+Put `"off"` in quotes for `DOCUMENT_SCAN` and `REFERENCE_FIELD_SCAN`, because YAML reads it as `false` without them.
+
+No other value is checked. It is used as written. Write true and false settings without quotes, because
+`"false"` in quotes counts as on. The start does not stop for an unknown word in `egress_mode`, which then acts
+as `ALLOWLIST_ONLY`, or in `allowed_masking_modes`, where it allows nothing.
 
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
@@ -115,6 +120,8 @@ start stops when:
   nothing under it is fine);
 - a role holds an unknown name, or a setting name in the wrong case (see
   [names in a role](#names-in-a-role));
+- a setting in a role that takes one of a fixed set of words holds anything else (see
+  [values in a role](#values-in-a-role));
 - `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
   one (nothing in it, or only comments).
 

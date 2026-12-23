@@ -2,7 +2,10 @@
 
 * A name is written exactly as its reader looks it up. Any other name stops the start, one in another
   case too; on a reload the policy in force stays. The message gives the exact name.
-* A value is not checked here. These settings take the closed option for a word they do not know:
+* A value that must be one of a fixed set of words is one of them, exactly. Any other stops the start in
+  the same way. The words are those of the setting's own type. No other value is checked, and a
+  value that loads is kept as written.
+* Past the check, these settings still take the closed option for a word they do not know:
   MCP_EMPTY_ALLOWLIST_MODE, DOCUMENT_SCAN, REQUEST_HEADER_PII_POLICY, REQUEST_PATH_PII_POLICY
   and REQUEST_HEADER_FORWARD.
 
@@ -17,16 +20,20 @@ import re
 import sys
 import textwrap
 from pathlib import Path
+from typing import Literal, get_args, get_origin
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter, ValidationError
 
+from llm_shield_proxy.adapters.provider_factory import resolve_provider
 from llm_shield_proxy.api.main import app
-from llm_shield_proxy.core.config import Settings, settings
-from llm_shield_proxy.core.policy_file import PolicyFileError, read_policies
+from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
+from llm_shield_proxy.core.policy_file import ROLE_KEYS, PolicyFileError, read_policies
 from llm_shield_proxy.core.startup_checks import check_before_serving
 from llm_shield_proxy.engines.header_scan import scan_request_headers
+from llm_shield_proxy.engines.masking import MaskingMode
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from tests.fault_harness import free_port
@@ -175,6 +182,151 @@ def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
     assert text.count("under 'roles'") == 5 and "; and 2 more" in text and MARKER not in text
 
 
+# --- Values that must be one of a fixed set of words -------------------------------------------
+
+# Every other name a role can hold: its value is used as written. A new setting that is not word-valued is
+# added here. One whose words are its `Literal` type is checked without a line anywhere.
+NOT_CHECKED = {
+    # Words, but not to be had from the code: the list of the command's --log-level option. Read at start only.
+    "LOG_LEVEL",
+    # Words written out in its reader, egress_guard.py. For any other word that takes ALLOWLIST_ONLY, the closed one.
+    "egress_mode",
+    # Lists of masking modes. An entry that is no mode allows nothing.
+    "allowed_masking_modes", "ALLOWED_MASKING_MODES",
+    # Lists, texts and notes that only a role holds.
+    *"""
+    additional_denied_cidrs allowed_audiences allowed_domains allowed_entities allowed_issuers allowed_resources
+    allowed_tools blocked_entities blocked_tools description payload_skip_keys role_name upstream_api_key
+    """.split(),
+    # True or false.
+    *"""
+    AGENT_BREAKER_ALLOW_CLIENT_BYPASS AIR_GAPPED_MODE ALLOW_CLIENT_UPSTREAM_OVERRIDE ANONYMOUS_USAGE_TRACKING
+    ANTHROPIC_ADAPTER_ALL_ROUTES AUDIT_DURABLE_FSYNC DETECT_DATES_OF_BIRTH DETECT_IPV6_ADDRESSES
+    DETECT_LABELED_SECRETS DETECT_PASSWORDS DETECT_POSTAL_ADDRESSES ENABLE_AGENT_BREAKER
+    ENABLE_BLAST_RADIUS_LIMITS ENABLE_CANARY_TRIPWIRE ENABLE_DEEP_PAYLOAD_REDACTION ENABLE_EXT_PROC
+    ENABLE_FINOPS_METERING ENABLE_K8S_WEBHOOK ENABLE_MTLS ENABLE_OPEN_BYOK_PASSTHROUGH ENABLE_RATE_LIMITING
+    ENABLE_RESPONSE_PII_REDACTION ENABLE_RETRY_FAILOVER ENABLE_SYNTHETIC_SWAPPING ENABLE_TIER2_ENTROPY
+    ENABLE_TIER3_ONNX_NER ENABLE_VAULT_SECRETS ENABLE_WATERMARKING FINOPS_STREAM_OPTIONS_ALL_ROUTES
+    FINOPS_STREAM_USAGE_TO_ALL_CLIENTS FIPS_STRICT_MODE FORWARD_CLIENT_AUTH FORWARD_SESSION_ID_HEADER
+    HIDE_UPSTREAM_RATE_LIMIT_HEADERS INSECURE_SKIP_VERIFY NER_PLUGIN_ALLOW_PUBLIC_HOST OVERRIDE_CLIENT_AUTH
+    REDACT_LOOKALIKES RELAY_UPSTREAM_ERROR_MESSAGES RETRY_ON_RATE_LIMIT SCAN_CACHE_ENABLED TELEMETRY_ENABLED
+    UPSTREAM_ERROR_GENERIC_TYPE
+    """.split(),
+    # Numbers.
+    *"""
+    AGENT_BREAKER_THRESHOLD AST_BRACKET_MULTIPLIER AST_MAX_DEPTH AUDIT_ENQUEUE_TIMEOUT_SECONDS
+    BLAST_RADIUS_BURST_CAPACITY BLAST_RADIUS_REPLENISH_RATE_PER_MIN DOCUMENT_SCAN_MAX_BYTES
+    DOCUMENT_SCAN_MAX_PAGES DOCUMENT_SCAN_TIMEOUT_SECONDS DRAIN_TIMEOUT_SECONDS EXPECTED_REPLICAS
+    GUARD_MAX_CONCURRENT_BATCHES GUARD_MAX_TEXTS_PER_REQUEST GUARD_MAX_TOTAL_TEXT_CHARS
+    GUARD_SMALL_BATCH_MAX_CHARS GUARD_STREAM_RATE_LIMIT_BURST GUARD_STREAM_RATE_LIMIT_RPM
+    HTTP_CONNECT_TIMEOUT_SECONDS HTTP_MAX_CONNECTIONS HTTP_MAX_KEEPALIVE_CONNECTIONS HTTP_TIMEOUT_SECONDS
+    MAX_PAYLOAD_SIZE_BYTES MAX_RETRIES MAX_SESSION_VAULTS MAX_SSE_LINE_LENGTH MAX_UPSTREAM_RESPONSE_BYTES
+    METRICS_MAX_MODEL_LABELS METRICS_MAX_VIRTUAL_KEY_LABELS NER_PLUGIN_CACHE_ENTRIES NER_PLUGIN_TIMEOUT_SECONDS
+    ONNX_MAX_WINDOWS_PER_TEXT PAYLOAD_MAX_REDACT_STRING_LENGTH PAYLOAD_MAX_SCAN_CHARS
+    POLICIES_RELOAD_INTERVAL_SECONDS PORT RATE_LIMIT_BURST RATE_LIMIT_LOCAL_CACHE_MAXSIZE
+    RATE_LIMIT_LOCAL_CACHE_TTL_SECONDS RATE_LIMIT_RPM RBAC_CACHE_TTL_SECONDS REQUEST_BODY_TIMEOUT_SECONDS
+    RESPONSE_PII_SCAN_WINDOW SCAN_CACHE_MAX_BYTES SESSION_TTL_SECONDS SHANNON_ENTROPY_THRESHOLD
+    SHANNON_MIN_LENGTH STREAM_MAX_DURATION_SECONDS UPSTREAM_ATTEMPT_TIMEOUT_SECONDS
+    VAULT_MAX_ENTRIES_PER_SESSION VAULT_REFRESH_INTERVAL_SECONDS WORKERS
+    """.split(),
+    # Free text and lists. A role cannot hold ALLOWED_ISSUERS.
+    *"""
+    ALLOWED_AUDIENCES ALLOWED_ISSUERS ANTHROPIC_API_KEY ANTHROPIC_API_VERSION AUDIT_DURABLE_PATH
+    AUDIT_SIGNING_KEY_FILE AUDIT_SIGNING_PRIVATE_KEY AWS_REGION BYOK_KEY_PREFIXES CANARY_TOKEN CA_BUNDLE_FILE
+    CLIENT_CA_FILE CORS_ALLOWED_ORIGINS CUSTOM_REGEX_PATH DEEPSEEK_API_KEY EGRESS_GATEWAY_URL EXT_PROC_SOCK_PATH
+    FALLBACK_API_KEY FALLBACK_BASE_URL GEMINI_API_KEY HOST K8S_SIDECAR_IMAGE K8S_SIDECAR_SECRET_NAME
+    K8S_WEBHOOK_AUTH_TOKEN METRICS_BEARER_TOKEN NER_PLUGIN_API_KEY NER_PLUGIN_LANGUAGE NER_PLUGIN_URL
+    ONNX_MODEL_PATH OPA_URL OPENAI_API_KEY OUTBOUND_CLIENT_CERT OUTBOUND_CLIENT_KEY PAYLOAD_PROTECTED_KEYS
+    POLICIES_FILE_PATH PUBLIC_BASE_URL QUERY_FORWARD_ALLOW REDACTION_ALLOW_VALUES REDACTION_DISABLED_TYPES
+    REDIS_URL REQUEST_HEADER_FORWARD_ALLOW REQUEST_HEADER_PAYMENT_NAMES REQUEST_HEADER_SCAN_EXEMPT
+    REQUEST_QUERY_PAYMENT_NAMES SHIELD_ENCRYPTION_KEY SHIELD_WATERMARK_SECRET SSL_CA_BUNDLE_PATH
+    SSL_CLIENT_CERT_PATH SSL_CLIENT_KEY_PATH TELEMETRY_API_KEY TELEMETRY_ENDPOINT_URL TLS_CERT_FILE TLS_KEY_FILE
+    UPSTREAM_API_KEY UPSTREAM_BASE_URL VALID_VIRTUAL_KEYS VAULT_ADDR VAULT_K8S_ROLE VAULT_ROLE_ID
+    VAULT_SECRET_ID VAULT_SECRET_PATH VAULT_TOKEN
+    """.split(),
+}  # fmt: skip
+MODES = [mode.value for mode in MaskingMode]
+MASKING_NAMES = ["SHIELD_DEFAULT_MASKING_MODE", "enforced_masking_mode", "ENFORCED_MASKING_MODE"]
+
+
+def _loads(path: Path, name: str, value: object) -> bool:
+    path.write_text(yaml.safe_dump({"roles": {"r": {name: value}}, "virtual_keys": {KEY_ONE: "r"}}), encoding="utf-8")
+    try:
+        held = read_policies(str(path), fail_closed=True).policies[KEY_ONE]
+    except PolicyFileError as error:
+        assert f"entry 1 under 'roles': {name} must be exactly one of: " in str(error)
+        return False
+    assert held == {name: value} and type(held[name]) is type(value)
+    return True
+
+
+@pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *MASKING_NAMES, "ALLOWED_MASKING_MODES"}))
+def test_every_name_is_checked_for_its_words_or_listed_as_not_checked(tmp_path, name):
+    checked = name != "ALLOWED_ISSUERS" and not _loads(tmp_path / "policies.yaml", name, "no-word-of-any-setting")
+    assert checked is not (name in NOT_CHECKED), "check its words (policy_file._words) or add it to NOT_CHECKED"
+
+
+# The type of the global setting says what the setting takes, without converting anything.
+WORD_VALUED = {n: f.annotation for n, f in Settings.model_fields.items() if n not in {*NOT_CHECKED, *MASKING_NAMES}}
+WORD_VALUED["agent_identity_enforcer"] = WORD_VALUED["AGENT_IDENTITY_ENFORCER"]
+
+
+@pytest.mark.parametrize("name", WORD_VALUED)
+def test_a_role_takes_the_words_the_global_setting_takes_and_nothing_else(tmp_path, name):
+    kind = TypeAdapter(WORD_VALUED[name])
+    words = [w for part in (WORD_VALUED[name], *get_args(WORD_VALUED[name])) if get_origin(part) is Literal for w in get_args(part)]
+    others = [form for w in words for form in (w.upper(), w.lower(), w.title(), f"{w} ", f" {w}", f"{w}x", w[:-1], [w], {w: 1})]
+    for value in [*words, *others, "", None, True, False, 1, 0, 1.0, [], {}, datetime.date(2026, 1, 2)]:
+        try:
+            kind.validate_python(value, strict=True)
+            taken = True
+        except ValidationError:
+            taken = name == "DEFAULT_UPSTREAM_PROVIDER" and isinstance(value, str) and value.lower() in words
+        assert _loads(tmp_path / "policies.yaml", name, value) is taken, value
+
+
+@pytest.mark.parametrize("name", MASKING_NAMES)
+def test_a_role_takes_the_masking_modes_in_any_case_as_their_reader_does(tmp_path, name):
+    path = tmp_path / "policies.yaml"
+    assert all(_loads(path, name, form) for mode in MODES for form in (mode, mode.lower(), mode.title()))
+    assert not any(_loads(path, name, value) for value in ("SCRUBB", "SCRUB ", "REDACT", 1, True, ["SCRUB"], {"SCRUB": 1}))
+    # Its reader takes an enforced mode with nothing in it as none.
+    assert all(_loads(path, name, value) is (name != "SHIELD_DEFAULT_MASKING_MODE") for value in (None, "", False))
+
+
+@pytest.mark.parametrize(
+    "role, reason",
+    [
+        ("SHIELD_FAILURE_MODE: fail_closed", "SHIELD_FAILURE_MODE must be exactly one of: FAIL_CLOSED, FAIL_OPEN. Fix the file."),
+        ("DOCUMENT_SCAN: off", 'DOCUMENT_SCAN must be exactly one of: off, redact, block ("off" needs the quotes). Fix the file.'),
+        ("agent_identity_enforcer: STRICT", "agent_identity_enforcer must be exactly one of: off, lenient, strict, true, false. Fix the file."),
+        (f"RATE_LIMIT_RPM: 5\nUNMAPPED_BLOB_POLICY: {MARKER}", "UNMAPPED_BLOB_POLICY must be exactly one of: skip, warn, block. Fix the file."),
+        (f"AUDIT_SESSION_ID: {{{MARKER}: [{MARKER}]}}", "AUDIT_SESSION_ID must be exactly one of: auto, digest, raw. Fix the file."),
+    ],
+)
+def test_an_unknown_word_stops_the_start_and_the_words_are_listed(policies, role, reason):  # noqa: F811
+    policies.write_text(_file(role), encoding="utf-8")
+    text = _refusal()
+    assert text.endswith(f"{policies} was not applied: entry 2 under 'roles': {reason}")
+    assert MARKER not in text
+
+
+@pytest.mark.parametrize("mode, sent", [("SCRUB", "mail [REDACTED] please"), ("scrub", "mail [REDACTED] please"), ("STRUCTURAL_TAG", "[EMAIL")])
+def test_a_masking_mode_that_loads_is_the_one_applied(policies, monkeypatch, httpx_mock, mode, sent):  # noqa: F811
+    _load(policies, f"SHIELD_DEFAULT_MASKING_MODE: {mode}")
+    assert sent in _sent_to_provider(httpx_mock, monkeypatch)
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "Anthropic", "ANTHROPIC"])
+def test_a_provider_that_loads_is_the_one_used(policies, provider):  # noqa: F811
+    role = _load(policies, f"DEFAULT_UPSTREAM_PROVIDER: {provider}")
+    token = request_policy_ctx.set(role)
+    try:
+        assert resolve_provider({}) == "anthropic"
+    finally:
+        request_policy_ctx.reset(token)
+
+
 # --- /v1/mcp ---------------------------------------------------------------------------------
 
 
@@ -183,7 +335,8 @@ def test_only_the_exact_open_mode_forwards_a_tool_without_an_allowlist(policies,
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", MCP_URL)
     httpx_mock.add_response(url=MCP_URL, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}, is_optional=True)
     monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", "DENY_ALL")
-    _load(policies, f"MCP_EMPTY_ALLOWLIST_MODE: {mode}")
+    role = yaml.safe_load(f"MCP_EMPTY_ALLOWLIST_MODE: {mode}")  # past the check of the file, which refuses the wrong ones
+    monkeypatch.setattr(settings, "_flattened_policies", {KEY_ONE: role})
     reply = _shell_exec()
     assert ("result" in reply) is forwarded and bool(httpx_mock.get_requests()) is forwarded
     assert forwarded or reply["error"]["code"] == -32003
@@ -292,7 +445,7 @@ def test_every_reader_of_the_setting_takes_the_closed_option(setting):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", ["MAX_PAYLOAD_SIZE_BYTE: 20", "mcp_empty_allowlist_mode: x\nMCP_EMPTY_ALLOWLIST_MODE: y"])
+@pytest.mark.parametrize("bad", ["MAX_PAYLOAD_SIZE_BYTE: 20", "mcp_empty_allowlist_mode: x\nMCP_EMPTY_ALLOWLIST_MODE: y", "SHIELD_FAILURE_MODE: fail_closed"])
 async def test_a_reload_with_a_wrong_role_keeps_the_policy_in_force(policies, caplog, bad):  # noqa: F811
     _load(policies, "MAX_PAYLOAD_SIZE_BYTES: 20")
     before = settings._flattened_policies
@@ -307,7 +460,7 @@ async def test_a_reload_with_a_wrong_role_keeps_the_policy_in_force(policies, ca
 @pytest.mark.parametrize("how", ["command", "two workers", "uvicorn"])
 def test_a_wrong_role_is_refused_however_the_proxy_is_started(app_dir, how):  # noqa: F811
     path = app_dir / "policies.yaml"
-    path.write_text(_file(f"{MARKER}: 1\nrate_limit_rpm: 5\nRATE_LIMIT_RPM: 6"), encoding="utf-8")
+    path.write_text(_file(f"{MARKER}: 1\nrate_limit_rpm: 5\nRATE_LIMIT_RPM: 6\nSHIELD_FAILURE_MODE: {MARKER}"), encoding="utf-8")
     argv = None
     if how == "uvicorn":
         argv = [sys.executable, "-m", "uvicorn", "llm_shield_proxy.api.main:app", "--port", str(free_port())]
@@ -317,6 +470,7 @@ def test_a_wrong_role_is_refused_however_the_proxy_is_started(app_dir, how):  # 
     assert MARKER not in output and KEY_ONE not in output
     [line] = _lines_naming(output, str(path), "was not applied")
     assert "name 1 in the role is not a setting" in line and "did you mean RATE_LIMIT_RPM?" in line
+    assert "SHIELD_FAILURE_MODE must be exactly one of: FAIL_CLOSED, FAIL_OPEN" in line
 
 
 # --- The published examples ------------------------------------------------------------------
