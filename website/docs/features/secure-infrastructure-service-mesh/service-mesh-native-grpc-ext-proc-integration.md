@@ -19,6 +19,16 @@ Instead of routing traffic out of the service mesh to the proxy via standard HTT
 - **Keep `failure_mode_allow: false` in Envoy's `ext_proc` filter.** With `true`, Envoy forwards requests unprocessed, personal data included, whenever the listener is unreachable.
 - **Watch the listener's state.** `/healthz` and `/readyz` report `ext_proc` as `running`, `disabled`, `not_installed` or `not_started`, and the `llm_shield_ext_proc_listener{state=...}` metric is 1 for the current state. Alert on anything but `running` where Envoy uses the listener.
 
+### With the Helm chart
+
+The chart sets `EXT_PROC_SOCK_PATH` to `/var/run/llm-shield/envoy/ext_proc.sock`. Use that path in
+Envoy's `pipe` address. The volume `ext-proc-socket` is mounted at `/var/run/llm-shield`. Kubernetes
+makes that folder as root, and the proxy, which is not root, may not change its mode. So the proxy
+makes the `envoy` folder inside it, with mode `1770`, and the socket with mode `660`. Only user
+10001 and group 10001 can open the socket. Every container in the chart's pod is in that group
+(`fsGroup`), and only a container that mounts the volume can see the folder. The chart has no value
+for an Envoy container: add it to the pod with your own tooling.
+
 ```mermaid
 flowchart LR
     A[App Container] --> B(Envoy Sidecar)
@@ -34,7 +44,7 @@ flowchart LR
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `ENABLE_EXT_PROC` | Enables the `ext_proc` gRPC listener alongside the HTTP application. Set it to `true` explicitly when Envoy uses the listener. The container image includes its gRPC libraries. From PyPI they are the `ext-proc` extra: `pip install "llm-shield-proxy[ext-proc]"`, or with uv `uv pip install "llm-shield-proxy[ext-proc]" "betterproto>=2.0.0b6"` (betterproto 2 is published only as pre-releases, and uv accepts one only when you name it yourself). | [View in deployment.md](/docs/deployment) |
-| `EXT_PROC_SOCK_PATH` | The Unix Domain Socket path (default `/var/run/llm-shield/ext_proc.sock`). | [View in deployment.md](/docs/deployment) |
+| `EXT_PROC_SOCK_PATH` | The Unix Domain Socket path (default `/var/run/llm-shield/ext_proc.sock`; the Helm chart sets `/var/run/llm-shield/envoy/ext_proc.sock`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Streaming Responses:** The proxy processes Envoy's incoming `ResponseBody` chunks sequentially, applying the SSE Sliding-Window Buffer logic directly to the gRPC messages.
