@@ -1382,6 +1382,13 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_hmac_mode_secret(self) -> "Settings":
+        # Any case, as the reader of the mode (engines/masking.py) takes it.
+        if self.SHIELD_DEFAULT_MASKING_MODE.upper() == "HMAC" and not self.SHIELD_WATERMARK_SECRET:
+            raise ValueError("SHIELD_WATERMARK_SECRET must be set if SHIELD_DEFAULT_MASKING_MODE is HMAC.")
+        return self
+
+    @model_validator(mode="after")
     def validate_canary_token(self) -> "Settings":
         if self.ENABLE_CANARY_TRIPWIRE:
             if not self.SHIELD_WATERMARK_SECRET:
@@ -1688,7 +1695,9 @@ class Settings(BaseSettings):
                 with open(path, "rb") as f:
                     if hashlib.sha256(f.read()).hexdigest() == self._policies_digest:
                         return "", []
-            loaded = read_policies(path, fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED")
+            loaded = read_policies(
+                path, fail_closed=self.SHIELD_FAILURE_MODE == "FAIL_CLOSED", hmac_secret=bool(self.SHIELD_WATERMARK_SECRET)
+            )
         except PolicyFileError as exc:
             return f"{shown} was not applied: {exc}. Fix the file.", []
         except OSError as exc:

@@ -63,6 +63,9 @@ written exactly as [Deployment](deployment.md) shows it. Any other value stops t
 means that no mode is enforced. The masking modes and `DEFAULT_UPSTREAM_PROVIDER` can be written in any case.
 Put `"off"` in quotes for `DOCUMENT_SCAN` and `REFERENCE_FIELD_SCAN`, because YAML reads it as `false` without them.
 
+A role whose own masking mode is `HMAC` needs `SHIELD_WATERMARK_SECRET`, in the proxy's settings or in the
+role. Without it the start stops, and on a reload the policy in force stays.
+
 No other value is checked. It is used as written. Write true and false settings without quotes, because
 `"false"` in quotes counts as on. The start does not stop for an unknown word in `egress_mode`, which then acts
 as `ALLOWLIST_ONLY` (with nothing after the colon it acts as `DEFAULT_BLOCK`, the default), or in
