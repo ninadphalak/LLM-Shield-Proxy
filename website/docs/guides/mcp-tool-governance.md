@@ -400,7 +400,18 @@ async def call_shielded_tool(tool_name: str, arguments: dict) -> dict:
 
 ## 5. Compliance & Forensics Evidence
 
-Every RBAC decision emits a structured event via `AuditLogger`. Events are SHA-256 hash-chained and signed with Ed25519.
+`/v1/mcp` writes one audit record for each of these decisions. Records are SHA-256 hash-chained and signed with Ed25519.
+
+| Decision | Event |
+| :--- | :--- |
+| A `tools/call` passed every check. The record is written before the call is sent. | `mcp_tool_allowed` |
+| The role forbids the tool, the method or the resource. | `mcp_tool_forbidden`, `mcp_method_forbidden`, `mcp_resource_forbidden` |
+| The tool name holds personal data. | `mcp_tool_name_pii` |
+| A URL in the call, or the MCP server's address, is not allowed. | `mcp_egress_policy_violation` |
+| The call would pass the limit on replaced values. | `BLAST_RADIUS_EXCEEDED` |
+| The key is not known, or has no role. | `ACCESS_REFUSED`, at most 60 a minute per process and 5 per key |
+
+An allowed `tools/list` or `resources/read` has no record. A record never holds the arguments or the result of a call. `mcp_tool_allowed` has the tool's name, the role, the request id and the key's fingerprint. A tool name longer than 256 characters is not written: `tool_name` is `null`, and `tool_name_fingerprint` and `tool_name_length` say which tool it was.
 
 **Example Signed Audit Record:**
 ```jsonc
@@ -409,7 +420,7 @@ Every RBAC decision emits a structured event via `AuditLogger`. Events are SHA-2
   "event": "mcp_tool_forbidden",
   "service": "LLM-Shield",
   "instance_id": "shield-mcp-gw-7c9f8d6b6",
-  "virtual_key_id": "vk-prod-support-001",
+  "virtual_key_id": "3f9a1c0b7d42",
   "severity": "CRITICAL",
   "details": {
     "reason": "Tool forbidden for active role",

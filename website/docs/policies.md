@@ -157,7 +157,9 @@ The proxy checks the `policies.yaml` file for changes every 5 seconds (configura
 `POLICIES_RELOAD_INTERVAL_SECONDS`). Process restarts are not required. When a changed file cannot
 be put in force, or has been emptied or deleted, the policy in force stays, and the proxy logs one
 error with the path and the reason. A corrected file is applied at the next
-check.
+check. Each change that is put in force leaves a `POLICY_CHANGED`
+[audit record](features/enterprise-auditing-compliance/worm-compliant-audit-logging-with-hash-chaining.md#refused-keys-and-policy-changes)
+with the SHA-256 of the old and the new file.
 
 ### In Kubernetes
 
