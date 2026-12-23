@@ -2,8 +2,9 @@
 
 A retry repeats the whole wait, and the provider may run and bill the request each time.
 A call that never left the proxy (refused, connect timeout, no free connection) is still
-retried, and so is a connection that breaks early. A configured fallback provider still
-gets the request once. The first half uses real sockets, the second half pytest-httpx.
+retried, and so is a connection that breaks early, also when another request's timeout ends
+an HTTP/2 connection. A configured fallback provider is tried after a timeout. The first
+half uses real sockets, the second half pytest-httpx.
 """
 
 from __future__ import annotations
@@ -11,8 +12,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Iterator, List
+import threading
+import time
+from typing import Any, Dict, Iterator, List, Tuple
 
+import anyio
+import h2.config
+import h2.connection
+import h2.events
+import httpcore
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +28,17 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.observability.metrics import llm_shield_requests_total
-from tests.fault_harness import ProxyServer, StubConnection, StubProvider, chat_chunk, chat_reply, sse_events
+from tests.fault_harness import (
+    ProxyServer,
+    StubConnection,
+    StubProvider,
+    _close_server,
+    _LoopThread,
+    chat_chunk,
+    chat_reply,
+    sse_events,
+    wait_until,
+)
 
 KEY = "sk-proj-" + "slow-provider-test-key"
 TIMEOUT = 0.5
@@ -197,9 +215,156 @@ def test_a_slow_fallback_provider_gets_one_request_too(proxy, slow, second, monk
     assert (len(slow.requests), len(second.requests)) == (1, 1)
 
 
+# --- HTTP/2: one connection carries several requests ----------------------------------
+
+H2_LIMIT = 1.5
+
+
+class H2Provider:
+    """An HTTP/2 server without TLS. The model name "silent" gets one chunk (or, not streamed,
+    nothing) and then no byte; any other model is answered after one second."""
+
+    def __init__(self) -> None:
+        self._loop = _LoopThread()
+        self.calls: List[Tuple[int, str]] = []  # (connection number, model)
+        self._connections = 0
+        self._tasks: set = set()
+        self._server = self._loop.run(asyncio.start_server(self._serve, "127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._connections += 1
+        number = self._connections
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
+        conn.initiate_connection()
+        bodies: Dict[int, bytes] = {}
+
+        async def answer(stream_id: int) -> None:
+            body = json.loads(bodies[stream_id])
+            self.calls.append((number, body["model"]))
+            kind = "text/event-stream" if body.get("stream") else "application/json"
+            head = [(":status", "200"), ("content-type", kind)]
+            if body["model"] == "silent":
+                if body.get("stream"):
+                    conn.send_headers(stream_id, head)
+                    conn.send_data(stream_id, chat_chunk("first words"))
+                    writer.write(conn.data_to_send())
+                return
+            await asyncio.sleep(1.0)
+            whole = chat_chunk("fine") + b"data: [DONE]\n\n" if body.get("stream") else json.dumps(chat_reply("fine")).encode()
+            conn.send_headers(stream_id, head)
+            conn.send_data(stream_id, whole, end_stream=True)
+            writer.write(conn.data_to_send())
+
+        try:
+            writer.write(conn.data_to_send())
+            while data := await reader.read(65536):
+                for event in conn.receive_data(data):
+                    if isinstance(event, h2.events.RequestReceived):
+                        bodies[event.stream_id] = b""
+                    elif isinstance(event, h2.events.DataReceived):
+                        bodies[event.stream_id] += event.data
+                    elif isinstance(event, h2.events.StreamEnded):
+                        task = asyncio.ensure_future(answer(event.stream_id))
+                        self._tasks.add(task)
+                        task.add_done_callback(lambda t: (self._tasks.discard(t), t.exception()))
+                writer.write(conn.data_to_send())
+        except OSError:
+            pass
+        finally:
+            writer.close()
+
+    def close(self) -> None:
+        self._loop.run(_close_server(self._server))
+        self._loop.stop()
+
+
+@pytest.fixture
+def h2_provider(monkeypatch, proxy) -> Iterator[H2Provider]:
+    server = H2Provider()
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", server.url)
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", H2_LIMIT)
+    client = httpx.AsyncClient(http1=False, http2=True, timeout=httpx.Timeout(H2_LIMIT, connect=5))
+    monkeypatch.setattr(app.state, "http_client", client, raising=False)
+    yield server
+    server.close()
+
+
+def _ask(proxy: ProxyServer, model: str, stream: bool) -> httpx.Response:
+    return httpx.post(
+        proxy.url + "/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"}, timeout=30.0,
+        json={"model": model, "stream": stream, "messages": [{"role": "user", "content": "hello"}]},
+    )
+
+
+def _healthy_beside_a_silent_one(
+    proxy: ProxyServer, provider: H2Provider, stream: bool
+) -> Tuple[httpx.Response, httpx.Response]:
+    """A healthy request sent one second after a stream that then stays silent."""
+    silent: List[httpx.Response] = []
+    thread = threading.Thread(target=lambda: silent.append(_ask(proxy, "silent", True)))
+    thread.start()
+    assert wait_until(lambda: bool(provider.calls), 10, 0.01)
+    time.sleep(1.0)
+    healthy = _ask(proxy, "healthy", stream)
+    thread.join(30)
+    return healthy, silent[0]
+
+
 @STREAMS
-def test_a_timeout_is_counted_and_recorded_once(httpx_mock, sleeps, caplog, stream):
-    httpx_mock.add_exception(httpx.ReadTimeout("slow"), url=UPSTREAM, is_reusable=True)
+def test_another_requests_timeout_does_not_fail_a_healthy_one(proxy, h2_provider, stream):
+    healthy, silent = _healthy_beside_a_silent_one(proxy, h2_provider, stream)
+
+    assert healthy.status_code == 200, healthy.text
+    assert "fine" in healthy.text
+    # They shared the first connection; the healthy one was sent again on a new one.
+    assert h2_provider.calls == [(1, "silent"), (1, "healthy"), (2, "healthy")]
+    errors = [e["error"]["code"] for e in sse_events(silent.text) if isinstance(e, dict) and "error" in e]
+    assert errors == ["upstream_timeout"]
+
+
+def test_a_lost_shared_connection_is_not_called_a_timeout(proxy, h2_provider, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_RETRIES", 0)
+    healthy, _ = _healthy_beside_a_silent_one(proxy, h2_provider, False)
+
+    assert healthy.status_code == 503
+    assert healthy.json()["error"]["message"] == (
+        "The connection to the upstream provider was lost before the reply was complete."
+    )
+
+
+@pytest.mark.parametrize("total_limit", [None, 0], ids=["total-limit", "read-limit-only"])
+def test_a_slow_request_on_http2_is_sent_once(proxy, h2_provider, monkeypatch, total_limit):
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", total_limit)
+    response = _ask(proxy, "silent", False)
+
+    assert response.status_code == 503
+    assert "did not answer within HTTP_TIMEOUT_SECONDS (1.5 s)" in response.json()["error"]["message"]
+    assert h2_provider.calls == [(1, "silent")]
+
+
+@STREAMS
+@pytest.mark.parametrize("total_limit", [None, 0], ids=["total-limit", "read-limit-only"])
+def test_a_company_proxy_that_never_answers_is_a_failed_connect(proxy, slow, monkeypatch, stream, total_limit):
+    """The provider got nothing, so the call is tried again, as after a refused connection."""
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", total_limit)
+    monkeypatch.setattr(settings, "MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://provider.invalid")
+    client = httpx.AsyncClient(proxy=slow.url, timeout=TIMEOUT)
+    monkeypatch.setattr(app.state, "http_client", client, raising=False)
+    slow.reset(_never)
+    response = _post(proxy, stream)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "Could not connect to the upstream provider."
+    assert [r["method"] for r in slow.requests] == ["CONNECT", "CONNECT"]
+
+
+@STREAMS
+def test_a_timeout_is_counted_and_recorded_once(httpx_mock, sleeps, caplog, monkeypatch, stream):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", SHORT)
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", 0)
+    httpx_mock.add_callback(_times_out(httpx.ReadTimeout, SHORT), url=UPSTREAM, is_reusable=True)
     counter = llm_shield_requests_total.labels(status_code=503)
     before = counter._value.get()
     with caplog.at_level(logging.INFO):
@@ -212,6 +377,25 @@ def test_a_timeout_is_counted_and_recorded_once(httpx_mock, sleeps, caplog, stre
 
 # --- which failures are retried -------------------------------------------------------
 
+SHORT = 0.1  # HTTP_TIMEOUT_SECONDS where a mocked provider uses it up
+
+
+def _sent(method: bytes) -> Tuple[str, Dict[str, Any]]:
+    """What httpcore's trace says when a request begins to go out."""
+    return "http11.send_request_headers.started", {"request": httpcore.Request(method, "https://provider.test/")}
+
+
+def _times_out(error: type, after: float):
+    """A provider call that goes out and fails with `error` after that many seconds."""
+
+    async def call(request: httpx.Request) -> httpx.Response:
+        await request.extensions["trace"](*_sent(b"POST"))
+        await anyio.sleep(0)
+        time.sleep(after)
+        raise error("t", request=request)
+
+    return call
+
 
 def _chat(stream: bool) -> httpx.Response:
     return TestClient(app).post(
@@ -221,13 +405,49 @@ def _chat(stream: bool) -> httpx.Response:
 
 @STREAMS
 @pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout])
-def test_a_timeout_after_sending_started_is_not_retried(httpx_mock, sleeps, stream, error):
-    httpx_mock.add_exception(error("t"), url=UPSTREAM, is_reusable=True)
+def test_a_timeout_after_sending_started_is_not_retried(httpx_mock, sleeps, monkeypatch, stream, error):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", SHORT)
+    monkeypatch.setattr(settings, "UPSTREAM_ATTEMPT_TIMEOUT_SECONDS", 0)
+    httpx_mock.add_callback(_times_out(error, SHORT), url=UPSTREAM, is_reusable=True)
     response = _chat(stream)
 
     assert response.status_code == 503
     assert "HTTP_TIMEOUT_SECONDS" in response.json()["error"]["message"]
     assert len(httpx_mock.get_requests()) == 1
+
+
+@STREAMS
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout])
+def test_a_timeout_before_the_requests_own_limit_is_a_lost_connection(httpx_mock, sleeps, stream, error):
+    httpx_mock.add_callback(_times_out(error, 0), url=UPSTREAM, is_reusable=True)
+    response = _chat(stream)
+
+    assert response.status_code == 503
+    assert "connection to the upstream provider was lost" in response.json()["error"]["message"]
+    assert len(httpx_mock.get_requests()) == 4
+
+
+@STREAMS
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout])
+def test_a_timeout_before_anything_was_sent_is_a_failed_connect(httpx_mock, sleeps, stream, error):
+    httpx_mock.add_exception(error("t"), url=UPSTREAM, is_reusable=True)
+    response = _chat(stream)
+
+    assert response.json()["error"]["message"] == "Could not connect to the upstream provider."
+    assert len(httpx_mock.get_requests()) == 4
+
+
+def test_a_slow_connect_through_a_company_proxy_does_not_use_up_the_providers_time(httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "HTTP_TIMEOUT_SECONDS", 1.0)
+
+    async def call(request: httpx.Request) -> httpx.Response:
+        for method in (b"CONNECT", b"POST"):
+            await request.extensions["trace"](*_sent(method))
+            await anyio.sleep(0.7)
+        return httpx.Response(200, json=chat_reply("ok"))
+
+    httpx_mock.add_callback(call, url=UPSTREAM)
+    assert _chat(False).status_code == 200
 
 
 @STREAMS
