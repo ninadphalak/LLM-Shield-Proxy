@@ -2401,8 +2401,9 @@ _TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua
 
 
 def _is_heading(line: str, after: str) -> bool:
-    """Whether `line`, with the line `after` it, is the heading of a table ("name,ssn") or a label
-    alone ("Phone numbers"). With a colon or a question mark at its end it asks: "SSN:"."""
+    """Whether `line`, with the line `after` it ("" for the last one), is the heading of a table
+    ("name,ssn") or a label over other text ("Phone numbers"). A label on the last line asks, and
+    so does a line with a colon or a question mark at its end: "SSN:"."""
     if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
         return False
     if "\t" in line or "|" in line:
@@ -2411,8 +2412,10 @@ def _is_heading(line: str, after: str) -> bool:
     cells = [cell.strip(' "') for cell in line.strip("#*_ ").split(joint)]
     if not all(_LABEL_CELL.fullmatch(cell) for cell in cells if cell):
         return False
+    if len(cells) == 1:
+        return bool(after)
     # "Now, the SSN" is no heading. "name, ssn" is one, over a row of as many cells.
-    return len(cells) == 1 or joint + " " not in line or after.count(joint) == line.count(joint)
+    return joint + " " not in line or after.count(joint) == line.count(joint)
 
 
 def _asking(text: str) -> str:
