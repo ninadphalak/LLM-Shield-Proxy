@@ -170,7 +170,7 @@ _METADATA_NAME = re.compile(r"metadata\.google\.internal|metadata\.goog")
 _DENIED_NAME = re.compile(rf"(?:.+\.)?localhost|{_METADATA_NAME.pattern}")
 # A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
 # The class of a name: `0-9a-z._-` and what is neither ASCII nor white space.
-_NAME = re.compile(r"(\[[0-9a-fx:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
+_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
 # "No such name" and "no address for it"; some systems lack the second constant.
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
@@ -342,7 +342,7 @@ def is_public_ip(ip_str: str) -> bool:
 
 _BRACKETED = re.compile(r"\[([^\[\]]*)\](?::[^\[\]]*)?")
 _IP_FUTURE = re.compile(r"v[0-9a-fA-F]+\..+")  # RFC 3986
-_DOT = re.compile(r"[.%]|[^\x00-\x7f]")  # also an escaped or a typographic one
+_DOT = re.compile(r"[.%]")  # also an escaped one
 _BLANK_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
 
 
@@ -653,7 +653,7 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
     name = match.group(1).rstrip("._-")
     labels = name.split(".")
     if name.startswith("[") or labels[-1][:1].isdigit():  # as a client decides it
-        address = _literal_ip(name) or _loose_ipv4(name.strip("[]"))
+        address = _literal_ip(name) or _loose_ipv4(name)
         if address is not None:
             return str(address), name
     if len(name) > _MAX_HOST_LENGTH or (len(labels) == 1 and name != "localhost"):
@@ -693,6 +693,9 @@ class _AddedHosts:
     def read_text(self, text: str) -> None:
         for found in _UNFOUND_HOST.finditer(text):
             slashes, authority = found.groups()
+            # A host does not start with a full-width bracket.
+            if slashes and unicodedata.normalize("NFKC", authority[:1]) in ("[", "]"):
+                raise EgressPolicyViolationError(url="", host="", reason="ambiguous_host")
             pattern = "{" in authority or "[" in authority
             word = "." not in authority and "%" not in authority and authority.isascii()  # after a sign: no host
             if authority in self.read or (not slashes if pattern else word):

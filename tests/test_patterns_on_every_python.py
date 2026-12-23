@@ -269,7 +269,7 @@ MALFORMED = [
     f"http://a.example[{ADDRESS}]/", f"http://[{ADDRESS}]a.example/", f"http://x[{ADDRESS}].a.example/", f"http://x[{ADDRESS}].a.example:80/",
     "http://x[public.example].a.example/", f"http://[{ADDRESS}]@a.example/", f"http://[x]@[{ADDRESS}]/", f"http://a[b]@[{ADDRESS}]/", f"http://[{ADDRESS}][{ADDRESS}]/",
     "http://a.example:x.b.example:80/", f"http://[{ADDRESS}]:x.b.example:80/", "http://u@a.example:80.b.example:80/", "http://a.example:80:x.b.example:80/",
-    "http://a.example:x%2eb%2eexample:80/", "http://a.example:x\u3002b\u3002example:80/", "http://a.example:80,b.example:80/", "http://a.example:x.b.example:",
+    "http://a.example:x%2eb%2eexample:80/", "http://a.example:80,b.example:80/", "http://a.example:x.b.example:",
 ]  # fmt: skip
 
 
@@ -306,10 +306,20 @@ def test_a_port_with_a_blank_does_not_hide_a_denied_host(httpx_mock, role, user,
     assert httpx_mock.get_requests() == []
 
 
-@pytest.mark.parametrize("address", ["0x0a000007", "167772167", "10.0.0.7"])
-def test_an_address_in_full_width_brackets_is_read(httpx_mock, role, address):
-    assert _call(f"http://\uff3b{address}\uff3d/").json()["error"]["code"] == -32003
+@pytest.mark.parametrize("address", ["0x0a000007", "10.0.0.7", "10.0.0.7x", "10.0.0.7#", "localhost", "a.internal", "a.example"])
+@pytest.mark.parametrize("text", ["%s", "see %s now"])
+def test_a_host_does_not_start_with_a_full_width_bracket(httpx_mock, role, address, text):
+    assert _call(f"http://\uff3b{address}\uff3d/", text).json()["error"]["code"] == -32003
     assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("text", [
+    "\u8bbf\u95eehttp://a.example:8080\uff0c\u7136\u540e\u6253\u5f00https://b.example", "\u8bbf\u95eehttp://a.example:8080\u3002https://b.example:80/x",
+    "http://a.example:8080\u3001https://b.example\u3092\u958b\u304f",
+])  # fmt: skip
+def test_two_urls_in_text_without_blanks_are_ordinary(httpx_mock, role, text):
+    httpx_mock.add_response(url=UPSTREAM, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+    assert "result" in _call(text, "%s").json()
 
 
 @pytest.mark.parametrize("text", ["https://a.example mail bob@b.internal: thanks", "https://a.example ask bob@b.internal: at 10 80", "http: see bob@b.internal now"])
