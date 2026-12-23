@@ -438,6 +438,8 @@ _ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
 # What can be base64 or hex of four bytes or more.
 _BASE64 = re.compile(r"[A-Za-z0-9+/_-]{6,}")
 _HEX = re.compile(r"[0-9A-Fa-f]{8,}")
+# A number so short that a long signature or id holds it by chance, with no letter or digit beside it.
+_SHORT_NUMBER = re.compile(r"(?<![^\W_])[0-9]{4,7}(?![^\W_])")
 
 
 def _decoded(text: str) -> Iterator[str]:
@@ -1127,16 +1129,27 @@ class Vault:
 
         `check_images` ends an address at its first ")", so a value with one in it, such as
         "(212)555-0147", is also found by its part before that at the end of the address.
+
+        A value of four to seven digits counts only where no letter or digit touches it: a long
+        signature holds such a number by chance. Decoded text does not, so there it counts anywhere.
         """
         plain = unquote_plus(address)
         if "REDACTED]" in plain:  # the marker of one (see `_in_a_url`)
             return True
         forms = [self.restore_prefix(form, in_urls=True)[0] for form in {address, plain}]
-        address = "\n".join([*forms, *_decoded(unquote(address)), ""])
+        written = "\n".join([*forms, ""])
+        decoded = "\n".join([*_decoded(unquote(address)), ""])
+        address = written + decoded
+        numbers = set(_SHORT_NUMBER.findall(written))
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
-                return any(len(part) >= 4 and part in address for value in values for part in _parts(value))
+                return any(
+                    len(part) >= 4
+                    and (part in numbers or part in (decoded if _SHORT_NUMBER.fullmatch(part) else address))
+                    for value in values
+                    for part in _parts(value)
+                )
             if values is not self._values_map or len(values) < self._values_seen:
                 self._value_lengths, self._values_map, self._values_seen = {}, values, 0
                 self._value_starts = set()
@@ -1150,7 +1163,8 @@ class Vault:
                             self._value_starts.add(start)
                 self._values_seen = len(values)
             return any(
-                (part := address[at : at + length]) in values or part in self._value_starts
+                ((part := address[at : at + length]) in values or part in self._value_starts)
+                and (at >= len(written) or part in numbers or not _SHORT_NUMBER.fullmatch(part))
                 for at in range(len(address) - 3)
                 for length in self._value_lengths.get(address[at : at + 4], ())
             )

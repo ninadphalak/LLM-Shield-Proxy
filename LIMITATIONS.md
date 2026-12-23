@@ -410,13 +410,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a value of the session of four characters or more, or
   its stand-in, because a client that shows the image fetches the address. The address is read as
   written and in the usual encodings. An address that holds no value is shown, also with a query
-  (a chart, a resized photo, a signed storage link). In a session with many short numbers, a long
-  signature or id can hold one of them by chance, and that image is not shown. A stream holds the
-  text back from the `![` until the address is complete, the line ends or 2,048 characters are
-  held. An image longer than 2,048 characters, counted with the values restored, is not checked in
-  a stream. Other written forms of an image and replies in `STATELESS_CRYPTO` mode do not get this
-  replacement: they show a placeholder in the address, as every URL does. The same goes on
-  `/v1/guard/rehydrate/stream` for an image cut between its `!` and its `[`.
+  (a chart, a resized photo, a signed storage link). A short number of the session that turns up
+  inside a long signature or id does not count. A stream holds the text back from the `![` until
+  the address is complete, the line ends or 2,048 characters are held. An image longer than 2,048
+  characters, counted with the values restored, is not checked in a stream. Other written forms of
+  an image and replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a
+  placeholder in the address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for
+  an image cut between its `!` and its `[`.
 - `/v1/guard/rehydrate/stream` returns the text of an open image or URL as `carry` until it ends. In
   a step whose `text` and `carry` together have more than 2,048 characters it sends the text, and what
   comes in a later step is not seen as part of that URL.

@@ -240,6 +240,19 @@ def test_a_value_with_a_bracket_is_found_where_the_address_ends(count):
 
 
 @pytest.mark.parametrize("count", [1, 300])
+def test_a_short_number_counts_only_where_it_stands_alone(count):
+    card, number = "4242424242424242", "31245"
+    vault = _vault(**{f"[X_{n}]": f"value {n}" for n in range(count)}, NUMBER=number, CARD=card)
+    encoded = [base64.b64encode(number.encode()).decode(), b"a31245".hex()]
+    held = ["31245/p.png", "31245", "x?zip=31245&w=8", "x?a_31245.png", "x?c=%2231245%22", "x?c=a%2031245%20b", *encoded, "x?d=a" + card]
+    for address in held + ["x?sig=9f31245ab", "x?t=1631245", "photo-31245678", "é31245", "x?c=a%2F931245"]:
+        reply = f"![a](https://e.example/{address})"
+        checked = vault.block_image_exfiltration(reply)
+        assert (BLOCKED in checked) is (address in held), address
+        assert "".join(_pieces(vault, list(reply))) == checked, address
+
+
+@pytest.mark.parametrize("count", [1, 300])
 def test_an_address_with_an_encoded_stand_in_or_value_is_blocked(count):
     vault = _vault(**{f"[X_{n}]": f"value {n}" for n in range(count)})
     addresses = ["c=%7Blabels%3A%5B'Gary'%5D%7D", "c=%5BP_1%5D", "c=%5BEMAIL_REDACTED%5D", "to=value+0", "to=value%200"]
