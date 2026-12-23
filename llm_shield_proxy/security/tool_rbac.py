@@ -10,6 +10,7 @@ import orjson
 import redis.asyncio as redis
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.policy_file import _names as names_a_role_can_hold
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
@@ -132,8 +133,11 @@ class RedisPolicyResolver(BasePolicyResolver):
         data = await self.redis_client.get(key)
         if not data:
             return {"allowed_tools": [], "blocked_tools": []}
-        # Not cached: Redis is read again on the next call.
-        return policy_or_denial(orjson.loads(data), "Redis policy", virtual_key)
+        policy = orjson.loads(data)
+        try:
+            return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
+        except _NoPolicyInAnswer as e:
+            return _denial(e, virtual_key)  # not cached: Redis is read again on the next call
 
 
 class _NoPolicyInAnswer(ValueError):
@@ -149,13 +153,13 @@ _TOOL_KEYS = ("allowed_tools", "blocked_tools")
 _OTHER_POLICY_KEYS = ("allowed_resources", "egress_mode", "allowed_domains", "additional_denied_cidrs", "role_name")
 
 
-def _holds_a_policy_key(result: Mapping) -> bool:
+def _holds_a_policy_key(result: dict) -> bool:
     # Null in a tool list is a mistake that `role_tool_sets` denies and logs; in the other keys it means absent.
     return any(key in result for key in _TOOL_KEYS) or any(result.get(key) is not None for key in _OTHER_POLICY_KEYS)
 
 
-def _with_a_known_key(policy: Any, source: str) -> Any:
-    """``policy`` as it is. Every resolver that reads a stored or computed policy calls this.
+def _with_a_known_key(policy: dict, source: str) -> dict:
+    """``policy`` as it is. Every built-in resolver that reads a stored or computed policy calls this.
 
     ``{}`` is a policy with empty lists. An object with keys, none of which the proxy reads (a
     misspelled key, another rule's result), is not a policy. ``source`` is a fixed string, for the log.
@@ -166,18 +170,26 @@ def _with_a_known_key(policy: Any, source: str) -> Any:
     return policy
 
 
-def policy_or_denial(policy: Any, source: str, virtual_key: str) -> Any:
-    """``policy`` as it is, or one that denies every tool, with an audit event, when it holds no known key."""
-    try:
-        return _with_a_known_key(policy, source) if isinstance(policy, Mapping) else policy
-    except _NoPolicyInAnswer as e:
-        AuditLogger.log_security_event(
-            event_type="rbac_fetch_failure",
-            severity="WARNING",
-            details={"reason": e.reason, "error_type": type(e).__name__},
-            virtual_key_id=get_virtual_key_id(virtual_key)
-        )
-        return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
+def _denial(e: _NoPolicyInAnswer, virtual_key: str) -> dict:
+    """The policy that denies every tool, with the audit event that names the cause."""
+    AuditLogger.log_security_event(
+        event_type="rbac_fetch_failure",
+        severity="WARNING",
+        details={"reason": e.reason, "error_type": type(e).__name__},
+        virtual_key_id=get_virtual_key_id(virtual_key)
+    )
+    return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
+
+
+def role_or_denial(role: Any, virtual_key: str) -> Any:
+    """``role`` as a resolver returned it, or the denial when it has names and none that a role can hold.
+
+    A user's own resolver returns a role, which may hold settings only. The built-in ones have
+    applied the narrower `_with_a_known_key` to their source.
+    """
+    if isinstance(role, Mapping) and role and names_a_role_can_hold().isdisjoint(role):
+        return _denial(_NoPolicyInAnswer("The resolver's policy has no name of a setting or of a role key"), virtual_key)
+    return role
 
 
 def _policy_from_opa_answer(answer: Any) -> dict:

@@ -1,7 +1,7 @@
 """What a policy returned by a user's own resolver means for the MCP tools, over HTTP.
 
-The rule is the one for OPA, Vault and Redis: an object with keys, none of which the proxy reads,
-is not a policy. Every tool is denied and an audit event names the cause.
+A resolver returns a role, which may hold settings and no tool key. An object with names, none of
+which a role can hold, is not a policy: every tool is denied and an audit event names the cause.
 """
 
 from __future__ import annotations
@@ -18,23 +18,20 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.core.policy_file import _names
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
-from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
+from llm_shield_proxy.security.tool_rbac import BasePolicyResolver, role_or_denial
 
 client = TestClient(app)
 KEY = "vk-own-resolver-0001"
-REASON = (
-    "The policy from the MCP policy resolver has a value for none of the policy keys: allowed_tools, blocked_tools, "
-    "allowed_resources, egress_mode, allowed_domains, additional_denied_cidrs, role_name"
-)
+REASON = "The resolver's policy has no name of a setting or of a role key"
 WITHOUT_A_KNOWN_KEY = [
     {"allow_tools": ["zz-marker"]},
     {"Allowed_Tools": ["zz-marker"]},
     {"blocked_tool": ["shell_exec"]},
-    {"RATE_LIMIT_RPM": 60},
-    {"allow_tools": ["zz-marker"], "egress_mode": None},
-    {"allowed_resources": None},
+    {"rate_limit_rpm": 60},
+    {"zz-marker": "zz-marker", 7: None},
     MappingProxyType({"allow_tools": ["zz-marker"]}),
 ]
 POLICIES = [  # policy, whether shell_exec is forwarded with BLOCKLIST_ONLY
@@ -47,6 +44,13 @@ POLICIES = [  # policy, whether shell_exec is forwarded with BLOCKLIST_ONLY
     ({"allowed_tools": None}, False),
     ({"role_name": "support"}, True),
     ({"egress_mode": "DEFAULT_BLOCK"}, True),
+    ({"RATE_LIMIT_RPM": 60}, True),
+    ({"description": "the support team"}, True),
+    ({"ENFORCED_MASKING_MODE": "SCRUB"}, True),
+    ({"RATE_LIMIT_RPM": 60, "allow_tools": ["search"]}, True),
+    ({"allow_tools": ["search"], "allowed_tools": ["search"]}, False),
+    ({"allowed_resources": None}, True),
+    (MappingProxyType({"RATE_LIMIT_RPM": 60}), True),
 ]
 
 
@@ -112,6 +116,19 @@ def test_a_policy_means_what_it_did(sent, events, policy, forwarded):
     r = _call(policy)
     assert ("result" in r.json()) is forwarded and len(sent) == forwarded
     assert not [e for e in events if e["event_type"] == "rbac_fetch_failure"]
+
+
+def test_every_name_of_the_policies_file_is_enough(sent, events):
+    for name in sorted(_names()):
+        assert role_or_denial({name: None}, KEY) == {name: None}
+    assert events == []
+
+
+def test_at_start_a_role_with_settings_only_is_reported_as_before(events, caplog):
+    app.dependency_overrides[get_mcp_policy_resolver] = lambda: _Own({"RATE_LIMIT_RPM": 60})
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(warn_if_mcp_policy_is_empty_at_startup(app))
+    assert events == [] and "permits every tool" in caplog.text
 
 
 def test_at_start_the_event_is_written_and_no_line_says_every_tool_is_permitted(events, caplog):
