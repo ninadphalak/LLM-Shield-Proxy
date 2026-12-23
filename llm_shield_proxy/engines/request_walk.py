@@ -348,9 +348,10 @@ _TOKEN_ID = re.compile(r"[0-9]{1,8}")
 # rules for the key (a setting, a structural key) are about other values.
 NAMED_NUMBER_KEYS: frozenset[str] = NUMERIC_SETTING_KEYS | DEFAULT_PROTECTED_PAYLOAD_KEYS
 
-# Inside a tool definition, the keywords that hold caller-authored prose. Values redacted
-# out of them are one-way. Everything else in a definition stays restorable, because `enum`,
-# `const`, `default` and `examples` hold values the model sends back as tool arguments.
+# Inside a tool definition, the keywords that hold caller-authored prose. Values redacted out of
+# them are one-way, unless TOOL_DESCRIPTION_VALUES=restore (_one_way_tools). Everything else
+# in a definition stays restorable, because `enum`, `const`, `default` and `examples` hold values the
+# model sends back as tool arguments.
 TOOL_PROSE_KEYS: frozenset[str] = frozenset({"description", "title"})
 
 # JSON Schema keywords whose value maps names to subschemas. The keys of that map are
@@ -691,8 +692,8 @@ KEEP = Keep()
 # The table, part 3: the rows. Read from the bottom (REQUEST) up, or top down from the leaves.
 # ---------------------------------------------------------------------------------------------
 
-# Tool definitions (`tools`, `functions`): caller prose one-way, the rest restorable (enum
-# values come back as tool arguments). No blob ceiling: it exists to skip base64 attachments,
+# Tool definitions (`tools`, `functions`): caller prose one-way (_one_way_tools), the rest
+# restorable (enum values come back as tool arguments). No blob ceiling: it exists to skip base64 attachments,
 # and a definition is text. Numbers there are schema bounds, defaults and enums: left as sent in the
 # body's own tools (the TOOLS places), not in an object that only looks like a body.
 TOOL_DEFINITIONS = TreeRule(blob_ceiling=False, one_way_keys=TOOL_PROSE_KEYS)
@@ -1025,8 +1026,15 @@ def _is_schema_container(key: Any, value: Any) -> bool:
 
 def _one_way_prompt() -> bool:
     """True unless SYSTEM_PROMPT_VALUES (the role's value) says the reply gets the values of the
-    system prompt back. Tool descriptions and end-user ids are one-way whatever it says."""
+    system prompt back. Tool descriptions have a setting of their own (_one_way_tools), and
+    end-user ids are one-way whatever the two say."""
     return settings.SYSTEM_PROMPT_VALUES != "restore"
+
+
+def _one_way_tools() -> bool:
+    """True unless TOOL_DESCRIPTION_VALUES (the role's value) says the reply gets the values of
+    the descriptions and titles in `tools` and `functions` back."""
+    return settings.TOOL_DESCRIPTION_VALUES != "restore"
 
 
 def _is_one_way_turn(role: Any) -> bool:
@@ -1487,7 +1495,8 @@ class RequestWalk:
             value, vault, profile, protected if rule.protected else frozenset(),
             ceiling if rule.blob_ceiling else None,
             depth, max_depth, step.path or path,
-            one_way_keys=rule.one_way_keys, restorable=rule.restorable,
+            one_way_keys=rule.one_way_keys if rule.one_way_keys and _one_way_tools() else frozenset(),
+            restorable=rule.restorable,
             scan_numbers=place is None or place.kind != TOOLS, place=place,
         )
 

@@ -37,10 +37,15 @@ The following core security features can be overridden on a per-role basis:
 
 7. **`SYSTEM_PROMPT_VALUES`** (`one_way` or `restore`)
    - Whether this role's replies get the values of the system prompt back. With `restore`, the end
-     user can get back any value that stands in the system prompt. See
+     user can get back any value that stands in the system prompt, a key or password included. See
      [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 
-8. **`SCAN_CACHE_ENABLED`** (boolean)
+8. **`TOOL_DESCRIPTION_VALUES`** (`one_way` or `restore`)
+   - Whether this role's replies get the values of the tool descriptions back. With `restore`, the
+     end user can get back any value that stands in a tool description, a key or password included. See
+     [values of a tool description](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-tool-description).
+
+9. **`SCAN_CACHE_ENABLED`** (boolean)
    - Turns the per-session scan cache on or off for this role. With it on, a string the
      session already sent is not scanned again; the provider receives the same bytes. See
      `SCAN_CACHE_ENABLED` in [Deployment](deployment.md).
