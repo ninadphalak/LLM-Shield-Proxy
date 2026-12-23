@@ -369,7 +369,7 @@ class NativeRestorer:
             if isinstance(holder, dict) and (holder.get("logprobs") or holder.get("logprobsResult")):
                 # Tokens of a text that changed, or that is still held.
                 before = dict(holder)
-                match_text(holder, self._changed or any(w.content_buffer for w in self._windows.values()), self._whole)
+                match_text(holder, self._changed or any(w.is_holding for w in self._windows.values()), self._whole)
                 self._changed = self._changed or holder != before
         # The held text and the scan above are kept whatever happens below: a shape the walk
         # does not expect leaves the rest of the event unrestored, never unscanned.
@@ -384,11 +384,11 @@ class NativeRestorer:
         for window in self._windows.values():
             window.forget_sent()
 
-    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, str]]:
+    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]:
         """Every open window and what it holds, for `put_back`."""
         return {key: (window, window.held) for key, window in self._windows.items()}
 
-    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, str]]) -> None:
+    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
         self._windows = {key: window for key, (window, _text) in held.items()}
         for window, text in held.values():
