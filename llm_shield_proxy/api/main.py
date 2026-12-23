@@ -37,8 +37,6 @@ import orjson
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
@@ -278,14 +276,6 @@ async def _client_destination(
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
     return parsed, f"{parsed.scheme}://{ip_str}{port_str}"
-
-
-class ConfigHandler(FileSystemEventHandler):
-    """File watcher triggering dynamic config reloads."""
-
-    def on_modified(self, event: Any) -> None:
-        if event.src_path.endswith("config.yaml") or event.src_path.endswith(".env"):
-            settings.reload()
 
 
 def build_upstream_client() -> httpx.AsyncClient:
@@ -616,16 +606,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.http_client = build_upstream_client()
     await warn_if_mcp_policy_is_empty_at_startup(app)
 
-    observer = Observer()
-    observer.schedule(ConfigHandler(), path=".", recursive=False)
-    observer.start()
-
     shutdown_ev = app_state.shutdown_event
+
+    async def _apply_changed_settings_files() -> None:
+        try:
+            # Read and checked off the event loop, put in force on it between two steps of any request.
+            change = await asyncio.to_thread(settings.read_changed_files)
+            if change is not None:
+                settings.apply_changed_files(change)
+        except Exception as e:
+            logger.error("Settings reload task error: %s", type(e).__name__)
 
     async def _watch_policies() -> None:
         while not app_state.is_draining:
+            # First, so a policies file is judged under the settings now in force.
+            await _apply_changed_settings_files()
             try:
-                settings.reload_policies()
+                # Off the loop: a durable audit mode waits for the disk to record a change.
+                await asyncio.to_thread(settings.reload_policies)
             except Exception as e:
                 logger.error("Policy reload task error: %s", type(e).__name__)
             try:
@@ -633,6 +631,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.TimeoutError:
                 pass
 
+    # Once before the first request: a file saved while this worker was starting counts already.
+    await _apply_changed_settings_files()
     policy_watch_task = asyncio.create_task(_watch_policies())
 
     # Move in-memory vault eviction off the request hot path.
@@ -710,8 +710,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
 
-    observer.stop()
-    await asyncio.get_running_loop().run_in_executor(None, observer.join)
     await app.state.http_client.aclose()
 
     from llm_shield_proxy.security.vault_client import vault_provider
@@ -865,11 +863,14 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         error_frames(exc),
     )
-    AuditLogger.log_unhandled_exception(
-        request_id=request_id,
-        path=logged_path,
-        method=request.method,
-        exc=exc,
+    await AuditLogger.write_off_loop(
+        functools.partial(
+            AuditLogger.log_unhandled_exception,
+            request_id=request_id,
+            path=logged_path,
+            method=request.method,
+            exc=exc,
+        )
     )
     response = JSONResponse(
         status_code=500,
@@ -1641,6 +1642,24 @@ def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
     return written_role_name(name, virtual_key_id)
 
 
+async def _record_refused(
+    request: Request, sent_key: Optional[str], status_code: int, virtual_key_id: str = "anonymous"
+) -> None:
+    """The ACCESS_REFUSED record. `sent_key` is the text sent as the key ("" for none), or None
+    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on: that of
+    the key itself, without the `Bearer` scheme in any case, so it matches the key's own."""
+    if sent_key and sent_key[:7].lower() == "bearer ":
+        sent_key = sent_key[7:].strip()
+    reason = "key_without_role" if sent_key is None else "unknown_key" if sent_key else "no_key"
+    await AuditLogger.log_access_refused(
+        getattr(request.scope.get("route"), "path", "n/a"),  # the template, never the caller's path
+        reason,
+        status_code,
+        get_virtual_key_id(sent_key) if sent_key else virtual_key_id,
+        getattr(request.state, "request_id", None),
+    )
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1674,9 +1693,11 @@ async def enforce_key_policy(
     """
     applied_role_name = "global_env"
     resolved_role: Optional[Dict[str, Any]] = None
+    # Asked before the map is read: a reload in another thread sets the map first.
+    active = _policies_active()
     policies = settings._flattened_policies or {}
 
-    if _policies_active():
+    if active:
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
             applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
@@ -1690,6 +1711,7 @@ async def enforce_key_policy(
             request.state.applied_role_name = applied_role_name
             request.state.resolved_role = None
             request_policy_ctx.set({})
+            await _record_refused(request, None, 403, virtual_key_id)
             return None, JSONResponse(
                 status_code=403,
                 content={"error": {"message": "Unauthorized virtual key", "type": "security_error"}},
@@ -1977,7 +1999,9 @@ async def _proxy_catch_all_internal(
             for key_name in KEY_HEADERS:
                 headers.pop(key_name, None)
     else:
-        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
+        sent_header = key_header_for_log(client_key_header, client_auth)
+        note_refused_key("The proxy route", sent_header)
+        await _record_refused(request, client_auth if sent_header else "", 401)
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},

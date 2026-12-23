@@ -293,10 +293,18 @@ def test_allowed_domains_and_role_name_apply_from_the_file(load, events, monkeyp
     # The operator's tool server follows the role's list too, so 8.8.4.4 is on it.
     role = {"egress_mode": "ALLOWLIST_ONLY", "allowed_domains": ["8.8.4.4", "*.example.org"], "role_name": "engineering"}
     load({KEY: role})
-    assert _forwarded(**_url_call("http://docs.example.org/")) and events == []
+    assert _forwarded(**_url_call("http://docs.example.org/"))
+    (allowed,) = events
+    assert allowed["event_type"] == "mcp_tool_allowed"
+    assert allowed["severity"] == "INFO"
+    assert allowed["virtual_key_id"] == get_virtual_key_id(KEY)
+    request_id = allowed["details"].pop("request_id")
+    assert request_id and request_id != "n/a"
+    assert allowed["details"] == {"tool_name": TOOL, "method": "tools/call", "applied_role_name": "engineering"}
     assert not _forwarded(**_url_call("http://docs.example.net/"))
-    (event,) = events
-    assert event["details"]["applied_role_name"] == "engineering"
+    (_, refused) = events
+    assert refused["event_type"] == "mcp_egress_policy_violation"
+    assert refused["details"]["applied_role_name"] == "engineering"
 
 
 def test_the_two_tests_above_cover_every_role_key_the_route_reads():

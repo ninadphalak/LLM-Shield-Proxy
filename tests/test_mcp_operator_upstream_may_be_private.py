@@ -131,7 +131,7 @@ def test_the_operators_server_may_be_on_a_private_or_loopback_address(sent, even
     assert _post().json() == REPLY
     (request,) = sent
     assert str(request.url) == str(httpx.URL(url)) and json.loads(request.content) == _body()
-    assert events == []
+    assert [event["event_type"] for event in events] == ["mcp_tool_allowed"]
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["address", "name"])

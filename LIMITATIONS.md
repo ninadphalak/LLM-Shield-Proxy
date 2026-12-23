@@ -102,6 +102,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
 
+  With such a word, a national number in groups is found too when it starts with 0 and has 9 to 12
+  digits (`Tel: 01 42 68 53 07`, `Tel. 030 901820`, `Mobile: 0412 345 678`). In groups of other
+  sizes than a US number's it is sent when no word goes with it.
+
   In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
   counts under a word of the lists (a `Mobile` column of visits, a `customer_id` column); a number
