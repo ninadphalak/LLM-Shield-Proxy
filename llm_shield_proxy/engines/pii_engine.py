@@ -40,7 +40,9 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
+from llm_shield_proxy.engines.json_text import keep_json
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
+from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
@@ -316,6 +318,30 @@ _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
+class _Linear:
+    """A pattern that reads each part of the text once.
+
+    `regex` also takes a part of the text in which no match can start. Such a match has no
+    group 1 and is dropped.
+    Acts as the compiled pattern for the calls the engine makes.
+    """
+
+    __slots__ = ("regex", "pattern", "flags")
+
+    def __init__(self, regex: re.Pattern[str]) -> None:
+        self.regex, self.pattern, self.flags = regex, regex.pattern, regex.flags
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return (match for match in self.regex.finditer(text) if match.group(1) is not None)
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        return next(self.finditer(text), None)
+
+    def match(self, text: str, pos: int = 0) -> Optional[re.Match[str]]:
+        match = self.regex.match(text, pos)
+        return match if match is not None and match.group(1) is not None else None
+
+
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
@@ -367,20 +393,22 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         "SLACK_TOKEN",
         re.compile(
             _ASCII_LEFT_BOUNDARY
-            + r"x(?:ox[baprse]|app)-(?:[0-9a-zA-Z]+-)+[0-9a-zA-Z]+"
+            # Two parts or more. Atomic groups of up to 500 parts, for the memory (see
+            # SSH_PRIVATE_KEY below), so each part checks where it ends itself.
+            + r"x(?:ox[baprse]|app)-[0-9a-zA-Z]++(?:(?>(?:-[0-9a-zA-Z]++"
             + _ASCII_RIGHT_BOUNDARY
+            + r"){1,500}))+"
         ),
     ),
     (
         "SSH_PRIVATE_KEY",
-        re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL),
+        _Linear(re.compile(r"-----BEGIN(?:.*?(PRIVATE KEY-----)|.*)", re.DOTALL)),
     ),
     (
         "JWT_TOKEN",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]*"
-            + _ASCII_RIGHT_BOUNDARY
+        # The last part takes every character that the right boundary forbids.
+        _Linear(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"ey[A-Za-z0-9-_=]++(?:\.[A-Za-z0-9-_=]++(\.)[A-Za-z0-9-_.+/=]*+)?")
         ),
     ),
     ("MRN", re.compile(_ASCII_LEFT_BOUNDARY + r"\d{3}-\d{2}-\d{2}[A-Za-z0-9]" + _ASCII_RIGHT_BOUNDARY)),
@@ -571,7 +599,7 @@ def _escape_aware(pattern: Any) -> Any:
     built-in pattern: a compiled pattern compares equal to one compiled from the same text, so
     the copies a reload of the custom patterns makes (tier1_patterns) add none.
     """
-    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked)):
+    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked, _Linear)):
         return pattern
     twin = _ESCAPE_AWARE_TWINS.get(pattern)
     if twin is None:
@@ -581,6 +609,9 @@ def _escape_aware(pattern: Any) -> Any:
         elif isinstance(pattern, _Anchored):
             full = _escape_aware(pattern.full)
             twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
+        elif isinstance(pattern, _Linear):
+            regex = _escape_aware(pattern.regex)
+            twin = pattern if regex is pattern.regex else _Linear(regex)
         else:
             source = pattern.pattern
             for old, new in _ESCAPE_AWARE_REWRITES:
@@ -608,6 +639,9 @@ def _on_an_escape(pattern: Any) -> Any:
                 form, pattern.needs, _checked_past_the_escape(pattern.check), pattern.gate
             )
         return _ON_AN_ESCAPE_FORMS[pattern]
+    if isinstance(pattern, _Linear):
+        form = _on_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _ON_AN_ESCAPE_FORMS:
@@ -659,6 +693,9 @@ def _after_an_escape(pattern: Any) -> Any:
     pattern that _escape_aware leaves as it is, a custom (RE2) pattern included. Cached as
     _escape_aware is.
     """
+    if isinstance(pattern, _Linear):
+        form = _after_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _AFTER_AN_ESCAPE_FORMS:
@@ -1574,9 +1611,10 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         # with none after it, must be under 256 characters. A base64 run past the 8,192
         # ceiling is read only at its edges, and its first 256 characters reach this pattern
         # as such a last line: they stay out of the key, as in 1.8.0. Linear: no part of the
-        # pattern can match "-----", and the line repeat is possessive. The 1.8.0 pattern
-        # still runs, so whatever it matched
-        # (the BEGIN line, or a block before the key) is still replaced.
+        # pattern can match "-----", and a line can be read in one way only. The lines are
+        # repeated in atomic groups of up to 500: a plain repeat of a group keeps memory
+        # for each round until the match ends. The 1.8.0 pattern still runs, so whatever it
+        # matched (the BEGIN line, or a block before the key) is still replaced.
         "SSH_PRIVATE_KEY",
         _Gated(
             re.compile(
@@ -1584,8 +1622,8 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
                 r"(?:"
                 r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
                 r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
-                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+"
-                r"(?:[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n)|[A-Za-z0-9+/=]{1,255}+[ \t]*+$))*"
+                r"|(?:(?>(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+"
+                r"(?:[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n)|[A-Za-z0-9+/=]{1,255}+[ \t]*+$)){1,500}))*"
                 r")"
             ),
             ("PRIVATE KEY",),
@@ -1912,7 +1950,8 @@ _BYTES_KEYS: frozenset[str] = frozenset(
 )
 
 # A query pair of a URL, for the signed parameters a reference scan leaves alone.
-_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
+# A name with no "=" is taken too, without a value, so that it is read once.
+_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*+)(?:=([^&#]*+))?")
 
 # A canonical UUID (8-4-4-4-12 hex digits). When its first three groups are all digits, the
 # card pattern reads them as a card number written 8-4-4, and some of those also pass the
@@ -2098,7 +2137,7 @@ _PHONE_WORDS = re.compile(
     r"(?:tele|cell|mobile|work|home|hand|office)?phones?(?:no|nr|num|number)?|"
     r"(?:tel|mob|mobile|cell|fax|contact)(?:no|nr|num|number)|"
     r"tel|t\u00e9l|mobile|mob|mbl|cel|celular|cellulare|mobiel|m[o\u00f3]vil|landline|msisdn|gsm|whatsapp|viber|imessage|"
-    r"wa\.me|fax|sms|dial|ring|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
+    r"wa\.me|fax|sms|dial|ring|call ?back number|(?:we|i) (?:can |should )?text|caller|calling|reach me|text me|my (?:number|\#)|ph(?!\.?d)|puhelin|portable(?= ?:)|fon|handys?|"
     r"(?:handy|mobil|mobilfunk|telefon|telefoon|fax|ruf)(?:nr|nummer)|mobil|"
     r"t[e\u00e9]l[e\u00e9](?:f|ph)[o\u00f3]+n[a-z]{0,9}|"
     # Not "rpc call took 1204500 us", "call_id", "cell_count" or "contact center", but "contact center: ".
@@ -2138,7 +2177,7 @@ _NUMBER_WORDS = re.compile(
     r"(?:policy|insurance|routing)[ _-]?(?:no|num|number)|acct|bank account|account[ _]?(?:no|num|number|id)|iban|"
     r"konto(?:nr|nummer)?|a/c|cuenta|num[e\u00e9]ro de compte|"
     # The words before a number only, or alone in a heading: "an account of 1204500 rows" is none.
-    r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|\t\r\n]|\Z))|"
+    r"(?:account(?: is)?|nhs|nir|rut|cpr)(?=[ \"':\#=]{0,5}(?:[,;|?\t\r\n]|\Z))|"
     # In JSON, over a list, one level down, or with a name before the number in the string.
     r"(?:account|nhs|nir|rut|cpr)\\?\" ?: ?(?:\{ ?\\?\"(?:value|number|raw|formatted|digits)\\?\" ?: ?)?[^:\n]{0,32}\Z|"
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![" + _LATIN + r"])"
@@ -2148,7 +2187,7 @@ _NUMBER_WORDS = re.compile(
 # words themselves, where one of them can be. Short parts end a word, for speed.
 _WORD_PART = re.compile(
     r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
-    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
+    r"fax|sms|dial|ring(?![a-z])|we text|i text|we can text|i can text|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
     r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
     r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|\u260e|\u260f|\u2706|\U0001f4de|\U0001f4f1|\U0001f4f2|"
     r"ssn|ss ?\#|ss[ _]?n|soc|s\.s\.|security|sin(?![a-z])|tin(?![a-z])|ein(?![a-z])|w-?9|w-?2|1099|tax|irs|steuer|national|nummer|personnr|"
@@ -2267,12 +2306,82 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
     return found
 
 
+# A short message that answers a question ("What is your SSN?" - "536228147"), as the detectors read
+# it -> the word sets of which the question holds a word (_asking). Set for a request (answers_in).
+_ANSWERS: contextvars.ContextVar[Dict[str, frozenset[Any]]] = contextvars.ContextVar("answers", default={})
+# Longer than this, a message says itself what its numbers are.
+_MAX_ANSWER_CHARS = 60
+_SEVEN_DIGITS = re.compile(r"(?:\d\D*){7}")
+# The end of a question that is read. The question of a long message stands near its end.
+_MAX_QUESTION_CHARS = 2_000
+
+
+_SENTENCE = re.compile(r".+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
+_REQUEST = re.compile(
+    r"(?i)\b(?:(?<!not )(?<!n't )need(?:ed)?|please|provide|enter|confirm|share|(?:send|give|tell) (?:me|us)|missing|required|"
+    r"(?:do not|don't) have)\b"
+)
+# A question that points at the sentence before it: "I need your SSN. Can you share it?"
+_POINTS_BACK = re.compile(
+    r"(?i)\b(?:it|that|this|them|one|those|these|again|the (?:number|digits)|ready)\b|"
+    r"^(?:can|could|would|will) you (?:please )?(?:share|send|provide|enter|tell)\b"
+)
+_LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
+
+
+def _asking(text: str) -> str:
+    """The sentences of `text` that ask for something ("Your phone plan is active. How many minutes
+    did you use?" asks for no phone number). When none does, those that hold no value of their own:
+    "Member ID:", but not "Tax 1204500"."""
+    sentences = [sentence.strip() for sentence in _SENTENCE.findall(text) if sentence.strip()]
+    asking: Set[int] = set()
+    in_list = False  # of the items after "Please provide:"
+    for at, sentence in enumerate(sentences):
+        question = sentence.endswith(("?", "\uff1f"))
+        asks = question or _REQUEST.search(sentence) is not None
+        in_list = in_list and _LIST_ITEM.match(sentence) is not None
+        if asks or in_list:
+            asking.add(at)
+        if question and at and _POINTS_BACK.search(sentence) is not None:
+            asking.add(at - 1)
+        in_list = in_list or (asks and sentence.endswith(":"))
+    if not asking:
+        return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
+    return "\n".join(sentences[at] for at in sorted(asking))
+
+
+@contextmanager
+def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
+    """Read the (question, answer) `turns` of a request together: a number that is most of a short
+    answer is judged by the words of the question too."""
+    found: Dict[str, frozenset[Any]] = {}
+    for question, answer in turns:
+        if sum(len(text.strip()) for text in answer) > _MAX_ANSWER_CHARS or not any(map(_SEVEN_DIGITS.search, answer)):
+            continue
+        question = normalize_and_desmuggle(question[-_MAX_QUESTION_CHARS:])
+        if _WORD_PART.search(question.lower()) is None:
+            continue
+        question = _asking(question)
+        sets = {words for words in (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if words.search(question)}
+        for text in map(normalize_and_desmuggle, answer if sets else ()):
+            found[text] = found.get(text, frozenset()) | sets
+    if not found:
+        yield
+        return
+    reset = _ANSWERS.set({**_ANSWERS.get(), **found})
+    try:
+        yield
+    finally:
+        _ANSWERS.reset(reset)
+
+
 class _WordsAbout:
     """The words of one text that say what its numbers are. What is asked of the whole text (where
     such a word can be, and what is under a heading) is asked once, by the first number."""
 
     def __init__(self, text: str) -> None:
         self.text = text
+        self.asked = _ANSWERS.get().get(text, frozenset())
         # Where a word can be (_WORD_PART), in text order.
         self.places: Optional[List[int]] = None
         # _labeled_columns, for a number of nine digits and for any other.
@@ -2287,7 +2396,10 @@ class _WordsAbout:
         return self.places
 
     def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
-        """Whether a word of one of the sets is near text[start:end] (_near)."""
+        """Whether a word of one of the sets is near text[start:end] (_near), or in the question
+        that the text answers."""
+        if not self.asked.isdisjoint(word_sets):
+            return True
         places = self._places()
         at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
         if at == len(places) or places[at] >= end + _CONTEXT_AFTER:
@@ -2565,6 +2677,25 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     if not found:
         return None
     return min(found), max(found), entity_type, text[min(found) : max(found)]
+
+
+# A national number in the groups of other countries: "01 42 68 53 07", "030 901820", "0412 345 678".
+_NATIONAL_PHONE = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"0[1-9][0-9]{0,4}[ ./-][0-9]{2,8}(?:([ .-])[0-9]{2,4}(?:\1[0-9]{2,4}){0,3})?"
+    + _ASCII_RIGHT_BOUNDARY
+)
+
+
+def _labeled_national_phones(text: str) -> List[_Span]:
+    """National phone numbers in groups with a word that says so (_WordsAbout.say). Rows of ordinary
+    numbers have the shape too, so it needs both the trunk 0 and the word."""
+    about = _WordsAbout(text)
+    return [
+        (*match.span(), "PHONE", match.group())
+        for match in _NATIONAL_PHONE.finditer(text)
+        if 9 <= len(_digits(match.group())) <= 12 and about.say(*match.span(), False)
+    ]
 
 
 _NUMBER_TYPES = frozenset({"PHONE", "SSN", "CREDIT_CARD"})
@@ -4034,6 +4165,8 @@ class PIIEngine:
         if metered and not formats_of_1_8:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
             raw_spans = _without_lookalikes(text, raw_spans)
+            if any(name == "PHONE" for name, _pattern in tier1_patterns):
+                raw_spans += _labeled_national_phones(text)
         if not formats_of_1_8:
             raw_spans = _with_repeats(text, raw_spans)
         if choices is None:
@@ -4120,6 +4253,8 @@ class PIIEngine:
         # took tens of seconds.
         tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
         tokens.reverse()
+        if metered:
+            spans, tokens = keep_json(working_text, spans, tokens)
         pieces: List[str] = []
         cursor = 0
         for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
@@ -4127,7 +4262,10 @@ class PIIEngine:
             pieces.append(token)
             cursor = end
         pieces.append(working_text[cursor:])
-        return "".join(pieces), len(spans)
+        redacted = "".join(pieces)
+        if metered and restorable:
+            note_own_urls(vault, working_text, redacted)
+        return redacted, len(spans)
 
     def _request_text_spans(
         self, text: str, active_profile: Optional[CompiledProfile]
@@ -4142,9 +4280,9 @@ class PIIEngine:
         when it ran in full and every span's text is `text[start:end]`.
         """
         scope = scan_cache.current()
-        # The value of a field named like a password or a phone is read with its label, which the key
-        # of a cached scan does not hold.
-        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get():
+        # The value of a field named like a password or a phone is read with its label, and an answer
+        # with its question, which the key of a cached scan does not hold.
+        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or text in _ANSWERS.get():
             return self.detect_spans(text, active_profile)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile)
@@ -4334,20 +4472,26 @@ class PIIEngine:
             signed = [
                 pair.span(2)
                 for pair in _URL_QUERY_PAIR.finditer(working)
-                if unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
+                if pair.group(2) is not None and unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
             ]
+            # The values are in order and apart: only the last that starts before the span ends can meet it.
+            starts = [start for start, _end in signed]
             spans = [
                 span
                 for span in spans
                 if span[2] not in URL_CREDENTIAL_ENTITIES
-                and not any(start < span[1] and span[0] < end for start, end in signed)
+                and not ((before := bisect.bisect_left(starts, span[1])) and signed[before - 1][1] > span[0])
             ]
         result = value
         if spans:
             mint = _token_minter(vault, restorable)
-            result = working
+            pieces, rest = [], len(working)
             for start, end, entity_type, matched_text in reversed(spans):
-                result = result[:start] + mint(matched_text, entity_type) + result[end:]
+                pieces += [working[end:rest], mint(matched_text, entity_type)]
+                rest = start
+            result = working[:rest] + "".join(reversed(pieces))
+            if restorable:
+                note_own_urls(vault, working, result)
         if memo is not None:
             memo[(value, restorable, url)] = result
         return result

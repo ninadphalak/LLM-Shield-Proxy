@@ -30,8 +30,7 @@ import logging
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote_plus
 
-import orjson as json
-
+from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
@@ -54,6 +53,7 @@ from llm_shield_proxy.streaming.streaming import (
     one_line,
     parse_lenient,
     redact_model_originated_text,
+    restore_past_windows,
     restore_unread_event,
 )
 
@@ -156,6 +156,7 @@ class NativeRestorer:
         self._last: Dict[Key, Tuple[Dict[str, Any], str]] = {}
         # The response scan of fields outside the text channels borrows this window.
         self._plain = SSERehydrationBuffer(vault, max_output_bytes=max_output_bytes)
+        self._past_url = ""  # see `streaming.restore_past_windows`
         self._ids: Dict[str, Any] = {}  # Ollama model and created_at, for an extra line
         self._chat = True
         self._budget = max_output_bytes
@@ -276,6 +277,7 @@ class NativeRestorer:
             if len(self._windows) >= MAX_STREAM_WINDOWS:
                 raise StreamCapacityExceeded(f"Native reply opened more than {MAX_STREAM_WINDOWS} retention windows")
             window = SSERehydrationBuffer(self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary)
+            window.forget_sent(self._past_url)
             self._windows[key] = window
         step = _WHOLE_PIECE_CHARS if self._growth_limit is not None else max(len(text), 1)
         try:
@@ -396,8 +398,11 @@ class NativeRestorer:
 
     def unread(self, data: str, redact: bool) -> str:
         """An event `process` could not take, scanned and restored whole."""
-        self.forget_sent()
-        return restore_unread_event(data, self._vault, self._tails, self._max_output_bytes, self._canary, redact)
+        args = (self._tails, self._max_output_bytes, self._canary, redact)
+        text, self._past_url = restore_past_windows(
+            list(self._windows.values()), self._past_url, self._vault, lambda vault: restore_unread_event(data, vault, *args)
+        )
+        return text
 
     def plain_line(self, text: str, redact: bool) -> str:
         """A line that is not a JSON event: scanned (with response redaction), whole stand-ins restored."""

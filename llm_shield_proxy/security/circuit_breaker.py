@@ -46,9 +46,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-import orjson
 from cachetools import TTLCache
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import RedisVaultStore, vault_store
 
@@ -197,7 +197,7 @@ def request_step(payload: dict, key: bytes) -> str:
     if signature:
         return _digest(key, b"tool", signature.encode("utf-8"))
     try:
-        body = orjson.dumps(payload)
+        body = jsonio.dumps(payload)
     except (TypeError, ValueError):
         body = json.dumps(payload, default=str).encode("utf-8")
     return _digest(key, b"body", body)
