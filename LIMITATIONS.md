@@ -59,11 +59,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
   unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
-  the default): a bare run of nine digits, two groups of four digits standing alone, and a
-  card-shaped number that starts no known issuer prefix and fails Luhn. So an SSN written
-  without dashes (`536228147`), a nine-digit phone, a Hong Kong or Singapore local number
-  (`2345 6789`) or a mistyped store card reaches the provider when no SSN, tax, phone or card
-  word is near it. A card with other digits before or after it
+  the default): an ordinary number of 7 to 13 digits (`1204500`, `200 1534`, `Order 857436502`),
+  two groups of four digits standing alone, and a card-shaped number that starts no known issuer
+  prefix and fails Luhn. So these reach the provider when no SSN, tax, phone or card word is near
+  them: an SSN written without dashes (`536228147`), a phone number of seven, eight or nine
+  digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
+  in one run with no `+` (`4915112345678`), and a mistyped store card. For a number that is not
+  nine digits or two groups of four, a phone, identity, account or card word also counts as the
+  heading of its column (CSV, tab-separated or Markdown), on the line above it, or as the name of
+  its JSON field in a tool call. In the other direction, a bare number of 10 digits is replaced
+  when it fits a US or Canadian phone number (`4155550132`), so some large amounts and ids are
+  too. So are some numbers separated by single spaces, which together have the shape of a card. A card with other digits before or after it
   is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
   Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
   it is written in one run, or in its usual groups (such as 4-4-4-4 or 4-6-5) joined by one space

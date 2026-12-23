@@ -133,6 +133,12 @@ def test_only_the_column_under_the_heading_is_replaced(httpx_mock):
     assert _forwarded(text, httpx_mock) == expected
 
 
+def test_a_line_with_a_phone_is_no_heading_for_the_next_line(httpx_mock):
+    text = "Fax 030 123 4567\n1204500 rows\nx, fax 030 123 4567\ny, 1204500\n"
+    expected = "Fax [PHONE_1]\n1204500 rows\nx, fax [PHONE_1]\ny, 1204500\n"
+    assert _forwarded(text, httpx_mock) == expected
+
+
 def test_a_number_in_a_field_named_as_a_phone_is_replaced(httpx_mock):
     fields = {"contactPhone": "5550132", "mobile": ["4915112345678"], "total": "1204500", "national_id": "12345678"}
     httpx_mock.add_response(method="POST", json={"content": []})

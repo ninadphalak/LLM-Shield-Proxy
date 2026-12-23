@@ -2139,6 +2139,8 @@ _MAX_ROW_CHARS = 2_000
 _MAX_HEADING_CHARS = 60
 _QUOTED_CELL = r'[ ]*"(?:[^"]|"")*"[ ]*(?=%s|\Z)|[^%s]*'
 _CELLS = {joint: re.compile(_QUOTED_CELL % (re.escape(joint), re.escape(joint))) for joint in "\t|,;"}
+# "Fax 555 0132" is no heading: the word is about the number next to it.
+_HOLDS_A_VALUE = re.compile(r"[0-9]{3}")
 # A line that starts with a number, after a list mark or a quote.
 _NUMBER_LINE = re.compile(r"[^A-Za-z0-9\n]{0,8}[0-9]")
 
@@ -2181,7 +2183,9 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
         columns = [
             at
             for at, (first, last) in enumerate(heading)
-            if last - first <= _MAX_HEADING_CHARS and words.search(line[first:last]) is not None
+            if last - first <= _MAX_HEADING_CHARS
+            and words.search(line[first:last]) is not None
+            and _HOLDS_A_VALUE.search(line[first:last]) is None
         ]
         blank_lines = 0
         while columns and done < len(text):
