@@ -622,7 +622,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # First, so a policies file is judged under the settings now in force.
             await _apply_changed_settings_files()
             try:
-                settings.reload_policies()
+                # Off the loop: a durable audit mode waits for the disk to record a change.
+                await asyncio.to_thread(settings.reload_policies)
             except Exception as e:
                 logger.error("Policy reload task error: %s", type(e).__name__)
             try:
@@ -862,11 +863,14 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         error_frames(exc),
     )
-    AuditLogger.log_unhandled_exception(
-        request_id=request_id,
-        path=logged_path,
-        method=request.method,
-        exc=exc,
+    await AuditLogger.write_off_loop(
+        functools.partial(
+            AuditLogger.log_unhandled_exception,
+            request_id=request_id,
+            path=logged_path,
+            method=request.method,
+            exc=exc,
+        )
     )
     response = JSONResponse(
         status_code=500,
@@ -1638,6 +1642,24 @@ def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
     return written_role_name(name, virtual_key_id)
 
 
+async def _record_refused(
+    request: Request, sent_key: Optional[str], status_code: int, virtual_key_id: str = "anonymous"
+) -> None:
+    """The ACCESS_REFUSED record. `sent_key` is the text sent as the key ("" for none), or None
+    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on: that of
+    the key itself, without the `Bearer` scheme in any case, so it matches the key's own."""
+    if sent_key and sent_key[:7].lower() == "bearer ":
+        sent_key = sent_key[7:].strip()
+    reason = "key_without_role" if sent_key is None else "unknown_key" if sent_key else "no_key"
+    await AuditLogger.log_access_refused(
+        getattr(request.scope.get("route"), "path", "n/a"),  # the template, never the caller's path
+        reason,
+        status_code,
+        get_virtual_key_id(sent_key) if sent_key else virtual_key_id,
+        getattr(request.state, "request_id", None),
+    )
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1671,9 +1693,11 @@ async def enforce_key_policy(
     """
     applied_role_name = "global_env"
     resolved_role: Optional[Dict[str, Any]] = None
+    # Asked before the map is read: a reload in another thread sets the map first.
+    active = _policies_active()
     policies = settings._flattened_policies or {}
 
-    if _policies_active():
+    if active:
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
             applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
@@ -1687,6 +1711,7 @@ async def enforce_key_policy(
             request.state.applied_role_name = applied_role_name
             request.state.resolved_role = None
             request_policy_ctx.set({})
+            await _record_refused(request, None, 403, virtual_key_id)
             return None, JSONResponse(
                 status_code=403,
                 content={"error": {"message": "Unauthorized virtual key", "type": "security_error"}},
@@ -1974,7 +1999,9 @@ async def _proxy_catch_all_internal(
             for key_name in KEY_HEADERS:
                 headers.pop(key_name, None)
     else:
-        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
+        sent_header = key_header_for_log(client_key_header, client_auth)
+        note_refused_key("The proxy route", sent_header)
+        await _record_refused(request, client_auth if sent_header else "", 401)
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},
