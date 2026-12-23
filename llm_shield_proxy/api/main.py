@@ -37,8 +37,6 @@ import orjson
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
@@ -278,14 +276,6 @@ async def _client_destination(
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
     return parsed, f"{parsed.scheme}://{ip_str}{port_str}"
-
-
-class ConfigHandler(FileSystemEventHandler):
-    """File watcher triggering dynamic config reloads."""
-
-    def on_modified(self, event: Any) -> None:
-        if event.src_path.endswith("config.yaml") or event.src_path.endswith(".env"):
-            settings.reload()
 
 
 def build_upstream_client() -> httpx.AsyncClient:
@@ -616,14 +606,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.http_client = build_upstream_client()
     await warn_if_mcp_policy_is_empty_at_startup(app)
 
-    observer = Observer()
-    observer.schedule(ConfigHandler(), path=".", recursive=False)
-    observer.start()
-
     shutdown_ev = app_state.shutdown_event
+
+    async def _apply_changed_settings_files() -> None:
+        try:
+            # Read and checked off the event loop, put in force on it between two steps of any request.
+            change = await asyncio.to_thread(settings.read_changed_files)
+            if change is not None:
+                settings.apply_changed_files(change)
+        except Exception as e:
+            logger.error("Settings reload task error: %s", type(e).__name__)
 
     async def _watch_policies() -> None:
         while not app_state.is_draining:
+            # First, so a policies file is judged under the settings now in force.
+            await _apply_changed_settings_files()
             try:
                 settings.reload_policies()
             except Exception as e:
@@ -633,6 +630,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.TimeoutError:
                 pass
 
+    # Once before the first request: a file saved while this worker was starting counts already.
+    await _apply_changed_settings_files()
     policy_watch_task = asyncio.create_task(_watch_policies())
 
     # Move in-memory vault eviction off the request hot path.
@@ -710,8 +709,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
 
-    observer.stop()
-    await asyncio.get_running_loop().run_in_executor(None, observer.join)
     await app.state.http_client.aclose()
 
     from llm_shield_proxy.security.vault_client import vault_provider
