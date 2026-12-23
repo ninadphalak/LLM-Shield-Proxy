@@ -1068,6 +1068,12 @@ class Vault:
                     break
                 if host is False and not self.own_urls.holds(address):
                     original = self._in_a_url(token)
+                    if original != token and any(map(str.isspace, token)):
+                        # A made-up name with a space ended the URL there. The marker does it too.
+                        if more and match_end == length:
+                            stop = pos
+                            break
+                        original += "" if text[match_end : match_end + 1].strip() == "" else " "
 
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)

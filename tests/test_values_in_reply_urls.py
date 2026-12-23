@@ -53,6 +53,15 @@ KEPT = [
     '"https://x.example [a](https://site.example/"{})',
     "'https://x.example [a](https://site.example/?d='{})",
     '"https://x.example[a](//site.example/"{}) and <https://x.example [a](https://site.example/>{})',
+    # The address of a Markdown link or definition, whatever it looks like, and the title of a link.
+    "[a](//-x.site.example/{}) and [a](//:@site.example/{}) and [a](https:&sol;&sol;site.example/{})",
+    '[a](/users/{}) and [a](x(y){}) and [a](<x y {}> "t {}") and [a](\n//-x.site.example/{})',
+    "[1]: //-x.site.example/{} and <https:&sol;&sol;site.example/{}>",
+    "x\r\r[r]: //-x.site.example/{}",
+    "[r]:\r//-x.site.example/{}",
+    "[x]:\n- [r]: //-x.site.example/{}",
+    "> - [a\nb]:\n> <//:@site.example/a b {}> 't'",
+    '[a](&#47;/site.example/{} "https://x.example") and handlers[name]("{}")',
     # An attribute that a browser loads or opens, whatever its value looks like.
     '<a href="/users/{}">x</a> <a href={}>x</a> <A\nHREF = \'people/{}.html\'>x</A>',
     '<img alt=">" src="\\\\img.example\\{}"> <img src=\\\\img.example\\{}><img alt="src=\'"src="a b {}">',
@@ -87,16 +96,27 @@ RESTORED = [
     '<Card data="{}" action="{}" value="{}" content="{}"> <input value="{}"> <meta name="{}">',
     '<style>a > b { c: d }</style> {} <styled>{}</styled> for (i=0;i<n;i++) { } const data = "{}"',
     '<p s&#114;c="{}">x</p> src = "C:\\Users\\{}" and data="{}"',
+    "<mailto:{}> <TEL:{}> <w:t>{}</w:t> <a:b c='{}'>",
+    "[a](mailto:{}) and [b](<tel:{}>) and ![c](x.png) {} and [d](x (y) z) {} [e] ({})",
+    "[a]: mailto:{}\n[^1]: See {}, 2024\nif users[0]: send(1, '{}')",
+    "[a](x\n\n{}",
+    # A value that comes first in the address of a Markdown link: the address is relative.
+    "[Name]: {}\n[Email]: {}\n- [Speaker 1]: {}, thanks",
+    "[a]({}) and ![a](<{}>) and [a]( {}/edit) and users[0]({})\n[x]:\n[Owner]: {}",
     # What the caller sent, as it stands in links, prose and tags.
     f"[your page]({OWN}) and {OWN}, or <{OWN}>.",
     f"[{OWN}]({OWN})",
     f'**{OWN}** <a href="{OWN}">x</a>',
     f"<p>{OWN}</p> and {OWN}<br>",
+    f'[a](<{OWN}>) and [b]({OWN} "t")\n[1]: {OWN}',
     f"<a class=x href = ' {OWN}'>x</a> <a href={OWN}>x</a>",
 ]
 # An image loads without a click. Its address shows a placeholder, or is replaced whole.
 IMAGES = [
     '"https://x.example ![a](https://img.example/"{})',
+    "![a](//-x.img.example/{}.png) and ![a](//:@img.example/{}) and ![a](//~@img.example/{})",
+    "![a](https:&sol;&sol;img.example/{}.png) and ![a](&#47;&#47;img.example/{} 't') and ![a](//&#101;.example/{})",
+    "![a][1]\n\n[1]: https:&sol;&sol;img.example/{}",
     '"https://x.example ![a](https://img.example/"{} "t") and "https://x.example ![a](HTTPS://img.example/"{})',
     "'https://x.example ![a](https://img.example/'{} \"t\") and 'https://x.example ![a](HTTPS://img.example/'{} 't')",
     "<https://x.example ![a](https://img.example/>{}) and <https://x.example ![a](HTTPS://img.example/>{} 't')",
@@ -292,6 +312,64 @@ def test_a_tag_of_any_length_is_followed_to_its_end():
         assert len(window._sent_end) < 5_000
     out += window.process_delta_text("", is_final=True)
     assert out == vault.rehydrate(text) == text.replace("[P_1]", "ann@example.org").replace("src='ann@example.org'", "src='[P_1]'")
+
+
+@pytest.mark.parametrize("size", [0, 1, 8])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_transcript_keeps_its_values(httpx_mock, mode, size):
+    lines = [f"[Speaker {i % 3 + 1}]: {{}}{', thanks' if i % 2 else ''}" for i in range(30)]
+    text, _tag = _chat(httpx_mock, mode, "\n".join(lines), size)
+    assert text == "\n".join(lines).replace("{}", EMAIL)
+
+
+@pytest.mark.parametrize("own", [Vault(synthetic=False), Vault(synthetic=True), None])
+def test_only_the_first_value_of_a_markdown_address_is_restored(own):
+    vault = own or StatelessCryptoVault("key", None)
+    first, second = vault.get_or_create_token(EMAIL, "EMAIL"), vault.get_or_create_token("bo.li@example.net", "EMAIL")
+    for text in ("[a]({}//-x.example/{}?c={})", "![a](<{} {}>)", "[r]: {}//-x.example/{}", "[r]:\n{}/{}"):
+        shown = vault.rehydrate(text.format(first, second, second))
+        assert shown == _streamed(vault, list(text.format(first, second, second)))
+        assert EMAIL in shown and "bo.li" not in shown, text
+
+
+def test_an_address_goes_on_after_a_made_up_name_with_a_space():
+    """The marker keeps a space, so the URL ends for a reader where it ended for the rule."""
+    vault = _vault()
+    vault._register_restorable("Ann Moe", "Gary Stone")
+    for text in ("![a](//e.example/?n=Gary Stone&e=[P_1])", "<img src=//e.example/?n=Gary Stone&e=[P_1]>"):
+        shown = vault.rehydrate(text)
+        assert shown == _streamed(vault, list(text)) and "ann@" not in re.split(r"[ >]", shown)[0] and "Moe" not in shown
+        assert "[REDACTED] &e=" in shown
+
+
+def test_a_long_markdown_address_is_followed_to_its_end():
+    vault = _vault()
+    for start in ("![a](", "[1]: ", "![a](<", "[a](x(y)(", "<https:&sol;&sol;"):
+        end = {"<https:&sol;&sol;": ">", "![a](<": ">)", "[1]: ": "\n", "[a](x(y)(": "))"}.get(start, ")")
+        text = f"{start}//-x.example/{'b' * 9_000}[P_1]{end} [P_1]"
+        window = SSERehydrationBuffer(vault)
+        out = "".join(window.process_delta_text(text[i : i + 50]) for i in range(0, len(text), 50))
+        assert out + window.process_delta_text("", is_final=True) == vault.rehydrate(text)
+        assert vault.rehydrate(text) == text[:-5] + "ann@example.org"
+
+
+@pytest.mark.parametrize("json_text", [False, True])
+def test_a_stream_of_markdown_cut_anywhere_equals_the_whole_reply(json_text):
+    rng = random.Random(9)
+    line, slash, quote = ("\\n", "\\\\", '\\"') if json_text else ("\n", "\\", '"')
+    parts = ["](", "](<", "[a]", "[1]: ", line, line, line + "> ", "- ", "(", ")", ">", quote, "'", " ", slash, "mailto:", "<b "]
+    parts += ["https://own.example/[P_1]", "//-x/", "[P_1]", "[P_1]", "Gary", "b" * 60, " " * 60]
+    kept = 0
+    for _ in range(200):
+        text = "".join(rng.choice(parts) for _ in range(rng.randint(3, 13)))
+        vault = _vault("https://own.example/[P_1]")
+        vault = json_escaped_vault(vault) if json_text else vault
+        whole = vault.rehydrate(text)
+        kept += "[P_1]" in whole
+        for cut in range(1, len(text)):
+            assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
+        assert _streamed(vault, list(text)) == whole, text
+    assert 20 < kept < 180
 
 
 def test_a_url_shows_a_marker_for_a_made_up_value():
