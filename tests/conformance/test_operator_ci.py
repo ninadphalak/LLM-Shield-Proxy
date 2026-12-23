@@ -15,6 +15,8 @@ from pii_leak_benchmark import ci
 from pii_leak_benchmark.http_profile import _build_prompt, extract_fixture
 from pii_leak_benchmark.operator_profile import seeded_fixture
 
+from tests.held_port import held_port
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -65,14 +67,8 @@ def test_seeded_workload_round_trips_and_has_no_overlapping_needles():
     assert len(generated) > 90
 
 
-def _port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def test_managed_gateways_produce_actionable_regression_and_exit_one(tmp_path):
-    current_port, baseline_port, capture_port = _port(), _port(), _port()
+    current_port, baseline_port, capture_port = held_port(), held_port(), held_port()
     command = f'"{sys.executable}" tests/fixtures/ci_gateway.py --port '
     env = dict(os.environ, PYTHONPATH=str(ROOT / "pii-leak-benchmark"))
     summary = tmp_path / "github-summary.md"
@@ -114,7 +110,7 @@ def test_managed_gateways_produce_actionable_regression_and_exit_one(tmp_path):
 def test_no_regression_does_not_waive_current_leaks(tmp_path, monkeypatch):
     # Exercise main with real floor/candidate HTTP traffic and a previously measured run.
     first = tmp_path / "first"
-    args = ["--target-base-url", "capture://self", "--iterations", "1", "--capture-port", str(_port())]
+    args = ["--target-base-url", "capture://self", "--iterations", "1", "--capture-port", str(held_port())]
     assert ci.main(args + ["--out", str(first)]) == 1
     assert ci.main(args + ["--out", str(tmp_path / "second"), "--baseline-report", str(first / "current.json")]) == 1
     report = json.loads((tmp_path / "second/current.json").read_text())
@@ -137,7 +133,7 @@ def test_a_capture_that_cannot_be_opened_never_starts_the_gateway(tmp_path):
     marker = tmp_path / "started"
     command = f"\"{sys.executable}\" -c \"open(r'{marker}', 'w').close()\""
     exit_code = ci.main([
-        "--target-base-url", f"http://127.0.0.1:{_port()}/v1",
+        "--target-base-url", f"http://127.0.0.1:{held_port()}/v1",
         "--start-command", command, "--capture-host", "0.0.0.0",
         "--readiness-timeout", "5", "--iterations", "1",
         "--out", str(tmp_path / "unopenable"),
@@ -150,9 +146,9 @@ def test_a_capture_that_cannot_be_opened_never_starts_the_gateway(tmp_path):
 
 
 def test_startup_failure_has_a_summary_and_is_not_a_leak(tmp_path):
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1",
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1",
                     "--start-command", f'"{sys.executable}" -c "raise SystemExit(3)"',
-                    "--capture-port", str(_port()), "--readiness-timeout", "2", "--out", str(tmp_path / "failed")]) == 2
+                    "--capture-port", str(held_port()), "--readiness-timeout", "2", "--out", str(tmp_path / "failed")]) == 2
     assert "NOT MEASURED" in (tmp_path / "failed/summary.md").read_text()
 
 
@@ -165,8 +161,8 @@ def test_startup_failure_has_a_summary_and_is_not_a_leak(tmp_path):
 def test_a_startup_command_that_dies_names_its_exit_code_and_keeps_its_output(tmp_path):
     out = tmp_path / "died"
     command = f'"{sys.executable}" -c "import sys; print(\'bind: address in use\'); sys.exit(126)"'
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--capture-port", str(_port()), "--readiness-timeout", "5", "--startup-log", "--out", str(out)]) == 2
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1", "--start-command", command,
+                    "--capture-port", str(held_port()), "--readiness-timeout", "5", "--startup-log", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "exited with code 126" in reason
     assert "not executable" in reason, "126 has one usual meaning, and the message says it"
@@ -181,8 +177,8 @@ def test_what_a_dying_command_printed_is_not_kept_unless_asked(tmp_path):
     only with --startup-log, and the message says so."""
     out = tmp_path / "quiet"
     command = f'"{sys.executable}" -c "print(\'UPSTREAM_API_KEY=sk-would-be-published\'); raise SystemExit(126)"'
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--capture-port", str(_port()), "--readiness-timeout", "5", "--out", str(out)]) == 2
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1", "--start-command", command,
+                    "--capture-port", str(held_port()), "--readiness-timeout", "5", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "exited with code 126" in reason and "--startup-log" in reason
     assert not list(out.glob("*.gateway.log"))
@@ -195,8 +191,8 @@ def test_only_the_tail_of_a_talkative_start_command_is_kept(tmp_path):
     out = tmp_path / "talkative"
     command = (f'"{sys.executable}" -c "import sys; sys.stdout.write(chr(65) * 300000); '
                f'sys.stdout.write(chr(10) + chr(90) * 20 + chr(10)); sys.exit(3)"')
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--capture-port", str(_port()), "--readiness-timeout", "10", "--startup-log", "--out", str(out)]) == 2
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1", "--start-command", command,
+                    "--capture-port", str(held_port()), "--readiness-timeout", "10", "--startup-log", "--out", str(out)]) == 2
     kept = (out / "current.gateway.log").read_bytes()
     assert len(kept) <= ci.STARTUP_LOG_TAIL_BYTES
     assert kept.rstrip(b"\r\n").endswith(b"Z" * 20), "the end of the output, where the reason is"
@@ -206,8 +202,8 @@ def test_nothing_listening_and_no_start_command_says_to_start_the_gateway(tmp_pa
     """Without --start-command the old message blamed a readiness timeout on a gateway that
     was never started. Say that nothing is listening and name both ways out."""
     out = tmp_path / "nothing"
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1",
-                    "--capture-port", str(_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1",
+                    "--capture-port", str(held_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "no --start-command was given" in reason
     assert "Start your gateway first" in reason
@@ -217,8 +213,8 @@ def test_nothing_listening_and_no_start_command_says_to_start_the_gateway(tmp_pa
 def test_a_started_gateway_that_never_listens_is_told_apart_from_a_missing_one(tmp_path):
     out = tmp_path / "silent"
     command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
-    assert ci.main(["--target-base-url", f"http://127.0.0.1:{_port()}/v1", "--start-command", command,
-                    "--capture-port", str(_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
+    assert ci.main(["--target-base-url", f"http://127.0.0.1:{held_port()}/v1", "--start-command", command,
+                    "--capture-port", str(held_port()), "--readiness-timeout", "1", "--out", str(out)]) == 2
     reason = json.loads((out / "current.json").read_text())["reason"]
     assert "Gateway started but nothing answered" in reason
     assert "--target-base-url" in reason

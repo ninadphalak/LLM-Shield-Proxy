@@ -135,9 +135,44 @@ line, and carry on without it. `assess`, `benchmark` and `redact` do refuse an a
 that cannot be used, with the same line as at start-up and exit status 2. `compliance-report` logs
 that line as a warning and reports name redaction as unknown.
 
-While the proxy runs, a change to `config.yaml` or `.env` in the working folder makes it read
-the settings again. A new set with a value it rejects is logged as a warning and not applied.
-`HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
+#### Changing the files while the proxy runs
+
+Every worker compares the content of these files with what it last read, every
+`POLICIES_RELOAD_INTERVAL_SECONDS` (default `5`), and reads the settings again when it differs. It
+does not matter how the file was saved: in place, as a new file renamed over the old one, or by an
+update of a Kubernetes ConfigMap or Secret that is mounted as a folder. To remove a client key, take it out of `VALID_VIRTUAL_KEYS` in the file. New requests
+with that key get a 401 after the next check. A request that is already running goes on to its end.
+
+Save by rename: write a new file, then move it over the old one. A file written in place can be read
+half-written, and its settings then apply until the next check.
+
+With the Helm chart, a changed client key needs new pods. The working folder of the container image is
+`/app`. It holds the program, so do not mount a folder over it, and Kubernetes never updates a single file mounted with `subPath`. Keep the keys in the Secret,
+and restart the pods after you change it (`kubectl rollout restart deployment/<name>`). The policies
+file can be mounted as a folder and is applied without a restart: see [Files and disks](#files-and-disks).
+
+- Each worker logs one line for a change it applied, with the file, the first 8 characters of the
+  file's SHA-256 and how many client keys are accepted now: `Settings reloaded after a change in
+  /app/config.yaml (sha256 1f2e3d4c). Client keys accepted: 3`.
+- A file that cannot be read, or that holds a value the proxy rejects, changes nothing. It is
+  logged once as a warning.
+- Only the files found at start-up are read again. A file that appears later, also one in the
+  working folder, is not read until a restart. A new `config.yaml` or `.env` in the working folder is
+  logged once as a warning.
+- **Deleting a settings file does not revoke the keys in it.** Save it without them, or restart the
+  proxy. Deleting a file changes nothing, and is logged once as a warning. What it set stays in force, also
+  when another settings file changes, until the file is back or the proxy restarts. A `.env` in a
+  parent folder does not take its place before a restart. To remove a setting, take its line out of
+  the file.
+- **A setting made in the process environment needs a restart.** The proxy reads its environment
+  only once. This includes keys that Docker (`environment:`, `env_file:`) or Kubernetes (`env`,
+  `envFrom`) passes as environment variables, and the environment wins over `.env`: a key removed
+  from `.env` still works while the environment sets `VALID_VIRTUAL_KEYS`.
+- `HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
+- **On Windows with more than one worker, a removed key can work for longer.** A worker that gets no
+  requests may not look at the files until its next request, however late that is. That request, and
+  others that reach the worker at the same moment, can still be answered with the old settings. On
+  Windows run one worker, or restart the proxy after you remove a key.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.
@@ -152,7 +187,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 ### Security & Authentication
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `VALID_VIRTUAL_KEYS` | `""` | Comma-separated list of authorized client tokens. Required: with it empty, and neither setting below on, every request gets a 401. |
+| `VALID_VIRTUAL_KEYS` | `""` | Comma-separated list of authorized client tokens. Required: with it empty, and neither setting below on, every request gets a 401. Set it in [a settings file](#changing-the-files-while-the-proxy-runs) to add and remove keys without a restart; a change to an environment variable needs one. |
 | `ENABLE_OPEN_BYOK_PASSTHROUGH` | `False` | Allow unrecognized provider-formatted keys (e.g. `sk-proj-...`) to pass through to the upstream provider. |
 | `OVERRIDE_CLIENT_AUTH` | `False` | Strip the client's API key and replace it with the proxy's configured upstream API key. |
 | `UPSTREAM_KEY_HEADER` | `auto` | The header that carries a provider key the proxy adds: for a virtual key, under `OVERRIDE_CLIENT_AUTH`, and `FALLBACK_API_KEY` on a failover. `auto` sends it in `x-goog-api-key` on the Gemini API, in `api-key` on Azure OpenAI, and as `Authorization: Bearer` everywhere else (an Anthropic Messages request still gets `x-api-key`). The Gemini API is a path ending in `:generateContent` or `:streamGenerateContent` on any host but Vertex AI (a host ending in `aiplatform.googleapis.com`, or a path with `/projects/` and `/locations/` segments), or any path on `generativelanguage.googleapis.com` except the OpenAI-compatible one (`/openai/`). Azure OpenAI is a host ending in `.openai.azure.com` or `.cognitiveservices.azure.com`, a path starting with `/openai/` on a host ending in `.services.ai.azure.com` (Azure AI Foundry), or a path with `/openai/deployments/`. `authorization` sends `Authorization: Bearer` everywhere, as 1.9.x did. A Gemini key sent as `?key=` is not used under either value: send it in the `x-goog-api-key` header. |
@@ -553,7 +588,7 @@ Which setting goes with which mount (names in capitals go in `extraEnv`):
 | Custom patterns | `CUSTOM_REGEX_PATH` | ConfigMap, read-only |
 | Local name model, with `tokenizer.json` beside it | `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` | A read-only volume that already holds both files. The stock image cannot run the model: build one with the `ner` extra, and raise the memory limit. |
 
-Only the policies file is read again while the proxy runs. Restart the pods after you change any
+Of these files, only the policies file is read again while the proxy runs. Restart the pods after you change any
 other file in the table (`kubectl rollout restart deployment/<name>`).
 
 Nothing else needs a writable path. The chart already mounts a 64Mi temporary folder at `/tmp`

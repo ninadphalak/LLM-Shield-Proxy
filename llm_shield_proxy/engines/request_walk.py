@@ -396,8 +396,10 @@ CONVERSE_BYTES_KEY = "bytes"
 # that has a field the media shape does not name (GEMINI_PART). Elsewhere the names are ordinary data.
 PART_FILE_KEYS: frozenset[str] = frozenset({"file_data", "file", "images", "result"})
 # The walk labels of a Gemini part: in a body's text fields, a function response, or a batch.
+# A key of the body can be long and is part of a label, so the names are repeated in atomic
+# groups of up to 500: a plain repeat of a group keeps memory for each round.
 GEMINI_PART = re.compile(
-    r"(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.)*"
+    r"(?:(?>(?:(?:batch|input_config|inputConfig|requests|request|generateContentRequest)(?:\[\d+\])?\.){1,500}))*"
     r"(?:contents?|systemInstruction|system_instruction)(?:\[\d+\])?\.parts(?:\[\d+\])?"
     r"(?:\.(?:functionResponse|function_response)\.parts(?:\[\d+\])?)?"
 )

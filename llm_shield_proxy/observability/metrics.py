@@ -200,6 +200,16 @@ audit_events_dropped_total = Counter(
     ["sink"],
 )
 
+llm_shield_access_refused_total = Counter(
+    "llm_shield_access_refused_total",
+    (
+        "Requests refused because of their key, by route and reason (no_key, unknown_key, "
+        "key_without_role). Counts every one; ACCESS_REFUSED audit records are limited to 60 a "
+        "minute per process and 5 per key."
+    ),
+    ["route", "reason"],
+)
+
 shield_proxy_tokens_saved_total = Counter(
     "shield_proxy_tokens_saved_total",
     "Total prompt and completion tokens saved via local masking/caching",
