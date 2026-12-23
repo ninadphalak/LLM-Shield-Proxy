@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import random
 import subprocess
 from urllib.parse import parse_qs, unquote_plus, urlsplit
 
@@ -407,10 +408,12 @@ def test_a_name_the_output_encoding_cannot_show_does_not_crash(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "recorded, shown",
     [
-        ("1.2.3+build.abc", "1.2.3+build.abc"),
+        ("1.2.3-rc1", "1.2.3-rc1"),
+        ("1.2.3+build5", "1.2.3+build5"),
+        ("2026.12", "2026.12"),
         ("1.2.3", "1.2.3"),
         ("v1.80.0", "v1.80.0"),
-        ("1.80.0.1-rc1", "1.80.0.1-rc1"),
+        ("1.80.0", "1.80.0"),
         ("ghcr.io/berriai/litellm:v1.80.0", "v1.80.0"),
     ],
 )
@@ -472,3 +475,55 @@ def test_a_typed_value_that_reads_like_a_host_name_is_refused(tmp_path, outside,
         if option == "--name":
             assert "without the dot or with a space" in line
     assert not outside and not outside.opened
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "1.2.3-gw.mycompany.io",
+        "1.2.3-10.0.0.1",
+        "1.2.3+build.abc",
+        "v10.0.0.1",
+        "10.0.0.1-rc1",
+        "ghcr.io/berriai/litellm:latest",
+        "ghcr.io/berriai/litellm:10.0.0.1",
+    ],
+)
+@pytest.mark.parametrize("where", ["target_version", "implementation.version", "--tool-version"])
+def test_a_version_with_more_in_it_is_not_published(tmp_path, outside, capsys, version, where):
+    report = _operator_run()
+    extra = ["--name", GATEWAY]
+    if where == "--tool-version":
+        extra += [where, version]
+    elif where == "target_version":
+        report["target_version"] = version
+    else:
+        del report["target_version"]
+        report["implementation"] = {"version": version}
+    path = _save(tmp_path, report)
+    expected = 1 if where == "--tool-version" else 0
+
+    for mode in ("--dry-run", "--print-url", "--yes"):
+        assert submit.main([path, *extra, mode]) == expected
+        shown = capsys.readouterr()
+        assert version not in unquote_plus(shown.out + shown.err)
+        assert expected or "was left out" in shown.out + shown.err
+    assert version not in "".join(part for call in outside for part in call)
+    assert bool(outside) is not bool(expected)
+
+
+def test_the_accepted_version_shape_holds_no_host_address_path_or_key():
+    pick = random.Random(452)
+    pieces = ["0", "1", "10", "255", ".", "-", "+", "v", "a", "io", "gw", "AKIA", "eyJ", "sk", "ghp",
+              "IOSFODNN7EXAMPLE", "_", ":", "/", "local", "corp"]
+    accepted = set()
+    while len(accepted) < 5000:
+        text = pick.choice(["", "v", "1"]) + "".join(pick.choices(pieces, k=pick.randint(1, 9)))
+        if submit._VERSION.fullmatch(text):
+            accepted.add(text)
+    for text in accepted:
+        # No dot after a letter, so no label of a dotted name holds one.
+        assert "." not in text.lstrip("v").lstrip("0123456789.")
+        for pattern in (submit._URL, submit._QUAD, submit._HOST_PORT, submit._HOST, submit._FILE_PATH,
+                        submit._KEY):
+            assert not pattern.search(text), text

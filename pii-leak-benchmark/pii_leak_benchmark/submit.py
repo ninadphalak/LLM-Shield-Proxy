@@ -84,9 +84,12 @@ _KEY = re.compile(
 )
 
 
-# A version such as `1.2.3+build.abc`, which reads like a host name.
-_VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:[-+][0-9a-z]+(?:[.-][0-9a-z]+)*)*", re.IGNORECASE)
-# `registry.host/path/image:tag`. Only the tag is the version.
+# The one shape accepted as a version without further checks: up to three numbers and at most one
+# short word, with no dot in it. The word is too short to be one of the keys `_KEY` knows.
+_VERSION = re.compile(r"v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z]{1,12})?")
+# Four numbers anywhere in a version field; `_IP` lets them through when something is joined on.
+_QUAD = re.compile(r"(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
+# `registry.host/path/image:tag`. A tag of the version shape above is the version.
 _IMAGE = re.compile(r"[\w-]+(?:\.[\w-]+)+(?::\d+)?/(?:[\w.-]+/)*[\w.-]+:(\w[\w.-]*)")
 
 
@@ -101,8 +104,8 @@ def _is_address(text: str) -> bool:
 def private_detail(text: str, *, version: bool = False) -> Optional[str]:
     """Say what a text holds that must not be published, or None.
 
-    `version` is for a version field: a version number there is not taken for a host name, and
-    anything that reads as an IP address, `1.80.0.1` included, is treated as one.
+    `version` is for a version field. Four joined numbers there, `1.80.0.1` included, are treated
+    as an IP address.
     """
     if version:
         if _is_address(text):
@@ -118,6 +121,8 @@ def private_detail(text: str, *, version: bool = False) -> Optional[str]:
         ("something that looks like a key", _KEY),
         ("a host name", _HOST),
     ]
+    if version:
+        checks.append(("a network address", _QUAD))
     return next((label for label, pattern in checks if pattern.search(text)), None)
 
 
@@ -142,7 +147,8 @@ def publishable(
     notes = []
     report = copy.deepcopy(report)
     for node, key in ((report, "target_version"), (report.get("implementation"), "version")):
-        if isinstance(node, dict) and (image := _IMAGE.fullmatch(str(node.get(key)))):
+        image = _IMAGE.fullmatch(str(node.get(key))) if isinstance(node, dict) else None
+        if image and _VERSION.fullmatch(image.group(1)):
             node[key] = image.group(1)
     recorded_name = fields.target_name(report)
     recorded_version = fields.target_version(report)
