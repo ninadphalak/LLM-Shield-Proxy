@@ -51,7 +51,8 @@ certificates for provider calls, are supported.
 
 ## How do we know the release is genuine?
 
-From 1.13.0, container images and the Helm chart are signed with cosign and carry SPDX SBOMs.
+Release images on GitHub Container Registry are signed with cosign and carry SPDX SBOMs. From
+1.13.0 the images on Docker Hub and the Helm chart are signed too.
 [Signed supply chain](/docs/features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security)
 shows how to verify them.
 
