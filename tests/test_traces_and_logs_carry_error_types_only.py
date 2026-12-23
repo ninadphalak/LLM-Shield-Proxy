@@ -209,7 +209,7 @@ async def test_transport_and_telemetry_errors_are_logged_by_type(monkeypatch, ca
     from llm_shield_proxy.observability import telemetry_dispatcher
 
     caplog.set_level(logging.DEBUG)
-    monkeypatch.setattr(transport.orjson, "dumps", _quoting_error)
+    monkeypatch.setattr(transport.jsonio, "dumps", _quoting_error)
     await transport.SidecarFileTransport(str(tmp_path / "oscal.jsonl")).dispatch({})
 
     webhook = transport.AsyncWebhookTransport("https://grc.example/hook")

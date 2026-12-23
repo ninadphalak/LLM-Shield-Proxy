@@ -37,9 +37,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import unquote
 
-import orjson
-
 from llm_shield_proxy.api import session_vaults
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.document_scan import DocumentRefused
 from llm_shield_proxy.engines.header_scan import (
@@ -325,9 +324,9 @@ def _fail_open_text(payload: Any, vault: Any) -> Optional[bytes]:
     """
     try:
         with request_scan_budget(separate=True):
-            text = orjson.dumps(payload).decode("utf-8")
+            text = jsonio.dumps(payload).decode("utf-8")
             redacted = pii_engine.redact_text(text, vault)
-        orjson.loads(redacted)
+        jsonio.loads(redacted)
         return redacted.encode("utf-8")
     except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
@@ -461,7 +460,7 @@ def _scan_post_object(
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         # FAIL_OPEN keeps traffic flowing, but never with the raw body: one text-level pass
         # over the canonical JSON, or nothing is sent.
-        scanned.body = orjson.loads(_fail_open_fallback(payload, vault, virtual_key_id, request_id, client_format))
+        scanned.body = jsonio.loads(_fail_open_fallback(payload, vault, virtual_key_id, request_id, client_format))
         scanned.body_kind = "json-object"
         scanned.entities = 0
         scanned.cipher = None
@@ -490,14 +489,14 @@ def _scan_json_rpc(payload: Dict[str, Any], virtual_key_id: str, session_id: Opt
     mutator = StatelessASTVisitor(cipher)
     try:
         rewritten = DynamicSchemaRewriter.rewrite(payload)
-        redacted_bytes, entities = mutator._mutate_counted_sync(orjson.dumps(rewritten))
+        redacted_bytes, entities = mutator._mutate_counted_sync(jsonio.dumps(rewritten))
     except ASTDepthExceededException:
         raise RequestRefused(
             400,
             {"type": "about:blank", "title": "Bad Request", "status": 400, "detail": "JSON Payload nested too deeply"},
             headers={"Content-Type": "application/problem+json"},
         ) from None
-    return orjson.loads(redacted_bytes), entities, cipher
+    return jsonio.loads(redacted_bytes), entities, cipher
 
 
 def _redact_any_json(
@@ -556,11 +555,11 @@ def _scan_json_value(
             raise _dlp_failure() from None
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         scanned.content = _fail_open_fallback(body, vault, virtual_key_id, request_id, client_format)
-        scanned.body = orjson.loads(scanned.content)
+        scanned.body = jsonio.loads(scanned.content)
         scanned.fail_open_fallback = True
         return scanned
     scanned.body = redacted
-    scanned.content = orjson.dumps(redacted)
+    scanned.content = jsonio.dumps(redacted)
     scanned.entities = _vault_count(vault) - before
     return scanned
 
@@ -608,8 +607,8 @@ def _scan_catch_all_body(
 ) -> ScannedRequest:
     if method == "POST":
         try:
-            payload = orjson.loads(raw_body) if raw_body else {}
-        except orjson.JSONDecodeError:
+            payload = jsonio.loads(raw_body) if raw_body else {}
+        except jsonio.JSONDecodeError:
             raise _refused(400, "Invalid JSON body", "invalid_request_error") from None
         if isinstance(payload, dict):
             # The breaker compares requests as received: a value replaced by the same token
@@ -631,8 +630,8 @@ def _scan_catch_all_body(
         # Nothing to scan (GET, DELETE, HEAD, most others): forwarded as received.
         return ScannedRequest(route=ROUTE_CATCH_ALL, method=method, body_kind="empty", content=raw_body)
     try:
-        body = orjson.loads(raw_body)
-    except orjson.JSONDecodeError:
+        body = jsonio.loads(raw_body)
+    except jsonio.JSONDecodeError:
         return _scan_text_body(raw_body, method, vault, virtual_key_id, request_id, client_format)
     return _scan_json_value(
         body, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode, body_format

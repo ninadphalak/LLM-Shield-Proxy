@@ -3,8 +3,7 @@ import statistics
 import time
 import tracemalloc
 
-import orjson
-
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 from llm_shield_proxy.engines.stateless_mutation_engine.crypto import StatelessPIICipher
 
@@ -23,7 +22,7 @@ def create_nested_payload(depth: int) -> dict:
 
 async def run_mutator_benchmark(mutator: StatelessASTVisitor, depth: int, iterations: int = 1000):
     payload = create_nested_payload(depth)
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
 
     latencies = []
 
@@ -64,7 +63,7 @@ async def memory_profiler(mutator: StatelessASTVisitor, iterations: int = 1000):
     tracemalloc.start()
 
     payload = create_nested_payload(20)
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = jsonio.dumps(payload)
 
     # Fire all concurrently
     tasks = [mutator.mutate(raw_bytes) for _ in range(iterations)]

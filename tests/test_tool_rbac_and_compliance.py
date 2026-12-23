@@ -2,10 +2,10 @@ import time
 import unittest.mock
 from typing import AsyncGenerator
 
-import orjson
 import pytest
 
 from llm_shield_proxy.compliance.trace_exporter import DecisionTraceExporter
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.security.tool_rbac import (
     BasePolicyResolver,
     RBACValidator,
@@ -62,7 +62,7 @@ async def test_batch_json_rpc_injection(mock_resolver):
 
     # The stream should have been aborted and yielded an error chunk
     assert len(output_chunks) == 1
-    error_json = orjson.loads(output_chunks[0])
+    error_json = jsonio.loads(output_chunks[0])
     assert "error" in error_json
     assert error_json["error"]["code"] == "TOOL_ACCESS_FORBIDDEN"
     assert error_json["error"]["tool"] == "bad_tool"
@@ -88,7 +88,7 @@ async def test_log_and_schema_injection():
 
     # Verify that the generated OSCAL artifact is still valid JSON
     # If injection succeeded, this would throw JSONDecodeError
-    parsed = orjson.loads(oscal_artifact)
+    parsed = jsonio.loads(oscal_artifact)
     assert parsed["assessment-results"]["uuid"] is not None
 
     # Ensure the hashes are computed
@@ -99,8 +99,8 @@ async def test_log_and_schema_injection():
 def test_oscal_artifact_uses_fresh_document_and_result_uuids_and_version_1_2():
     exporter = DecisionTraceExporter()
 
-    first = orjson.loads(exporter.generate_oscal_artifact())["assessment-results"]
-    second = orjson.loads(exporter.generate_oscal_artifact())["assessment-results"]
+    first = jsonio.loads(exporter.generate_oscal_artifact())["assessment-results"]
+    second = jsonio.loads(exporter.generate_oscal_artifact())["assessment-results"]
 
     assert first["metadata"]["oscal-version"] == "1.2.0"
     assert first["uuid"] != second["uuid"]
@@ -147,7 +147,7 @@ async def test_pluggable_redis_resolver():
     mock_redis.get.assert_called_once_with("shield:rbac:tenant_123")
 
     assert len(output_chunks) == 1
-    error_json = orjson.loads(output_chunks[0])
+    error_json = jsonio.loads(output_chunks[0])
     assert "error" in error_json
     assert error_json["error"]["code"] == "TOOL_ACCESS_FORBIDDEN"
     assert error_json["error"]["tool"] == "exec_sql"
