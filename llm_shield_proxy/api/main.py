@@ -1629,6 +1629,21 @@ def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
     return virtual_key_id if is_key or not request_scan.may_name_role(name) else name
 
 
+async def _record_refused(
+    request: Request, sent_key: Optional[str], status_code: int, virtual_key_id: str = "anonymous"
+) -> None:
+    """The ACCESS_REFUSED record. `sent_key` is the text sent as the key ("" for none), or None
+    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on."""
+    reason = "key_without_role" if sent_key is None else "unknown_key" if sent_key else "no_key"
+    await AuditLogger.log_access_refused(
+        getattr(request.scope.get("route"), "path", "n/a"),  # the template, never the caller's path
+        reason,
+        status_code,
+        get_virtual_key_id(sent_key) if sent_key else virtual_key_id,
+        getattr(request.state, "request_id", None),
+    )
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1678,6 +1693,7 @@ async def enforce_key_policy(
             request.state.applied_role_name = applied_role_name
             request.state.resolved_role = None
             request_policy_ctx.set({})
+            await _record_refused(request, None, 403, virtual_key_id)
             return None, JSONResponse(
                 status_code=403,
                 content={"error": {"message": "Unauthorized virtual key", "type": "security_error"}},
@@ -1958,7 +1974,9 @@ async def _proxy_catch_all_internal(
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
     else:
-        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
+        sent_header = key_header_for_log(client_key_header, client_auth)
+        note_refused_key("The proxy route", sent_header)
+        await _record_refused(request, client_auth if sent_header else "", 401)
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},

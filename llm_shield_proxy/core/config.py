@@ -1645,15 +1645,28 @@ class Settings(BaseSettings):
         """
         if not _config_reload_lock.acquire(blocking=False):
             return  # a settings reload is running; the next poll looks again
+        in_force, old_digest = self._flattened_policies, self._policies_digest
         try:
             problem, warnings = self._load_policies(force=force, starting=False)
         finally:
             _config_reload_lock.release()
+        if self._flattened_policies is not in_force and self._policies_digest != old_digest:
+            self._record_policy_change(old_digest)
         for warning in warnings:
             logger.warning("%s", warning)
         if problem and problem != self._policies_problem:
             logger.error("%s The policy in force was not changed.", problem)
         self._policies_problem = problem
+
+    def _record_policy_change(self, old_digest: str) -> None:
+        """Writes the audit record. The policy is in force already and stays so when the record
+        cannot be written: a key taken out of the file must not stay valid because a disk is full."""
+        from llm_shield_proxy.observability.audit import AuditLogger
+
+        try:
+            AuditLogger.log_policy_changed(old_digest or None, self._policies_digest)
+        except Exception as exc:
+            logger.error("The changed policies file is in force, but its audit record was not written (%s)", type(exc).__name__)
 
     def load_policies_at_start(self) -> tuple[str, list[str]]:
         """Load the policies file before the first request: (refusal, warnings), without key material.

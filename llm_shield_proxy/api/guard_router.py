@@ -246,7 +246,7 @@ def _note_restore_without_vault(route: str) -> None:
     )
 
 
-def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
+async def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
     """Resolves the caller to a virtual key id, fail-closed.
 
     Deliberately stricter than the proxy path in ``api/main.py``. The proxy may
@@ -286,9 +286,11 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
     if settings.OVERRIDE_CLIENT_AUTH:
         return "anonymous", None, None
 
-    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE
+    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE, _record_refused
 
-    note_refused_key(route, key_header_for_log(key_header, client_auth))
+    sent_header = key_header_for_log(key_header, client_auth)
+    note_refused_key(route, sent_header)
+    await _record_refused(request, client_auth if sent_header else "", 401)
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
@@ -301,7 +303,7 @@ async def _authorize(request: Request, route: str, stream_step: bool = False) ->
     chunk) takes its token from the key's own stream bucket instead, so a long stream that
     was admitted does not use up the request limit; that bucket is bounded too.
     """
-    virtual_key_id, matched_key, auth_error = _authenticate(request, route)
+    virtual_key_id, matched_key, auth_error = await _authenticate(request, route)
     if auth_error is not None:
         return None, auth_error
     assert virtual_key_id is not None

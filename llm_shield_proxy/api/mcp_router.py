@@ -537,6 +537,26 @@ def _client_gone_response() -> Response:
     return Response(status_code=499)
 
 
+async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: Any, request_id: Optional[str]) -> None:
+    """The record of a tool call that passed every check, before it is sent: when a durable mode
+    cannot write it, the call is not sent. It names the tool as the record of a forbidden one does."""
+    audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
+    named, name_types = await asyncio.get_running_loop().run_in_executor(
+        None, contextvars.copy_context().run, audit_name
+    )
+    details: Dict[str, Any] = {
+        "tool_name": named,
+        "method": "tools/call",
+        "applied_role_name": role_name,
+        "request_id": request_id or "n/a",
+    }
+    if name_types:
+        details["tool_name_entity_types"] = name_types
+    await AuditLogger.write_off_loop(
+        functools.partial(AuditLogger.log_security_event, "mcp_tool_allowed", "INFO", details, virtual_key_id)
+    )
+
+
 async def _process_single_call(
     item: Any,
     allowed: set,
@@ -547,6 +567,7 @@ async def _process_single_call(
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
+    request_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
@@ -755,6 +776,9 @@ async def _process_single_call(
     if not await _within_entity_limit(audit_id, scanned.entities, method):
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
 
+    if method == "tools/call":
+        await _record_allowed_tool(tool_name, audit_id, egress_policy.get("role_name", audit_id), request_id)
+
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
 
     try:
@@ -858,6 +882,10 @@ async def mcp_gateway(
     # make the worker do no body buffering, parsing, policy lookup or upstream work.
     virtual_key, authenticated = _authenticate_caller(x_shield_virtual_key, authorization)
     if virtual_key is None:
+        from llm_shield_proxy.api.main import _record_refused
+
+        presented = _extract_virtual_key(x_shield_virtual_key, authorization)
+        await _record_refused(request, "" if presented == "anonymous" else presented, 401)
         return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
 
     # Also before the body is read, as on the provider routes.
@@ -981,7 +1009,7 @@ async def mcp_gateway(
             for item in req_data:
                 resp = await _process_single_call(
                     item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive,
+                    client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
                 )
                 if resp is not None:
                     responses.append(resp)
@@ -1000,7 +1028,7 @@ async def mcp_gateway(
     try:
         resp = await _process_single_call(
             req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-            client_receive=request.receive,
+            client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)

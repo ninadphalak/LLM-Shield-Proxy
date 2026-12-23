@@ -28,6 +28,15 @@ The metric `llm_shield_pii_redacted_total` is the sum of these counts, by `entit
 
 Up to 1.12.0 a request with an `X-Session-ID` header recorded the running total of its session, and the metric added that total for each request.
 
+## Refused Keys and Policy Changes
+* **`ACCESS_REFUSED`**: a request to a provider route, `/v1/guard/*` or `/v1/mcp` was refused because of its key. `reason` is `no_key` or `unknown_key` (HTTP 401), or `key_without_role` (HTTP 403). `route` is the route's fixed name, not the path the client sent. `virtual_key_id` is the fingerprint of the value the client presented as its key, so you can see that a removed key is still tried. Nothing else of that value is written.
+* One process writes at most 60 of these records a minute, so a flood of wrong keys cannot fill the disk. There is no setting for this. `not_recorded` in the next record is the number left out before it. The metric `llm_shield_access_refused_total` counts every refusal by `route` and `reason`.
+* **`POLICY_CHANGED`**: a changed `policies.yaml` is in force. `old_digest` and `new_digest` are the SHA-256 of the old and the new file, as `sha256sum policies.yaml` prints it. The content is not written. If the record cannot be written, the new policy still applies and the proxy logs an error. The `PROXY_STARTUP` and `PROXY_RESUME` records hold the digest in force at the start as `policies_digest`, or `null` without a file.
+* An allowed or forbidden tool call on `/v1/mcp` has a record too. See [MCP tool governance](../../guides/mcp-tool-governance.md).
+* A change of `config.yaml` or `.env` has no record. A request refused by the agent identity check has no record.
+* No record holds the caller's IP address. Look the request id up in the access log of your load balancer.
+* With `durable` or `required`, a request whose `ACCESS_REFUSED` or `mcp_tool_allowed` record cannot be written is answered with HTTP 500. A refused request stays refused, and the tool call is not sent.
+
 ## Configuration Flags
 
 ```dotenv
