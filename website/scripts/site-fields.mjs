@@ -73,3 +73,14 @@ export function securityListFormAction(value) {
   }
   return url;
 }
+
+/**
+ * True when at least one article source has no `draft: true` in its front matter. A production
+ * build leaves drafts out, so with drafts only the page at /articles is an empty list.
+ */
+export function hasPublishedArticle(sources) {
+  return sources.some((source) => {
+    const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? '';
+    return !/^draft:\s*true\s*$/m.test(frontMatter);
+  });
+}

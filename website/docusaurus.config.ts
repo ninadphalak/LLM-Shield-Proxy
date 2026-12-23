@@ -1,9 +1,9 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {readFileSync} from 'node:fs';
+import {readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {readAdopters, securityListFormAction} from './scripts/site-fields.mjs';
+import {hasPublishedArticle, readAdopters, securityListFormAction} from './scripts/site-fields.mjs';
 
 /**
  * The security announcement list's signup form posts to this URL. Empty means the list is not
@@ -20,6 +20,18 @@ const SECURITY_LIST_FORM_URL = '';
  * `deploy-docs.yml` rebuilds the site when that file changes.
  */
 const adopters = readAdopters(readFileSync(join(__dirname, '..', 'ADOPTERS.md'), 'utf8'));
+
+/**
+ * The articles live in `blog/`, apart from the product docs, and are served under /articles. The
+ * links to that page appear only when it has something to list: a production build leaves drafts
+ * out, while `npm start` shows them.
+ */
+const ARTICLES_DIR = join(__dirname, 'blog');
+const articles = readdirSync(ARTICLES_DIR)
+  .filter((name) => /\.mdx?$/.test(name))
+  .map((name) => readFileSync(join(ARTICLES_DIR, name), 'utf8'));
+const showArticles =
+  process.env.NODE_ENV === 'development' ? articles.length > 0 : hasPublishedArticle(articles);
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -91,6 +103,23 @@ const config: Config = {
           editUrl:
             'https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/website/',
         },
+        blog: {
+          path: 'blog',
+          routeBasePath: 'articles',
+          blogTitle: 'Articles',
+          blogDescription:
+            'Practical guides on personal data, secrets and audits when an application calls an LLM API. Each is checked against the code or a public source.',
+          blogSidebarTitle: 'All articles',
+          blogSidebarCount: 'ALL',
+          onUntruncatedBlogPosts: 'throw',
+          onInlineAuthors: 'throw',
+          onInlineTags: 'throw',
+          feedOptions: {
+            type: 'rss',
+            title: 'LLM-Shield-Proxy articles',
+            description: 'Practical guides on personal data, secrets and audits when an application calls an LLM API.',
+          },
+        },
         theme: {
           customCss: './src/css/custom.css',
         },
@@ -153,6 +182,9 @@ const config: Config = {
           className: 'navTip',
           'data-tip': 'A one-line test that catches values split across stream chunks',
         },
+        ...(showArticles
+          ? [{to: '/articles', label: 'Articles', position: 'right' as const}]
+          : []),
         {
           href: 'https://github.com/ninadphalak/LLM-Shield-Proxy',
           label: 'GitHub',
@@ -182,6 +214,7 @@ const config: Config = {
             {label: 'Limitations', to: '/docs/limitations'},
             {label: 'Compliance', to: '/docs/compliance-overview'},
             {label: 'Research', to: '/docs/research-publications'},
+            ...(showArticles ? [{label: 'Articles', to: '/articles'}] : []),
           ],
         },
         {
@@ -261,6 +294,7 @@ const config: Config = {
         hashed: true, // cache-bust the index when content changes
         indexBlog: true,
         docsRouteBasePath: '/docs',
+        blogRouteBasePath: '/articles',
         highlightSearchTermsOnTargetPage: true,
         explicitSearchResultPath: true,
       },

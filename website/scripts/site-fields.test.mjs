@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {ADOPTERS_END, ADOPTERS_START, readAdopters, securityListFormAction} from './site-fields.mjs';
+import {ADOPTERS_END, ADOPTERS_START, hasPublishedArticle, readAdopters, securityListFormAction} from './site-fields.mjs';
 
 const table = (...rows) =>
   [
@@ -75,4 +75,12 @@ test('the security form URL is empty or https, nothing else', () => {
   for (const bad of ['http://example.org/subscribe', 'javascript:alert(1)', 'https://example.org/a"b', 'buttondown.com/x']) {
     assert.throws(() => securityListFormAction(bad), /must be empty or an https:\/\/ URL/);
   }
+});
+
+test('drafts do not count as published articles', () => {
+  const draft = '---\ntitle: A\ndraft: true\n---\n\nText.\n';
+  const published = '---\ntitle: B\n---\n\nThis line says draft: true and is only text.\n';
+  assert.equal(hasPublishedArticle([]), false);
+  assert.equal(hasPublishedArticle([draft, draft.replace(/\n/g, '\r\n')]), false);
+  assert.equal(hasPublishedArticle([draft, published]), true);
 });
