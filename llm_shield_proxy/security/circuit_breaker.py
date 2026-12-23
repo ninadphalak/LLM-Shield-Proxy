@@ -313,14 +313,15 @@ async def record_step_answered(ticket: Optional[StepTicket]) -> None:
 # Matched against what the proxy sends, whole lines at a time. Text of the model cannot match:
 # its line breaks and quotation marks are escaped in JSON.
 _STREAM_ERROR = re.compile(
-    rb'^(?:event: ?(?:error|response\.failed)|(?:data: ?)?\{ ?"error": ?[{"]|data: ?\{ ?"type": ?"(?:error|response\.failed)")',
+    rb'^(?:event: ?(?:error|response\.failed)|(?:data: ?)?\{ ?"error": ?[{"]|data: ?\{ ?"type": ?"(?:error|response\.failed)")'
+    rb'|"finish_reason": ?"error"',
     re.MULTILINE,
 )
 # One pattern per marker: each starts with fixed text, which `re` finds fast in a large chunk.
 _STREAM_ENDS = tuple(
     re.compile(marker)
     for marker in (
-        rb'"finish_reason": ?"(?!error")',
+        rb'"finish_reason": ?"',
         rb'"finishReason": ?"',
         rb'"done": ?true',
         rb'"type": ?"(?:message_stop|response\.(?:completed|incomplete))"',

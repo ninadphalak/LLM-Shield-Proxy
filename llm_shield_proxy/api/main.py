@@ -2209,7 +2209,13 @@ async def _proxy_catch_all_internal(
                             "reason": "agent_loop_detected",
                             "consecutive_turns": cb_exc.consecutive_turns,
                         },
-                        headers={"X-Shield-Circuit-Breaker": "TRIPPED", "Retry-After": "60"},
+                        headers={
+                            "X-Shield-Circuit-Breaker": "TRIPPED",
+                            "Retry-After": "60",
+                            # Without it the OpenAI and Anthropic SDKs wait and send the step
+                            # again by themselves, and the looping agent never sees the refusal.
+                            "X-Should-Retry": "false",
+                        },
                     )
 
             # Pre-flight Watermark Check

@@ -259,6 +259,7 @@ def test_identical_calls_in_flight_together_count_once(proxy, stub, store, body)
     "error",
     [
         b'data: {"error": {"message": "overloaded", "code": 503}}\n\n',
+        b'data: {"id": "c", "error": {"code": 502}, "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}]}\n\n',
         b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}\n\n',
     ],
 )
@@ -317,6 +318,8 @@ def test_an_answered_tool_step_sent_again_is_refused_at_the_threshold(proxy, stu
     }
     assert refused.headers["X-Shield-Circuit-Breaker"] == "TRIPPED"
     assert refused.headers["Retry-After"] == "60"
+    # The OpenAI and Anthropic SDKs do not send the step again by themselves.
+    assert refused.headers["X-Should-Retry"] == "false"
     assert len(stub.requests) == 2
 
 
@@ -354,7 +357,11 @@ AGENT_STEPS = {
 def test_an_identical_tool_step_is_refused_in_every_api_shape(proxy, stub, shape):
     path, body = AGENT_STEPS[shape]
     stub.reset(_in_turn(_error(429), _error(429), _answer))
-    assert _statuses(proxy, [body] * 5, path=path) == [429, 429, 200, 200, 429]
+    assert _statuses(proxy, [body] * 4, path=path) == [429, 429, 200, 200]
+    refused = _send(proxy, body, path=path)
+    assert refused.status_code == 429
+    assert refused.headers["X-Shield-Circuit-Breaker"] == "TRIPPED"
+    assert refused.headers["X-Should-Retry"] == "false"
     assert len(stub.requests) == 4
 
 
