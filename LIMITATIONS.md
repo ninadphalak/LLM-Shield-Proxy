@@ -320,9 +320,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   only the URLs of the same request count, and `/v1/guard/rehydrate`, which is a request of its own,
   shows a placeholder in every URL. While an earlier version uses the same Redis, a URL that it
   received is not known.
-- The rule reads URL text only. An address without a scheme (`www.example.com/...`), a `mailto:` link
-  or a scheme written with character references is not read as a URL, so values in it are restored.
-  The same goes for `\\host` in raw HTML, because in text that is an ordinary Windows path.
+- The rule reads URL text only. An address without a scheme (`www.example.com/...`) or a `mailto:` link
+  is not read as a URL, so values in it are restored. A regular expression written between slashes
+  with a backslash right after the first slash (`/\bName\b/`) reads as a URL, so a value in it shows
+  a placeholder.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
   the values.
 - The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
