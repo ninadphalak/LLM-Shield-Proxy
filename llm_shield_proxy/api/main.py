@@ -48,6 +48,7 @@ from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
+    VIRTUAL_KEY_HEADER,
     provider_key_header,
     put_provider_key,
 )
@@ -1939,8 +1940,9 @@ async def _proxy_catch_all_internal(
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
 
     # Extract client authorization
-    client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
-    client_key_header = KEY_HEADERS[0]
+    shield_key = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    client_auth = shield_key or headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = VIRTUAL_KEY_HEADER if shield_key else KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -1956,7 +1958,7 @@ async def _proxy_catch_all_internal(
     if matched_key:
         is_virtual_key = True
         virtual_key_id = get_virtual_key_id(matched_key)
-    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and client_auth.startswith(settings.byok_key_prefixes):
+    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and not shield_key and client_auth.startswith(settings.byok_key_prefixes):
         # Direct genuine BYOK provider key passthrough. Gated behind ENABLE_OPEN_BYOK_PASSTHROUGH
         # (default False): a prefix match alone doesn't authenticate the caller as an entitled
         # proxy user -- without this flag, an unrecognized key falls through to the 401 below
@@ -1968,6 +1970,12 @@ async def _proxy_catch_all_internal(
     elif settings.OVERRIDE_CLIENT_AUTH:
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
+        if shield_key:
+            # An unknown caller, as on /v1/mcp. What the other key headers hold may be a proxy key
+            # or an agent's token: it is not read, and it must not reach the provider either.
+            client_auth = ""
+            for key_name in KEY_HEADERS:
+                headers.pop(key_name, None)
     else:
         note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
         return JSONResponse(
@@ -2065,6 +2073,21 @@ async def _proxy_catch_all_internal(
 
         if resolved_key:
             put_provider_key(headers, resolved_key, key_header)
+        elif shield_key and settings.ENABLE_OPEN_BYOK_PASSTHROUGH and any(
+            headers.get(name, "").removeprefix("Bearer ").startswith(settings.byok_key_prefixes) for name in KEY_HEADERS
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": (
+                            "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
+                            "it. Leave X-Shield-Virtual-Key out to use your own provider key."
+                        ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         else:
             return JSONResponse(
                 status_code=500,
