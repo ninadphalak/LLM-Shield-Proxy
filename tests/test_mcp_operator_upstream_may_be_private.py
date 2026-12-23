@@ -30,6 +30,7 @@ OPERATOR_MAY = [
 OPERATOR_MAY_NOT = [
     "169.254.10.1", "169.254.169.254", "169.254.170.2", "fe80::1",  # link-local, with the metadata services there
     "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",  # metadata services in ranges that are open
+    "fd00:c1::a9fe:a9fe", "fd00:42::42", "fd00:a9fe:a9fe::1",  # as above
     "0.0.0.0", "0.1.2.3", "::",  # unspecified
     "224.0.0.1", "239.1.1.1", "ff02::1",  # multicast
     "192.0.0.192", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "255.255.255.255",
@@ -153,9 +154,12 @@ def test_a_metadata_name_is_refused_for_the_operator_without_a_lookup(sent, dns,
     assert _post().json()["error"]["code"] == -32003 and sent == [] and dns["lookups"] == []
 
 
+@pytest.mark.parametrize("later", ["169.254.169.254", "fd00:c1::a9fe:a9fe"])
 @pytest.mark.parametrize("address", [a for a in OPERATOR_MAY if a != "::ffff:10.1.2.3"])
-def test_the_operators_name_is_looked_up_once_and_the_answer_is_dialled(sent, dns, monkeypatch, air_gapped, address):
-    dns["mcp.corp.internal"] = [[address], ["169.254.169.254"]]
+def test_the_operators_name_is_looked_up_once_and_the_answer_is_dialled(
+    sent, dns, monkeypatch, air_gapped, address, later
+):
+    dns["mcp.corp.internal"] = [[address], [later]]
     monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", "https://user:pw@mcp.corp.internal:8443/mcp?tenant=a")
     assert _post().json() == REPLY
     (request,) = sent

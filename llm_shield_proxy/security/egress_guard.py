@@ -95,8 +95,15 @@ BASELINE_DENIED_CIDRS: Sequence[str] = (
 OPERATOR_CIDRS: Sequence[str] = (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "::1/128", "fc00::/7",
 )
-# Cloud metadata services inside those ranges: Alibaba Cloud, AWS, Google Cloud.
-_METADATA_CIDRS = ("100.100.100.200/32", "fd00:ec2::/32", "fd20:ce::254/128")
+# The known cloud metadata services inside those ranges.
+_METADATA_CIDRS = (
+    "100.100.100.200/32",  # Alibaba Cloud
+    "fd00:ec2::/32",  # AWS
+    "fd20:ce::254/128",  # Google Cloud
+    "fd00:c1::a9fe:a9fe/128",  # Oracle Cloud
+    "fd00:42::42/128",  # Scaleway
+    "fd00:a9fe:a9fe::1/128",  # Akamai (Linode)
+)
 
 DEFAULT_DNS_TIMEOUT_SECONDS = 2.0
 MAX_WALK_DEPTH = 20
