@@ -16,24 +16,31 @@ can check each statement.
 Changes reach the `main` branch through a pull request. `main` requires one, and it requires a
 check named "Review the pull request".
 
-One exception is written into the project's own automation: a scheduled job commits a count of
-open disputes to a data file of the website and pushes it to `main`.
+Two automatic paths are written into the project's own automation. No person and no automated
+review checks what they change.
+
+- A scheduled job (`result-flags.yml`) is set to commit a count of open disputes to a data file
+  of the website and push it to `main`.
+- When a benchmark result is submitted as an issue, `conformance-intake.yml` opens a pull
+  request that adds the result row and its archived files, and sets it to merge by itself. The
+  job refuses to push if anything else is staged.
 
 ## What runs on a pull request
 
 For a pull request into `main`:
 
-| Check | What it does |
-| :--- | :--- |
-| Tests | The proxy's test suite on Python 3.11 and 3.12, with a real Redis server. |
-| Lint and static checks | Ruff, Pyright and the Bandit security scanner. |
-| Container and package tests | Builds the image and the wheel and runs them. |
-| Supply chain dry run | Builds, signs and lists the contents of an image and the Helm chart in a local registry. Publishes nothing. |
-| Name model, Helm and Terraform | Runs the local name model, renders the chart and alert rules, and tests the Terraform module. |
-| Companion packages | Tests them on their supported Python and Node versions. |
-| Published results | Re-runs or re-computes benchmark and detection figures and fails if they drop or no longer match. |
-| LiteLLM contract | Runs when the files it covers change. |
-| Automated review | Runs once, when the pull request is opened or marked ready, and again on request. |
+| Check | Workflow file | What it does |
+| :--- | :--- | :--- |
+| Tests | `ci.yml` | The proxy's test suite on Python 3.11 and 3.12, with a real Redis server. The pattern, URL check, vault and detector tests also run on Python 3.11.0. |
+| Lint and static checks | `ci.yml` | Ruff, Pyright and the Bandit security scanner. |
+| Container and package tests | `ci.yml` | Builds the image and the wheel and runs them. |
+| Supply chain dry run | `ci.yml` | Builds, signs and lists the contents of an image and the Helm chart in a local registry. Publishes nothing. |
+| Name model, Helm and Terraform | `ci.yml` | Runs the local name model, renders the chart and alert rules, and tests the Terraform module. |
+| Companion packages | `ci.yml` | Tests them on their supported Python and Node versions. |
+| Published results | `benchmark.yml`, `scorecard.yml` | Re-runs or re-computes benchmark and detection figures and fails if they drop or no longer match. |
+| LiteLLM contract | `litellm-contract.yml` | Runs when the files it covers change. |
+| CodeQL | none: GitHub's default code scanning setup | Static security analysis of the Python, JavaScript, TypeScript and workflow code. |
+| Automated review | `pr_review.yml` | Runs when the pull request is opened, reopened or marked ready, and again on request. |
 
 A pull request that only adds a row to the public benchmark results skips most of these.
 
@@ -47,7 +54,8 @@ Know the limits of the automated review:
 
 Third-party GitHub Actions in the workflows are pinned to a full commit id. Dependabot proposes
 updates to Python packages, the base image and Actions weekly. Python dependencies are declared
-as minimum versions, and the container base image is named by tag, not by digest.
+as minimum versions (`tokenizers` also has an upper limit), and the container base image is named
+by tag, not by digest.
 
 ## How a release is made
 
@@ -57,7 +65,8 @@ The maintainer publishes a GitHub Release on a tag `vX.Y.Z`. That starts these s
   GPG, and the signature is verified before upload.
 - The container image is built for `linux/amd64` and `linux/arm64`, pushed to GitHub Container
   Registry and Docker Hub, and signed with cosign using GitHub's identity token. An SBOM is made
-  for each platform and attached as a signed attestation.
+  for each platform and attached as a signed attestation. Signing on Docker Hub starts from
+  1.13.0.
 - The Helm chart is pushed to GitHub Container Registry and signed the same way. This starts
   from 1.13.0.
 - The Python package is built from the tag, installed in a clean environment and checked.
@@ -85,7 +94,7 @@ report a vulnerability, what to expect and which versions get fixes.
 
 ## What a single maintainer means
 
-One person writes or accepts each change, decides that it can merge, and publishes each release.
+One person writes or accepts each code change, decides that it can merge, and publishes each release.
 There is no second human approver. There is no separation of duties between development and
 release.
 

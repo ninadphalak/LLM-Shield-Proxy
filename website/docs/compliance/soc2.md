@@ -19,7 +19,7 @@ explicit setting and permits every tool not listed.
 
 ## Boundary protection (CC6.6)
 
-The proxy can transform detected values before the configured upstream request is built. Note that name (PERSON) redaction requires a loaded ONNX NER model and is otherwise inactive. The HTTP conformance profile checks its own declared fixtures at that boundary. A pass is not a claim about all data, detector recall, other destinations, or network isolation.
+The proxy can transform detected values before the configured upstream request is built. Note that name (PERSON) redaction needs a name model: a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, it is inactive. The HTTP conformance profile checks its own declared fixtures at that boundary. A pass is not a claim about all data, detector recall, other destinations, or network isolation.
 
 Supported outbound URL paths can also apply SSRF and DNS-rebinding checks. The protection depends
 on routing every relevant request through those paths and on the configured allow and deny rules.
@@ -46,14 +46,14 @@ criteria are in your scope, with your auditor.
 
 | Criterion | What the proxy does | What stays your job |
 | :--- | :--- | :--- |
-| CC6.1: limit logical access | Refuses a key that is not in `VALID_VIRTUAL_KEYS` with HTTP 401, unless `OVERRIDE_CLIENT_AUTH` or `ENABLE_OPEN_BYOK_PASSTHROUGH` is on (both are off by default). For your virtual keys it holds the provider key, so clients do not need it. Can also check signed agent identity (`AGENT_IDENTITY_ENFORCER`, off by default). | Keys are shared secrets with no expiry date. Protect them. There are no user accounts, passwords or multi-factor sign-in. `/metrics` needs no token until you set `METRICS_BEARER_TOKEN`. The Envoy `ext_proc` hook checks no key, so control who can reach its socket. Control access to the host, the settings and Redis. |
-| CC6.2: add and remove users | A key works while it is in `VALID_VIRTUAL_KEYS`. A change to `config.yaml` or `.env` in the working folder is read while the proxy runs. A key set in the process environment changes only with a restart. | Decide who gets a key, and record it. Remove keys when people or services leave. The proxy keeps no joiner or leaver record and runs no access review. |
-| CC6.3: roles and least privilege | A [policy file](/docs/policies) maps keys to roles. A role can change settings such as detection, masking modes and rate limits. With a policy file and the default `SHIELD_FAILURE_MODE=FAIL_CLOSED`, a key with no role and no default role gets HTTP 403. | Without a policy file every key gets the same settings. Design the roles and review them. |
+| CC6.1: limit logical access | Refuses a key that is not in `VALID_VIRTUAL_KEYS` with HTTP 401, unless `OVERRIDE_CLIENT_AUTH` or `ENABLE_OPEN_BYOK_PASSTHROUGH` is on (both are off by default). For your virtual keys it holds the provider key, so clients do not need it. Can also check signed agent identity (`AGENT_IDENTITY_ENFORCER`, off by default). The agent's token is read from `Authorization`, so on the provider routes and `/v1/guard/*` this check cannot be used together with a virtual key. On `/v1/mcp` it can: send the key in `X-Shield-Virtual-Key`. | Keys are shared secrets with no expiry date. Protect them. There are no user accounts, passwords or multi-factor sign-in. `/metrics` needs no token until you set `METRICS_BEARER_TOKEN`. The Envoy `ext_proc` hook checks no key, so control who can reach its socket. Control access to the host, the settings and Redis. |
+| CC6.2: add and remove users | A key works while it is in `VALID_VIRTUAL_KEYS`. A change to `config.yaml` or `.env` in the working folder is read while the proxy runs only if the file is written in place. A save that renames or replaces the file, as vim, `sed -i` and Ansible can do, is not read and nothing is logged. A key set in the process environment changes only with a restart. Restart the proxy after you remove a key. | Decide who gets a key, and record it. Remove keys when people or services leave. The proxy keeps no joiner or leaver record and runs no access review. |
+| CC6.3: roles and least privilege | A [policy file](/docs/policies) maps keys to roles. A role can change settings such as detection, masking modes and rate limits. With a policy file and the default `SHIELD_FAILURE_MODE=FAIL_CLOSED`, a key with no role and no default role gets HTTP 403. Tool rules in the policy file also apply on `/v1/mcp`. | Without a policy file every key gets the same settings. Design the roles and review them. |
 | CC6.6: protect the boundary | Replaces the values it detects before a request goes to the provider. Limits request size and depth. Checks destinations on supported outbound URL paths. Has an [air-gapped mode](/docs/features/air-gapped-egress). | Detection is not complete: see [limitations](/docs/limitations). Block routes from your applications to the provider that skip the proxy. Firewalls and network policy are yours; the Helm chart's network policy is off by default. Refused keys are not rate limited. |
 | CC6.7: protect data in transit | Serves TLS and mutual TLS when you give it certificate files. Verifies provider certificates unless `INSECURE_SKIP_VERIFY` is on. Accepts a `rediss://` URL for Redis. | Inbound TLS is off until you configure it, or end TLS in front of the proxy. Use `https` for every provider URL. Manage certificates. Values the proxy does not detect are sent to the provider as written. |
-| CC6.8: block unwanted software | From 1.13.0, container images and the Helm chart are signed, and images carry a list of their contents (SBOM). The image runs as a non-root user. The Helm chart makes its root file system read-only and drops Linux capabilities. | [Verify signatures](/docs/features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security) before you deploy, or enforce that in the cluster. With `docker run`, set a read-only file system yourself. Scan images and patch the host. |
+| CC6.8: block unwanted software | Release images on GitHub Container Registry are signed and carry a signed list of their contents (SBOM). From 1.13.0 the images on Docker Hub and the Helm chart are signed too. The image runs as a non-root user. The Helm chart makes its root file system read-only and drops Linux capabilities. | [Verify signatures](/docs/features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security) before you deploy, or enforce that in the cluster. With `docker run`, set a read-only file system yourself. Scan images and patch the host. |
 | CC7.1: detect configuration changes and weaknesses | Checks its settings and policy file at start-up and logs a summary. Releases have [release notes](/docs/releases) and [security announcements](/docs/security-announcements). | The proxy does not check for updates or scan for vulnerabilities. Track releases, scan your deployment, and detect changes to its settings and files. |
-| CC7.2: detect unusual events | Prometheus metrics, traces when telemetry is on (off by default), and audit records that can be chained and signed. | Collect them, set alert thresholds and watch the alerts. The audit log is not a record of every event. A refused key shows in the application log, not the audit log, and repeats are not all logged. The `ext_proc` hook writes no record of what it redacts. |
+| CC7.2: detect unusual events | Prometheus metrics, traces when telemetry is on (off by default), and audit records that can be chained and signed. | Collect them, set alert thresholds and watch the alerts. The audit log is not a record of every event. A refused key shows in the application log, not the audit log, and repeats are not all logged. The `ext_proc` hook writes a record for a value it finds in a header or in the URL. It writes none for the values it replaces in a body. |
 | CC7.3 and CC7.4: assess and handle incidents | Gives records to investigate with: request ids, key ids, counts by type and refusals on some routes. The [operations runbook](/docs/operations) has steps for a suspected leak. | Your incident plan, on-call, triage, notices and reports. The proxy does not open or track incidents. |
 | CC7.5 and A1: recovery and availability | `/livez` and `/readyz`, retries and a fallback provider, and several replicas that share Redis. The Helm chart has a disruption budget and an optional autoscaler. By default it fails closed: a request it cannot mask is not sent. | Capacity, redundancy, recovery tests and service levels. The proxy backs up nothing. If Redis data is lost, stand-ins from earlier turns may not be restored. |
 | CC8.1: control changes | Versioned releases with release notes. A settings or policy file that cannot be used is not applied. See [how this project controls its own changes](change-control.md). | Test and approve upgrades and changes to your settings. Keep them in version control. The audit log is not your change record for settings or policy. |
@@ -74,7 +74,9 @@ mode, set `enforced_masking_mode` (or limit `allowed_masking_modes`) in the role
 2. **Sign it with a fixed key.** By default each proxy process makes a new signing key when it
    starts. Set `AUDIT_SIGNING_KEY_FILE`, and keep the public key where your auditor can get it.
 3. **Ship it to storage that cannot be changed.** The proxy does not upload or delete its audit
-   files. See [immutable retention](/docs/immutable-retention).
+   files. See [immutable retention](/docs/immutable-retention). If you split an audit file when
+   you rotate it, a later part does not verify on its own: `audit-verify` and `audit-checkpoint`
+   reject it. Join the parts of one file in order before you verify them.
 4. **Protect the metrics endpoint.** Set `METRICS_BEARER_TOKEN`.
 5. **Turn on rate limits.** They are off by default. Set `ENABLE_RATE_LIMITING=true`. The
    default numbers are `RATE_LIMIT_RPM=6000` and `RATE_LIMIT_BURST=200` for each key. Without
@@ -83,8 +85,9 @@ mode, set `enforced_masking_mode` (or limit `allowed_masking_modes`) in the role
    be written to disk, turn off Redis persistence and snapshots, or enforce a mode that stores no
    values. Requests without `X-Session-ID` save nothing in the session store.
 7. **Manage keys.** Give each caller its own key. To rotate, add the new key to
-   `VALID_VIRTUAL_KEYS`, move the caller, then remove the old key. Restart if the list comes from
-   the environment or a secret store that the process reads only at start.
+   `VALID_VIRTUAL_KEYS`, move the caller, then remove the old key. Restart the proxy after you
+   remove a key. If the list comes from the environment or a secret store that the process reads
+   only at start, restart after you add one too.
 8. **Back up Redis if you need to.** The proxy does not. A backup holds real values, so protect
    it and expire it like the data itself.
 
@@ -131,7 +134,7 @@ config:
   # Keep the password URL in a Secret.
   redisUrlSecret:
     name: llm-shield-redis
-  # Stop a replica that has no Redis.
+  # With more than one replica, stop a pod that has no Redis.
   sharedStateCheck: refuse
 
 extraEnv:
