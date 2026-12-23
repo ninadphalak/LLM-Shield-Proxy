@@ -1,10 +1,9 @@
 """The proxy decides the same on every Python version it supports.
 
-`requires-python` is >=3.11, so CI also runs this file on 3.11.0 (job `lowest-python`). Two things
-differ between the supported versions. A possessive repeat of a group, `(?:...)*+`, compiles on every
-version, but the first releases of 3.11 end it at another place than later ones; `[a-z]++` and
-`(?>...)` are the same everywhere. And `urllib.parse.urlsplit` checks brackets, blanks and ports of a
-URL more strictly in later releases, so the URL check does that itself.
+The job `lowest-python` in CI runs this file on the lowest one. A possessive repeat of a group,
+`(?:...)*+`, does not match the same on every version; `[a-z]++` and `(?>...)` do. The URL check
+decides itself which URL is malformed. Only the package's own patterns are read here, not those of
+its dependencies.
 """
 
 from __future__ import annotations
@@ -235,8 +234,8 @@ def role(monkeypatch):
     app.dependency_overrides.pop(get_mcp_policy_resolver, None)
 
 
-def _call(url):
-    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "fetch", "arguments": {"q": f"see {url} now"}}}
+def _call(url, text="see %s now"):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "fetch", "arguments": {"q": text.replace("%s", url)}}}
     return client.post("/v1/mcp", headers={"X-Shield-Virtual-Key": KEY, "X-Shield-Upstream-URL": UPSTREAM}, json=body)
 
 
@@ -262,13 +261,15 @@ def test_an_allowlist_reads_the_same_host(httpx_mock, role, end):
         assert "result" in _call(f"http://_a.allowed.example{end}").json()
 
 
-# --- What `urlsplit` checks in some versions only, the URL check does itself ---
+# --- The URL check decides itself which URL is malformed ---
 
 ADDRESS = "2606:4700::1111"  # public
 MALFORMED = [
     "http://[x]/", "http://[public.example]/", "http://[93.184.216.34]/", "http://[]/", "http://[V1.x]/", "http://[v1]/",
     f"http://a.example[{ADDRESS}]/", f"http://[{ADDRESS}]a.example/", f"http://x[{ADDRESS}].a.example/", f"http://x[{ADDRESS}].a.example:80/",
     "http://x[public.example].a.example/", f"http://[{ADDRESS}]@a.example/", f"http://[x]@[{ADDRESS}]/", f"http://a[b]@[{ADDRESS}]/", f"http://[{ADDRESS}][{ADDRESS}]/",
+    "http://a.example:x.b.example:80/", f"http://[{ADDRESS}]:x.b.example:80/", "http://u@a.example:80.b.example:80/", "http://a.example:80:x.b.example:80/",
+    "http://a.example:x%2eb%2eexample:80/", "http://a.example:x\u3002b\u3002example:80/", "http://a.example:80,b.example:80/", "http://a.example:x.b.example:",
 ]  # fmt: skip
 
 
@@ -278,22 +279,43 @@ def test_brackets_hold_an_ipv6_address_and_are_the_whole_host(url):
         egress_guard.extract_host(url)
     assert refused.value.reason == "malformed_url"
     with pytest.raises(ValueError):
-        egress_guard.check_brackets(url[7:].split("/")[0])
+        egress_guard.check_authority(url[7:].split("/")[0])
 
 
 @pytest.mark.parametrize("url, host", [
     (f"http://[{ADDRESS}]/", ADDRESS), (f"http://[{ADDRESS}]:8080/x", ADDRESS), (f"http://u:p@[{ADDRESS}]:80", ADDRESS), (f"http://[{ADDRESS}]:", ADDRESS),
     ("http://[::FFFF:10.0.0.1]/", "::ffff:10.0.0.1"), ("http://[fe80::1%25eth0]/", "fe80::1%25eth0"), ("http://[v1.x]/", "v1.x"), ("http://a.example/[x]", "a.example"),
+    ("http://a.example:PORT/", "a.example"), ("http://a.example:8080:10:5", "a.example"), ("http://a.example:8080:", "a.example"), ("http://a.example:80: no. 5: b", "a.example"),
+    ("http://a.example:80,http://b.example:80", "a.example"), ("http://a.example:PORT:", "a.example"), ("http://a.example:x.b.example", "a.example"), ("http://u:p:q@a.example:80/", "a.example"),
     (" http://a.example/", "a.example"), ("\x00\x1f\n http://a.example/", "a.example"),
 ])  # fmt: skip
 def test_the_same_host_is_read(url, host):
     assert egress_guard.extract_host(url) == host
 
 
-@pytest.mark.parametrize("url", MALFORMED[:3] + MALFORMED[6:9] + MALFORMED[10:12])
+@pytest.mark.parametrize("url", MALFORMED[:3] + MALFORMED[6:9] + MALFORMED[10:12] + MALFORMED[15:17])
 def test_a_malformed_host_is_refused_by_the_mcp_route(httpx_mock, role, url):
     assert _call(url).json()["error"]["code"] == -32003
     assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("user", ["_", "{x}", "-", "(x)", "u:p"])
+@pytest.mark.parametrize("port", [":80", ": 80", ":80 ", ":\u00a080", ": +80", ": 8_0", ":\t80", ": \u0668\u0660"])
+def test_a_port_with_a_blank_does_not_hide_a_denied_host(httpx_mock, role, user, port):
+    assert _call(f"http://{user}@10.0.0.7{port}/", "%s").json()["error"]["code"] == -32003
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("address", ["0x0a000007", "167772167", "10.0.0.7"])
+def test_an_address_in_full_width_brackets_is_read(httpx_mock, role, address):
+    assert _call(f"http://\uff3b{address}\uff3d/").json()["error"]["code"] == -32003
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("text", ["https://a.example mail bob@b.internal: thanks", "https://a.example ask bob@b.internal: at 10 80", "http: see bob@b.internal now"])
+def test_a_sentence_after_a_url_is_no_host(httpx_mock, role, text):
+    httpx_mock.add_response(url=UPSTREAM, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+    assert "result" in _call(text, "%s").json()
 
 
 @pytest.mark.parametrize("url, port", [("http://a.example/", ""), ("http://a.example:8080/", ":8080"), ("http://a.example:/", ""), (" http://a.example:80/", ":80")])
@@ -301,7 +323,7 @@ def test_a_pinned_url_keeps_its_port(url, port):
     assert egress_guard.pin_url_to_ip(url, "93.184.216.34").url == f"http://93.184.216.34{port}/"
 
 
-@pytest.mark.parametrize("port", ["+80", "8_0", "-1", "\u0668\u0660", "8 0", "x", "99999"])
+@pytest.mark.parametrize("port", ["+80", "8_0", "-1", "\u0668\u0660", "x", "99999"])
 def test_a_port_is_ascii_digits(port):
     with pytest.raises(egress_guard.EgressPolicyViolationError) as refused:
         egress_guard.pin_url_to_ip(f"http://a.example:{port}/", "93.184.216.34")
@@ -316,7 +338,7 @@ def test_a_base_url_a_client_sends_follows_the_same_rules():
         assert main._parse_client_base_url(url) is not None, url
 
 
-# The meaning of an address: `ipaddress` moved ranges between its own lists in 3.11.10 and later. The check has its own list.
+# The check has its own list of ranges.
 @pytest.mark.parametrize("address, public", [
     ("93.184.216.34", True), (ADDRESS, True), ("10.0.0.1", False), ("192.0.0.8", False), ("192.0.0.200", False), ("100.64.0.1", False), ("169.254.169.254", False),
     ("::ffff:10.0.0.1", False), ("64:ff9b:1::1", False), ("::1", False), ("fe80::1%eth0", False), ("010.0.0.1", False), ("1.2.3", False), ("", False),

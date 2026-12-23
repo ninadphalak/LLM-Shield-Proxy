@@ -136,6 +136,7 @@ _C0_OR_SPACE = "".join(chr(c) for c in range(0x21))
 _AUTHORITY_END = re.compile(r"[/?#]")
 _SPACE = re.compile(r"\s")
 _SCHEME = re.compile(r"https?:[\\/]*", re.IGNORECASE)
+_BLANK_AT_PORT = re.compile(r":\s*([+\-\d_]+)\s*\Z")  # a port, not the rest of a sentence
 _LEADING_BLANKS = re.compile(r"\A[\s\x00-\x1f\ufeff]+")  # what a caller or client trims
 # A whole value that is a URL and holds a quote, `<` or `>` right after its host, with no white
 # space from there to the end of the authority: a client reads one unbroken host through it.
@@ -169,7 +170,7 @@ _METADATA_NAME = re.compile(r"metadata\.google\.internal|metadata\.goog")
 _DENIED_NAME = re.compile(rf"(?:.+\.)?localhost|{_METADATA_NAME.pattern}")
 # A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
 # The class of a name: `0-9a-z._-` and what is neither ASCII nor white space.
-_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
+_NAME = re.compile(r"(\[[0-9a-fx:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
 # "No such name" and "no address for it"; some systems lack the second constant.
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
@@ -341,30 +342,38 @@ def is_public_ip(ip_str: str) -> bool:
 
 _BRACKETED = re.compile(r"\[([^\[\]]*)\](?::[^\[\]]*)?")
 _IP_FUTURE = re.compile(r"v[0-9a-fA-F]+\..+")  # RFC 3986
+_DOT = re.compile(r"[.%]|[^\x00-\x7f]")  # also an escaped or a typographic one
+_BLANK_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
 
 
-def check_brackets(netloc: str) -> None:
-    """Raises ValueError unless brackets in `netloc` hold an IPv6 address, or an RFC 3986 `v1.x`, and
-    are the whole host. How much of this `urlsplit` checks depends on the Python version."""
-    if "[" not in netloc and "]" not in netloc:
-        return
+def check_authority(netloc: str) -> None:
+    """Raises ValueError for a malformed `netloc`, so that the answer does not depend on the interpreter.
+
+    Brackets hold an IPv6 address, or an RFC 3986 `v1.x`, and are the whole host. After the
+    host, no second name stands between two colons. Other text there is ordinary: `http://a.example:PORT/`,
+    `http://a.example:80: refused`, `http://a.example:80,http://b.example:80`.
+    """
     user, _, host = netloc.rpartition("@")
-    bracketed = _BRACKETED.fullmatch(host)
-    if bracketed is None or "[" in user or "]" in user:
-        raise ValueError("brackets outside an IPv6 host")
-    if not _IP_FUTURE.fullmatch(bracketed.group(1)):
-        ipaddress.IPv6Address(bracketed.group(1))
+    if "[" in netloc or "]" in netloc:
+        bracketed = _BRACKETED.fullmatch(host)
+        if bracketed is None or "[" in user or "]" in user:
+            raise ValueError("brackets outside an IPv6 host")
+        if not _IP_FUTURE.fullmatch(bracketed.group(1)):
+            ipaddress.IPv6Address(bracketed.group(1))
+    between = host.rpartition("]")[2].partition(":")[2].rpartition(":")[0]
+    if _DOT.search(between) and not _BLANK_OR_CONTROL.search(between):
+        raise ValueError("a name between two colons")
 
 
 def port_is_plain(netloc: str) -> bool:
-    """Whether the port in `netloc` is missing or only ASCII digits. `int()`, which the first releases of
-    3.11 use for it, also reads `+80` and `8_0`."""
+    """Whether the port in `netloc` is missing or only ASCII digits. `int()` also reads `+80`
+    and `8_0`."""
     port = netloc.rpartition("@")[2].rpartition("]")[2].partition(":")[2]
     return not port or (port.isascii() and port.isdigit())
 
 
 def extract_host(url: str) -> str:
-    url = url.lstrip(_C0_OR_SPACE)  # as `urlsplit` does since 3.11.4
+    url = url.lstrip(_C0_OR_SPACE)
     # Fail closed on forms where Python's urlsplit and the WHATWG URL Standard disagree
     # about the host. A backslash ends the authority for WHATWG but not for urlsplit
     # (`http://internal\@public/` is `internal` to Node, `public` here), and a scheme
@@ -376,7 +385,7 @@ def extract_host(url: str) -> str:
             raise EgressPolicyViolationError(url=url, host="", reason="non_canonical_url_form")
     try:
         parsed = urlsplit(url)
-        check_brackets(parsed.netloc)
+        check_authority(parsed.netloc)
         host = parsed.hostname
     except ValueError:
         raise EgressPolicyViolationError(url=url, host="", reason="malformed_url") from None
@@ -609,6 +618,7 @@ def _whole_value_host(value: str) -> Optional[str]:
         return None
     # A backslash ends the authority for WHATWG and urllib3, not for httpx: two readings.
     readings = [a.rpartition("@")[2] for a in (authority, authority.partition("\\")[0]) if "@" in a]
+    readings = [_BLANK_AT_PORT.sub(r":\1", reading) for reading in readings]
     if all(_SPACE.search(reading) for reading in readings):
         return None
     host = _PLAIN_HOST.fullmatch(_as_client_reads(readings[0]))
@@ -643,7 +653,7 @@ def _client_name(text: str) -> Optional[Tuple[str, str]]:
     name = match.group(1).rstrip("._-")
     labels = name.split(".")
     if name.startswith("[") or labels[-1][:1].isdigit():  # as a client decides it
-        address = _literal_ip(name) or _loose_ipv4(name)
+        address = _literal_ip(name) or _loose_ipv4(name.strip("[]"))
         if address is not None:
             return str(address), name
     if len(name) > _MAX_HOST_LENGTH or (len(labels) == 1 and name != "localhost"):

@@ -119,9 +119,9 @@ jobs:
 
   lowest-python:
     name: Patterns on the lowest supported Python (3.11.0)
-    # The matrix above runs the newest 3.11. `requires-python` also allows the first ones (Debian 12
-    # has 3.11.2), where `re` differs in places. ubuntu-24.04 is named because actions/setup-python
-    # has no 3.11.0 for the image that ubuntu-latest now stands for.
+    # The matrix above runs the newest 3.11. `requires-python` allows every 3.11, so this runs the
+    # first. ubuntu-24.04 is named because actions/setup-python has no 3.11.0 for the image that
+    # ubuntu-latest now stands for.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
