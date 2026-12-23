@@ -2177,7 +2177,7 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
     """The parts of `text` under a heading that holds one of `words`, in text order.
 
     A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
-    after it, or a short line of its own over lines that start with a number. A table ends where
+    after it, or a short line of its own over the number that starts the next line. A table ends where
     the number of cells changes. Its rows are not read as headings again, so each line is read once.
     """
     found: List[Tuple[int, int]] = []
@@ -2204,7 +2204,7 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
             and words.search(line[first:last]) is not None
             and _HOLDS_A_VALUE.search(line[first:last]) is None
         ]
-        blank_lines = 0
+        blank_line = False
         while columns and done < len(text):
             row_end = text.find("\n", done, done + _MAX_ROW_CHARS)
             if row_end < 0:
@@ -2213,13 +2213,12 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
                 row_end = len(text)
             row = text[done:row_end]
             if len(heading) == 1:
-                if not row.strip() and not blank_lines:
-                    blank_lines = 1
-                elif _NUMBER_LINE.match(row) is None:
+                number = _NUMBER_LINE.match(row)
+                if number is not None:
+                    found.append((done, done + number.end()))  # the first number of the line only
+                elif row.strip() or blank_line:
                     break
-                else:
-                    blank_lines = 1
-                    found.append((done, row_end))
+                blank_line = True  # one between the label and the first number
             elif row.strip(" -+:=|\r"):  # not the line under a heading
                 cells = _cells(row, joint)
                 if len(cells) != len(heading):

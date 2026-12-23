@@ -142,6 +142,11 @@ def test_a_line_with_a_phone_is_no_heading_for_the_next_line(httpx_mock):
     assert _forwarded(text, httpx_mock) == expected
 
 
+def test_a_line_above_is_about_the_number_that_starts_the_next_line(httpx_mock):
+    text = "Call Ana back.\n10:11:05 sent 1204500 bytes\n\nPhone\n\n5550132 (home) 1204500"
+    assert _forwarded(text, httpx_mock) == text.replace("5550132", "[PHONE_1]")
+
+
 def test_a_date_on_the_next_line_is_no_part_of_a_phone(httpx_mock):
     text = "mobile +1 415 555 0132\n2026-07-24 mobile 500 666 726\n2026-07-24"
     sent = _forwarded(text, httpx_mock)
