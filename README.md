@@ -21,7 +21,7 @@ Detection is not complete: read [Know the limits](#know-the-limits) before you r
 | **Streaming** | Restores values even when the provider splits a stand-in across stream events |
 | **Failure mode** | Fails closed by default: if a request cannot be masked, it is not sent |
 | **Data path** | Detection runs in your process. Out of the box the proxy calls only the provider; other outbound calls stay off until you configure them |
-| **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail |
+| **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail. [Tested recipes](website/docs/use-with-your-tools.md) for LiteLLM, Open WebUI, Claude Code, Continue and the SDKs |
 
 ---
 

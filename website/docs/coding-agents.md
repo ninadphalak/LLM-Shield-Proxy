@@ -9,9 +9,9 @@ description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at L
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. Apart from the `llm-shield-proxy agent` runs named below,
-the agents themselves were not run. Their settings come from their own public documentation, so
-check it for your version.
+proxy with a local stand-in provider. Claude Code, Codex CLI, the Continue CLI and the OpenAI and
+Anthropic SDKs were also run through it: see [Tested recipes](#tested-recipes). The other agents
+were not run. Their settings come from their own public documentation, so check it for your version.
 
 ## One command for Claude Code and Codex CLI
 
@@ -116,6 +116,72 @@ random key, so the made-up values that stand in for your data change after a res
 differ between worker processes. A coding agent sends its whole conversation again on every
 turn. With changing stand-ins the provider sees a different prompt each time, and its prompt
 cache does not match.
+
+## Tested recipes
+
+Each recipe starts from the proxy of the section above, on `http://127.0.0.1:8000`. In a tested
+one the real tool sent an e-mail address, the provider got a made-up one, and the tool showed the
+real one. The `tool-recipes` workflow repeats this every week with the newest release of each tool.
+
+### Claude Code
+
+`UPSTREAM_BASE_URL` is `https://api.anthropic.com`.
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_AUTH_TOKEN=sk-my-agent-key
+claude -p "Repeat this address: sarah@example.com"
+```
+
+Tested with Claude Code 2.1.357 on 2026-12-23
+
+### Continue
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`. Put this in `~/.continue/config.yaml`:
+
+```yaml
+name: shield
+version: 0.0.1
+schema: v1
+models:
+  - name: Through the Shield
+    provider: openai
+    model: gpt-4o-mini
+    apiBase: http://127.0.0.1:8000/v1
+    apiKey: sk-my-agent-key
+    roles: [chat]
+```
+
+Then run `cn -p "Repeat this address: sarah@example.com"`. The editor extension reads the same
+file; it was not run here.
+
+Tested with the Continue CLI 1.5.47 on 2026-12-23
+
+### OpenAI and Anthropic SDKs
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="sk-my-agent-key")
+
+from anthropic import Anthropic
+client = Anthropic(base_url="http://127.0.0.1:8000", api_key="sk-my-agent-key")
+```
+
+The OpenAI address ends in `/v1`. The Anthropic one does not.
+
+Tested with openai 3.76.1 and anthropic 2.25.0 (Python) on 2026-12-23
+
+### Cursor
+
+Not yet run against the real tool, and not recommended. Cursor builds the prompt on its own
+servers and sends the model request from there, also when you use your own API key
+([Cursor's data use page](https://cursor.com/data-use)). So:
+
+- Cursor receives the real values before the proxy can replace them.
+- The proxy needs a public HTTPS address. `http://127.0.0.1:8000` does not work.
+
+If only the model provider must not see the values, open Cursor's settings, **Models**, turn on
+**Override OpenAI Base URL**, and give the proxy's public address with `/v1` and a client key.
 
 ## Settings per agent
 
