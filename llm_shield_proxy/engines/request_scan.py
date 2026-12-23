@@ -874,11 +874,12 @@ def scan_request_sync(
     with request_scan_budget(separate=separate_budget):
         if route == ROUTE_GUARD:
             with counting_new_values() as new_values:
-                redacted = _scan_texts(texts or [], vault, profile)
+                redacted = pii_engine.replace_values_found_later(_scan_texts(texts or [], vault, profile), vault)
             return ScannedRequest(route=route, method=method, body=redacted, body_kind="texts", new_values=dict(new_values))
         if route == ROUTE_MCP:
             before = _vault_count(vault)
             walked = _scan_mcp_call(method, body, vault, profile, virtual_key_id, max_depth, mcp_scan_keys)
+            walked = pii_engine.replace_values_found_later(walked, vault)
             entities = _vault_count(vault) - before
             return ScannedRequest(route=route, method=method, body=walked, body_kind="jsonrpc", entities=entities)
         if route == ROUTE_EXT_PROC and raw_body is not None:

@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -562,6 +563,8 @@ class Vault:
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
         self._next_start: Optional[re.Pattern[str]] = None
+        # The values found by a label or a heading, looked for in every text of the session.
+        self.known_values = KnownValues()
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -834,6 +837,8 @@ class Vault:
             self._one_way_tokens = set(self.one_way_original_to_token.values())
             self.type_counters = state.get("type_counters", {})
             self.max_token_length = state.get("max_token_length", 0)
+        for value, entity_type in state.get("value_types", {}).items():
+            self.known_values.add(value, entity_type)
 
     def _is_word_char(self, c: str) -> bool:
         """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
@@ -1320,6 +1325,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     different values is restored by neither and never handed out again.
     """
     claimed: Dict[str, Tuple[str, str]] = {}
+    value_types: Dict[str, str] = {}
     minted: Dict[str, int] = {}
     numbering: Dict[str, int] = {}
     if isinstance(fields, dict):
@@ -1333,6 +1339,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                 # would match everywhere in every reply.
                 if len(parts) == 3 and parts[0] in ("r", "w") and rest and parts[2]:
                     claimed[rest] = (parts[0], parts[2])
+                    value_types[parts[2]] = parts[1]
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
             elif prefix == "c":
                 try:
@@ -1390,6 +1397,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
         "one_way_original_to_token": one_way,
         "type_counters": type_counters,
         "max_token_length": max((len(t) for t in token_to_original), default=0),
+        "value_types": value_types,
     }
     seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
     # One-way tokens are taken too, and a second token for a value stays taken.
