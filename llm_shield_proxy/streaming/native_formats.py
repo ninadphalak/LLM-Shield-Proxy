@@ -53,6 +53,7 @@ from llm_shield_proxy.streaming.streaming import (
     one_line,
     parse_lenient,
     redact_model_originated_text,
+    restore_past_windows,
     restore_unread_event,
 )
 
@@ -155,6 +156,7 @@ class NativeRestorer:
         self._last: Dict[Key, Tuple[Dict[str, Any], str]] = {}
         # The response scan of fields outside the text channels borrows this window.
         self._plain = SSERehydrationBuffer(vault, max_output_bytes=max_output_bytes)
+        self._past_url = ""  # see `streaming.restore_past_windows`
         self._ids: Dict[str, Any] = {}  # Ollama model and created_at, for an extra line
         self._chat = True
         self._budget = max_output_bytes
@@ -275,6 +277,7 @@ class NativeRestorer:
             if len(self._windows) >= MAX_STREAM_WINDOWS:
                 raise StreamCapacityExceeded(f"Native reply opened more than {MAX_STREAM_WINDOWS} retention windows")
             window = SSERehydrationBuffer(self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary)
+            window.forget_sent(self._past_url)
             self._windows[key] = window
         step = _WHOLE_PIECE_CHARS if self._growth_limit is not None else max(len(text), 1)
         try:
@@ -368,7 +371,7 @@ class NativeRestorer:
             if isinstance(holder, dict) and (holder.get("logprobs") or holder.get("logprobsResult")):
                 # Tokens of a text that changed, or that is still held.
                 before = dict(holder)
-                match_text(holder, self._changed or any(w.content_buffer for w in self._windows.values()), self._whole)
+                match_text(holder, self._changed or any(w.is_holding for w in self._windows.values()), self._whole)
                 self._changed = self._changed or holder != before
         # The held text and the scan above are kept whatever happens below: a shape the walk
         # does not expect leaves the rest of the event unrestored, never unscanned.
@@ -383,11 +386,11 @@ class NativeRestorer:
         for window in self._windows.values():
             window.forget_sent()
 
-    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, str]]:
+    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]:
         """Every open window and what it holds, for `put_back`."""
         return {key: (window, window.held) for key, window in self._windows.items()}
 
-    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, str]]) -> None:
+    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
         self._windows = {key: window for key, (window, _text) in held.items()}
         for window, text in held.values():
@@ -395,8 +398,11 @@ class NativeRestorer:
 
     def unread(self, data: str, redact: bool) -> str:
         """An event `process` could not take, scanned and restored whole."""
-        self.forget_sent()
-        return restore_unread_event(data, self._vault, self._tails, self._max_output_bytes, self._canary, redact)
+        args = (self._tails, self._max_output_bytes, self._canary, redact)
+        text, self._past_url = restore_past_windows(
+            list(self._windows.values()), self._past_url, self._vault, lambda vault: restore_unread_event(data, vault, *args)
+        )
+        return text
 
     def plain_line(self, text: str, redact: bool) -> str:
         """A line that is not a JSON event: scanned (with response redaction), whole stand-ins restored."""

@@ -70,3 +70,18 @@ def test_the_readme_badge_states_the_proxy_floor() -> None:
     badge = re.search(r"img\.shields\.io/badge/python-(\d+)\.(\d+)%2B", readme)
     assert badge, "the README carries a python-X.Y+ badge"
     assert (int(badge.group(1)), int(badge.group(2))) == floor
+
+
+def test_the_image_is_pinned_by_digest_and_runs_a_python_the_matrix_tests() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    bases = {line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ")}
+    assert len(bases) == 1, f"both stages start from one base image, not {sorted(bases)}"
+    match = re.fullmatch(r"python:(\d+)\.(\d+)-slim@sha256:[0-9a-f]{64}", bases.pop())
+    assert match, "the base image is python:X.Y-slim with its digest"
+    assert (int(match.group(1)), int(match.group(2))) in _matrix("test-and-lint")
+
+
+def test_ci_also_runs_the_first_release_of_the_floor() -> None:
+    major, minor = _floor(_pyproject(".")["project"]["requires-python"])
+    steps = CI["jobs"]["lowest-python"]["steps"]
+    assert [step["with"]["python-version"] for step in steps if "python-version" in step.get("with", {})] == [f"{major}.{minor}.0"]

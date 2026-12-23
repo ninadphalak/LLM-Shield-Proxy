@@ -141,6 +141,7 @@ class ResponsesStreamRestorer:
 
     def __init__(self, vault: Any, max_output_bytes: int, canary: Optional[str], tails: _SiblingPathTails) -> None:
         self._vault = vault
+        self.past_url = ""  # see `streaming.restore_past_windows`
         self._json_vault: Any = _JsonStringVaultView(vault)
         self._max_output_bytes = max_output_bytes
         self._canary = canary
@@ -186,6 +187,7 @@ class ResponsesStreamRestorer:
         window = SSERehydrationBuffer(
             self._json_vault if is_json else self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary
         )
+        window.forget_sent(self.past_url)
         identity: Dict[str, Any] = {"type": f"{key[1]}.delta"}
         for field in ("item_id", "output_index", sub_key):
             if field and field in event:
@@ -205,6 +207,9 @@ class ResponsesStreamRestorer:
                 frame = {**identity, "delta": tail}
                 frames.append((identity["type"], f"data: {json.dumps(frame).decode('utf-8')}"))
         return frames
+
+    def windows(self) -> List[SSERehydrationBuffer]:
+        return [window for window, _identity in self._windows.values()]
 
     def forget_sent(self) -> None:
         """See `SSERehydrationBuffer.forget_sent`: for every open window."""
@@ -238,7 +243,7 @@ class ResponsesStreamRestorer:
             restored = window.process_delta_text(delta)
             event["delta"] = restored
             changed = redact or restored != delta
-            if event.get("logprobs") and (changed or window.content_buffer):
+            if event.get("logprobs") and (changed or window.is_holding):
                 # Their tokens repeat a text that changed or is still held.
                 changed = drop_logprobs(event) or changed
             return frames, event if changed else None

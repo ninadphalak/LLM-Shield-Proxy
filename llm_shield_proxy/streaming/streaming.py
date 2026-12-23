@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import copy
 import json as stdlib_json
 import logging
 import math
@@ -20,6 +21,7 @@ from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
+from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
@@ -210,8 +212,9 @@ class _JsonStringVaultView:
     rehydrate = Vault.rehydrate
     restore_prefix = Vault.restore_prefix
 
-    def __init__(self, vault: Any) -> None:
+    def __init__(self, vault: Any, json_text: bool = True) -> None:
         self._vault = vault
+        self.json_text = json_text
         self._escaped: Dict[str, str] = {}
         self._escaped_from = -1
 
@@ -230,9 +233,10 @@ class _JsonStringVaultView:
         return self._escaped
 
 
-def json_escaped_vault(vault: Any) -> Any:
-    """A vault whose restored values are escaped for a JSON string context."""
-    return _JsonStringVaultView(vault)
+def json_escaped_vault(vault: Any, json_text: bool = True) -> Any:
+    """A vault whose restored values are escaped for a JSON string context. `json_text` says
+    whether the URLs of the text are read as in JSON text too (see `reply_urls`)."""
+    return _JsonStringVaultView(vault, json_text)
 
 
 def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
@@ -754,12 +758,14 @@ def restore_unread_event(
         except Exception as exc:  # noqa: BLE001  # nested too deep to walk: its text is handled below
             logger.warning("A stream event could not be restored by field (%s); restored as text", type(exc).__name__)
         text = event_json(node)
+        if getattr(vault, "sent_url", ""):
+            return one_line(text)  # which of its strings goes on with the open URL is not known
     if redact:
         text = tails.scan("", redact_model_originated_text(text, vault), vault)
     # Text that opens a JSON object or array gets the values escaped for a JSON string.
     as_json = (is_json or data.lstrip()[:1] in ("{", "[")) and hasattr(vault, "token_to_original")
     try:
-        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault) if as_json else vault, text)
+        text = _EventBudget(max_output_bytes).rehydrate(json_escaped_vault(vault, is_json) if as_json else vault, text)
     except StreamCapacityExceeded:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -770,10 +776,38 @@ def restore_unread_event(
     return text if text == data else one_line(text)
 
 
+def restore_past_windows(
+    windows: List["SSERehydrationBuffer"], past_url: str, vault: Any, restore: Callable[[Any], str]
+) -> Tuple[str, str]:
+    """An event that reaches the client without its windows (FAIL_OPEN): `restore(vault)`, and the
+    URL its text leaves open. `past_url` is the one the last such event left open.
+
+    The channel of its text is not known, so a URL that is open in any window counts as open
+    before it, and one it leaves open counts for every window after it.
+    """
+    sent = next((window.sent_end for window in windows if window.url_is_open), past_url)
+    if sent:
+        vault = copy.copy(vault)
+        vault.sent_url = sent
+    text = restore(vault)
+    from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, _strings_of
+
+    node = parse_lenient(text)
+    try:
+        strings = [text] if node is NOT_JSON else [string for part in _strings_of(node) for string in part]
+    except ReplyTooDeep:
+        strings = [text]
+    past_url = next(filter(None, (after_a_gap(sent + string, False) for string in strings)), "")
+    for window in windows:
+        window.forget_sent(past_url)
+    return text, past_url
+
+
 def drain_window(window: "SSERehydrationBuffer") -> str:
     """The text a window still holds, at the end of its channel.
 
-    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins.
+    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins, after the same check of
+    its images that restored text gets.
     """
     try:
         return window.process_delta_text("", is_final=True)
@@ -785,9 +819,11 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text = window.content_buffer
-        window.held = ""
-        return text
+        text, image, mark = window.held
+        window.held = ("", "", "")
+        window.forget_sent()
+        check = getattr(window.vault, "block_image_exfiltration", None)
+        return check(mark + image + text)[len(mark) :] if check else text
 
 
 class _BoundedOutputCoalescer:
@@ -843,6 +879,10 @@ class _BoundedOutputCoalescer:
         return (ready,)
 
 
+# The longest piece of text a stream holds back because a Markdown image in it is not finished.
+MAX_HELD_IMAGE = 2048
+
+
 class SSERehydrationBuffer:
     """Sliding-window buffer preventing partial entity token leakage across SSE stream chunks."""
 
@@ -852,10 +892,15 @@ class SSERehydrationBuffer:
         self, vault: Vault, max_output_bytes: Optional[int] = None, canary: Optional[str] = None
     ) -> None:
         self.vault: Vault = vault
+        # Restored text not sent yet: a Markdown image that is not finished, whose address is
+        # checked whole. `_mark` is the "!" sent last, which a "[" may make an image.
+        self._image: str = ""
+        self._mark: str = ""
         # The model's text not sent yet, as it came: nothing restored is kept here.
         self.content_buffer: str = ""
-        # The end of the model's text already sent. A stand-in at the start of the buffer is
-        # read with what came before it, as in a whole reply.
+        # The end of the model's text already sent, from the start of a URL that is not complete.
+        # A stand-in at the start of the buffer is read with what came before it, as in a whole
+        # reply.
         self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
@@ -866,32 +911,73 @@ class SSERehydrationBuffer:
         self.canary: Optional[str] = canary or None
 
     @property
-    def held(self) -> str:
+    def is_holding(self) -> bool:
+        """Whether text is not sent yet."""
+        return bool(self.content_buffer or self._image)
+
+    @property
+    def image_is_open(self) -> bool:
+        """Whether the text so far ends in a Markdown image that is not finished."""
+        return bool(self._image or (self._mark and self.content_buffer.startswith("[")))
+
+    @property
+    def url_is_open(self) -> bool:
+        """Whether the text sent so far ends in a URL, or in what can be the start of one."""
+        sent = self._sent_end
+        return bool(sent) and bool(URL_MAY_START.search(sent) or after_a_gap(sent, self.vault.json_text))
+
+    @property
+    def held(self) -> Tuple[str, str, str]:
         """The text not sent yet, to put back after an event that failed and is sent whole."""
-        return self.content_buffer
+        return self.content_buffer, self._image, self._mark
 
     @held.setter
-    def held(self, text: str) -> None:
-        self.content_buffer = text
-        self.forget_sent()
+    def held(self, state: Tuple[str, str, str]) -> None:
+        self.content_buffer, self._image, self._mark = state
 
-    def forget_sent(self) -> None:
+    @property
+    def sent_end(self) -> str:
+        return self._sent_end
+
+    def forget_sent(self, past_url: str = "") -> None:
         """For text that reached the client past this buffer: what the buffer sent last is no
-        longer what stands before its next text, which is read as the start of a text."""
-        self._sent_end = ""
+        longer what stands before its next text, which is read as the start of a text. A URL that
+        is not complete stays open, and so does `past_url`, one that the other text left open."""
+        self._sent_end = after_a_gap(self._sent_end, getattr(self.vault, "json_text", False)) or past_url
 
-    def _restore_start(self, retention_length: int) -> str:
+    def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
+        """`restored` after the text held before it, with its images checked as in a whole reply,
+        up to an image that is not finished. That one is held, up to MAX_HELD_IMAGE characters."""
+        text, start = self.vault.check_images(self._mark + self._image + restored)
+        if is_final:
+            start = len(text)
+        elif len(text) - start > MAX_HELD_IMAGE:
+            # No image is finished from here on, so none is cut at a later "![".
+            start = text.find("![", len(text) - MAX_HELD_IMAGE)
+            start = len(text) if start < 0 else start
+        sent = len(self._mark)
+        self._image = text[max(start, sent) :]
+        if start:
+            self._mark = "!" if not self._image and text.endswith("!") else ""
+        return text[sent:start]
+
+    def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
         """Restores the buffer up to the hold and keeps the rest, as it came."""
         restored, consumed = self.vault.restore_prefix(
             self.content_buffer,
             retention_length=retention_length,
             max_output_bytes=self.max_output_bytes,
             preceding=self._sent_end,
+            more=not is_final,
         )
-        if self.vault.token_to_original:
-            if retention_length == 0:
-                restored = self.vault.block_image_exfiltration(restored)
-            self._sent_end = text_before_next(self._sent_end + self.content_buffer[:consumed])
+        # A vault without a token map (STATELESS_CRYPTO) has no image check of its own.
+        if tokens := getattr(self.vault, "token_to_original", None):
+            restored = self._hold_unfinished_image(restored, is_final)
+        if tokens or tokens is None:
+            sent = self._sent_end + self.content_buffer[:consumed]
+            self._sent_end = text_to_keep(sent, self.vault.json_text)
+            if len(self._sent_end) > 2 * MAX_OWN_URL:
+                self._sent_end = without_middle(self._sent_end, text_before_next(sent))
         self.content_buffer = self.content_buffer[consumed:]
         return restored
 
@@ -1007,7 +1093,8 @@ class SSERehydrationBuffer:
         emitted_parts = []
         # A vault of another kind has its own `rehydrate`, which may take two arguments only:
         # it has no byte ceiling, and its output is checked before it is queued.
-        one_pass = getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
+        stateless = type(self.vault).__name__ == "StatelessCryptoVault"
+        one_pass = stateless or getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
         if delta_text:
             self.content_buffer += delta_text
@@ -1078,7 +1165,7 @@ class SSERehydrationBuffer:
                     self.content_buffer = self.content_buffer[-retention_length:]
                     emitted_parts.append(emitted)
 
-        if is_final and self.content_buffer:
+        if is_final and self.is_holding:
             # The retained tail has never been scanned. At end of stream no further
             # context is coming, so scan it now or it leaves the proxy unexamined --
             # which is exactly where a value deliberately placed at the end would sit.
@@ -1087,12 +1174,12 @@ class SSERehydrationBuffer:
             if settings.ENABLE_RESPONSE_PII_REDACTION:
                 self.content_buffer = self._redact_model_originated(self.content_buffer)
             if one_pass:
-                emitted_parts.append(self._restore_start(0))
+                emitted_parts.append(self._restore_start(0, is_final=True))
             else:
                 emitted_parts.append(self.vault.rehydrate(self.content_buffer, retention_length=0))
             self.content_buffer = ""
         if is_final:
-            self._sent_end = ""
+            self._sent_end = self._mark = ""
 
         return "".join(emitted_parts)
 
@@ -1172,7 +1259,9 @@ async def rehydrate_sse_stream(
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
         # fails is then sent whole, so its text is taken out of the windows again.
-        held_before: Dict[_WindowKey, str] = {}
+        held_before: Dict[_WindowKey, Tuple[str, str, str]] = {}
+        # The URL the last such event left open (see `restore_past_windows`).
+        past_url = ""
 
         def _buffer_for(key: _WindowKey) -> SSERehydrationBuffer:
             """The retention window for one channel, created on first sight."""
@@ -1188,6 +1277,7 @@ async def rehydrate_sse_stream(
             created = SSERehydrationBuffer(
                 _channel_vault(key), max_output_bytes=max_output_piece_bytes, canary=canary_token
             )
+            created.forget_sent(past_url)
             buffers[key] = created
             return created
 
@@ -1525,19 +1615,28 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.held = held_before.get(window_key, "")
-            if data:
-                _sent_past_windows()
-            return await _restore_unread(data, received, sibling_tails)
+                    window.held = held_before.get(window_key, ("", "", ""))
+            return await _restore_unread(data, received, sibling_tails, failed=True)
 
-        async def _restore_unread(data: str, received: str, tails: _SiblingPathTails) -> str:
+        def _restore_past(data: str, _vault: Any, *args: Any) -> str:
+            """`restore_unread_event` after what the windows sent."""
+            nonlocal past_url
+            windows = [*buffers.values(), *responses_events.windows()]
+            text, past_url = restore_past_windows(
+                windows, past_url, vault, lambda after_url: restore_unread_event(data, after_url, *args)
+            )
+            responses_events.past_url = past_url
+            return text
+
+        async def _restore_unread(data: str, received: str, tails: _SiblingPathTails, failed: bool = False) -> str:
             """`received` with `data`, the part of it that is not white space or a field name, restored."""
+            restore = _restore_past if failed and data else restore_unread_event
             args = (data, vault, tails, max_output_piece_bytes, canary_token, settings.ENABLE_RESPONSE_PII_REDACTION)
             if len(data) > RESPONSES_INLINE_EVENT_CHARS:
                 # As for a large Responses event: off the event loop, and awaited, so in order.
-                restored = await asyncio.to_thread(restore_unread_event, *args)
+                restored = await asyncio.to_thread(restore, *args)
             else:
-                restored = restore_unread_event(*args)
+                restored = restore(*args)
             if restored == data:
                 return received
             # The data is the end of the line but for white space.
@@ -1864,7 +1963,7 @@ async def rehydrate_sse_stream(
                                     for choice, as_received in with_logprobs:
                                         # Tokens of a text that changed, or that is still held.
                                         index = _entry_index(choice)
-                                        held = any(w.content_buffer for key, w in buffers.items() if key[0] == index)
+                                        held = any(w.is_holding for key, w in buffers.items() if key[0] == index)
                                         changed = held or event_json(without_logprobs(choice)) != as_received
                                         match_text(choice, changed, _restore_whole)
                                     if sibling_buffer is None:

@@ -124,13 +124,14 @@ KNOWN_LIMITS: dict[str, set[str]] = {
     "email plain": {"dash-joined"},
     "email upper case": {"dash-joined"},
     # A bare run of nine digits with no SSN, tax or phone word near it is a lookalike since
-    # 1.13.0 (REDACT_LOOKALIKES=false). Where other digits sit next to it, it is still replaced.
+    # 1.13.0 (REDACT_LOOKALIKES=false). Where a dash or a space joins it to more digits, the
+    # whole has the shape of a card with a known issuer, and is still replaced.
     "ssn digits only": {
         "after colon, no space", "after period, no space", "alone", "angle brackets", "backticks",
         "braces", "brackets", "code", "comma, no space", "crlf", "csv", "double quotes",
         "end of text", "json", "json escaped in a string", "key=value", "markdown table",
-        "mixed list", "newline", "pipe", "semicolon", "sentence", "single quotes",
-        "start of text", "tab", "url path", "url query",
+        "mixed list", "newline", "parentheses", "pipe", "semicolon", "sentence", "single quotes",
+        "slash-joined", "start of text", "tab", "url path", "url query",
     },
 }
 

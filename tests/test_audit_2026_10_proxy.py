@@ -99,7 +99,7 @@ def test_jsonrpc_field_does_not_skip_the_blast_radius_limit(httpx_mock, vk, monk
     monkeypatch.setattr(settings, "BLAST_RADIUS_BURST_CAPACITY", 5)
     monkeypatch.setattr(settings, "BLAST_RADIUS_REPLENISH_RATE_PER_MIN", 1)
     emails = " ".join(f"user{i}@example.com" for i in range(20))
-    body = {"model": "m", "messages": [{"role": "user", "content": emails}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"to": emails}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 
@@ -113,7 +113,7 @@ def test_jsonrpc_reply_gets_response_pii_redaction(httpx_mock, vk, monkeypatch, 
         method="POST", url=OPENAI_CHAT,
         json={"choices": [{"message": {"role": "assistant", "content": "model says dave@example.net"}}]},
     )
-    body = {"model": "m", "messages": [{"role": "user", "content": "hello"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"q": "hello"}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 
@@ -123,7 +123,7 @@ def test_jsonrpc_reply_gets_response_pii_redaction(httpx_mock, vk, monkeypatch, 
 
 def test_scrub_mode_does_not_take_the_restorable_stateless_branch(httpx_mock, vk, stateless_key):
     httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
-    body = {"model": "m", "messages": [{"role": "user", "content": "contact alice@example.com"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"q": "contact alice@example.com"}}}
 
     client.post("/v1/chat/completions", headers={**_auth(vk), "X-Shield-Masking-Mode": "SCRUB"}, json=body)
 
@@ -137,7 +137,8 @@ def test_streamed_jsonrpc_with_response_redaction_takes_the_scanned_path(httpx_m
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     sse = 'data: {"choices":[{"index":0,"delta":{"content":"model says dave@example.net"}}]}\n\ndata: [DONE]\n\n'
     httpx_mock.add_response(method="POST", url=OPENAI_CHAT, text=sse, headers={"content-type": "text/event-stream"})
-    body = {"model": "m", "stream": True, "messages": [{"role": "user", "content": "hello alice@example.com"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "stream": True,
+            "params": {"arguments": {"q": "hello alice@example.com"}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 

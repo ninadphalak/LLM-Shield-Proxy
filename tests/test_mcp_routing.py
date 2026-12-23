@@ -318,7 +318,8 @@ def test_batch_json_rpc_requests_processed_independently(httpx_mock):
 
     # Only the authorized batch item should have reached the upstream MCP server.
     assert len(httpx_mock.get_requests()) == 1
-    mock_log.assert_called_once()
+    events = [call.kwargs["event_type"] for call in mock_log.call_args_list]
+    assert events == ["mcp_tool_allowed", "mcp_tool_forbidden"]
 
 
 def test_tools_call_ssrf_metadata_ip_blocked_and_does_not_route_upstream(httpx_mock):

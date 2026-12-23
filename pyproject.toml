@@ -37,6 +37,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Security",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
@@ -240,7 +241,7 @@ typeCheckingMode = "standard"
 # the LOCAL interpreter's stdlib under 3.11 rules, so a dev on 3.14 got an error out of
 # `string/templatelib.py` -- a file nobody here wrote. Unpinned, each environment checks
 # itself: 3.14 locally, whatever CI installs in CI. Version-floor compatibility is
-# covered by the test matrix, which actually runs on 3.11 and 3.12.
+# covered by the test matrix, which actually runs on 3.11, 3.12 and 3.15.
 
 # `pii-leak-benchmark` is a SEPARATE distribution in this repo, installed with its own
 # `pip install ./pii-leak-benchmark`. Point the analyzer at its source so the

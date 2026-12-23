@@ -1,38 +1,48 @@
 """Agent loop circuit breaker for LLM-Shield-Proxy.
 
-Answers 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a row,
-so an agent stuck in a loop stops spending tokens.
+Answers 429 when one session sends the same agent step AGENT_BREAKER_THRESHOLD times in a
+row, so an agent stuck in a loop stops spending tokens.
+
+An agent step is a request that carries a tool result, or tool calls in its last assistant
+turn. Two steps are the same when their last tool calls are the same (name and arguments),
+or, where the body has no OpenAI `tool_calls`, when the whole body is byte for byte the same.
+
+Only an answered step counts. The proxy checks the count when a request arrives and raises it
+after the provider's successful answer. So these never count: a retry after a provider error,
+a timeout or a cut connection, and a plain chat turn or embedding sent again. Identical calls
+in flight at the same time count once: each may only raise the count it saw on arrival by one.
 
 What it keeps, per virtual key and session, and nothing else:
 
-* a keyed digest of the tool calls in the request's last assistant turn,
-* a keyed digest of the whole request body,
-* how many requests in a row repeated the one before.
+* a keyed digest of the current step,
+* a random token of the current run of that step,
+* how many times in a row the provider answered it.
 
-It never holds or stores request text. 1.7.3 kept the first 4 KiB of every raw request,
-before redaction, in memory and in Redis; this module replaced that. Digests are HMAC-SHA256
-under a secret (see `_digest_key`), so a stored digest cannot be checked against guessed
-values. Session ids are stored only as a keyed digest too.
+A refused request saves nothing. It can only bring the end of the state forward, to
+REOPEN_SECONDS after the first refusal, which is what `Retry-After` announces.
 
-A step counts as a repeat when its tool calls are the same as the last tool calls the
-session sent, or when the whole body is byte for byte the same as the previous body. A body
-that differs anywhere, digits included, is a new step: pagination is not a loop.
+It never holds or stores request text. Digests are HMAC-SHA256 under a secret (see
+`_local_digest_key`), so a stored digest cannot be checked against guessed values. Session ids
+are stored only as a keyed digest too.
 
-On the provider routes the digests are made by the request scan entry
+On the provider routes the digest is made by the request scan entry
 (`engines/request_scan.py`) from the body as the client sent it, before any value is
-replaced, and only the digests leave the entry. So two requests that differ only in a
-personal value are two steps in every masking mode, as in 1.8.0, even in SCRUB (every value
-becomes the same token) or STATELESS_CRYPTO (every token differs). The scan runs first, so a
-step the breaker refuses has been scanned too.
+replaced, and only the digest leaves the entry. So two requests that differ only in a
+personal value are two steps in every masking mode, even in SCRUB (every value becomes the
+same token) or STATELESS_CRYPTO (every token differs). The scan runs first, so a step the
+breaker refuses has been scanned too.
 """
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import json
+import logging
+import math
 import os
+import re
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -42,12 +52,16 @@ from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import RedisVaultStore, vault_store
 
+logger = logging.getLogger("llm_shield")
+
 # Redis keys. The format version is in the name, so a record another version wrote is
-# never parsed as this one. 1.7.3 wrote `circuit_breaker:<session id>`; those records are
-# never read and expire on their own within ten minutes.
-REDIS_KEY_PREFIX = "agent_breaker:v2:"
-_REDIS_DIGEST_KEY_NAME = REDIS_KEY_PREFIX + "digest-key"
+# never parsed as this one. Records of older versions are never read and expire on their
+# own within ten minutes. The digest key has no expiry, so its name stays the same.
+REDIS_KEY_PREFIX = "agent_breaker:v3:"
+_REDIS_DIGEST_KEY_NAME = "agent_breaker:v2:digest-key"
 STATE_TTL_SECONDS = 600
+# A refused step passes again this long after its first refusal (the `Retry-After` value).
+REOPEN_SECONDS = 60
 
 
 class CircuitBreakerTrippedException(Exception):
@@ -60,11 +74,22 @@ class CircuitBreakerTrippedException(Exception):
 
 @dataclass
 class SessionMetrics:
-    """Loop-detection state for one (virtual key, session): digests and a count only."""
+    """Loop-detection state for one (virtual key, session): a digest, a token and a count."""
 
-    tool_digest: str = ""
-    body_digest: str = ""
-    consecutive_duplicate_count: int = 0
+    step: str = ""
+    run: str = ""
+    answered: int = 0
+    # In memory only: when a refused step passes again. In Redis the record's expiry says it.
+    reopens_at: float = math.inf
+
+
+@dataclass(frozen=True)
+class StepTicket:
+    """A forwarded step whose answer is still to come (see `record_step_answered`)."""
+
+    state_id: str
+    run: str
+    answered: int
 
 
 # In-memory state when there is no Redis, keyed by `_state_id`.
@@ -91,12 +116,36 @@ def _tool_call_signature(payload: dict) -> str:
     return "|".join(sorted(signatures))
 
 
-def extract_tool_call_signature_hash(payload: dict, key: Optional[bytes] = None) -> str:
-    """A keyed digest of the last assistant turn's tool calls, or '' when it has none."""
-    signature = _tool_call_signature(payload)
-    if not signature:
-        return ""
-    return _digest(key or _local_digest_key(), b"tool", signature.encode("utf-8"))
+_TOOL_ITEM_TYPES = ("function_call", "custom_tool_call", "tool_use", "tool_result")
+_TOOL_BLOCK_KEYS = ("functionCall", "function_call", "functionResponse", "function_response", "toolUse", "toolResult")
+
+
+def _is_tool_item(item: dict) -> bool:
+    """A tool call or a tool result: a Responses API item, or a Messages, Gemini or Bedrock block."""
+    kind = item.get("type")
+    if isinstance(kind, str) and (kind in _TOOL_ITEM_TYPES or kind.endswith("_call_output")):
+        return True
+    return any(item.get(key) for key in _TOOL_BLOCK_KEYS)
+
+
+def _is_agent_step(payload: dict) -> bool:
+    """Whether the request carries a tool result, or tool calls in its last assistant turn."""
+    for field in ("messages", "input", "contents"):
+        turns = payload.get(field)
+        if not isinstance(turns, list):
+            continue
+        for turn in reversed(turns):
+            if not isinstance(turn, dict):
+                continue
+            role = turn.get("role")
+            if role in ("tool", "function") or turn.get("tool_calls") or _is_tool_item(turn):
+                return True
+            for blocks in (turn.get("content"), turn.get("parts")):
+                if isinstance(blocks, list) and any(isinstance(b, dict) and _is_tool_item(b) for b in blocks):
+                    return True
+            if role in ("assistant", "model"):
+                break
+    return False
 
 
 def _digest(key: bytes, label: bytes, data: bytes) -> str:
@@ -137,45 +186,35 @@ def _state_id(key: bytes, virtual_key_id: str, session_id: str) -> str:
     return f"{virtual_key_id}:{_digest(key, b'session', session_id.encode('utf-8'))[:32]}"
 
 
-def request_digests(payload: dict, key: bytes) -> Optional[tuple[str, str]]:
-    """(tool digest, body digest), or None for a body too short to track. CPU only.
+def request_step(payload: dict, key: bytes) -> str:
+    """The keyed digest of the agent step this request is, or '' when it is none. CPU only.
 
     `key` comes from `digest_key()`. Called by the request scan on the body as received.
     """
+    if not _is_agent_step(payload):
+        return ""
+    signature = _tool_call_signature(payload)
+    if signature:
+        return _digest(key, b"tool", signature.encode("utf-8"))
     try:
         body = jsonio.dumps(payload)
     except (TypeError, ValueError):
         body = json.dumps(payload, default=str).encode("utf-8")
-    if len(body) < 50:
-        return None
-    return extract_tool_call_signature_hash(payload, key), _digest(key, b"body", body)
+    return _digest(key, b"body", body)
 
 
-def _advance(metrics: SessionMetrics, tool_digest: str, body_digest: str) -> None:
-    """Counts this step as a repeat or a new step, then remembers it."""
-    is_duplicate = bool(tool_digest) and tool_digest == metrics.tool_digest
-    if not is_duplicate and metrics.body_digest:
-        is_duplicate = body_digest == metrics.body_digest
-    metrics.consecutive_duplicate_count = metrics.consecutive_duplicate_count + 1 if is_duplicate else 0
-    if tool_digest:
-        metrics.tool_digest = tool_digest
-    metrics.body_digest = body_digest
-
-
-def _parse_redis_state(data: Any) -> SessionMetrics:
-    """A stored record, or fresh state for anything unreadable. Never raises."""
+def _parse_redis_state(data: Any) -> Optional[SessionMetrics]:
+    """A stored record, or None for a missing or unreadable one. Never raises."""
     if not data:
-        return SessionMetrics()
+        return None
     try:
         stored = json.loads(data)
-        count = int(stored.get("count", 0))
-        tool_digest = stored.get("tool", "")
-        body_digest = stored.get("body", "")
-        if not isinstance(tool_digest, str) or not isinstance(body_digest, str) or count < 0:
-            return SessionMetrics()
-        return SessionMetrics(tool_digest=tool_digest, body_digest=body_digest, consecutive_duplicate_count=count)
+        step, run, answered = stored.get("step"), stored.get("run"), int(stored.get("answered", 0))
     except (ValueError, TypeError, AttributeError):
-        return SessionMetrics()
+        return None
+    if not isinstance(step, str) or not isinstance(run, str) or answered < 0:
+        return None
+    return SessionMetrics(step=step, run=run, answered=answered)
 
 
 def breaker_applies(client_bypass_header: Optional[str]) -> bool:
@@ -198,44 +237,118 @@ async def digest_key() -> bytes:
     return await _shared_digest_key(client) if client is not None else _local_digest_key()
 
 
-async def check_circuit_breaker(session_id: str, payload: dict, virtual_key_id: str = "default") -> None:
-    """Records this request's step for (virtual_key_id, session_id) and trips on a loop.
+async def _load_state(client: Any, state_id: str) -> Optional[SessionMetrics]:
+    if client is not None:
+        return _parse_redis_state(await client.get(REDIS_KEY_PREFIX + state_id))
+    state = circuit_breaker_cache.get(state_id)
+    return state if state is not None and time.monotonic() < state.reopens_at else None
 
-    Raises CircuitBreakerTrippedException when the session has now sent the same step
-    AGENT_BREAKER_THRESHOLD times in a row. Does nothing, and keeps nothing, when the
-    breaker is switched off (ENABLE_AGENT_BREAKER, globally or for the caller's role).
+
+async def _save_state(client: Any, state_id: str, state: SessionMetrics) -> None:
+    if client is not None:
+        record = {"v": 3, "step": state.step, "run": state.run, "answered": state.answered}
+        await client.setex(REDIS_KEY_PREFIX + state_id, STATE_TTL_SECONDS, json.dumps(record))
+    else:
+        circuit_breaker_cache[state_id] = state
+
+
+async def _reopen_soon(client: Any, state_id: str, state: SessionMetrics) -> None:
+    """Ends a refused step's state REOPEN_SECONDS from its first refusal. Never later than it was."""
+    if client is not None:
+        remaining = await client.ttl(REDIS_KEY_PREFIX + state_id)
+        if remaining < 0 or remaining > REOPEN_SECONDS:
+            await client.expire(REDIS_KEY_PREFIX + state_id, REOPEN_SECONDS)
+    else:
+        state.reopens_at = min(state.reopens_at, time.monotonic() + REOPEN_SECONDS)
+
+
+async def record_breaker_step(session_id: str, step: str, virtual_key_id: str, key: bytes) -> Optional[StepTicket]:
+    """Checks a request before it is forwarded. `step` comes from `request_step` under `key`.
+
+    Raises CircuitBreakerTrippedException when the provider already answered this step
+    AGENT_BREAKER_THRESHOLD - 1 times in a row. Otherwise returns the ticket to give to
+    `record_step_answered` after a successful answer, or None when nothing is to be counted.
+    Any other request of the session ends the run of the step before it.
     """
     if not session_id or not settings.ENABLE_AGENT_BREAKER:
-        return
-    key = await digest_key()
-    digests = await asyncio.get_running_loop().run_in_executor(None, request_digests, payload, key)
-    await record_breaker_step(session_id, digests, virtual_key_id, key)
-
-
-async def record_breaker_step(
-    session_id: str, digests: Optional[tuple[str, str]], virtual_key_id: str, key: bytes
-) -> None:
-    """`check_circuit_breaker` for digests already made with `key` (see `request_digests`).
-
-    `digests` None (a body too short to track) records nothing.
-    """
-    if not session_id or not settings.ENABLE_AGENT_BREAKER or digests is None:
-        return
+        return None
     client = _redis_client()
-    tool_digest, body_digest = digests
     state_id = _state_id(key, virtual_key_id, session_id)
+    if not step:
+        if client is not None:
+            await client.delete(REDIS_KEY_PREFIX + state_id)
+        else:
+            circuit_breaker_cache.pop(state_id, None)
+        return None
 
-    if client is not None:
-        redis_key = REDIS_KEY_PREFIX + state_id
-        metrics = _parse_redis_state(await client.get(redis_key))
-        _advance(metrics, tool_digest, body_digest)
-        record = {"v": 2, "tool": metrics.tool_digest, "body": metrics.body_digest,
-                  "count": metrics.consecutive_duplicate_count}
-        await client.setex(redis_key, STATE_TTL_SECONDS, json.dumps(record))
-    else:
-        metrics = circuit_breaker_cache.get(state_id) or SessionMetrics()
-        _advance(metrics, tool_digest, body_digest)
-        circuit_breaker_cache[state_id] = metrics
+    state = await _load_state(client, state_id)
+    if state is None or state.step != step:
+        state = SessionMetrics(step=step, run=os.urandom(8).hex())
+        await _save_state(client, state_id, state)
+    elif state.answered >= max(settings.AGENT_BREAKER_THRESHOLD - 1, 1):
+        await _reopen_soon(client, state_id, state)
+        raise CircuitBreakerTrippedException("Agent loop detected", state.answered + 1)
+    return StepTicket(state_id, state.run, state.answered)
 
-    if metrics.consecutive_duplicate_count >= settings.AGENT_BREAKER_THRESHOLD - 1:
-        raise CircuitBreakerTrippedException("Agent loop detected", metrics.consecutive_duplicate_count + 1)
+
+async def record_step_answered(ticket: Optional[StepTicket]) -> None:
+    """Counts a forwarded step that the provider answered. Never raises.
+
+    Counts only while the step's run goes on, and only one more than the step saw on
+    arrival, so identical calls in flight together count once.
+    """
+    if ticket is None:
+        return
+    try:
+        client = _redis_client()
+        state = await _load_state(client, ticket.state_id)
+        if state is None or state.run != ticket.run or state.answered > ticket.answered:
+            return
+        state.answered = ticket.answered + 1
+        await _save_state(client, ticket.state_id, state)
+    except Exception as exc:  # noqa: BLE001  # the client has its answer coming; a lost count lets one more step through
+        logger.warning("Could not count an answered agent step (%s)", type(exc).__name__)
+
+
+# Matched against what the proxy sends, whole lines at a time. Text of the model cannot match:
+# its line breaks and quotation marks are escaped in JSON.
+_STREAM_ERROR = re.compile(
+    rb'^(?:event: ?(?:error|response\.failed)|(?:data: ?)?\{ ?"error": ?[{"]|data: ?\{ ?"type": ?"(?:error|response\.failed)")'
+    rb'|"finish_reason": ?"error"',
+    re.MULTILINE,
+)
+# One pattern per marker: each starts with fixed text, which `re` finds fast in a large chunk.
+_STREAM_ENDS = tuple(
+    re.compile(marker)
+    for marker in (
+        rb'"finish_reason": ?"',
+        rb'"finishReason": ?"',
+        rb'"done": ?true',
+        rb'"type": ?"(?:message_stop|response\.(?:completed|incomplete))"',
+    )
+)
+_DONE_LINE = re.compile(rb"^data: ?\[DONE\]", re.MULTILINE)
+
+
+class StreamAnswer:
+    """Counts a streamed step once the stream says it is complete, unless an error came first.
+
+    A stream cut off without an end marker is not an answer.
+    """
+
+    def __init__(self, ticket: Optional[StepTicket], done_line_counts: bool) -> None:
+        self._ticket = ticket
+        # False where the proxy itself writes `[DONE]`, also after a stream that was cut.
+        self._done_line_counts = done_line_counts
+
+    async def sending(self, chunk: bytes) -> None:
+        """Called with each chunk before the client gets it: a client may leave right after the end."""
+        if self._ticket is None:
+            return
+        if (b"error" in chunk or b"response.failed" in chunk) and _STREAM_ERROR.search(chunk):
+            self._ticket = None
+        elif any(end.search(chunk) for end in _STREAM_ENDS) or (
+            self._done_line_counts and b"[DONE]" in chunk and _DONE_LINE.search(chunk)
+        ):
+            ticket, self._ticket = self._ticket, None
+            await record_step_answered(ticket)

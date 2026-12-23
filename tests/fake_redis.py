@@ -66,6 +66,10 @@ class FakeRedisServer:
                 raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
             return self.strings.get(key)
 
+    def mget(self, keys: List[str]) -> List[Optional[str]]:
+        with self.lock:
+            return [self.strings.get(key) for key in keys]
+
     def set(self, key: str, value: Any, nx: bool = False, ex: Optional[int] = None) -> Optional[bool]:
         with self.lock:
             if nx and (key in self.strings or key in self.hashes):
@@ -119,13 +123,21 @@ class FakeRedisServer:
         with self.lock:
             return self.hashes.get(key, {}).get(field)
 
-    def hset(self, key: str, field: str, value: Any) -> int:
+    def hset(self, key: str, field: Any = None, value: Any = None, mapping: Optional[Dict[str, Any]] = None) -> int:
         with self.lock:
-            self._record("hset", key, field, value)
+            given = dict(mapping or {}, **({} if field is None else {field: value}))
             fields = self.hashes.setdefault(key, {})
-            new = field not in fields
-            fields[field] = str(value)
-            return int(new)
+            new = sum(name not in fields for name in given)
+            for name, content in given.items():
+                self._record("hset", key, name, content)
+                fields[name] = str(content)
+            return new
+
+    def hdel(self, key: str, *names: str) -> int:
+        with self.lock:
+            self._record("hdel", key, *names)
+            fields = self.hashes.get(key, {})
+            return sum(fields.pop(name, None) is not None for name in names)
 
     def hsetnx(self, key: str, field: str, value: Any) -> bool:
         with self.lock:

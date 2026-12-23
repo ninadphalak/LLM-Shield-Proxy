@@ -40,10 +40,12 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
+from cachetools import LRUCache
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive
@@ -61,6 +63,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.observability.audit_sink import AuditPersistenceError
 from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
@@ -72,6 +75,9 @@ from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
 from llm_shield_proxy.security.tool_rbac import (
     BasePolicyResolver,
+    InMemoryPolicyResolver,
+    RedisPolicyResolver,
+    _holds_a_policy_key,
     build_policy_resolver,
     role_or_denial,
     role_tool_sets,
@@ -169,38 +175,83 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
     return _get_mcp_policy_resolver_for_app(request.app)
 
 
-def _warn_for_empty_allowlist(policy: Dict[str, Any], mode: str, *, phase: str) -> None:
-    """Make an empty MCP allowlist visible without conflating its two supported semantics."""
+def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int, str]]:
+    """The level and text of the line for a policy whose allowed_tools is empty or cannot be read; None if neither."""
     allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
     if allowed is None or read_string_list(policy.get("blocked_tools", []), "blocked_tools") is None:
-        logger.warning(
-            "The MCP route is enabled and a tool list of the %s policy cannot be read. "
-            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings.",
-            phase,
+        return logging.WARNING, (
+            "The MCP route is enabled and a tool list of the %s cannot be read. "
+            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings."
         )
-        return
     if allowed:
-        return
+        return None
 
     if mode == "BLOCKLIST_ONLY":
-        logger.critical(
-            "SECURITY RISK: the MCP route is enabled and the %s policy has no allowed_tools entries. "
+        return logging.CRITICAL, (
+            "SECURITY RISK: the MCP route is enabled and the %s has no allowed_tools entries. "
             "MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY permits every tool not explicitly named in "
-            "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional.",
-            phase,
+            "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional."
         )
-        return
-
-    logger.warning(
-        "The MCP route is enabled and the %s policy has no allowed_tools entries. "
-        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request will be denied "
-        "until an allowlist is configured.",
-        phase,
+    return logging.WARNING, (
+        "The MCP route is enabled and the %s has no allowed_tools entries. "
+        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
+        "will be denied until an allowlist is configured."
     )
 
 
+def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
+    """One line for each kind of problem in the tool rules of `roles`, with the number of roles that have it."""
+    from llm_shield_proxy.core.config import request_policy_ctx, settings
+
+    def _warning(role: Dict[str, Any]) -> Optional[Tuple[int, str]]:
+        token = request_policy_ctx.set(role)  # a role can set MCP_EMPTY_ALLOWLIST_MODE
+        try:
+            return _allowlist_warning(role, settings.MCP_EMPTY_ALLOWLIST_MODE)
+        finally:
+            request_policy_ctx.reset(token)
+
+    for warning, count in Counter(map(_warning, roles)).items():
+        if warning:
+            logger.log(*warning, f"policy of {count} of {len(roles)} roles in use in the policies file")
+    if "default_role" not in settings._flattened_policies and settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
+        unmapped = _warning({})
+        if unmapped:
+            logger.log(*unmapped, "policy of a key without a role")
+
+
+async def _warn_for_keys_without_a_redis_policy(resolver: RedisPolicyResolver) -> None:
+    """When Redis holds tool policies, say how many configured keys get tools from the policies file instead.
+
+    Deleting a key's policy in Redis does not take its tools away when its role in the file lists some.
+    """
+    from llm_shield_proxy.core.config import settings
+
+    keys, roles = settings.valid_virtual_keys_set, settings._flattened_policies
+    try:
+        with_policy = await resolver.keys_with_a_policy(keys)
+    except Exception:
+        logger.debug("The MCP tool policies in Redis could not be counted at startup.")
+        return
+    if not with_policy:
+        return  # Redis is there for sessions only
+    count = 0
+    for key in keys - with_policy:
+        # The lookup of enforce_key_policy.
+        role = next((roles[name] for name in (key, get_virtual_key_id(key), "default_role") if name in roles), None)
+        allowed, _ = role_tool_sets(role or {})
+        count += bool(allowed) and FAIL_CLOSED_SENTINEL not in allowed
+    if count:
+        logger.warning(
+            "MCP tool policies: %d of %d configured keys have no policy in Redis (shield:rbac:<key>), and their role "
+            "has allowed_tools. These keys get their role's tools from the policies file.",
+            count,
+            len(keys),
+        )
+
+
 async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
-    """Resolve one startup policy and loudly report an empty MCP allowlist."""
+    """Report empty MCP allowlists: those of the roles in the policies file, or that of one startup policy."""
+    from llm_shield_proxy.api.main import _policies_active  # imported here: api.main imports this module
     from llm_shield_proxy.core.config import settings
 
     provider = app.dependency_overrides.get(get_mcp_policy_resolver)
@@ -221,7 +272,22 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
         )
         return
 
-    _warn_for_empty_allowlist(policy, settings.MCP_EMPTY_ALLOWLIST_MODE, phase="startup resolver")
+    if provider is None and _policies_active():
+        # Two keys with one role share one object.
+        roles = [role or {} for role in {id(role): role for role in settings._flattened_policies.values()}.values()]
+        if isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver)):
+            _warn_for_the_policies_file(roles)
+            if isinstance(resolver, RedisPolicyResolver):
+                await _warn_for_keys_without_a_redis_policy(resolver)
+            return
+        if any(_holds_a_policy_key({**role, "role_name": None}) for role in roles):
+            logger.warning(
+                "The MCP tool rules in the policies file are not applied: %s answers for every key.",
+                "OPA_URL" if settings.OPA_URL else "Vault (ENABLE_VAULT_SECRETS)",
+            )
+    warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)
+    if warning:
+        logger.log(*warning, "startup resolver policy")
 
 
 def _extract_virtual_key(
@@ -506,6 +572,11 @@ async def _enforce_key_policy(request: Request, virtual_key: str, authenticated:
     return response
 
 
+async def _record_event(**event: Any) -> None:
+    """Every audit record this route writes: off the event loop when a durable mode waits for the disk."""
+    await AuditLogger.write_off_loop(functools.partial(AuditLogger.log_security_event, **event))
+
+
 async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) -> bool:
     """The entity-weighted limit of the provider routes (ENABLE_BLAST_RADIUS_LIMITS), charged
     with the values replaced in one MCP call; the key has one budget on all routes."""
@@ -517,7 +588,7 @@ async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) 
 
     if await blast_radius_limiter.check_blast_radius(virtual_key_id, entities):
         return True
-    AuditLogger.log_security_event(
+    await _record_event(
         event_type="BLAST_RADIUS_EXCEEDED",
         severity="CRITICAL",
         details={"reason": "Data exfiltration threshold exceeded", "method": method, "total_entities_detected": entities},
@@ -537,6 +608,41 @@ def _client_gone_response() -> Response:
     return Response(status_code=499)
 
 
+class _SentWithoutRecord(AuditPersistenceError):
+    """The MCP server failed to answer a call, and the record of that could not be written."""
+
+
+# What `tool_name_for_audit` said of the tool names last used, so that a call to a known tool
+# does not run the detectors again: at most 1,024 names of at most 256 characters. The header
+# rules it uses do not depend on the role. Used on the event loop only.
+_checked_tool_names: LRUCache[str, Tuple[Optional[str], List[str]]] = LRUCache(maxsize=1024)
+
+
+async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: Any, request_id: Optional[str]) -> None:
+    """The record of a tool call that passed every check, before it is sent: when a durable mode
+    cannot write it, the call is not sent. It names the tool as the record of a forbidden one does."""
+    checked = _checked_tool_names.get(tool_name)
+    if checked is None:
+        audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
+        checked = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, audit_name)
+        if any(checked):  # neither: too long, or a detector failed
+            _checked_tool_names[tool_name] = checked
+    named, name_types = checked
+    details: Dict[str, Any] = {
+        "tool_name": named,
+        "method": "tools/call",
+        "applied_role_name": role_name,
+        "request_id": request_id or "n/a",
+    }
+    if name_types:
+        details["tool_name_entity_types"] = name_types
+    elif named is None and len(tool_name) > 256:
+        # Too long to write: which tool ran can still be told.
+        details["tool_name_fingerprint"] = get_virtual_key_id(tool_name)
+        details["tool_name_length"] = len(tool_name)
+    await _record_event(event_type="mcp_tool_allowed", severity="INFO", details=details, virtual_key_id=virtual_key_id)
+
+
 async def _process_single_call(
     item: Any,
     allowed: set,
@@ -547,6 +653,7 @@ async def _process_single_call(
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
+    request_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
@@ -594,7 +701,7 @@ async def _process_single_call(
             details: Dict[str, Any] = {"reason": "Tool forbidden for active role", "tool_name": named, "method": method}
             if name_types:
                 details["tool_name_entity_types"] = name_types
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_tool_forbidden",
                 severity="CRITICAL",
                 details=details,
@@ -604,7 +711,7 @@ async def _process_single_call(
     elif _is_fail_closed(allowed):
         # A fail-closed role has no grants at all, so tools/list and resources/read are
         # refused here too rather than reaching the upstream server.
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_method_forbidden",
             severity="CRITICAL",
             details={"reason": "Fail-closed policy denies every method", "method": method},
@@ -612,7 +719,7 @@ async def _process_single_call(
         )
         return _jsonrpc_error(req_id, JSONRPC_TOOL_FORBIDDEN, "Forbidden for active role") if has_id else None
     elif method == "resources/read" and _is_resource_forbidden(params.get("uri"), egress_policy):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_resource_forbidden",
             severity="CRITICAL",
             # The URI itself is caller-shaped and may carry identifiers; log only its form.
@@ -675,7 +782,7 @@ async def _process_single_call(
     try:
         checked = await scan_arguments(params, egress_policy)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -724,7 +831,7 @@ async def _process_single_call(
         if forward_params != params:
             await scan_arguments(forward_params, egress_policy, checked=checked)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -754,6 +861,9 @@ async def _process_single_call(
 
     if not await _within_entity_limit(audit_id, scanned.entities, method):
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
+
+    if method == "tools/call":
+        await _record_allowed_tool(tool_name, audit_id, egress_policy.get("role_name", audit_id), request_id)
 
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
 
@@ -787,12 +897,15 @@ async def _process_single_call(
     except upstream_io.ClientGone:
         raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
-        AuditLogger.log_security_event(
-            event_type="mcp_upstream_failure",
-            severity="CRITICAL",
-            details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
-            virtual_key_id=audit_id,
-        )
+        try:
+            await _record_event(
+                event_type="mcp_upstream_failure",
+                severity="CRITICAL",
+                details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
+                virtual_key_id=audit_id,
+            )
+        except AuditPersistenceError as unwritten:
+            raise _SentWithoutRecord() from unwritten
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Upstream MCP server unreachable") if has_id else None
 
     if not isinstance(upstream_json, dict):
@@ -859,6 +972,10 @@ async def mcp_gateway(
     # make the worker do no body buffering, parsing, policy lookup or upstream work.
     virtual_key, authenticated = _authenticate_caller(x_shield_virtual_key, authorization)
     if virtual_key is None:
+        from llm_shield_proxy.api.main import _record_refused
+
+        presented = _extract_virtual_key(x_shield_virtual_key, authorization)
+        await _record_refused(request, "" if presented == "anonymous" else presented, 401)
         return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
 
     # Also before the body is read, as on the provider routes.
@@ -870,7 +987,7 @@ async def mcp_gateway(
 
     # Refused before the body is read and before any lookup of the name.
     if settings.AIR_GAPPED_MODE and _names_upstream(x_shield_upstream_url, authenticated):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -938,7 +1055,7 @@ async def mcp_gateway(
         try:
             upstream = await resolve_pinned_target(upstream_url, egress_policy, operator_set=operator_set)
         except EgressPolicyViolationError as exc:
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_egress_policy_violation",
                 severity="CRITICAL",
                 details={
@@ -982,10 +1099,23 @@ async def mcp_gateway(
         responses = []
         try:
             for item in req_data:
-                resp = await _process_single_call(
-                    item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive,
-                )
+                try:
+                    resp = await _process_single_call(
+                        item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+                        client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
+                    )
+                except AuditPersistenceError as unwritten:
+                    # Only this call fails: an HTTP 500 for the batch would lose the results of
+                    # the calls that ran, and the client would send those again.
+                    logger.error("MCP batch: the audit record of a call was not written, so the call failed")
+                    resp = None
+                    if isinstance(item, dict) and "id" in item:
+                        outcome = (
+                            "The call was sent and may have run" if isinstance(unwritten, _SentWithoutRecord)
+                            else "The call was not sent"
+                        )
+                        message = f"The audit record of this call could not be written. {outcome}."
+                        resp = _jsonrpc_error(item["id"], JSONRPC_UPSTREAM_ERROR, message)
                 if resp is not None:
                     responses.append(resp)
         except ScanBudgetExceeded as budget_error:
@@ -1003,7 +1133,7 @@ async def mcp_gateway(
     try:
         resp = await _process_single_call(
             req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-            client_receive=request.receive,
+            client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
