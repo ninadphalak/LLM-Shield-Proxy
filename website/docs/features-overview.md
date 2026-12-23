@@ -8,7 +8,7 @@ This catalog outlines the available features and their stability tiers.
 * `Research`: Exploratory, no support commitment, may be removed without warning.
 
 ## Section A: Data Protection & PII Redaction
-* `Supported` **Tier 1 Pre-Compiled Regex**: High-performance DFA regex scanning via `google-re2`.
+* `Supported` **Tier 1 Pre-Compiled Regex**: Built-in patterns (Python `re`) and custom patterns (`google-re2`).
 * `Supported` **Tier 2 Shannon Entropy Scanner**: Detects unstructured secrets (e.g., base64 keys) based on entropy density.
 * `Supported` **Tier 3 Quantized ONNX BERT-NER**: Local NLP named-entity recognition. CI runs a checksum-pinned quantized DistilBERT model through real `onnxruntime` inference. The current engine supplies only `input_ids` and `attention_mask`; a model that also requires `token_type_ids` produces no name spans and logs a warning. It also labels every non-`O` prediction as `PERSON` instead of reading `id2label`.
 * `Supported` **Bring Your Own Name Model**: Set `NER_PLUGIN_URL` to a name-detection service you run inside your network (Presidio Analyzer's `/analyze` as it is, a spaCy example server, or your own) instead of supplying an ONNX file. A request whose names could not be checked is refused by default. See [the contract](features/data-protection-pii-redaction/bring-your-own-name-model.md).
