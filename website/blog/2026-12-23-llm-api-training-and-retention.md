@@ -59,7 +59,7 @@ in each case somebody at the provider decides:
   [prior approval](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring),
   and the request goes to the sales team.
 - **Anthropic** has [zero data
-  retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#legacy-zero-data-retention-legacy-zdr)
+  retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#zero-data-retention-zdr-scope)
   by arrangement with its sales team. It is switched on for each organization separately, and
   flagged content can still be kept.
 - **Google** sends customers who need guaranteed zero retention [to its enterprise cloud
