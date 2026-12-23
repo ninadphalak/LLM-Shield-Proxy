@@ -219,6 +219,7 @@ def test_no_pattern_of_the_package_takes_quadratic_time():
 # --- The changed patterns find what they found before ---
 
 _LEFT, _RIGHT = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+# The detector finds a key by its two ends with str.find, so a static check of the patterns has none to read.
 KEY = re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL)
 TOKEN = re.compile(_LEFT + r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]*" + _RIGHT)
 IMAGE = re.compile(r"!\[(.*?)\]\((https?://[^\s)]+)\)")
@@ -227,7 +228,7 @@ _BEGIN, _END = "-----BEGIN", "PRIVATE" + " KEY-----"
 
 
 def _spans(matches, *groups: int) -> list:
-    return [[match.span(group) for group in groups or (0,)] for match in matches]
+    return [[match.span(group) for group in groups] or [match.span()] for match in matches]
 
 
 @pytest.mark.parametrize("name, pieces", [

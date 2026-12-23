@@ -341,6 +341,32 @@ class _Linear:
         return match if match is not None and match.group(1) is not None else None
 
 
+class _Between:
+    """The text from `first` up to the next `last`, both included, found with str.find.
+
+    Acts as a compiled pattern for the calls the engine makes. `pattern` is only its name.
+    """
+
+    __slots__ = ("first", "last", "pattern")
+
+    def __init__(self, first: str, last: str) -> None:
+        self.first, self.last, self.pattern = first, last, f"{first} ... {last}"
+
+    def match(self, text: str, pos: int = 0) -> Optional["_Found"]:
+        end = text.find(self.last, pos + len(self.first)) if text.startswith(self.first, pos) else -1
+        return _Found(text, pos, end + len(self.last)) if end >= 0 else None
+
+    def finditer(self, text: str) -> Iterator["_Found"]:
+        start = text.find(self.first)
+        # Without a `last` after one `first` there is none after a later one.
+        while start >= 0 and (found := self.match(text, start)) is not None:
+            yield found
+            start = text.find(self.first, found.end())
+
+    def search(self, text: str) -> Optional["_Found"]:
+        return next(self.finditer(text), None)
+
+
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
@@ -401,7 +427,7 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     ),
     (
         "SSH_PRIVATE_KEY",
-        _Linear(re.compile(r"-----BEGIN(?:.*?(PRIVATE KEY-----)|.*)", re.DOTALL)),
+        _Between("-----BEGIN", "PRIVATE KEY-----"),
     ),
     (
         "JWT_TOKEN",
