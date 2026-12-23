@@ -89,10 +89,10 @@ sequenceDiagram
 
 ## 2. Configuration via `policies.yaml`
 
-MCP tool governance utilizes the `BasePolicyResolver` contract. A resolver (e.g., In-Memory, OPA, HashiCorp Vault) returns policy details for a given virtual key, including `allowed_tools` and `blocked_tools`.
+The tool rules of a key are in its role in `policies.yaml`, next to the role's other settings. OPA, HashiCorp Vault, Redis or a resolver of your own can supply them instead.
 
 > [!WARNING]  
-> **Empty Allowlist Semantics:** The default `InMemoryPolicyResolver` returns empty lists. When `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL` is set, an empty allowlist denies all tools. You can set `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY` to allow all tools except those explicitly blocked. Because this permissive mode carries risk, it emits a critical startup warning. Always configure a formal allowlist for production environments.
+> **Empty Allowlist Semantics:** A role without `allowed_tools` has an empty allowlist. With the default `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL`, an empty allowlist denies all tools. You can set `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY` to allow all tools except those explicitly blocked. Because this permissive mode carries risk, it emits a critical startup warning. Always configure a formal allowlist for production environments.
 
 The following is an example `policies.yaml` defining three distinct roles. `SHIELD_DEFAULT_MASKING_MODE` in a role applies to the key's chat requests, not to `/v1/mcp`, which always uses synthetic stand-ins for arguments:
 
@@ -141,39 +141,45 @@ virtual_keys:
   "vk-prod-platform-admin-001": "platform_admin"
 ```
 
-### Wiring `policies.yaml` to the MCP Gateway
+### How the file applies
 
-To connect your policy resolver to the `/v1/mcp` endpoint, implement the resolver dependency override:
+Save the file at `POLICIES_FILE_PATH` (default `policies.yaml` in the working folder). Nothing else is needed. The gateway uses the role of the caller's key, or `default_role`, for the tool rules and for the role's other settings. A changed file applies to new calls at the next reload check (`POLICIES_RELOAD_INTERVAL_SECONDS`, 5 seconds by default).
+
+These role keys apply on `/v1/mcp`: `allowed_tools`, `blocked_tools`, `allowed_resources`, `egress_mode`, `allowed_domains`, `additional_denied_cidrs`, and `role_name`, which names the role in the audit record of a refused URL.
+
+Three things to check:
+
+- With `egress_mode: ALLOWLIST_ONLY`, `allowed_domains` must also name the host of `UPSTREAM_MCP_BASE_URL`. Otherwise every call of the role is refused.
+- A non-empty `allowed_tools` allows only the tools it lists, with `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY` too.
+- A role with an empty `allowed_tools`, such as `platform_admin` above, is refused every tool under the default `DENY_ALL`. To allow every tool except the blocked ones for that role only, add `MCP_EMPTY_ALLOWLIST_MODE: BLOCKLIST_ONLY` to it.
+
+OPA, Vault or a policy of the key in Redis takes the place of the file's tool rules. `REDIS_URL` set for sessions only does not. See [which source answers](/docs/pluggable-rbac-engine#which-source-answers).
+
+### A resolver of your own
+
+You need this only when the tool rules live in a system the proxy does not read. Implement `BasePolicyResolver` and set it on the app. It then answers for every key:
 
 ```python
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.mcp_router import get_mcp_policy_resolver
-from llm_shield_proxy.core.config import request_policy_ctx
 from llm_shield_proxy.security.tool_rbac import BasePolicyResolver
 
-class YamlPolicyResolver(BasePolicyResolver):
+class InventoryPolicyResolver(BasePolicyResolver):
     async def resolve_policy(self, virtual_key: str) -> dict:
-        # The role the gateway found for this request: by key, by fingerprint, else default_role.
-        role = request_policy_ctx.get()
-        return {
-            "allowed_tools": role.get("allowed_tools", []),
-            "blocked_tools": role.get("blocked_tools", []),
-            "egress_mode": role.get("egress_mode", "DEFAULT_BLOCK"),
-            "allowed_domains": role.get("allowed_domains", []),
-            "additional_denied_cidrs": role.get("additional_denied_cidrs", []),
-            "allowed_resources": role.get("allowed_resources", []),
-        }
+        # Replace this with a call to your own system.
+        return {"allowed_tools": ["search_kb"], "blocked_tools": ["shell_exec"]}
 
-app.dependency_overrides[get_mcp_policy_resolver] = lambda: YamlPolicyResolver()
+resolver = InventoryPolicyResolver()
+app.dependency_overrides[get_mcp_policy_resolver] = lambda: resolver
 ```
 
 A resolver of your own returns a role. It may hold any name that a role in `policies.yaml` can hold, so a role with settings only, such as `RATE_LIMIT_RPM`, is a policy with empty tool lists, and so is an empty object. An object that holds names but none of these, such as only a misspelled `allow_tools`, is not a policy: every tool is denied and an `rbac_fetch_failure` audit event names the cause. A misspelled name beside a correct one is not reported.
 
-Do not look the role up again in the resolver. The gateway has already chosen it, and its other settings, such as the rate limit, come from the same role.
+A resolver written earlier to read the role from `policies.yaml` still works. It is no longer needed.
 
 ### Accepted values for the list keys
 
-This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_domains` and `additional_denied_cidrs`, from every resolver (Redis, OPA, Vault or your own).
+This holds for `allowed_tools`, `blocked_tools`, `allowed_resources`, `allowed_domains` and `additional_denied_cidrs`, from every source (the policies file, Redis, OPA, Vault or your own resolver).
 
 | Value | Read as |
 | :--- | :--- |

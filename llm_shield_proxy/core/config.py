@@ -966,9 +966,10 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Values that only look like a detected type: the user and host of a URL with a "
-            "port on a private host name ('postgres://app@db.internal:5432'), a bare run of "
-            "nine digits, two groups of four digits, and a card-shaped number with no issuer "
-            "prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
+            "port on a private host name ('postgres://app@db.internal:5432'), an ordinary "
+            "number of 7 to 13 digits that is no US or Canadian phone number and starts with "
+            "no trunk 0 ('1204500'), two groups of four digits, and a card-shaped number with "
+            "no issuer prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
             "(default) sends them unchanged in request text. True replaces them, as 1.12.0 "
             "did; set it where 'dddd dddd' is a local phone number (Hong Kong, Singapore)."
         ),
@@ -1126,11 +1127,11 @@ class Settings(BaseSettings):
     ENABLE_AGENT_BREAKER: bool = Field(
         default=True,
         description=(
-            "Answer 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a "
-            "row. Settable per role in policies.yaml. False keeps no breaker state at all."
+            "Answer 429 when one session sends the same agent step AGENT_BREAKER_THRESHOLD times "
+            "in a row and the provider answered the ones before. Settable per role in policies.yaml. False keeps no breaker state at all."
         ),
     )
-    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="Consecutive duplicate turns before tripping")
+    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="How many times in a row a step may be sent before it is refused")
     AGENT_BREAKER_ALLOW_CLIENT_BYPASS: bool = Field(
         default=False,
         description=(

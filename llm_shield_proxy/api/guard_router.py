@@ -66,7 +66,7 @@ from llm_shield_proxy.engines.vault import (
     vault_store,
 )
 from llm_shield_proxy.security.credentials import match_configured_key
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
+from llm_shield_proxy.streaming.streaming import MAX_HELD_IMAGE, SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +85,8 @@ guard_router = APIRouter()
 MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
-# The carry-over is bounded by the vault's retention window, which is at most
-# max_placeholder_length - 1. A caller returning a huge carry is either buggy or
+# The carry-over is bounded by what a stream holds back: the start of a stand-in, the reply scan's
+# window, and an open Markdown image (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
 # hostile; either way it must not become an unbounded server-side allocation.
 MAX_CARRY_CHARS = 64 * 1024
 
@@ -734,7 +734,17 @@ async def guard_rehydrate_stream(
         logger.error("guard.rehydrate_stream failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
-    return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
+    kept = buffer.content_buffer
+    if buffer.image_is_open:
+        # The carry is the model's own text, so the step that opens an image is kept whole.
+        if len(carry) + len(text) <= MAX_HELD_IMAGE:
+            emitted, kept = "", carry + text
+        else:
+            _text, image, mark = buffer.held
+            emitted += image
+            if mark and not image:  # sent already, but its "[" is still held
+                emitted, kept = emitted[: -len(mark)], mark + kept
+    return JSONResponse(content={"text": emitted, "carry": kept})
 
 
 # The real guard routes. Any other path under /v1/guard/, or one that ends in a guard

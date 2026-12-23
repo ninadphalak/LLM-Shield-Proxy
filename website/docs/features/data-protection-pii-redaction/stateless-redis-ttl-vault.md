@@ -46,6 +46,9 @@ A: No. A single-process deployment can use an in-memory mapping store. Additiona
 **Q: What happens if a user stream takes longer than `SESSION_TTL_SECONDS`?**
 A: The TTL is refreshed when the vault is read and when a new value is written. If a stream sits completely idle longer than the TTL before the model responds with the token, the mapping will expire and rehydration will fail.
 
+**Q: What happens to the session when a user stops a streamed reply?**
+A: Nothing. The session keeps its placeholders until the TTL, as after a reply that was read to its end, so a later turn that relies on state kept by the provider (such as `previous_response_id`) is still restored. A request without `X-Session-ID` has a mapping of its own, which is dropped with the request.
+
 **Q: Are the original PII strings stored in Redis?**
 A: Yes, the mapping values contain the original plaintext. You must secure your Redis cluster using network isolation (VPC), strong authentication, TLS in-transit, and storage encryption.
 

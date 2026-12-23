@@ -1,4 +1,4 @@
-"""The agent loop breaker keeps digests and a count, never request text.
+"""The agent loop breaker keeps a digest and a count, never request text.
 
 In 1.7.3 the breaker kept the first 4 KiB of every request body, before redaction, per
 session: in process memory, and with REDIS_URL in Redis as plaintext for ten minutes. Its
@@ -29,6 +29,11 @@ OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
 
 client = TestClient(app)
+
+
+def _step(text: str = f"I am {EMAIL}, SSN {SSN}. Please help me file my taxes.") -> dict:
+    """An agent step without `tool_calls`: compared by its whole body."""
+    return {**_payload(text), "messages": [*_payload(text)["messages"], {"role": "tool", "content": f"found {SSN}"}]}
 
 
 def _payload(text: str = f"I am {EMAIL}, SSN {SSN}. Please help me file my taxes.") -> dict:
@@ -107,7 +112,7 @@ def _memory_state() -> str:
 
 def test_memory_state_holds_no_request_text(upstream):
     for _ in range(2):
-        assert _post(_payload()).status_code == 200
+        assert _post(_step()).status_code == 200
     held = _memory_state()
     assert held, "the breaker kept no state at all"
     assert not _holds_request_text(held), "the breaker holds request text in memory"
@@ -115,7 +120,7 @@ def test_memory_state_holds_no_request_text(upstream):
 
 def test_redis_receives_no_request_text(upstream, fake_redis):
     for _ in range(2):
-        assert _post(_payload()).status_code == 200
+        assert _post(_step()).status_code == 200
     assert fake_redis.writes, "the breaker wrote nothing to Redis"
     stored = fake_redis.everything()
     assert not _holds_request_text(stored), "the breaker wrote request text to Redis"
@@ -136,10 +141,13 @@ def test_a_real_loop_still_trips(upstream, request, backend):
     assert tripped.headers["X-Shield-Circuit-Breaker"] == "TRIPPED"
 
 
-def test_a_loop_of_identical_requests_without_tool_calls_still_trips(upstream):
+def test_a_tool_result_without_its_tool_calls_is_compared_by_the_whole_body(upstream):
     for _ in range(2):
-        assert _post(_payload()).status_code == 200
-    assert _post(_payload()).status_code == 429
+        assert _post(_step()).status_code == 200
+    assert _post(_step("Another question")).status_code == 200
+    for _ in range(2):
+        assert _post(_step()).status_code == 200
+    assert _post(_step()).status_code == 429
 
 
 @pytest.mark.parametrize("backend", ["memory", "redis"])
