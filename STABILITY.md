@@ -45,6 +45,7 @@ Tiers are only as good as the pipeline behind them, so here is what
 | `container-tests` | Docker on `ubuntu-latest` | the production image builds, starts, serves `/healthz` and `/readyz`, runs as uid 10001, drains in-flight requests on a real SIGTERM and exits 0; and the built wheel installs into a clean venv |
 | `tier3-onnx` | a checksum-pinned, cached quantized **DistilBERT multilingual NER** ONNX export | real `onnxruntime` inference through `ONNX_MODEL_PATH` and a real tokenizer, asserted with cases the regex fallback provably cannot produce |
 | `chart-verification` | **Helm 3.16** and **promtool 3.1** | both Helm charts lint and render - including the `PrometheusRule`, which the deploy chart could not render at all before this job existed - the rendered alert rules pass `promtool check rules`, alert expressions reference only metrics the app's Prometheus registry actually exports, and rendered probe paths are compared against the app's real routes |
+| `chart-install` | a **kind** cluster (Kubernetes 1.37) and the image built from the checkout | the chart installed with its default values becomes ready and answers a request through its Service, with the Envoy listener running; and so does the "Files and disks" example of the deployment guide |
 
 Every job fails rather than skips when its infrastructure is missing: the Redis
 step asserts a non-skipped run, and `SHIELD_REQUIRE_DOCKER`, `SHIELD_REQUIRE_ONNX`

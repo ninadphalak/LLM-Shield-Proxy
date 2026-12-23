@@ -25,7 +25,7 @@ authorization, revocation, key custody, routing, and monitoring.
   Other dates the Safe Harbor method lists (admission, discharge, death) and a city, county or ZIP
   code on its own are not found by Tier 1.
 - Tier 2 uses an entropy heuristic for selected secret-like candidates.
-- Tier 3 name (PERSON) detection requires an operator-supplied ONNX model. If no model is loaded, name redaction is completely inactive and does not fall back to heuristics. Accuracy depends on the exact model, tokenizer, threshold, language, and clinical evaluation corpus.
+- Tier 3 name (PERSON) detection requires a name model you supply: a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, name redaction is completely inactive and does not fall back to heuristics. Accuracy depends on the exact model, tokenizer, threshold, language, and clinical evaluation corpus.
 - `STATELESS_CRYPTO` can encrypt selected detected values inside the payload with AES-256-GCM.
   Model changes or token loss can prevent rehydration.
 
