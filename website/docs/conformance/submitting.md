@@ -84,6 +84,8 @@ repository it goes to. The submission is a public issue under your own GitHub ac
 sent until you type `yes`. Without a terminal it prints the text and stops, unless you pass `--yes`.
 If the GitHub CLI is not signed in, `yes` opens a prefilled form in your browser, and the issue is
 posted when you submit that form.
+`--name` and the question before posting need a release later than 0.8.0: on 0.8.0 the command
+posts at once when the GitHub CLI is signed in, and `submit --dry-run` shows the text without posting.
 
 The report itself is never uploaded. URLs, network addresses, host names, file paths and keys found in
 the report are left out of the text. The one link kept is the public GitHub Actions run. A check reads the submission when it arrives, confirms the

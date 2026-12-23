@@ -61,9 +61,9 @@ where nobody can answer, the command prints the text and stops unless you add `-
 text and nothing else, use `--dry-run`.
 
 `--name` takes the product's name, not its address. A URL, an internal address, a file path or a key
-is refused there, and is left out of the text when it comes from the report. Up to release 0.8.0 the
-command posted at once when the GitHub CLI was signed in: run it with `--dry-run` first on those
-releases.
+is refused there, and is left out of the text when it comes from the report.
+`--name` and the question before posting need a release later than 0.8.0: on 0.8.0 the command
+posts at once when the GitHub CLI is signed in, and `submit --dry-run` shows the text without posting.
 
 **3. Wait about three minutes.** Your card appears on the wall on its own, with no maintainer in
 the loop. The issue you opened closes itself with a link that goes straight to your card, ringed
