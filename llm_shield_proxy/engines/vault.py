@@ -12,6 +12,7 @@ below for detail.
 from __future__ import annotations
 
 import asyncio
+import base64
 import bisect
 import contextlib
 import contextvars
@@ -28,6 +29,7 @@ import unicodedata
 from collections import OrderedDict
 from itertools import islice
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
+from urllib.parse import unquote, unquote_plus
 
 from faker import Faker
 
@@ -433,6 +435,22 @@ _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 # No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
 # (python/cpython#106052), and a plain one takes memory for every round.
 _ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
+# What can be base64 or hex of four bytes or more.
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{6,}")
+_HEX = re.compile(r"[0-9A-Fa-f]{8,}")
+
+
+def _decoded(text: str) -> Iterator[str]:
+    """What the base64 and hex runs of `text` say. Where the encoded part of a run starts is not
+    known (the path before it looks alike), so a run is read from each place in a group."""
+    for run in _BASE64.findall(text):
+        run = run.replace("-", "+").replace("_", "/")
+        for start in range(4):
+            part = run[start : len(run) - ((len(run) - start) % 4 == 1)]
+            yield base64.b64decode(part + "=" * (-len(part) % 4)).decode("utf-8", "replace")
+    for run in _HEX.findall(text):
+        for start in range(2):
+            yield bytes.fromhex(run[start : len(run) - (len(run) - start) % 2]).decode("utf-8", "replace")
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
@@ -1096,12 +1114,15 @@ class Vault:
     def _holds_a_value(self, address: str) -> bool:
         """Whether `address` contains a value of four characters or more, or the stand-in of one.
 
-        The cost depends on the length of the address, not on how many values the vault holds:
-        only a few values are looked for one by one.
+        Both are looked for as written and percent-encoded, and a value in base64 and hex too. The
+        cost depends on the length of the address, not on how many values the vault holds: only a
+        few values are looked for one by one.
         """
-        if "REDACTED]" in address:  # the marker of one (see `_in_a_url`)
+        plain = unquote_plus(address)
+        if "REDACTED]" in plain:  # the marker of one (see `_in_a_url`)
             return True
-        address = self.restore_prefix(address, in_urls=True)[0]
+        forms = [self.restore_prefix(form, in_urls=True)[0] for form in {address, plain}]
+        address = "\n".join([*forms, *_decoded(unquote(address))])
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
@@ -1120,12 +1141,12 @@ class Vault:
             )
 
     def block_image_exfiltration(self, result: str) -> str:
-        """Replaces the address of a Markdown image that could carry a value out."""
+        """Replaces the address of a Markdown image that holds a value."""
         return self.check_images(result)[0]
 
     def check_images(self, text: str) -> Tuple[str, int]:
-        """`text` with the address of each Markdown image that could carry a value out replaced,
-        and where in it an image starts that more text could still finish (its length if none).
+        """`text` with the address of each Markdown image that holds a value replaced, and where in
+        it an image starts that more text could still finish (its length if none).
 
         An image runs from a "![" to the first address on its line that ends in ")". The text is
         read once: an address that does not end so is passed over whole.
@@ -1138,7 +1159,7 @@ class Vault:
             address = found[1]
             if address and not found[2]:
                 continue
-            if address and ("?" in address or "leak" in address.lower() or self._holds_a_value(address)):
+            if address and self._holds_a_value(address):
                 pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
                 done = found.end(1)
             at = image = text.find("![", at)
