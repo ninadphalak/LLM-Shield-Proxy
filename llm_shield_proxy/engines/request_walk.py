@@ -56,6 +56,8 @@ from llm_shield_proxy.engines.pii_engine import (
     is_binary,
     is_text_format,
     is_text_media_type,
+    labeled_field_kind,
+    names_a_number,
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
@@ -110,6 +112,8 @@ PROVIDER_TOOL_KEYS: frozenset[str] = frozenset({"toolConfig", "tool_config", "to
 # request when one of the first holds a list with a message in it (_holds_conversation).
 CONVERSATION_KEYS: Tuple[str, ...] = ("messages", "contents", "chat_history")
 MESSAGE_KEYS: frozenset[str] = frozenset({"role", "content", "parts", "message", "text", "tool_calls", "function_call"})
+# Field names that say nothing of what their value is.
+VALUE_KEYS: frozenset[str] = frozenset({"value", "number", "raw", "formatted", "digits"})
 _SCHEMA_TYPES: frozenset[str] = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
 
 # The application's own instructions in those shapes, one-way like `system` and
@@ -1187,6 +1191,8 @@ class RequestWalk:
                 restorable=key not in ONE_WAY_PROVIDER_TEXT_KEYS,
                 reference_keys=_THOUGHT_SIGNATURE_KEYS,
                 place=below,
+                # The name of a phone or id only: a setting named like a key keeps its value here.
+                label=key if names_a_number(key) and labeled_field_kind(key) is None else None,
                 # An Ollama generate request's images. `node` is a request here, not a message.
                 file_text=False if key == "images" and "messages" not in node and "model" in node else None,
             )
@@ -1715,7 +1721,8 @@ class RequestWalk:
                         reference_keys=reference_keys,
                         scan_numbers=scan_numbers and (keys_are_names or not leaves_numbers(place, key, value)),
                         place=field_place(place, key),
-                        label=None if keys_are_names else key,
+                        # "phone": {"value": "5550132"}: the name of the outer field says what it is.
+                        label=None if keys_are_names else label if key in VALUE_KEYS and names_a_number(label) else key,
                         file_text=file_text if key == file_key
                         else _says_text(value)
                         if key in INLINE_MEDIA_KEYS and isinstance(value, dict) and GEMINI_PART.fullmatch(json_path)

@@ -70,3 +70,9 @@ def test_the_readme_badge_states_the_proxy_floor() -> None:
     badge = re.search(r"img\.shields\.io/badge/python-(\d+)\.(\d+)%2B", readme)
     assert badge, "the README carries a python-X.Y+ badge"
     assert (int(badge.group(1)), int(badge.group(2))) == floor
+
+
+def test_ci_also_runs_the_first_release_of_the_floor() -> None:
+    major, minor = _floor(_pyproject(".")["project"]["requires-python"])
+    steps = CI["jobs"]["lowest-python"]["steps"]
+    assert [step["with"]["python-version"] for step in steps if "python-version" in step.get("with", {})] == [f"{major}.{minor}.0"]
