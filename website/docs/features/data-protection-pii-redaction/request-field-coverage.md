@@ -36,7 +36,7 @@ Since 1.9.0 every route that carries request data scans the request first, in on
 
 | Route | What is scanned |
 | :--- | :--- |
-| Provider routes (every method) | Headers and body: a JSON object by request shape, a JSON `"jsonrpc": "2.0"` object by the stateless branch, any other JSON root (list, string, number) by the generic walk, plain text under `FAIL_OPEN` by one text pass. |
+| Provider routes (every method) | Headers and body: a JSON object by request shape, a JSON-RPC 2.0 message sent with `POST` by the stateless branch (see [JSON-RPC messages](#json-rpc-messages-on-the-provider-routes)), any other JSON root (list, string, number) by the generic walk, plain text under `FAIL_OPEN` by one text pass. |
 | Envoy `ext_proc` | Headers phase: headers. Body phase: any JSON root. |
 | `/v1/mcp` | Every member of each call's `params`, strings and object keys, and the `tools/call` tool name. |
 | `/v1/guard/redact` | Only `texts[]`. Nothing else in that body is used or returned. |
@@ -184,7 +184,7 @@ A JSON number is checked for a card number: 13 to 19 digits, a card prefix and a
 is found is replaced by a stand-in, which is a JSON string. By chance, about 3.3% of random ids of 13 to 19
 digits pass that check too. Timestamps do not. To send such an id unchanged, list its key in
 `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. That has no effect inside an Anthropic `tool_use` input or
-in a JSON-RPC body.
+in the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider-routes).
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The
 format comes from the path the client called, never from the body. The places of one format apply on that
@@ -224,15 +224,34 @@ numbers and go out as sent: only a card number is replaced. A long random `seed`
 format's own `seed` above is safe; a `seed` under another provider's path (`options.seed` or
 `generationConfig.seed` on the chat route) is not.
 
-In a JSON-RPC body on a provider route the places are the tool schemas in a `tools/list` result and in
-`sampling/createMessage`, `requestedSchema` in `elicitation/create`, and a plain `id`. An `id` that is a
-string, a number or null and a `method` that is a string are sent as written, also when they hold an email
-address or a card number: the reply has to carry the same id. An object or a list under `id` or `method` is
-scanned like any other.
+In the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider-routes) the places are the
+tool schemas in a `tools/list` result and in `sampling/createMessage`, `requestedSchema` in
+`elicitation/create`, and the `id`.
 
 A card number in any other scanned place is replaced. With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, fields the
 proxy does not recognise are not scanned, numbers included. If a provider defines a seed or a schema elsewhere, a number
 there that looks like a card number is replaced as well.
+
+## JSON-RPC messages on the provider routes
+
+A `POST` body is a JSON-RPC message when it has `"jsonrpc": "2.0"`, a `method` that is a string, a `result` or an
+`error`, and no other members than `id`, `params`, `model` and `stream`. Only `params`, `result` and `error` may
+hold an object or a list. Every other body is read by its request shape, as this page describes, whether or not it
+has a `jsonrpc` member.
+
+A message gets the stateless scan: every string, object key and number in `params`, `result` and `error`, whatever
+`ENABLE_DEEP_PAYLOAD_REDACTION` says. Limits of that scan:
+
+- The `id` and the `method` are sent as written, also when they hold an email address or a card number: the reply
+  has to carry the same id.
+- It does not read files or documents, does not know a password or a key by the name of its field, does not
+  look for the names of participants in a conversation, and does not use a role's own detection profile.
+
+With `SCRUB` or `HMAC` masking, and for a streamed message with `ENABLE_RESPONSE_PII_REDACTION` on, a message gets
+the request walk instead, over every field.
+
+`ENABLE_DEEP_PAYLOAD_REDACTION=false` has no effect on a `POST` body with `"jsonrpc": "2.0"`: fields the proxy does
+not recognise are scanned too, also inside `extra_body`.
 
 ## Token weights
 
