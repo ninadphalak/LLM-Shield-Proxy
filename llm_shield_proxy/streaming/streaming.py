@@ -948,8 +948,7 @@ class SSERehydrationBuffer:
                 start = read.find("![", max(0, end - MAX_HELD_IMAGE), end + 1)
                 if start >= 0 and not still_open:
                     opened = _open_image(mark + restored + after)
-                    if opened:
-                        start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened > 0 else -1
+                    start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened >= 0 else -1
                 # From `start` on no address is finished, so none is cut when the limit is passed.
                 if start >= 0:
                     start = max(0, start - len(mark))
@@ -968,13 +967,17 @@ class SSERehydrationBuffer:
     ) -> int:
         """The first "![" of `read[first:end]` that is not before place `opened` of its restored text, or -1.
 
-        `read` is the buffer, after the "!" sent before it, if any.
+        `first` is the first "![" there, and most often the answer. `read` is the buffer, after the "!" sent before it, if any.
         """
         mark = len(read) - len(self.content_buffer)
-        starts = [match.start() for match in re.finditer(r"!\[", read[:end]) if match.start() >= first]
-        found = bisect.bisect_left(
-            starts, opened, key=lambda at: mark + len(restore(len(read) - at)[0]) if at else 0
-        )
+
+        def place(at: int) -> int:
+            return mark + len(restore(len(read) - at)[0]) if at else 0
+
+        if place(first) >= opened:
+            return first
+        starts = [first + match.start() for match in re.finditer(r"!\[", read[first:end])]
+        found = bisect.bisect_left(starts, opened, key=place)
         return starts[found] if found < len(starts) else -1
 
     def _response_retention_length(self, text: str) -> int:
