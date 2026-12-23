@@ -1,11 +1,12 @@
 """Check that links and version pins in public docs point at something real.
 
-Two failures this catches:
+Three failures this catches:
 
 - A relative link with no file extension. Docusaurus rewrites it to a route, so
   the built site is fine, but it 404s when the page is read as a file on GitHub,
   which is where both READMEs send readers. `npm run build` says nothing about it.
 - A version pin in the docs that does not match the version the package builds as.
+- A metric name in the docs that the proxy does not export.
 
 Kept separate from `test_public_docs_style.py` because the conformance intake runs
 that file by name before committing a results-wall row
@@ -264,3 +265,42 @@ def test_docs_pin_the_version_that_is_being_released() -> None:
             )
 
     assert not failures, "\n" + "\n".join(failures)
+
+
+# A word in the docs that reads as a metric name: one of the proxy's prefixes, or the
+# `_total` ending every Prometheus counter has.
+METRIC_NAME = re.compile(
+    r"\b(?:(?:llm_shield|shield_proxy)_(?!proxy\b)[a-z0-9_]+|[a-z][a-z0-9_]*_total)\b"
+)
+
+
+def _exported_metric_names() -> set[str]:
+    """Every name `/metrics` can show, from the registry the endpoint reads."""
+    from prometheus_client import REGISTRY
+
+    import llm_shield_proxy.engines.ner_plugin  # noqa: F401 - registers its metrics
+    import llm_shield_proxy.observability.metrics  # noqa: F401
+
+    suffixes = {"counter": ("_total",), "histogram": ("", "_bucket", "_count", "_sum"), "gauge": ("",)}
+    return {
+        family.name + suffix
+        for family in REGISTRY.collect()
+        for suffix in suffixes.get(family.type, ("",))
+    }
+
+
+def test_metric_names_in_the_docs_are_exported_by_the_proxy() -> None:
+    """An alert on a name the proxy does not export never fires."""
+    exported = _exported_metric_names()
+    seen = 0
+    failures: list[str] = []
+    for path in _doc_files():
+        text = path.read_text(encoding="utf-8")
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            for name in METRIC_NAME.findall(line):
+                seen += 1
+                if name not in exported:
+                    failures.append(f"{path.relative_to(REPO_ROOT)}:{line_number}: {name}")
+
+    assert seen, "no metric name found in the docs; this check would pass vacuously"
+    assert not failures, "not exported by the proxy:\n" + "\n".join(failures)
