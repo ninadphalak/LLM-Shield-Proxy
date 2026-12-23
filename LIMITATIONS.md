@@ -419,12 +419,22 @@ reports may add narrower constraints; none should imply a broader assurance than
   blocklist, and egress policy before routing tool calls.
 - The URL check on `/v1/mcp` reads URLs the way the common Python clients do, and a tool that uses
   another client can read some forms differently, so a host written in such a form can pass the check
-  and `ALLOWLIST_ONLY` unread. These forms are a URL with no slash after the scheme; a host that
-  starts with a sign; characters that some clients drop, or map to plain letters, before they read
-  the host; braces or trailing punctuation around a host; white space, a tab or a line break inside a
-  host; and a quote or an angle bracket after the host in longer text. A host that is disguised
-  behind a user name in a URL inside longer text is not read; only a value or key that is itself the
-  URL is.
+  and `ALLOWLIST_ONLY` unread. These forms are a host that starts with a sign other than `_`, `-` or
+  a closed brace, or that holds one (`*.example.com`, `$NAME.example.com`, `{x.example.com` without the
+  closing brace), which is taken for a template; white space, a tab or a line break inside a host; and
+  a quote or an angle bracket after the host in longer text. A host that is disguised behind a user
+  name in a URL inside longer text is not read; only a value or key that is itself the URL is.
+- The URL check on `/v1/mcp` never looks up a name from braces or from a range, which curl expands, or a
+  name without a dot after a sign, because such text mostly is a template (`https://{self.host}/`,
+  `https://__HOST__/`). Such a name passes also when it has a private address. Denied
+  addresses, `localhost` or a name that ends in `.localhost`, and the metadata names of Google Cloud are
+  refused there; with `ALLOWLIST_ONLY` so is a name with a
+  dot from a list or a range, but not a single name in braces. A number in braces that names `0.0.0.0`
+  or another address in `0.0.0.0/8` passes, as in `https://{0}/`.
+- A name with a dot that starts with a sign (`http://_x.example.com/`), or that only some clients read
+  because they map characters, passes the URL check on `/v1/mcp` when DNS says that it does not exist. A
+  name that is created between the check and the call is not caught. The mapping follows the Unicode
+  tables of the installed `idna` package, so a character newer than those tables is not mapped.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a scan failure is always refused (`HTTP 503`): unlike the HTTP listener,
