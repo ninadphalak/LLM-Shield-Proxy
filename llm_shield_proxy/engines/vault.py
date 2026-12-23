@@ -828,8 +828,8 @@ class Vault:
             # detectors take for part of a value counts, and that is the line above.
             return False
         # A plain word, such as a name: "Mark" is part of "Markéting", not of "для Markа".
-        latin = unicodedata.name(edge, "").startswith("LATIN")
-        return not latin or touching.isdecimal() or unicodedata.name(touching, "").startswith("LATIN")
+        edge_name, *names = (unicodedata.name(c, "") for c in (edge, touching, neighbour))
+        return not edge_name.startswith("LATIN") or touching.isdecimal() or any(n.startswith("LATIN") for n in names)
 
     def _is_boundary_safe_chars(self, before: str, after: str, token: str) -> bool:
         """Whether `token` stands alone between these two characters ('' at an edge of the text)."""
