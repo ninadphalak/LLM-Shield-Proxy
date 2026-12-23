@@ -39,7 +39,7 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-**Anthropic**
+**Anthropic** (remove the first container with `docker rm -f shield` before you start this one)
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
@@ -83,6 +83,7 @@ image built from that commit. A stand-in plays the provider, so CI can check wha
 
 This starts the proxy and sends it prompts full of synthetic emails, SSNs, card numbers and API
 keys. The checker plays the model provider, so it sees exactly what would have left your network.
+Remove the container of an earlier run first.
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
