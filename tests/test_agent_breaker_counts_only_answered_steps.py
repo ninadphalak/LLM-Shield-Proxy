@@ -358,22 +358,34 @@ def test_an_identical_tool_step_is_refused_in_every_api_shape(proxy, stub, shape
     assert len(stub.requests) == 4
 
 
-def test_a_stream_in_the_messages_format_counts_when_it_is_complete(proxy, stub, store):
-    events = [
-        {"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant", "content": []}},
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
-        {"type": "content_block_stop", "index": 0},
-        {"type": "message_stop"},
-    ]
+MESSAGES_STREAM = [
+    {"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant", "content": []}},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+    {"type": "message_stop"},
+]
+OVERLOADED = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+
+
+@pytest.mark.parametrize("converted", [False, True], ids=["native", "converted"])
+@pytest.mark.parametrize(
+    "events, last",
+    [(MESSAGES_STREAM, 429), ([*MESSAGES_STREAM[:3], OVERLOADED], 200), (MESSAGES_STREAM[:3], 200)],
+    ids=["complete", "error", "cut"],
+)
+def test_a_stream_in_the_messages_format_counts_when_it_is_complete(proxy, stub, events, last, converted):
+    """Read as Messages events, and as chat chunks when the proxy converts the request."""
     frames = [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
 
     async def reply(conn: StubConnection) -> None:
-        await _stream(conn, *frames)
+        await _stream(conn, *frames, whole=False)
 
     stub.reset(reply)
-    path, body = AGENT_STEPS["messages-api"]
-    assert _statuses(proxy, [{**body, "stream": True}] * 3, path=path) == [200, 200, 429]
+    path, body = (CHAT, _tool_step()) if converted else AGENT_STEPS["messages-api"]
+    headers = {"X-Shield-Provider": "anthropic"} if converted else {}
+    assert _statuses(proxy, [{**body, "stream": True}] * 3, path=path, **headers) == [200, 200, last]
 
 
 def test_a_client_that_leaves_at_the_end_marker_is_still_counted(proxy, stub, store):

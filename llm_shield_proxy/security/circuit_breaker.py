@@ -316,8 +316,15 @@ _STREAM_ERROR = re.compile(
     rb'^(?:event: ?(?:error|response\.failed)|(?:data: ?)?\{ ?"error": ?[{"]|data: ?\{ ?"type": ?"(?:error|response\.failed)")',
     re.MULTILINE,
 )
-_STREAM_END = re.compile(
-    rb'"finish_reason": ?"(?!error")|"finishReason": ?"|"done": ?true|"type": ?"(?:message_stop|response\.(?:completed|incomplete))"'
+# One pattern per marker: each starts with fixed text, which `re` finds fast in a large chunk.
+_STREAM_ENDS = tuple(
+    re.compile(marker)
+    for marker in (
+        rb'"finish_reason": ?"(?!error")',
+        rb'"finishReason": ?"',
+        rb'"done": ?true',
+        rb'"type": ?"(?:message_stop|response\.(?:completed|incomplete))"',
+    )
 )
 _DONE_LINE = re.compile(rb"^data: ?\[DONE\]", re.MULTILINE)
 
@@ -337,8 +344,10 @@ class StreamAnswer:
         """Called with each chunk before the client gets it: a client may leave right after the end."""
         if self._ticket is None:
             return
-        if _STREAM_ERROR.search(chunk):
+        if (b"error" in chunk or b"response.failed" in chunk) and _STREAM_ERROR.search(chunk):
             self._ticket = None
-        elif _STREAM_END.search(chunk) or (self._done_line_counts and _DONE_LINE.search(chunk)):
+        elif any(end.search(chunk) for end in _STREAM_ENDS) or (
+            self._done_line_counts and b"[DONE]" in chunk and _DONE_LINE.search(chunk)
+        ):
             ticket, self._ticket = self._ticket, None
             await record_step_answered(ticket)
