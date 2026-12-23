@@ -322,7 +322,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway that speaks the OpenAI format keep
   that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
-  client sees the stand-in, not the original.
+  client sees the stand-in, not the original. With synthetic stand-ins, the default, that is a
+  made-up address or phone number that looks real, so a support address in the prompt reaches the
+  customer as another one. List your own contact details in `REDACTION_ALLOW_VALUES`, or set
+  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, whoever reads the reply can get any value of the
+  system prompt, and a text in a retrieved document can ask the model for one. Use it only
+  when the prompt holds no other person's data.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
   every provider: Cohere, Bedrock and a provider this proxy does not know included. On a method
   other than POST, the reply is restored only when the request body carried values, as before.
