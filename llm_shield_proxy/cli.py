@@ -8,6 +8,7 @@ assessment artifacts.
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
 import sys
 import urllib.error
@@ -511,7 +512,7 @@ def benchmark_main(argv: Optional[Sequence[str]] = None) -> int:
 # The list's signup URL. Keep it equal to SECURITY_LIST_FORM_URL in
 # website/docusaurus.config.ts: both are the one signup URL, and a test checks they match.
 # Empty means no list is set up, and `subscribe` prints the other routes instead.
-SECURITY_LIST_SIGNUP_URL = ""
+SECURITY_LIST_SIGNUP_URL = "https://buttondown.com/api/emails/embed-subscribe/ninadphalak"
 
 SECURITY_ANNOUNCEMENTS_PAGE = "https://llmshieldproxy.com/docs/security-announcements"
 RELEASES_FEED = "https://github.com/ninadphalak/LLM-Shield-Proxy/releases.atom"
@@ -651,7 +652,7 @@ def subscribe_main(argv: Optional[Sequence[str]] = None) -> int:
             status = response.status
     except urllib.error.HTTPError as exc:
         status = exc.code
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         print(f"Could not reach the list: {exc.__class__.__name__}. Nothing was confirmed.\n", file=sys.stderr)
         print(_no_signup_routes(), file=sys.stderr)
         return 1
