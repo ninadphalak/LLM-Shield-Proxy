@@ -118,6 +118,39 @@ jobs:
             exit 1
           fi
 
+  lowest-python:
+    name: Patterns on the lowest supported Python (3.11.0)
+    # The matrix above runs the newest 3.11. `requires-python` allows every 3.11, so this runs the
+    # first. ubuntu-24.04 is named because actions/setup-python has no 3.11.0 for the image that
+    # ubuntu-latest now stands for.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.11.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11.0"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./pii-leak-benchmark
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio pytest-httpx pytest-mock hypothesis==6.177.1
+          pip install -e .
+
+      - name: Run the pattern, URL check, vault and detector tests
+        run: |
+          python -c "import sys; print(sys.version); assert sys.version_info[:3] == (3, 11, 0)"
+          pytest -q tests/test_patterns_on_every_python.py tests/test_egress_guard.py \
+            tests/test_mcp_url_hosts_only_some_clients_read.py tests/test_mcp_url_host_a_client_would_call.py \
+            tests/test_vault.py tests/test_streaming_lexer_regex_injection.py tests/test_pii_engine.py \
+            tests/test_overlapping_detections.py tests/test_international_pii_regressions.py
+
   container-tests:
     name: Out-of-the-Box Container & Wheel Tests
     runs-on: ubuntu-latest

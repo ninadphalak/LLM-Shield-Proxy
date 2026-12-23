@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import io
 import logging
 import os
 import re
@@ -15,10 +16,10 @@ import threading
 import types
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Optional, Set
+from typing import Any, Literal, NamedTuple, Optional, Set, cast
 
 from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 _config_reload_lock: threading.Lock = threading.Lock()
@@ -189,6 +190,40 @@ def _existing_files(paths: list[str]) -> list[str]:
     """Absolute paths of the files that exist, in order, without repeats."""
     found = [os.path.abspath(path) for path in paths if path and os.path.isfile(path)]
     return list(dict.fromkeys(found))
+
+
+def _env_file_paths(has_yaml: bool) -> list[str]:
+    """The .env files a load reads, in order: a later one wins. Without config.yaml the nearest
+    .env above the working directory is one of them."""
+    paths = [_ENV_FILE_PATH, ".env"]
+    if not has_yaml:
+        try:
+            from dotenv import find_dotenv
+
+            found = find_dotenv(usecwd=True)
+            if found:
+                paths.append(found)
+        except Exception:  # nosec B110 noqa: S110
+            pass
+    return paths
+
+
+# While a reload builds the new settings: the content of the .env files, in order. The files are
+# then not opened again, so what was compared is what is applied, and a deleted file still counts.
+_env_file_contents: contextvars.ContextVar[Optional[list[bytes]]] = contextvars.ContextVar(
+    "env_file_contents", default=None
+)
+
+
+def _parse_env_files(contents: list[bytes]) -> dict[str, Optional[str]]:
+    """As pydantic-settings reads the files themselves: UTF-8, names in lower case, a later file wins."""
+    from dotenv import dotenv_values
+
+    values: dict[str, Optional[str]] = {}
+    for content in contents:
+        parsed = dotenv_values(stream=io.StringIO(content.decode("utf-8"), newline=None))
+        values.update((name.lower(), value) for name, value in parsed.items())
+    return values
 
 
 def _file_that_sets(name: str, config_path: Optional[str], env_files: list[str]) -> str:
@@ -966,9 +1001,10 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Values that only look like a detected type: the user and host of a URL with a "
-            "port on a private host name ('postgres://app@db.internal:5432'), a bare run of "
-            "nine digits, two groups of four digits, and a card-shaped number with no issuer "
-            "prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
+            "port on a private host name ('postgres://app@db.internal:5432'), an ordinary "
+            "number of 7 to 13 digits that is no US or Canadian phone number and starts with "
+            "no trunk 0 ('1204500'), two groups of four digits, and a card-shaped number with "
+            "no issuer prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
             "(default) sends them unchanged in request text. True replaces them, as 1.12.0 "
             "did; set it where 'dddd dddd' is a local phone number (Hong Kong, Singapore)."
         ),
@@ -1126,11 +1162,11 @@ class Settings(BaseSettings):
     ENABLE_AGENT_BREAKER: bool = Field(
         default=True,
         description=(
-            "Answer 429 when one session sends the same step AGENT_BREAKER_THRESHOLD times in a "
-            "row. Settable per role in policies.yaml. False keeps no breaker state at all."
+            "Answer 429 when one session sends the same agent step AGENT_BREAKER_THRESHOLD times "
+            "in a row and the provider answered the ones before. Settable per role in policies.yaml. False keeps no breaker state at all."
         ),
     )
-    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="Consecutive duplicate turns before tripping")
+    AGENT_BREAKER_THRESHOLD: int = Field(default=3, description="How many times in a row a step may be sent before it is refused")
     AGENT_BREAKER_ALLOW_CLIENT_BYPASS: bool = Field(
         default=False,
         description=(
@@ -1331,7 +1367,7 @@ class Settings(BaseSettings):
 
     # Dynamic Policies
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
-    POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check policies file")
+    POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check the policies file, config.yaml and .env")
     OPA_URL: Optional[str] = Field(default=None, description="Enterprise OPA server URL for RBAC")
     RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="TTL for stale-while-revalidate RBAC cache")
     MCP_EMPTY_ALLOWLIST_MODE: Literal["DENY_ALL", "BLOCKLIST_ONLY"] = Field(
@@ -1353,6 +1389,13 @@ class Settings(BaseSettings):
     _policies_problem: str = ""  # why the last reload changed nothing, so it is logged once
     _canary_token_generated: bool = False
     _settings_files_read: tuple[str, ...] = ()  # paths only, for the start-up summary
+    # The settings files found at start (path -> content), and no other file, are read again.
+    # None: these settings come from no file, and none is looked at.
+    _watched_files: Optional[dict[str, bytes]] = None  # as last seen, also when it was rejected
+    _applied_files: dict[str, bytes] = {}  # as in force
+    _config_path_at_start: str = ""  # config.yaml and .env of the working folder at start, absolute: a later
+    _dotenv_path_at_start: str = ""  # change of the working folder does not change which file is which
+    _file_notes: dict[str, str] = {}  # what was last logged about a file that is not read
     _initial_load_problem: str = ""  # a file the first reload() rejected; see reload()
 
     # Assignment validation is intentionally disabled. Configuration-file values
@@ -1475,6 +1518,84 @@ class Settings(BaseSettings):
         """Allows direct mutation of valid virtual keys set for testing/dynamic configuration."""
         self._valid_virtual_keys_set = frozenset(keys)
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        contents = _env_file_contents.get()
+        if contents is not None:
+            cast(Any, dotenv_settings).env_vars = _parse_env_files(contents)
+        return init_settings, env_settings, dotenv_settings, file_secret_settings
+
+    def watch_settings_files(self) -> None:
+        """Take the files a load reads now as the ones read_changed_files() looks at from here on."""
+        self._config_path_at_start, self._dotenv_path_at_start = os.path.abspath("config.yaml"), os.path.abspath(".env")
+        config = _existing_files(["config.yaml"])
+        files: dict[str, bytes] = {}
+        for path in config + _existing_files(_env_file_paths(bool(config))):
+            try:
+                files[path] = Path(path).read_bytes()
+            except OSError:
+                files[path] = b""  # the load that follows reports it
+        self._watched_files, self._applied_files, self._file_notes = files, files, {}
+
+    def read_changed_files(self) -> Optional["_ChangedSettings"]:
+        """The settings a changed config.yaml or .env file gives, or None. Changes nothing in force.
+
+        Slow when a file changed (it validates every setting): call it off the event loop, and
+        pass the result to apply_changed_files() on it. By content, as for policies.yaml: a new
+        file renamed over the old one, a symbolic link that points elsewhere and a restored older
+        file all count. Only files found at start are read. While one is gone or unreadable, what
+        was last applied from it stays in force. Each such state is logged once.
+        """
+        watched = self._watched_files
+        if watched is None:
+            return None
+        now: dict[str, bytes] = {}
+        notes: dict[str, str] = {}
+        for path in watched:
+            if not os.path.isfile(path):
+                notes[path] = "is gone. What was last applied from it stays in force until it is back or the proxy restarts."
+                continue
+            try:
+                now[path] = Path(path).read_bytes()
+            except OSError as exc:
+                notes[path] = f"cannot be read ({type(exc).__name__}). What was last applied from it stays in force."
+        for path in _existing_files([self._config_path_at_start, self._dotenv_path_at_start]):
+            if path not in watched:
+                notes[path] = "was not there when the proxy started and is not read. Restart the proxy to use it."
+        for path, note in notes.items():
+            if self._file_notes.get(path) != note:
+                logger.warning("Settings file %s %s", path, note)
+        self._file_notes = notes
+
+        changed = [path for path in now if now[path] != watched[path]]
+        if not changed:
+            return None
+        self._watched_files = {**watched, **now}
+        contents = {**self._applied_files, **now}
+        with _config_reload_lock:
+            candidate = self._candidate(initial=False, contents=contents)
+        return _ChangedSettings(candidate, contents, changed) if candidate is not None else None
+
+    def apply_changed_files(self, change: "_ChangedSettings") -> None:
+        """Put the result of read_changed_files() in force. Nothing here waits, so on the event
+        loop no request runs between two of its steps."""
+        with _config_reload_lock:
+            self._install(change.settings)
+        self._applied_files = change.contents
+        # uvicorn.error has a handler under the default log config; this module's logger does not.
+        logging.getLogger("uvicorn.error").info(
+            "Settings reloaded after a change in %s. Client keys accepted: %d",
+            ", ".join(f"{p} (sha256 {hashlib.sha256(change.contents[p]).hexdigest()[:8]})" for p in change.changed),
+            len(self._valid_virtual_keys_set),
+        )
+
     def reload(self, *, initial: bool = False) -> None:
         """Rebuild configuration from its sources as one validated, all-or-nothing swap.
 
@@ -1489,112 +1610,131 @@ class Settings(BaseSettings):
         refuse to start with it (see core/startup_checks.py).
         """
         with _config_reload_lock:
-            yaml_overrides: dict[str, Any] = {}
-            field_names = type(self).model_fields
-            config_path = "config.yaml"
-            has_yaml = os.path.exists(config_path)
-            # The files the first Settings() reads; a rejected reload keeps only these.
-            base_files = _existing_files([_ENV_FILE_PATH, ".env"])
-            if has_yaml:
-                try:
-                    import yaml
+            candidate = self._candidate(initial=initial)
+            if candidate is not None:
+                self._install(candidate)
 
+    def _candidate(self, *, initial: bool, contents: Optional[dict[str, bytes]] = None) -> Optional["Settings"]:
+        """The settings the files give, validated and not in force yet; None when rejected.
+
+        The files are read from disk, or taken from `contents` (path -> content).
+        """
+        yaml_overrides: dict[str, Any] = {}
+        field_names = type(self).model_fields
+        config_path = "config.yaml"
+        if contents is None:
+            has_yaml = os.path.exists(config_path)
+        else:
+            config_path = self._config_path_at_start
+            has_yaml = config_path in contents
+        # The files the first Settings() reads; a rejected reload keeps only these.
+        base_files = _existing_files([_ENV_FILE_PATH, ".env"])
+        if has_yaml:
+            try:
+                import yaml
+
+                if contents is None:
                     with open(config_path, "r", encoding="utf-8") as f:
                         yaml_config = yaml.safe_load(f)
-                except Exception as exc:
-                    # Do not log the exception text: it may quote raw operator values.
-                    self._rejected(
-                        initial,
-                        base_files,
-                        f"Settings file {os.path.abspath(config_path)} could not be read "
-                        f"({type(exc).__name__}). Fix the file or remove it.",
-                        "Rejected configuration reload: config.yaml is unreadable (%s)",
-                        type(exc).__name__,
-                    )
-                    return
-                if yaml_config is None:
-                    yaml_config = {}  # An empty file means no overrides.
-                if not isinstance(yaml_config, dict):
-                    logger.warning("config.yaml top level is not a mapping; applying no config.yaml overrides")
-                    yaml_config = {}
-                for k, v in yaml_config.items():
-                    attr_name = str(k).upper()
-                    # null leaves the key to its env/default value, like a deleted line.
-                    if attr_name in field_names and v is not None:
-                        yaml_overrides[attr_name] = v
-
-            # Same dotenv files as a fresh Settings(); without config.yaml the nearest
-            # .env above the working directory is also read, as reload() always did.
-            env_files: list[str] = [_ENV_FILE_PATH, ".env"]
-            if not has_yaml:
-                try:
-                    from dotenv import find_dotenv
-
-                    found = find_dotenv(usecwd=True)
-                    if found:
-                        env_files.append(found)
-                except Exception:  # nosec B110 noqa: S110
-                    pass
-
-            def source(name: str) -> str:
-                return _file_that_sets(name, config_path if name in yaml_overrides else None, env_files)
-
-            try:
-                candidate = type(self)(_env_file=tuple(env_files), **yaml_overrides)  # type: ignore[call-arg]
+                else:
+                    yaml_config = yaml.safe_load(contents[config_path].decode("utf-8"))
             except Exception as exc:
-                # Keep the last-known-good live state. Log field names only, never input.
-                locs = ""
-                line = f"Settings were not applied ({type(exc).__name__})."
-                errors = getattr(exc, "errors", None)
-                if callable(errors):
-                    try:
-                        error_list: Any = errors(include_input=False)
-                        # The setting's name only: a deeper part can be a key inside its value.
-                        locs = ", ".join(str((e.get("loc") or ("",))[0]) for e in error_list)
-                        line = _rejected_file_line(error_list, source, has_yaml, config_path, env_files, base_files)
-                    except Exception:  # nosec B110 noqa: S110
-                        locs = ""
-                self._rejected(initial, base_files, line, "Rejected configuration reload (%s) %s", type(exc).__name__, locs)
-                return
+                # Do not log the exception text: it may quote raw operator values.
+                self._rejected(
+                    initial,
+                    base_files,
+                    f"Settings file {os.path.abspath(config_path)} could not be read "
+                    f"({type(exc).__name__}). Fix the file or remove it.",
+                    "Rejected configuration reload: config.yaml is unreadable (%s)",
+                    type(exc).__name__,
+                )
+                return None
+            if yaml_config is None:
+                yaml_config = {}  # An empty file means no overrides.
+            if not isinstance(yaml_config, dict):
+                logger.warning("config.yaml top level is not a mapping; applying no config.yaml overrides")
+                yaml_config = {}
+            for k, v in yaml_config.items():
+                attr_name = str(k).upper()
+                # null leaves the key to its env/default value, like a deleted line.
+                if attr_name in field_names and v is not None:
+                    yaml_overrides[attr_name] = v
 
-            # A reload never installs a key the startup check would refuse. The running key
-            # stays; the reason is logged, never the key.
-            if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
-                from llm_shield_proxy.security.key_strength import KEY_GENERATION_COMMAND, encryption_key_problem
+        # Same dotenv files as a fresh Settings(); without config.yaml the nearest
+        # .env above the working directory is also read, as reload() always did.
+        if contents is None:
+            env_files = _env_file_paths(has_yaml)
+        else:
+            env_files = [path for path in contents if path != config_path]
 
-                reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
-                if reason:
-                    # At import this line is the start-up refusal, so it carries what the key
-                    # check would add: the generation command and any removed setting still set.
-                    leftovers = removed_settings_text(_existing_files(env_files + ([config_path] if has_yaml else [])))
-                    self._rejected(
-                        initial,
-                        base_files,
-                        f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
-                        f"Fix SHIELD_ENCRYPTION_KEY in that file (generate a key with: {KEY_GENERATION_COMMAND}) "
-                        f"or remove it from the file. {leftovers}".rstrip(),
-                        "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
-                        reason,
-                    )
-                    return
+        def source(name: str) -> str:
+            return _file_that_sets(name, config_path if name in yaml_overrides else None, env_files)
 
-            # A token generated at startup stays stable across reloads unless one is configured.
-            if candidate._canary_token_generated and self._canary_token_generated and self.CANARY_TOKEN:
-                candidate.CANARY_TOKEN = self.CANARY_TOKEN
+        token = _env_file_contents.set(None if contents is None else [contents[path] for path in env_files])
+        try:
+            on_disk = tuple(env_files) if contents is None else None
+            candidate = type(self)(_env_file=on_disk, **yaml_overrides)  # type: ignore[call-arg]
+        except Exception as exc:
+            # Keep the last-known-good live state. Log field names only, never input.
+            locs = ""
+            line = f"Settings were not applied ({type(exc).__name__})."
+            errors = getattr(exc, "errors", None)
+            if callable(errors):
+                try:
+                    error_list: Any = errors(include_input=False)
+                    # The setting's name only: a deeper part can be a key inside its value.
+                    locs = ", ".join(str((e.get("loc") or ("",))[0]) for e in error_list)
+                    line = _rejected_file_line(error_list, source, has_yaml, config_path, env_files, base_files)
+                except Exception:  # nosec B110 noqa: S110
+                    locs = ""
+            self._rejected(initial, base_files, line, "Rejected configuration reload (%s) %s", type(exc).__name__, locs)
+            return None
+        finally:
+            _env_file_contents.reset(token)
 
-            # Every operation that can reject input happened above. Replacing the
-            # field dictionary prevents requests from observing a partially applied
-            # state and preserves the Settings object's identity for importers.
-            object.__setattr__(self, "__dict__", candidate.__dict__)
-            # Which settings a source set (model_fields_set) is kept apart from __dict__.
-            # Without this it stayed the first load's, and a setting made only in
-            # config.yaml or a parent-folder .env did not count as set (ext_proc start-up).
-            object.__setattr__(self, "__pydantic_fields_set__", set(candidate.model_fields_set))
-            self._canary_token_generated = candidate._canary_token_generated
-            self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
-            self._settings_files_read = tuple(
-                _existing_files(env_files + ([config_path] if has_yaml else []))
-            )
+        # A reload never installs a key the startup check would refuse. The running key
+        # stays; the reason is logged, never the key.
+        if candidate.SHIELD_ENCRYPTION_KEY != self.SHIELD_ENCRYPTION_KEY:
+            from llm_shield_proxy.security.key_strength import KEY_GENERATION_COMMAND, encryption_key_problem
+
+            reason = encryption_key_problem(candidate.SHIELD_ENCRYPTION_KEY)
+            if reason:
+                # At import this line is the start-up refusal, so it carries what the key
+                # check would add: the generation command and any removed setting still set.
+                leftovers = removed_settings_text(_existing_files(env_files + ([config_path] if has_yaml else [])))
+                self._rejected(
+                    initial,
+                    base_files,
+                    f"{_not_applied(source('SHIELD_ENCRYPTION_KEY'))}: its SHIELD_ENCRYPTION_KEY {reason}. "
+                    f"Fix SHIELD_ENCRYPTION_KEY in that file (generate a key with: {KEY_GENERATION_COMMAND}) "
+                    f"or remove it from the file. {leftovers}".rstrip(),
+                    "Rejected configuration reload: the new SHIELD_ENCRYPTION_KEY %s",
+                    reason,
+                )
+                return None
+
+        # A token generated at startup stays stable across reloads unless one is configured.
+        if candidate._canary_token_generated and self._canary_token_generated and self.CANARY_TOKEN:
+            candidate.CANARY_TOKEN = self.CANARY_TOKEN
+
+        candidate._settings_files_read = tuple(
+            _existing_files(env_files + ([config_path] if has_yaml else []))
+        )
+        return candidate
+
+    def _install(self, candidate: "Settings") -> None:
+        """Put a validated candidate in force."""
+        # Every operation that can reject input happened in _candidate(). Replacing the
+        # field dictionary prevents requests from observing a partially applied
+        # state and preserves the Settings object's identity for importers.
+        object.__setattr__(self, "__dict__", candidate.__dict__)
+        # Which settings a source set (model_fields_set) is kept apart from __dict__.
+        # Without this it stayed the first load's, and a setting made only in
+        # config.yaml or a parent-folder .env did not count as set (ext_proc start-up).
+        object.__setattr__(self, "__pydantic_fields_set__", set(candidate.model_fields_set))
+        self._canary_token_generated = candidate._canary_token_generated
+        self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
+        self._settings_files_read = candidate._settings_files_read
 
     def use_settings_of(self, other: "Settings") -> None:
         """Take every value of `other` in one swap, as reload() does, and no settings file.
@@ -1606,6 +1746,7 @@ class Settings(BaseSettings):
             self._canary_token_generated = other._canary_token_generated
             self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
             self._settings_files_read = ()
+            self._watched_files = None  # these settings come from no file
             self._initial_load_problem = ""
 
     def _rejected(self, initial: bool, base_files: list[str], line: str, log_text: str, *log_args: Any) -> None:
@@ -1743,6 +1884,12 @@ class _BaseSettingsView(Mapping):
         return len(vars(self._base))
 
 
+class _ChangedSettings(NamedTuple):
+    settings: Settings
+    contents: dict[str, bytes]
+    changed: list[str]
+
+
 class DynamicSettingsProxy:
     """ContextVar-backed proxy for supported per-tenant configuration overrides."""
     def __init__(self, base_settings: Settings):
@@ -1762,5 +1909,6 @@ class DynamicSettingsProxy:
         setattr(self._base, name, value)
 
 _global_settings = Settings()
+_global_settings.watch_settings_files()  # before reload() reads them, so no change is missed
 _global_settings.reload(initial=True)
 settings = DynamicSettingsProxy(_global_settings)

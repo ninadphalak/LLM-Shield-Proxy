@@ -42,6 +42,10 @@ _FOUNDRY_HOST_SUFFIX = ".services.ai.azure.com"
 # answer and /v1/guard/* all use this list.
 KEY_HEADERS = (BEARER, "x-api-key", GEMINI_KEY_HEADER, AZURE_KEY_HEADER)
 _OTHER_KEY_HEADERS = KEY_HEADERS[1:]
+# The header for a proxy key only. When it has a value, that value is the client's key on every
+# route and KEY_HEADERS are not read, so `Authorization` is free for the token of the agent
+# identity check. The request scan removes it, like every X-Shield-* header, before forwarding.
+VIRTUAL_KEY_HEADER = "x-shield-virtual-key"
 
 
 def provider_key_header(host: Optional[str], path: str) -> str:
