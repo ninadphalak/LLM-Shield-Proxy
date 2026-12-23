@@ -21,6 +21,7 @@ from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
+from llm_shield_proxy.engines.json_text import JsonReader, keep_reply_json, number_start
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
@@ -275,8 +276,13 @@ def _is_own_token(matched_text: str, known: Any) -> bool:
     return matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known
 
 
-def redact_model_originated_text(text: str, vault: "Vault", raise_on_error: bool = False) -> str:
+def redact_model_originated_text(
+    text: str, vault: "Vault", raise_on_error: bool = False, before: Optional[JsonReader] = None
+) -> str:
     """Redact PII the model produced, leaving this vault's own tokens alone.
+
+    In JSON text a marker at a number's place is written as a string, so the text stays JSON.
+    `before` has read the text that came before this piece of a stream.
 
     A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
 
@@ -305,13 +311,18 @@ def redact_model_originated_text(text: str, vault: "Vault", raise_on_error: bool
     def _apply(source: str, found: list) -> str:
         # Built in one pass from the spans, which are sorted and do not overlap. Splicing
         # each marker into a list of characters was quadratic in the number of matches.
+        markers = [
+            (start, end, f"[{entity_type}_REDACTED]")
+            for start, end, entity_type, matched_text in found
+            if not _is_own_token(matched_text, known)
+        ]
+        if not markers:
+            return source
         pieces: List[str] = []
         cursor = 0
-        for start, end, entity_type, matched_text in found:
-            if _is_own_token(matched_text, known):
-                continue
+        for start, end, marker in keep_reply_json(source, markers, before or JsonReader()):
             pieces.append(source[cursor:start])
-            pieces.append(f"[{entity_type}_REDACTED]")
+            pieces.append(marker)
             cursor = end
         pieces.append(source[cursor:])
         return "".join(pieces)
@@ -916,6 +927,8 @@ class SSERehydrationBuffer:
         # reply.
         self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
+        # The model's text already sent, read as JSON (response redaction only).
+        self._json = JsonReader()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
         # JSON event per piece, so the raw-bytes check upstream of this never sees it
@@ -991,6 +1004,8 @@ class SSERehydrationBuffer:
             self._sent_end = text_to_keep(sent, self.vault.json_text)
             if len(self._sent_end) > 2 * MAX_OWN_URL:
                 self._sent_end = without_middle(self._sent_end, text_before_next(sent), self.vault.json_text)
+        if settings.ENABLE_RESPONSE_PII_REDACTION:
+            self._json.read(self.content_buffer[:consumed])
         self.content_buffer = self.content_buffer[consumed:]
         return restored
 
@@ -1032,6 +1047,8 @@ class SSERehydrationBuffer:
         # digit run or encoded blob still growing) would otherwise pin the cut at its start,
         # and the buffer, and the rescan of it on every event, would grow with the stream.
         floor = max(0, len(text) - 2 * window)
+        # A marker at a JSON number's place takes the place of the whole number, sign included.
+        is_json = self._json.goes_on_as_json(text)
         moved = True
         while moved:
             moved = False
@@ -1039,11 +1056,14 @@ class SSERehydrationBuffer:
                 if floor <= start < cut < end:
                     cut = start
                     moved = True
+            if is_json and (start := number_start(text, cut, floor)) < cut:
+                cut = start
+                moved = True
         return len(text) - cut
 
-    def _redact_model_originated(self, text: str) -> str:
+    def _redact_model_originated(self, text: str, before: Optional[JsonReader] = None) -> str:
         """Delegate to the module-level scanner so the non-streaming path can reuse it."""
-        return redact_model_originated_text(text, self.vault)
+        return redact_model_originated_text(text, self.vault, before=before)
 
     def _calculate_retention_length(self, text: str) -> int:
         """Calculates the minimum trailing retention boundary needed for text."""
@@ -1145,7 +1165,7 @@ class SSERehydrationBuffer:
                 scanned_to = len(self.content_buffer) - retention_length
                 if scanned_to > 0:
                     self.content_buffer = (
-                        self._redact_model_originated(self.content_buffer[:scanned_to])
+                        self._redact_model_originated(self.content_buffer[:scanned_to], self._json)
                         + self.content_buffer[scanned_to:]
                     )
 
@@ -1176,6 +1196,7 @@ class SSERehydrationBuffer:
                 else:
                     emitted = self.content_buffer[:-retention_length]
                     self.content_buffer = self.content_buffer[-retention_length:]
+                    self._json.read(emitted)
                     emitted_parts.append(emitted)
 
         if is_final and self.is_holding:
@@ -1185,7 +1206,7 @@ class SSERehydrationBuffer:
             # This holds on the final call too: a caller that passes its last text with
             # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
             if settings.ENABLE_RESPONSE_PII_REDACTION:
-                self.content_buffer = self._redact_model_originated(self.content_buffer)
+                self.content_buffer = self._redact_model_originated(self.content_buffer, self._json)
             if one_pass:
                 emitted_parts.append(self._restore_start(0, is_final=True))
             else:
@@ -1193,6 +1214,7 @@ class SSERehydrationBuffer:
             self.content_buffer = ""
         if is_final:
             self._sent_end = self._mark = ""
+            self._json = JsonReader()
 
         return "".join(emitted_parts)
 
