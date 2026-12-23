@@ -1385,8 +1385,8 @@ class VaultStore:
 #   t:<token>  -> "<r|w>:<entity type>:<value>". The claim, written with HSETNX, so
 #                 exactly one value ever owns a token. r = restorable, w = one-way.
 #   c:<type>   -> last structural-tag number handed out for that entity type (HINCRBY).
-#   u:<url>    -> when the caller sent this URL (see reply_urls.OwnUrls), since 1.13.0. An
-#                 earlier version leaves the field alone.
+#   u:<url>    -> when the caller sent this URL (see reply_urls.OwnUrls). A
+#                 version that does not know the field leaves it alone.
 #   n          -> entries in the session (restorable and one-way), counted atomically
 #                 with HINCRBY before a claim is written. VAULT_MAX_ENTRIES_PER_SESSION is
 #                 enforced against this count, so it holds across requests and replicas.

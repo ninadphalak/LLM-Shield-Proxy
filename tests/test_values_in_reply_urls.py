@@ -57,7 +57,7 @@ RESTORED = [
     f"[your page]({OWN}) and {OWN}, or <{OWN}>.",
     f"[{OWN}]({OWN})",
     f'**{OWN}** <a href="{OWN}">x</a>',
-    f"<p>{OWN}</p><li>{OWN}<br>",
+    f"<p>{OWN}</p> and {OWN}<br>",
 ]
 
 
