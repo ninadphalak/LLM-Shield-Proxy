@@ -340,9 +340,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   a placeholder.
   The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
   the values.
-- The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
-  apply this rule to a URL that goes on from one event to the next. Use the HTTP proxy for streamed
-  replies.
+- The Envoy `ext_proc` listener reads a streamed reply as events, with the same reader as the HTTP
+  proxy. An event in which a value is restored is written again, so the spaces in its JSON can
+  differ from the provider's. Any other reply, also a Gemini reply that arrives as one JSON array,
+  is restored there as one JSON text.
 - A URL is read within one text field. One that starts in one content block or field of a reply and
   goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
