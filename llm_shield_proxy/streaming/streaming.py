@@ -811,7 +811,8 @@ def restore_past_windows(
 def drain_window(window: "SSERehydrationBuffer") -> str:
     """The text a window still holds, at the end of its channel.
 
-    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins.
+    If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins, after the same check of
+    its images that restored text gets.
     """
     try:
         return window.process_delta_text("", is_final=True)
@@ -823,10 +824,11 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text, image, _mark = window.held
+        text, image, mark = window.held
         window.held = ("", "", "")
         window.forget_sent()
-        return window.vault.block_image_exfiltration(image + text) if image else text
+        check = getattr(window.vault, "block_image_exfiltration", None)
+        return check(mark + image + text)[len(mark) :] if check else text
 
 
 class _BoundedOutputCoalescer:
