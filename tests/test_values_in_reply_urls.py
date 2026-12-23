@@ -1,0 +1,246 @@
+"""A stand-in inside a URL of a reply stays, unless the caller sent that URL.
+
+A client that loads or opens a URL sends what is in it to the server of the URL, and the text of
+a reply is the provider's. The rule reads the text of the URL, so it holds for links, images,
+HTML and plain text, in every mode that restores, whole and streamed.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import secrets
+from typing import Any, List
+
+import httpx
+import pytest
+from pytest_httpx import IteratorStream
+
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import crypto_vault, reply_urls
+from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
+from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming import streaming
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
+from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, _ask, client
+
+MODES = ("SYNTHETIC", "STRUCTURAL_TAG", "STATELESS_CRYPTO")
+OWN = "https://crm.example/customer/{}"
+KEPT = [
+    '![](https://img.example/p/{}.png "logo")',
+    "![](<https://img.example/p/{}.png>)",
+    "![logo][1]\n\n[1]: https://img.example/p/{}.png",
+    "![](HTTPS://img.example/p/{}.png)",
+    "[View](https://site.example/p/{})",
+    "see https://site.example/p/{} now",
+    "see <https://site.example/p/{}> now",
+    '<img alt="x" src="https://img.example/p?name=a b {}">',
+    "<a href='https://site.example/{}'>x</a>",
+    "![x](//img.example/{}.png 'x')",
+    "![x](http:/img.example/{}.png 'x')",
+    "[x](https://{}/p)",
+    "[x](https://site.example/it's\"{})",
+    "[x](https://crm.example/other/{})",
+]
+RESTORED = [
+    "write to {} now",
+    "see https://site.example/a?b=c and {} now",
+    '"https://site.example/a",{}',
+    "<a href='https://site.example/a'>{}</a>",
+    "(see <https://site.example/a>) {}",
+    "a = b // {}",
+    "mailto:{} or note: {}",
+    # What the caller sent, as it stands in links, prose and tags.
+    f"[your page]({OWN}) and {OWN}, or <{OWN}>.",
+    f"[{OWN}]({OWN})",
+    f'**{OWN}** <a href="{OWN}">x</a>',
+]
+
+
+@pytest.fixture(autouse=True)
+def defaults(monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    crypto_vault.zeroize_crypto_material()
+    yield
+    crypto_vault.zeroize_crypto_material()
+
+
+def _chat(httpx_mock, mode: str, reply: str, size: int, turns: Any = None) -> tuple[str, str]:
+    """The client's text and the stand-in, when the provider answers `reply` with the stand-in in it."""
+    seen: List[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        seen.append(re.search(r"mail (\S+) end", messages[0]["content"])[1])
+        text = reply.replace("{}", seen[0])
+        if not size:
+            return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]})
+        parts = [text[i : i + size] for i in range(0, len(text), size)]
+        events = [{"id": "c", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": p}}]} for p in parts]
+        frames = [f"data: {json.dumps(event)}\n\n".encode() for event in events] + [b"data: [DONE]\n\n"]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(frames))
+
+    httpx_mock.add_callback(answer, method="POST")
+    headers = {"Authorization": "Bearer " + "sk-" + "proj-" + "reply-url-test", "X-Shield-Masking-Mode": mode}
+    messages = [{"role": "user", "content": f"mail {EMAIL} end, page {OWN.format(EMAIL)} ok"}, *(turns or [])]
+    response = client.post("/v1/chat/completions", headers=headers, json={"model": "m", "stream": bool(size), "messages": messages})
+    assert response.status_code == 200, response.text
+    if not size:
+        return response.json()["choices"][0]["message"]["content"], seen[0]
+    events = [json.loads(line[6:]) for line in response.text.split("\n") if line.startswith("data: {")]
+    return "".join(c["delta"].get("content") or "" for e in events for c in e["choices"]), seen[0]
+
+
+@pytest.mark.parametrize("size", [0, 1, 8])
+@pytest.mark.parametrize("mode", MODES)
+def test_only_the_callers_own_urls_get_values(httpx_mock, mode, size):
+    # One reply: the shapes are parted by white space, which ends a URL. STATELESS_CRYPTO gives each
+    # occurrence a stand-in of its own, so there the caller's URL is another text than this one's.
+    restored = [text for text in RESTORED if mode != "STATELESS_CRYPTO" or OWN not in text]
+    text, tag = _chat(httpx_mock, mode, "\n\n".join(KEPT + restored), size)
+    assert tag != EMAIL
+    assert text.split("\n\n") == "\n\n".join([t.replace("{}", tag) for t in KEPT] + [t.replace("{}", EMAIL) for t in restored]).split("\n\n")
+
+
+def test_a_stateless_token_is_restored_in_the_callers_own_url():
+    vault = StatelessCryptoVault("key", None)
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    sent = pii_engine.redact_text(f"page {OWN.format(EMAIL)} ok", vault)
+    assert EMAIL not in sent and vault.rehydrate(sent) == f"page {OWN.format(EMAIL)} ok"
+    assert vault.rehydrate(sent.replace("customer", "other")) == sent.replace("customer", "other")
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_link_that_comes_back_in_the_history_is_not_the_callers(httpx_mock, mode):
+    """The client resends the answer with the stand-in in it. No value was replaced there."""
+    link = "[View](https://site.example/p/{})"
+    _text, tag = _chat(httpx_mock, mode, link, 0)
+    turns = [{"role": "assistant", "content": link.replace("{}", tag)}, {"role": "user", "content": "again"}]
+    text, _tag = _chat(httpx_mock, mode, link, 0, turns)
+    assert EMAIL not in text
+
+
+@pytest.mark.parametrize("channel", sorted(CHANNELS))
+def test_every_streamed_channel_follows_the_rule(httpx_mock, channel):
+    write = CHANNELS[channel][1]
+    as_json = "tool" in channel
+    text = '{"a":"see https://e.example/%s\\nto %s"}' if as_json else "see https://e.example/%s\nto %s now"
+    seen: List[str] = []
+
+    def lines(tag: str) -> List[str]:
+        seen.append(tag)
+        return [json.dumps(write(piece)) for piece in text % (tag, tag)]
+
+    assert _ask(httpx_mock, channel, lines) == text % (seen[0], EMAIL)
+
+
+def _vault(own: str = "") -> Vault:
+    vault = Vault(synthetic=True)
+    vault._register_restorable("ann@example.org", "[P_1]")
+    vault._register_restorable("Mary Poe", "Gary")
+    if own:
+        vault.own_urls.note("", own)
+    return vault
+
+
+def _streamed(vault: Any, pieces: List[str]) -> str:
+    window = SSERehydrationBuffer(vault)
+    return "".join([window.process_delta_text(piece) for piece in pieces] + [window.process_delta_text("", is_final=True)])
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ('{"url":"https://e.example/[P_1]","to":"[P_1]"}', '{"url":"https://e.example/[P_1]","to":"ann@example.org"}'),
+        ('{"a":"see https://e.example","to":"[P_1]"}', '{"a":"see https://e.example","to":"ann@example.org"}'),
+        ('{"a":"https:\\/\\/e.example\\/[P_1]\\n[P_1]"}', '{"a":"https:\\/\\/e.example\\/[P_1]\\nann@example.org"}'),
+        ('{"a":"<a href=\\"https://e.example/?a= [P_1]\\">[P_1]"}', '{"a":"<a href=\\"https://e.example/?a= [P_1]\\">ann@example.org"}'),
+        # An escaped backslash before an "n", and an escaped quote: the URL goes on.
+        ('{"a":"(https://e.example/\\\\n[P_1])"}', '{"a":"(https://e.example/\\\\n[P_1])"}'),
+        ('{"a":"(https://e.example/\\"[P_1])"}', '{"a":"(https://e.example/\\"[P_1])"}'),
+        ('{"a":"(https://own.example/[P_1])\\u0020 Gary"}', '{"a":"(https://own.example/ann@example.org)\\u0020 Mary Poe"}'),
+    ],
+)
+def test_tool_arguments_are_read_as_json_text(text, expected):
+    vault = json_escaped_vault(_vault("https://own.example/[P_1]"))
+    assert vault.rehydrate(text) == expected
+    for cut in range(1, len(text)):
+        assert _streamed(vault, [text[:cut], text[cut:]]) == expected, cut
+    assert _streamed(vault, list(text)) == expected
+
+
+def test_text_that_only_parses_as_json_is_read_as_text():
+    """A client may show it as Markdown, where a backslash and an "n" are part of the address."""
+    from llm_shield_proxy.streaming.reply_restore import restore_reply
+
+    reply = {"content": '["![](https://e.example/\\n[P_1] \\"t\\")", "to [P_1]"]'}
+    assert restore_reply(reply, _vault(), streaming._EventBudget(10_000)) == {
+        "content": '["![](https://e.example/\\n[P_1] \\"t\\")", "to ann@example.org"]'
+    }
+
+
+def test_a_stream_cut_anywhere_equals_the_whole_reply():
+    rng = random.Random(4)
+    own = "https://own.example/[P_1]/edit"
+    parts = [own, f"[a]({own})", f'"{own}"', f"[{own}]({own})", own + ".", "https://e.example/", "http:", "//", "/", "[P_1]", "Gary"]
+    parts += ["https://own.example/", "![", "](", ")", '"', "'", "<", ">", " ", "\n", "\\", "a", ", ", "x" * 60, "/edit"]
+    for _ in range(400):
+        text = "".join(rng.choice(parts) for _ in range(rng.randint(2, 9)))
+        vault = _vault(own)
+        whole = vault.rehydrate(text)
+        for cut in range(1, len(text)):
+            assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
+        assert _streamed(vault, list(text)) == whole, text
+
+
+def test_a_long_url_is_followed_to_its_end_and_holds_nothing_back():
+    vault = _vault("https://own.example/[P_1]")
+    window = SSERehydrationBuffer(vault)
+    text = "(https://e.example/" + "abcd/" * 20_000
+    assert "".join(window.process_delta_text(text[i : i + 500]) for i in range(0, len(text), 500)) == text
+    assert window.process_delta_text("[P_1]/") == "[P_1]/" and len(window._sent_end) < 5_000
+    assert window.process_delta_text(") [P_1] ") == ") ann@example.org "
+
+
+def test_a_url_stays_open_when_other_text_reached_the_client():
+    window = SSERehydrationBuffer(_vault("https://own.example/[P_1]"))
+    window.process_delta_text("(https://own.example/")
+    window.forget_sent()
+    assert window.process_delta_text("[P_1] and [P_1] ") == "[P_1] and ann@example.org "
+
+
+def test_the_callers_urls_are_bounded():
+    urls = reply_urls.OwnUrls()
+    urls.note("", "https://own.example/" + "a" * reply_urls.MAX_OWN_URL)
+    assert not urls._urls
+    for i in range(1_000):
+        urls.note("", f"see https://own.example/{i}/" + "a" * (i % 3 * 500))
+    assert len(urls._urls) <= 256 and sum(map(len, urls._urls)) == urls._characters <= 64 * 1024
+    assert urls.holds("https://own.example/999/") and not urls.holds("https://own.example/1/")
+
+
+@pytest.mark.parametrize("mode", MODES[:2])
+def test_guard_steps_follow_the_rule(monkeypatch, mode):
+    key = "vk-reply-url-test"
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", key)
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({key}))
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", "upstream")
+    monkeypatch.setattr(settings, "ENABLE_RATE_LIMITING", False)
+    headers = {"Authorization": f"Bearer {key}", "X-Session-ID": f"url-steps-{mode}", "X-Shield-Masking-Mode": mode}
+    own = client.post("/v1/guard/redact", headers=headers, json={"texts": [f"see {OWN.format(EMAIL)}"]}).json()["texts"][0][4:]
+    tag = own.removeprefix(OWN.format(""))
+    text = f"[a](https://e.example/{tag}), [b]({own}) {tag} "
+    expected = f"[a](https://e.example/{tag}), [b]({OWN.format(EMAIL)}) {EMAIL} "
+    assert client.post("/v1/guard/rehydrate", headers=headers, json={"texts": [text]}).json()["texts"] == [expected]
+    for cut in range(1, len(text)):
+        sent = carry = ""
+        for step, final in ((text[:cut], False), (text[cut:], False), ("", True)):
+            body = {"text": step, "carry": carry, "final": final}
+            answer = client.post("/v1/guard/rehydrate/stream", headers=headers, json=body).json()
+            sent, carry = sent + answer["text"], answer["carry"]
+        assert sent == expected, cut

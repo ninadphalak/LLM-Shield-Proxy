@@ -47,6 +47,7 @@ roles:
 ## Implementation Details & Edge Cases
 * **Request Isolation:** Mode overrides use `contextvars.ContextVar` for explicit context propagation. Concurrency tests cover task creation, background work, and exception paths to prevent context bleed.
 * **Vault Behavior:** `STATELESS_CRYPTO` encrypts data in place and does not utilize the Redis TTL Vault for the payload.
+* **URLs in a Reply:** In every mode that restores (`SYNTHETIC`, `STRUCTURAL_TAG`, `STATELESS_CRYPTO`), a stand-in inside a URL stays in the reply, unless the caller sent that same URL. A link the model builds from a replaced value shows the stand-in.
 
 ## FAQ
 

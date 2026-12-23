@@ -21,7 +21,7 @@ import orjson as json
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, after_a_gap, text_to_keep, without_middle
+from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
@@ -896,7 +896,7 @@ class SSERehydrationBuffer:
     def url_is_open(self) -> bool:
         """Whether the text sent so far ends in a URL, or in what can be the start of one."""
         sent = self._sent_end
-        return bool(sent) and bool(sent.endswith((":", "/", "\\")) or after_a_gap(sent, self.vault.json_text))
+        return bool(sent) and bool(URL_MAY_START.search(sent) or after_a_gap(sent, self.vault.json_text))
 
     @property
     def held(self) -> Tuple[str, str, str]:

@@ -251,10 +251,32 @@ reports may add narrower constraints; none should imply a broader assurance than
   written. A `data:` URI of binary data, an image for example, is forwarded as written too. If
   something is found in the decoded text, the part before the comma loses them.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
-  card-length digit run reaches the provider with that segment replaced. The end user still sees the
-  original link once the response is rehydrated, but a model asked to act on the URL -- a tool call
-  that fetches it -- sees the replaced form. There is no URL entity type: hostnames and ordinary path
-  segments are never rewritten.
+  card-length digit run reaches the provider with that segment replaced. A reply that repeats the
+  link exactly gets the original back. A reply that changes it, or that builds a new URL with a
+  replaced value, keeps the stand-in in the URL (see the next item), and a model asked to act on the
+  URL sees the replaced form. There is no URL entity type: hostnames and ordinary path segments are
+  never rewritten.
+- In a reply, a stand-in inside a URL stays, because a client that loads or opens the URL sends what
+  is in it to a server the provider chose. This holds for links, images, HTML and plain text, for
+  whole replies and streams, in every mode that restores. No setting turns it off. A URL is read as
+  `scheme://...` with any scheme, `http:` or `https:` before a host, or `//host...`, up to the next
+  space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
+  `>`. So a value written right after a URL with no space between them keeps its stand-in too, and
+  so does one right after a comment sign (`//Name`). In tool-call arguments the end of the JSON
+  string also ends the URL.
+- The exception is a URL the caller sent. The proxy remembers, per session, the URLs of the request
+  in which it replaced a value, as the provider received them: the newest 256, up to 2,048
+  characters each and 65,536 in all. A reply gets the values back in exactly such a URL. In a stream,
+  the rest of the reply waits while a URL can still become one of these. A URL is not recognised
+  when the caller sent it to another replica (with `REDIS_URL` too: the URLs are not stored there),
+  nor in `STATELESS_CRYPTO` mode on the guard API, where nothing is kept between two calls.
+- The rule reads URL text only. An address without a scheme (`www.example.com/...`), a `mailto:` link
+  or a scheme written with character references is not read as a URL, so values in it are restored.
+  The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
+  the values.
+- The Envoy `ext_proc` listener restores the raw body, not its fields. It does not see that a URL
+  goes on from one event of a stream to the next, so a stand-in that starts the next event is
+  restored.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
   array leaves. Schema rewriting does not force a model or provider to echo context fields.
 - Provider adapters cover documented subsets. Tool calls, structured output, multimodal blocks,
@@ -335,13 +357,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   four characters or more, because a client that shows the image fetches the address. This needs a
   session that holds a value. A stream holds the text back from the `![` until the address is
   complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
-  counted with the values restored, is not checked in a stream. Not checked at all: an image
-  written as `![text][name]` with its address elsewhere, an address in `<` `>`, one that holds a
-  space or has a title after it, an HTML `<img>` tag, an address that does not start with `http://`
-  or `https://` in small letters, a link a person has to click, and replies in the stateless mode.
-  On `/v1/guard/rehydrate/stream`, an image cut between its `!` and its `[` is not checked, because
-  nothing is kept between two calls, and neither is one that is not finished in a step whose `text`
-  and `carry` together have more than 2,048 characters.
+  counted with the values restored, is not checked in a stream. Other written forms of an image and
+  replies in `STATELESS_CRYPTO` mode do not get this replacement: they keep the stand-in in the
+  address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for an image cut between
+  its `!` and its `[`.
+- `/v1/guard/rehydrate/stream` returns the text of an open image or URL as `carry` until it ends. In
+  a step whose `text` and `carry` together have more than 2,048 characters it sends the text, and a
+  stand-in in a later step is then restored although the URL goes on.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,

@@ -20,6 +20,7 @@ This mode removes the need for an external Redis dependency for supported maskin
 ## Security Properties & Limitations
 
 - **Authentication:** AES-GCM authenticates both the ciphertext and the associated data (the virtual key id and session). Modified or malformed tokens, and tokens presented by another key or session, fail decryption.
+- **URLs in a reply:** A token inside a URL is not decrypted, unless the caller sent that URL in the same request, so opening a link does not send the value to its server. The guard API keeps nothing between two calls in this mode, so there a token inside a URL is never decrypted. On `ext_proc`, a URL that goes on from one event of a stream to the next is not seen as one URL.
 - **Token version:** `[ENC_v1_...]` tokens from earlier releases carried no binding and are no longer decrypted.
 - **Key Management:** Security heavily depends on key entropy, nonce uniqueness, secure key rotation, and strict access controls. 
 - **Rotation Risk:** The standard implementation uses a single active key. If you rotate the key, any older in-flight tokens (from delayed model responses) will fail to decrypt. Key rotation must be coordinated with request draining.
