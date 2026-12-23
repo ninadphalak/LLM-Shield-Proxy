@@ -408,7 +408,9 @@ def test_a_name_the_output_encoding_cannot_show_does_not_crash(tmp_path, monkeyp
     "recorded, shown",
     [
         ("1.2.3+build.abc", "1.2.3+build.abc"),
-        ("1.80.0.1", "1.80.0.1"),
+        ("1.2.3", "1.2.3"),
+        ("v1.80.0", "v1.80.0"),
+        ("1.80.0.1-rc1", "1.80.0.1-rc1"),
         ("ghcr.io/berriai/litellm:v1.80.0", "v1.80.0"),
     ],
 )
@@ -418,3 +420,32 @@ def test_a_version_that_reads_like_an_address_is_kept(tmp_path, outside, recorde
     section = outside[0][2].split("### Version and configuration", 1)[1].split("###", 1)[0]
     assert section.strip() == shown
     assert submit.main([path, "--name", GATEWAY, "--tool-version", recorded, "--yes"]) == 0
+
+
+@pytest.mark.parametrize("address", ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "1.80.0.1"])
+@pytest.mark.parametrize("where", ["target_version", "implementation.version", "--tool-version"])
+def test_an_ip_address_in_a_version_field_is_not_published(tmp_path, outside, capsys, address, where):
+    report = _operator_run()
+    extra = ["--name", GATEWAY]
+    if where == "--tool-version":
+        extra += [where, address]
+    elif where == "target_version":
+        report["target_version"] = address
+    else:
+        del report["target_version"]
+        report["implementation"] = {"version": address}
+    path = _save(tmp_path, report)
+    expected = 1 if where == "--tool-version" else 0
+
+    for mode in ("--dry-run", "--print-url", "--yes"):
+        assert submit.main([path, *extra, mode]) == expected
+        shown = capsys.readouterr()
+        assert address not in unquote_plus(shown.out + shown.err)
+        if expected:
+            assert "a network address" in shown.err
+        else:
+            assert "was left out" in shown.out + shown.err
+    assert address not in "".join(part for call in outside for part in call)
+    assert bool(outside) is not bool(expected)
+    if where != "--tool-version":
+        assert address not in unquote_plus(submit.submission_url(report))

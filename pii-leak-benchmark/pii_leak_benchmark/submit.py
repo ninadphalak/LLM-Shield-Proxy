@@ -84,19 +84,18 @@ _KEY = re.compile(
 )
 
 
-# A version such as `1.80.0.1` or `1.2.3+build.abc`, which reads like an address or a host name.
+# A version such as `1.2.3+build.abc`, which reads like a host name.
 _VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:[-+][0-9a-z]+(?:[.-][0-9a-z]+)*)*", re.IGNORECASE)
 # `registry.host/path/image:tag`. Only the tag is the version.
 _IMAGE = re.compile(r"[\w-]+(?:\.[\w-]+)+(?::\d+)?/(?:[\w.-]+/)*[\w.-]+:(\w[\w.-]*)")
 
 
-def _is_version(text: str) -> bool:
-    if not _VERSION.fullmatch(text):
-        return False
+def _is_address(text: str) -> bool:
     try:
-        return not ipaddress.ip_address(text).is_private  # `10.1.2.3` stays an address
+        ipaddress.ip_address(text.strip())
     except ValueError:
-        return True
+        return False
+    return True
 
 
 def private_detail(text: str, *, typed: bool = False, version: bool = False) -> Optional[str]:
@@ -104,10 +103,14 @@ def private_detail(text: str, *, typed: bool = False, version: bool = False) -> 
 
     `typed` is for a value the user gave on the command line. A dotted product name is then taken
     as meant; a URL, an internal address, a file path and a key are refused all the same.
-    `version` is for a version field, where a dotted version number is not taken for an address.
+    `version` is for a version field: a version number there is not taken for a host name, and
+    anything that reads as an IP address, `1.80.0.1` included, is treated as one.
     """
-    if version and _is_version(text):
-        return None
+    if version:
+        if _is_address(text):
+            return "a network address"
+        if _VERSION.fullmatch(text):
+            return None
     checks = [
         ("a URL", _URL),
         ("a network address", _IP),
