@@ -48,7 +48,7 @@ The command prints one of these, and writes it to `SUMMARY.md` and to `chain_sta
 | :--- | :--- | :--- | :--- |
 | `verified` | The hash chain is continuous and every signature was checked with the `--pubkey-file` key. Printed as `VALID`. | `true` | `0` |
 | `continuity_only` | The hash chain is continuous, but no `--pubkey-file` was given or the records are not signed. The hash has no key, so this does not show who wrote the records. Printed as `NOT VERIFIED`. | `null` (`false` when a key was given and the records are not signed) | `1`; `0` with `--allow-unsigned` and no `--pubkey-file` |
-| `broken` | A record was changed, removed or has a signature that does not check. The reasons are in `audit_chain_breaks.json`. | `false` | `1` |
+| `broken` | A record was changed, removed or has a signature that does not check. Also when the log is a rotated file whose earlier records are not in it, or is signed with another key than the one given: this is printed as `NOT VERIFIED`, or as `TAMPER / DISCONTINUITY DETECTED` when not one record is signed by the given key. If the key it names is not your own, treat the records as changed. For a rotated log or a changed key, `audit-verify` checks all files and keys together. The reasons are in `audit_chain_breaks.json`. | `false` | `1` |
 | `not_checked` | No `--audit-log` was given (exit `0`), or the file does not exist (exit `1`). | `null` | `0` or `1` |
 
 Get the public key from `GET /api/v1/audit/pubkey` while the proxy that wrote the log runs. Set `AUDIT_SIGNING_PRIVATE_KEY` or `AUDIT_SIGNING_KEY_FILE` so the key stays the same after a restart.
