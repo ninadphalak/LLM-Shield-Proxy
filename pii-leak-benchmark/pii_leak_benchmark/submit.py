@@ -98,11 +98,9 @@ def _is_address(text: str) -> bool:
     return True
 
 
-def private_detail(text: str, *, typed: bool = False, version: bool = False) -> Optional[str]:
+def private_detail(text: str, *, version: bool = False) -> Optional[str]:
     """Say what a text holds that must not be published, or None.
 
-    `typed` is for a value the user gave on the command line. A dotted product name is then taken
-    as meant; a URL, an internal address, a file path and a key are refused all the same.
     `version` is for a version field: a version number there is not taken for a host name, and
     anything that reads as an IP address, `1.80.0.1` included, is treated as one.
     """
@@ -118,9 +116,8 @@ def private_detail(text: str, *, typed: bool = False, version: bool = False) -> 
         ("an internal host name", _LOCAL_HOST),
         ("a file path", _FILE_PATH),
         ("something that looks like a key", _KEY),
+        ("a host name", _HOST),
     ]
-    if not typed:
-        checks.append(("a host name", _HOST))
     return next((label for label, pattern in checks if pattern.search(text)), None)
 
 
@@ -349,8 +346,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
 
     for option, typed in (("--name", args.name), ("--tool-version", args.tool_version)):
-        found = (private_detail(typed, typed=True, version=option == "--tool-version")
-                 if typed else None)
+        found = private_detail(typed, version=option == "--tool-version") if typed else None
+        if found == "a host name" and option == "--name":
+            print('--name reads like a host name and this text becomes public, so nothing was sent. '
+                  'Write the product name without the dot or with a space, for example "one-api dev".',
+                  file=sys.stderr)
+            return 1
         if found:
             print(
                 f"{option} holds {found}. This text becomes public, so it was refused and nothing "

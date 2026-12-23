@@ -319,7 +319,7 @@ def test_an_address_given_as_the_name_is_refused(tmp_path, outside, capsys, type
     assert "nothing was sent" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("typed", ["llama.cpp", "LiteLLM + Presidio", "one-api.dev", "openai/gateway"])
+@pytest.mark.parametrize("typed", ["LiteLLM", "LiteLLM + Presidio", "one-api dev", "openai/gateway"])
 def test_a_product_name_is_accepted(tmp_path, outside, typed):
     assert submit.main([_save(tmp_path, _operator_run()), "--name", typed, "--yes"]) == 0
     assert outside[0][1] == f"Result: {typed}"
@@ -419,7 +419,8 @@ def test_a_version_that_reads_like_an_address_is_kept(tmp_path, outside, recorde
     assert submit.main([path, "--name", GATEWAY, "--yes"]) == 0
     section = outside[0][2].split("### Version and configuration", 1)[1].split("###", 1)[0]
     assert section.strip() == shown
-    assert submit.main([path, "--name", GATEWAY, "--tool-version", recorded, "--yes"]) == 0
+    # Typed, the registry host of an image reference is refused; the version itself is accepted.
+    assert submit.main([path, "--name", GATEWAY, "--tool-version", shown, "--yes"]) == 0
 
 
 @pytest.mark.parametrize("address", ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "1.80.0.1"])
@@ -449,3 +450,25 @@ def test_an_ip_address_in_a_version_field_is_not_published(tmp_path, outside, ca
     assert bool(outside) is not bool(expected)
     if where != "--tool-version":
         assert address not in unquote_plus(submit.submission_url(report))
+
+
+@pytest.mark.parametrize(
+    "option, typed",
+    [
+        ("--name", "gw-prod.mycompany.io"),
+        ("--tool-version", "gw1.mycompany.io"),
+        ("--name", "llama.cpp"),
+        ("--name", "one-api.dev"),
+    ],
+)
+def test_a_typed_value_that_reads_like_a_host_name_is_refused(tmp_path, outside, capsys, option, typed):
+    path = _save(tmp_path, _operator_run())
+    for mode in ("--print-url", "--dry-run", "--yes"):
+        assert submit.main([path, "--name", GATEWAY, option, typed, mode]) == 1
+        shown = capsys.readouterr()
+        assert shown.out == "" and typed not in shown.err
+        [line] = shown.err.splitlines()
+        assert "host name" in line
+        if option == "--name":
+            assert "without the dot or with a space" in line
+    assert not outside and not outside.opened

@@ -60,8 +60,8 @@ a public issue under your own GitHub account, and it is sent only after you type
 where nobody can answer, the command prints the text and stops unless you add `--yes`. To see the
 text and nothing else, use `--dry-run`.
 
-`--name` takes the product's name, not its address. A URL, an internal address, a file path or a key
-is refused there, and is left out of the text when it comes from the report.
+`--name` takes the product's name, not its address. A URL, an internal address, a file path, a key or
+a name that reads like a host name, such as `name.io`, is refused there, and is left out of the text when it comes from the report.
 A version that reads as an IP address, such as a bare four-part number, is treated the same way.
 `--name` and the question before posting need a release later than 0.8.0: on 0.8.0 the command
 posts at once when the GitHub CLI is signed in, and `submit --dry-run` shows the text without posting.
