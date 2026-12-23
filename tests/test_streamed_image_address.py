@@ -231,6 +231,15 @@ def test_an_address_that_holds_the_value_is_blocked_in_every_form(httpx_mock, mo
 
 
 @pytest.mark.parametrize("count", [1, 300])
+def test_a_value_with_a_bracket_is_found_where_the_address_ends(count):
+    vault = _vault(**{f"[X_{n}]": f"value {n}" for n in range(count)}, PHONE="(212)555-0147", SHORT="(1)-22-333")
+    for address, hit in (("x?d=(212)555-0147", True), ("x/(212)555-0147", True), ("x?d=(212&y=1", False), ("p_(1)-9", False)):
+        reply = f"![a](https://e.example/{address})"
+        checked = vault.block_image_exfiltration(reply)
+        assert (BLOCKED in checked) is hit and "".join(_pieces(vault, list(reply))) == checked, address
+
+
+@pytest.mark.parametrize("count", [1, 300])
 def test_an_address_with_an_encoded_stand_in_or_value_is_blocked(count):
     vault = _vault(**{f"[X_{n}]": f"value {n}" for n in range(count)})
     addresses = ["c=%7Blabels%3A%5B'Gary'%5D%7D", "c=%5BP_1%5D", "c=%5BEMAIL_REDACTED%5D", "to=value+0", "to=value%200"]

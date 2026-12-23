@@ -453,6 +453,12 @@ def _decoded(text: str) -> Iterator[str]:
             yield bytes.fromhex(run[start : len(run) - (len(run) - start) % 2]).decode("utf-8", "replace")
 
 
+def _parts(value: str) -> Tuple[str, ...]:
+    """`value`, and its start up to a ")" as it stands at the end of a line (four characters or more)."""
+    start, bracket, _ = value.partition(")")
+    return (value, start + "\n") if bracket and len(start) >= 4 else (value,)
+
+
 def json_escape_ends_at(text: str, end: int) -> bool:
     """Whether ``text[:end]`` ends with a whole JSON escape whose backslash is not escaped.
 
@@ -596,6 +602,7 @@ class Vault:
         # The first four characters of every value that long, with the lengths of the values that
         # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
         self._value_lengths: Dict[str, set[int]] = {}
+        self._value_starts: set[str] = set()
         self._values_map: Optional[Dict[str, str]] = None
         self._values_seen: int = 0
         # The caller's URLs, inside which a reply gets its values (see reply_urls).
@@ -1117,25 +1124,31 @@ class Vault:
         Both are looked for as written and percent-encoded, and a value in base64 and hex too. The
         cost depends on the length of the address, not on how many values the vault holds: only a
         few values are looked for one by one.
+
+        `check_images` ends an address at its first ")", so a value with one in it, such as
+        "(212)555-0147", is also found by its part before that at the end of the address.
         """
         plain = unquote_plus(address)
         if "REDACTED]" in plain:  # the marker of one (see `_in_a_url`)
             return True
         forms = [self.restore_prefix(form, in_urls=True)[0] for form in {address, plain}]
-        address = "\n".join([*forms, *_decoded(unquote(address))])
+        address = "\n".join([*forms, *_decoded(unquote(address)), ""])
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
-                return any(len(value) >= 4 and value in address for value in values)
+                return any(len(part) >= 4 and part in address for value in values for part in _parts(value))
             if values is not self._values_map or len(values) < self._values_seen:
                 self._value_lengths, self._values_map, self._values_seen = {}, values, 0
+                self._value_starts = set()
             if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
                 for value in islice(values, self._values_seen, None):
-                    if len(value) >= 4:
-                        self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                    for part in _parts(value):
+                        if len(part) >= 4:
+                            self._value_lengths.setdefault(part[:4], set()).add(len(part))
+                    self._value_starts.update(_parts(value)[1:])
                 self._values_seen = len(values)
             return any(
-                address[at : at + length] in values
+                (part := address[at : at + length]) in values or part in self._value_starts
                 for at in range(len(address) - 3)
                 for length in self._value_lengths.get(address[at : at + 4], ())
             )
