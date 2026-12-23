@@ -9,8 +9,7 @@ import hmac
 import logging
 from datetime import datetime, timezone
 
-import orjson as json
-
+from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.observability.audit import audit_logger
 
@@ -77,7 +76,7 @@ class StreamDigestReceipt:
         # Sign the payload using the explicitly configured SHIELD_ENCRYPTION_KEY.
         # Sort keys to ensure deterministic JSON structure for HMAC verification
         key = key_str.encode("utf-8")
-        payload_bytes = json.dumps(payload, option=json.OPT_SORT_KEYS)
+        payload_bytes = json.dumps(payload, sort_keys=True)
 
         signature = hmac.new(key, payload_bytes, hashlib.sha256).hexdigest()
         payload["signature"] = signature

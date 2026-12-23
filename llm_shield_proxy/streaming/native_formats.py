@@ -30,8 +30,7 @@ import logging
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote_plus
 
-import orjson as json
-
+from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer

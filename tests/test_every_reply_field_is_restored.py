@@ -14,12 +14,12 @@ import re
 from typing import Any, Callable, Dict, Tuple
 
 import httpx
-import orjson
 import pytest
 from fastapi.testclient import TestClient
 
 import llm_shield_proxy.api.main as main_module
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 
 client = TestClient(app)
@@ -541,7 +541,7 @@ def test_a_reply_nested_past_the_bound_is_restored_as_raw_text_with_one_warning(
     response = post_chat()
 
     assert response.status_code == 200, response.text
-    body = orjson.loads(response.content)  # json.loads cannot read 1,000 levels on Python 3.11
+    body = jsonio.loads(response.content)  # json.loads cannot read 1,000 levels on Python 3.11
     assert dig(body["deep"], depth) == "lee@corp.example"
     assert dig(body["near"], 45) == "lee@corp.example"
     assert "Lee Parkinson" not in response.text
@@ -615,7 +615,7 @@ def test_a_gemini_reply_nested_past_the_bound_is_restored_as_raw_text(httpx_mock
 
 @pytest.mark.parametrize("depth, redact", [(60, False), (1000, True)])
 def test_a_non_post_reply_nested_past_the_bound_is_restored_as_text(httpx_mock, monkeypatch, session, caplog, depth, redact):
-    # orjson cannot encode past 255 levels, and the redaction walk has no bound: neither runs.
+    # The redaction walk has no bound of its own: it does not run.
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
     answer_text(httpx_mock, "PUT", UPSTREAM + "/v1/responses/resp_1", '{"id": "resp_1", "deep": ' + nested(depth, "Lee Parkinson") + "}")
     caplog.set_level("WARNING")
@@ -623,7 +623,7 @@ def test_a_non_post_reply_nested_past_the_bound_is_restored_as_text(httpx_mock, 
     response = client.put("/v1/responses/resp_1", headers=AUTH, json={"note": PROMPT})
 
     assert response.status_code == 200, response.text
-    assert dig(orjson.loads(response.content)["deep"], depth) == "lee@corp.example"
+    assert dig(jsonio.loads(response.content)["deep"], depth) == "lee@corp.example"
     assert len(fallback_warnings(caplog)) == 1
     assert_no_unhandled_error(caplog)
 

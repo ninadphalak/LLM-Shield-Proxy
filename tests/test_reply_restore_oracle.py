@@ -27,10 +27,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-import orjson
 import pytest
 
 from llm_shield_proxy.api.main import MAX_REHYDRATED_REPLY_BYTES, _rehydrate_json_response, _RehydrateBudget
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.native_formats import restore_native_reply
 from llm_shield_proxy.streaming.reply_restore import TOOL_ARGUMENT_KEYS, restore_reply
@@ -70,8 +70,8 @@ def new_restore(record: Dict[str, Any], vault: Vault) -> Any:
 
 def _parses(text: str) -> Tuple[bool, Any]:
     try:
-        return True, orjson.loads(text)
-    except orjson.JSONDecodeError:
+        return True, jsonio.loads(text)
+    except jsonio.JSONDecodeError:
         return False, None
 
 

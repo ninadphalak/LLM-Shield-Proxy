@@ -36,9 +36,9 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-import orjson
 from cachetools import TTLCache
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import RedisVaultStore, vault_store
 
@@ -143,7 +143,7 @@ def request_digests(payload: dict, key: bytes) -> Optional[tuple[str, str]]:
     `key` comes from `digest_key()`. Called by the request scan on the body as received.
     """
     try:
-        body = orjson.dumps(payload)
+        body = jsonio.dumps(payload)
     except (TypeError, ValueError):
         body = json.dumps(payload, default=str).encode("utf-8")
     if len(body) < 50:

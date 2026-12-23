@@ -16,8 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import orjson as json
-
+from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.security.canary import text_holds_canary
 from llm_shield_proxy.streaming.logprobs import drop_logprobs, match_text

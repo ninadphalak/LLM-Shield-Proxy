@@ -2,8 +2,7 @@
 import asyncio
 from typing import Any, Optional, Tuple
 
-import orjson
-
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import (
     NO_NUMBER_SCAN_KEYS,
@@ -84,7 +83,7 @@ class StatelessASTVisitor:
         if payload.count(b"{") + payload.count(b"[") > (self.max_depth * self.bracket_multiplier):
             raise ValueError("Security Exception: Payload structural complexity exceeds bounded limits.")
 
-        data = orjson.loads(payload)
+        data = jsonio.loads(payload)
         entities = 0
 
         # Iterative stack tracking (node, path, depth, numbers). `numbers` is False below
@@ -154,4 +153,4 @@ class StatelessASTVisitor:
                         cipher_text = self.cipher.encrypt(text, faked_v)
                         node[i] = {"_shield_val": faked_v, "_shield_ctx": cipher_text}
 
-        return orjson.dumps(data), entities
+        return jsonio.dumps(data), entities

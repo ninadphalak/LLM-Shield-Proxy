@@ -8,11 +8,11 @@ which the proxy reads, holds no policy either. An outage was already denied.
 from __future__ import annotations
 
 import httpx
-import orjson
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.tool_rbac import OPAPolicyResolver, RBACValidator
@@ -123,7 +123,7 @@ def test_a_policy_object_means_what_it_did(httpx_mock, monkeypatch, events, poli
     assert ("result" in body) is forwarded
     assert len(_sent_upstream(httpx_mock)) == int(forwarded)
     asked = next(r for r in httpx_mock.get_requests() if str(r.url) == OPA_URL)
-    assert orjson.loads(asked.content) == {"input": {"virtual_key": KEY}}
+    assert jsonio.loads(asked.content) == {"input": {"virtual_key": KEY}}
     assert _fetch_failures(events) == []
 
 
@@ -217,5 +217,5 @@ async def test_a_refresh_that_loses_the_known_keys_replaces_the_policy_with_the_
         assert [c async for c in validator.validate_stream(_stream(), KEY)] == [b'{"name": "search_docs"}']
         await resolver._safe_background_fetch(KEY)
         (chunk,) = [c async for c in validator.validate_stream(_stream(), KEY)]
-    assert orjson.loads(chunk)["error"]["code"] == "TOOL_ACCESS_FORBIDDEN"
+    assert jsonio.loads(chunk)["error"]["code"] == "TOOL_ACCESS_FORBIDDEN"
     assert [e["details"]["reason"] for e in _fetch_failures(events)] == [NO_KNOWN_KEY]

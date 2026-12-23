@@ -6,9 +6,9 @@ from typing import Any, AsyncGenerator, Dict, Mapping, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
-import orjson
 import redis.asyncio as redis
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.policy_file import _names as names_a_role_can_hold
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -22,7 +22,7 @@ class ToolAccessForbiddenException(Exception):
         super().__init__(f"Tool access forbidden: {tool_name}")
 
     def get_rejection_chunk(self) -> bytes:
-        return orjson.dumps(
+        return jsonio.dumps(
             {"error": {"type": "permission_denied", "code": "TOOL_ACCESS_FORBIDDEN", "tool": self.tool_name}}
         )
 
@@ -133,7 +133,7 @@ class RedisPolicyResolver(BasePolicyResolver):
         data = await self.redis_client.get(key)
         if not data:
             return {"allowed_tools": [], "blocked_tools": []}
-        policy = orjson.loads(data)
+        policy = jsonio.loads(data)
         try:
             return _with_a_known_key(policy, "Redis policy") if isinstance(policy, dict) else policy
         except _NoPolicyInAnswer as e:

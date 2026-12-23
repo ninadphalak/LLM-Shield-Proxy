@@ -34,8 +34,7 @@ from __future__ import annotations
 
 from typing import AbstractSet, Any, Dict, List, Optional, Protocol, Tuple
 
-import orjson
-
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.streaming import _is_sealed, _is_sealed_reasoning, json_escaped_vault, sealed_keys
 
@@ -81,8 +80,8 @@ def _is_json_text(value: str) -> bool:
     if value.lstrip()[:1] not in ("{", "["):
         return False
     try:
-        orjson.loads(value)
-    except orjson.JSONDecodeError:
+        jsonio.loads(value)
+    except jsonio.JSONDecodeError:
         return False
     return True
 

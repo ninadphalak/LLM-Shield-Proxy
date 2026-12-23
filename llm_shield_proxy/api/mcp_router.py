@@ -44,12 +44,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
-import orjson
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive
 
 from llm_shield_proxy.api import upstream_io
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.masking import ScrubVault
 from llm_shield_proxy.engines.pii_engine import (
@@ -499,7 +499,7 @@ async def _enforce_key_policy(request: Request, virtual_key: str, authenticated:
     if refused is None:
         return None
     code = JSONRPC_TOOL_FORBIDDEN if refused.status_code == 403 else JSONRPC_UPSTREAM_ERROR
-    message = orjson.loads(bytes(refused.body))["error"]["message"]
+    message = jsonio.loads(bytes(refused.body))["error"]["message"]
     response = _jsonrpc_error_response(None, code, message, status_code=refused.status_code)
     if "retry-after" in refused.headers:
         response.headers["Retry-After"] = refused.headers["retry-after"]
@@ -774,7 +774,7 @@ async def _process_single_call(
             http_client.build_request(
                 "POST",
                 upstream.url,
-                content=orjson.dumps(forward_payload),
+                content=jsonio.dumps(forward_payload),
                 headers={"content-type": "application/json", **upstream.headers},
                 extensions=upstream.extensions,
                 timeout=30.0,
@@ -783,7 +783,7 @@ async def _process_single_call(
             client_receive=client_receive,
         )
         upstream_res.raise_for_status()
-        upstream_json = orjson.loads(upstream_body)
+        upstream_json = jsonio.loads(upstream_body)
     except upstream_io.ClientGone:
         raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
@@ -898,7 +898,7 @@ async def mcp_gateway(
         return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: body read timed out", status_code=408)
 
     try:
-        req_data = orjson.loads(raw_body) if raw_body else {}
+        req_data = jsonio.loads(raw_body) if raw_body else {}
     except Exception:
         return _jsonrpc_error_response(None, JSONRPC_PARSE_ERROR, "Parse error: invalid JSON payload")
 

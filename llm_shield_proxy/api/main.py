@@ -33,7 +33,6 @@ from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from urllib.parse import ParseResult, urlparse
 
 import httpx
-import orjson
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -52,6 +51,7 @@ from llm_shield_proxy.api.upstream_credential import (
     put_provider_key,
 )
 from llm_shield_proxy.api.webhook import webhook_router
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import (
     StartupRefusal,
@@ -975,7 +975,7 @@ def _provider_error_fields(raw: bytes) -> Tuple[Optional[str], Dict[str, Any]]:
     """
     text = raw.decode("utf-8", "replace")
     try:
-        parsed: Any = orjson.loads(raw)
+        parsed: Any = jsonio.loads(raw)
     except Exception:  # noqa: BLE001
         parsed = None
     if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
@@ -2278,7 +2278,7 @@ async def _proxy_catch_all_internal(
                 if scanned.fail_open_fallback:
                     # FAIL_OPEN's text-level pass: forwarded as it is, as before (no
                     # entity count, so no blast radius, canary or adapter).
-                    redacted_bytes = orjson.dumps(redacted_payload)
+                    redacted_bytes = jsonio.dumps(redacted_payload)
                 else:
                     if enable_blast_radius_limits and entities_detected > 0:
                         from llm_shield_proxy.security.rate_limit import blast_radius_limiter
@@ -2327,7 +2327,7 @@ async def _proxy_catch_all_internal(
 
                     if converted_to_anthropic:
                         anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
-                        redacted_bytes = orjson.dumps(anthropic_payload)
+                        redacted_bytes = jsonio.dumps(anthropic_payload)
                         # Swap the path, never the destination. This used to hardcode
                         # https://api.anthropic.com/v1/messages, which discarded the
                         # operator's configured upstream: it bypassed the air-gapped
@@ -2348,7 +2348,7 @@ async def _proxy_catch_all_internal(
                         # A native Messages call keeps its body, path and reply shape; only the
                         # credential and version headers are made right for Anthropic.
                         _prepare_native_anthropic_headers(headers, target_provider)
-                        redacted_bytes = orjson.dumps(redacted_payload)
+                        redacted_bytes = jsonio.dumps(redacted_payload)
             except ToolConversionError as e:
                 # A tool call or tool message the conversion cannot carry faithfully. The
                 # reason names the part, never a value from the request.
@@ -2373,7 +2373,7 @@ async def _proxy_catch_all_internal(
                 logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
                 target_provider = None
                 converted_to_anthropic = False
-                redacted_bytes = orjson.dumps(redacted_payload)
+                redacted_bytes = jsonio.dumps(redacted_payload)
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -3118,10 +3118,10 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
     not UTF-8 (a binary file download) cannot be scanned and are returned as they are.
     """
     try:
-        parsed = orjson.loads(content)
+        parsed = jsonio.loads(content)
         # Before the redaction walk, which has no bound of its own.
         check_reply_depth(parsed)
-    except (orjson.JSONDecodeError, ReplyTooDeep) as exc:
+    except (jsonio.JSONDecodeError, ReplyTooDeep) as exc:
         if isinstance(exc, ReplyTooDeep):
             logger.warning("Structured response rehydration failed (%s), using raw-text fallback", type(exc).__name__)
         try:
@@ -3137,7 +3137,7 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
         parsed = _redact_model_originated_json_response(parsed, vault)
     if rehydrate:
         parsed = restore_reply(parsed, vault, _RehydrateBudget())
-    return orjson.dumps(parsed)
+    return jsonio.dumps(parsed)
 
 
 # httpx decodes the body it was sent (the proxy drops the client's Accept-Encoding, so

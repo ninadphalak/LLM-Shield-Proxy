@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 
 import httpx
-import orjson
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.observability.audit import AuditLogger
@@ -183,7 +183,7 @@ async def test_a_policy_that_loses_its_known_keys_is_replaced_by_the_denial_and_
         if store.kind == "Vault":
             await resolver._safe_background_fetch(KEY)
         (chunk,) = [c async for c in RBACValidator(resolver).validate_stream(_stream(), KEY)]
-        return orjson.loads(chunk) == {"name": "search_docs"}
+        return jsonio.loads(chunk) == {"name": "search_docs"}
 
     async with httpx.AsyncClient() as http_client:
         if store.kind == "Vault":
