@@ -43,6 +43,13 @@ Name (PERSON) redaction needs a local ONNX model, or a name service you run and 
 
 ## Kubernetes Deployment Issues
 
+### "The Envoy ext_proc listener could not start"
+The proxy may not set the mode of the folder that holds the listener's socket, usually because
+Kubernetes made the folder as root. If no Envoy uses the proxy, set `ENABLE_EXT_PROC=false` (in the
+Helm chart `extProc.enabled=false`). Otherwise point `EXT_PROC_SOCK_PATH` at a subfolder that does
+not exist yet, such as `/var/run/llm-shield/envoy/ext_proc.sock`, and give Envoy the same path. The
+Helm chart sets this path itself; up to release 1.12.0 it did not, and a default install did not start.
+
 ### The `readOnlyRootFilesystem` Warning
 The official Helm chart enforces `readOnlyRootFilesystem: true` in the pod's `securityContext` to prevent container breakout attacks. 
 
