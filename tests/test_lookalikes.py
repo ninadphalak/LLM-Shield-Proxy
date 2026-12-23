@@ -270,7 +270,9 @@ def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair
         real = [span for span in spans if not pii_engine_module._lookalike(text, span)]
         for span in spans:
             touched = any(other[2] != span[2] and other[0] < span[1] and span[0] < other[1] for other in real)
-            if pii_engine_module._lookalike(text, span) and not touched:
+            again = {pii_engine_module._digits(other[3]) for other in real if other[2] != "EMAIL"}
+            repeated = span[2] != "EMAIL" and pii_engine_module._digits(span[3]) in again
+            if pii_engine_module._lookalike(text, span) and not touched and not repeated:
                 span = pii_engine_module._card_inside(text, span)
                 dropped += span is None
             if span is not None:

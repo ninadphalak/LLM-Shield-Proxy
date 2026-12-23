@@ -61,6 +61,9 @@ ORDINARY = {
     "integer limits": "INT_MAX is 2147483647, UINT_MAX is 4294967295",
     "a date": "backup_20261221.tar and 20261221 or 202612211530",
     "a product name that ends in phone": "iPhone units: 1204500",
+    "a log about calls": "rpc call took 2098205 us, call_id 52547078, sin(6000014)",
+    "a count of cells": "sample,cell_count,contacts\ns1,1463801,7651321\nThe cell has 7000641 rows.",
+    "words that hold a label": "h\u00f4tel 1204500, recall 1204500, Vatican 1204500, model 1204500, ATM: 1204500",
     "an amount next to a tax or payment word": "Payment 1204500, tax 1350750, credit 14102000",
 }
 
@@ -106,9 +109,31 @@ PHONES = {
     "seven digits after 'tel'": ("tel:5550132", "5550132"),
     "seven digits after 'mobile'": ("my mobile is 5550132", "5550132"),
     "seven digits after 'fax'": ("Fax 555 0132", "555 0132"),
+    "a mail signature": ("Ana Lopez\nM: 5550132 | T: 5550133", "555013"),
+    "an extension label in a signature": ("Ph: 5550132", "5550132"),
+    "a phone sign": ("\u260e\ufe0f 5550132, \U0001f4de 5550133", "555013"),
+    "a Cyrillic label": ("\u0422\u0435\u043b. 5550132", "5550132"),
+    "a Japanese label": ("\u96fb\u8a71: 5550132", "5550132"),
+    "German labels": ("Handynummer: 5550132, Telefonnummer 5550133, Fon 5550134", "555013"),
+    "short labels": ("Mob: 5550132, Cel. 5550133, t\u00e9l 5550134", "555013"),
+    "short headings": ("name,mob,telno\nAna,5550132,5550133\n", "555013"),
+    "an LDAP name": ('{"telephoneNumber": "5550132"}', "5550132"),
+    "my account is": ("my account is 12345678", "12345678"),
+    "a customer id": ("customer id 12345678, policy no 12345679", "1234567"),
+    "a driver license": ("driver license 12345678", "12345678"),
+    "an NHS heading": ("nhs_number,name\n1434765919,Ana\n", "1434765919"),
+    "an international prefix": ("Ana 0049 151 12345678", "12345678"),
+    "a prefix, short groups": ("Ana 0031 6 12345678", "12345678"),
+    "a Chinese mobile with its country code": ("Ana 86 138 1234 5678", "1234 5678"),
+    "a Greek number": ("Ana 210 1234567", "1234567"),
+    "an Indian mobile in one run": ("Ana 919876543210", "919876543210"),
+    "a German mobile in one run": ("Ana 491511234567", "491511234567"),
+    "a UK mobile in one run": ("Ana 447700900123", "447700900123"),
+    "a name before the number under a label": ("Phones:\nAna 5550132\nBo Berg 5550133\n", "555013"),
+    "the same number again": ("phone 5550132\n\nIs 5550132 still right?", "5550132"),
     "seven digits before 'mobile'": ("5550132 (mobile)", "5550132"),
-    "a country code, no plus, after 'WhatsApp'": ("WhatsApp 4915112345678", "4915112345678"),
-    "a link that opens a chat": ("https://wa.me/4915112345678", "4915112345678"),
+    "a country code, no plus, after 'WhatsApp'": ("WhatsApp 31612345678", "31612345678"),
+    "a link that opens a chat": ("https://wa.me/31612345678", "31612345678"),
     "a JSON name": ('{"phoneNumber": 5550132, "homePhone": "5550133"}', "555013"),
     "an identity number": ("Aadhaar 234567890124 on file", "234567890124"),
     "an account number": ("Account: 12345678", "12345678"),
@@ -117,8 +142,8 @@ PHONES = {
     "an account in JSON": ('{"account": "12345678", "n": 9}', "12345678"),
     "other languages": ("Tel\u00e9fono 612345678, Telefon 5550132", "5550132"),
     "a CSV heading": ("name,phone,total\nAna,5550132,1204500\nBo,5550133,1204500\n", "555013"),
-    "a CSV heading with quotes": ('"name","mobile"\n"Lopez, Ana","4915112345678"\n', "4915112345678"),
-    "a tab-separated heading": ("Name\tMobile\nAna\t5550132\nBo\t4915112345678\n", "4915112345678"),
+    "a CSV heading with quotes": ('"name","mobile"\n"Lopez, Ana","31612345678"\n', "31612345678"),
+    "a tab-separated heading": ("Name\tMobile\nAna\t5550132\nBo\t31612345678\n", "31612345678"),
     "a Markdown heading": ("| Name | Fax |\n|---|---|\n| Ana | 5550132 |\n", "5550132"),
     "the line above": ("Phone:\n5550132\n5550133\n", "555013"),
 }
@@ -155,14 +180,16 @@ def test_a_date_on_the_next_line_is_no_part_of_a_phone(httpx_mock):
 
 
 def test_a_number_in_a_field_named_as_a_phone_is_replaced(httpx_mock):
-    fields = {"contactPhone": "5550132", "mobile": ["4915112345678"], "total": "1204500", "national_id": "12345678"}
+    fields = {"contactPhone": "5550132", "mobile": ["31612345678"], "total": "1204500", "national_id": "12345678"}
+    fields |= {"ssn": "536228147", "phone": {"value": "5550133", "extra": "1204500"}}
     httpx_mock.add_response(method="POST", json={"content": []})
     call = {"type": "tool_use", "id": "t1", "name": "f", "input": fields}
     body = {"model": "claude-x", "max_tokens": 9, "messages": [{"role": "assistant", "content": [call]}]}
     response = client.post("/v1/messages", headers=BYOK, json=body)
     assert response.status_code == 200, response.text
     sent = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"][0]["input"]
-    assert "5550132" not in str(sent) and "4915112345678" not in str(sent) and "12345678" not in str(sent)
+    assert "5550132" not in str(sent) and "31612345678" not in str(sent) and "12345678" not in str(sent)
+    assert "536228147" not in str(sent) and sent["phone"]["value"] != "5550133" and sent["phone"]["extra"] == "1204500"
     assert sent["total"] == "1204500"
 
 
@@ -183,7 +210,12 @@ def test_one_phone_number_in_a_table_has_one_stand_in_and_is_restored():
 WORDS = {
     "_PHONE_WORDS": (
         "phone tel telephone call calling mobile cell whatsapp sms text_me fax dial ring contact reach_me landline phones "
-        "cellphone msisdn wa.me caller handy mobil gsm celular movil m\u00f3vil telefon telefono t\u00e9l\u00e9phone homePhone phoneNumber"
+        "cellphone msisdn wa.me caller handy mobil gsm celular movil m\u00f3vil telefon telefono t\u00e9l\u00e9phone homePhone "
+        "phoneNumber workphone telno contactno MOBILENO telephoneNumber telefoonnummer handynummer mobilnr faxnr rufnummer "
+        "mob mbl cel cellulare mobiel t\u00e9l fon ph viber imessage my_number my_# puhelin "
+        "\u0442\u0435\u043b \u043c\u043e\u0431 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u96fb\u8a71 \u7535\u8bdd \u624b\u673a "
+        "\u624b\u6a5f \u643a\u5e2f \uc804\ud654 \ud734\ub300\ud3f0 \u0647\u0627\u062a\u0641 \u05d8\u05dc\u05e4\u05d5\u05df "
+        "\u092b\u094b\u0928 \u03c4\u03b7\u03bb \u260e \u2706 \U0001f4de \U0001f4f1 M: T: P: F:"
     ),
     "_IDENTITY_WORDS": (
         "ssn ssns social security sin tin itin ein taxpayer tax_id tax_number national_id id_number identity tax taxes irs "
@@ -191,11 +223,16 @@ WORDS = {
     ),
     "_CARD_WORDS": "card cards visa mastercard amex discover cc ccn pan credit debit payment billing charge",
     "_NUMBER_WORDS": (
-        "ssn ssns social_security sin tin itin ein taxpayer tax_id tax_number national_id id_number identity "
-        "national_insurance nhs_number nhs_no aadhaar aadhar cpf cnpj pesel dni nif bsn curp personal_number passport "
-        "license_number licence_no driver's_license medicare medicaid mrn patient_id member_number employee_id "
-        "policy_number insurance_number routing_number acct bank_account account_number account_no account card cards visa "
-        "mastercard amex cc ccn pan"
+        "ssn ssns ss# ss_# ss_no ss_number s.s.n soc_sec soc.sec. socsec social_security social_security_number "
+        "SocialSecurityNumber sin tin itin ein fein w-9 taxpayer tax_id taxid tax-id tax_payer_id tax_number steuer-id "
+        "steuernummer idnr national_id national_insurance id_number id_no id_card identification_number identity nhs_number "
+        "nhs_no nhs aadhaar aadhar cpf cnpj pesel dni nif bsn burgerservicenummer curp c\u00e9dula cuit kimlik personnummer "
+        "personnr f\u00f8dselsnummer s\u00e9curit\u00e9_sociale personal_number passport passeport pasaporte reisepass "
+        "license_number licence_no driver_license driver's_license drivers_license driving_licence medicare medicaid mrn "
+        "patient_id member_number member_no employee_id emp_id customer_id customer_number customerId client_no student_id "
+        "citizen_id policy_no policy_number insurance_number routing_number acct bank_account account_number account_no "
+        "account account_is iban konto kontonummer a/c cuenta num\u00e9ro_de_compte nir rut cpr card cards visa mastercard "
+        "amex cc ccn pan"
     ),
 }
 

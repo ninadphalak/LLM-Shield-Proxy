@@ -150,7 +150,8 @@ def test_digits_inside_a_uuid_are_left_alone(text, httpx_mock):
     ids=["phone next to a uuid", "phones joined by dashes, no letter", "uuid next to a key word, as in 1.8.0"],
 )
 def test_a_phone_number_next_to_an_id_is_still_replaced(text, phone, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)  # a bare number is sent unchanged by default
+    # After "Api key" the last digits of the UUID are a bare number, which is sent unchanged by default.
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", text.startswith("Api key"))
     sent = _forwarded(text, httpx_mock)
     assert phone not in sent and "[PHONE_" in sent, sent
 
@@ -235,7 +236,8 @@ def test_a_hash_in_its_own_syntax_is_left_alone(shape, httpx_mock):
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_the_same_hash_next_to_a_key_word_is_replaced(shape, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)  # a bare number is sent unchanged by default
+    # Seven digits are a bare number, which is sent unchanged by default.
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", shape == "git index short digits")
     _text, digest, keyed = SHAPES[shape]
     sent = _forwarded(keyed, httpx_mock)
     assert digest not in sent and digest[:16] not in sent, sent
@@ -243,7 +245,8 @@ def test_the_same_hash_next_to_a_key_word_is_replaced(shape, httpx_mock, monkeyp
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_bare_value_of_the_same_length_is_replaced(shape, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)  # a bare number is sent unchanged by default
+    # Seven digits are a bare number, which is sent unchanged by default.
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", shape == "git index short digits")
     _text, digest, _keyed = SHAPES[shape]
     sent = _forwarded(f"value {digest} end", httpx_mock)
     assert digest not in sent and digest[:16] not in sent, sent
@@ -497,7 +500,8 @@ def test_by_default_a_hash_in_its_own_syntax_is_left_alone(shape, httpx_mock, de
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_with_redact_a_hash_in_its_own_syntax_is_replaced_as_in_1_12(shape, httpx_mock, monkeypatch):
-    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)  # a bare number is sent unchanged by default
+    # Seven digits are a bare number, which is sent unchanged by default.
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", shape == "git index short digits")
     monkeypatch.setattr(settings, "SYNTAX_HASHES", "redact")
     text, digest, _keyed = SHAPES[shape]
     sent = _forwarded(text, httpx_mock)
