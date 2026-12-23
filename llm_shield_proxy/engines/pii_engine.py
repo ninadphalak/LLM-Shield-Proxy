@@ -2401,17 +2401,19 @@ _LABEL_CELL = re.compile(r"[^\W\d][\w'#/-]*(?: [\w'#/-]+){0,2}")
 _TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua|uw)\b")
 
 
-def _is_heading(line: str, after: str) -> bool:
-    """Whether `line`, with the line `after` it, is the heading of a table of two or more columns
-    ("name,ssn"). One label asks, and so does a line with a colon or a question mark at its end."""
+def _is_heading(line: str, below: List[str]) -> bool:
+    """Whether `line` is the heading of a table of two or more columns ("name,ssn"): the first of the
+    lines `below` it, or the next one after a line of dashes, is a row with as many cells. With a
+    colon or a question mark at its end it asks."""
     if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
         return False
     joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
-    cells = [cell for cell in (cell.strip(' "') for cell in line.split(joint)) if cell]
-    if len(cells) < 2 or joint in "\t|":
-        return len(cells) >= 2
-    # "Now, the SSN" is no heading. "name, ssn" is one, over a row of as many cells.
-    return all(map(_LABEL_CELL.fullmatch, cells)) and (joint + " " not in line or after.count(joint) == line.count(joint))
+    spans = _cells(line, joint)
+    cells = [cell for cell in (line[first:last].strip(' "') for first, last in spans) if cell]
+    if len(cells) < 2 or (joint in ",;" and not all(map(_LABEL_CELL.fullmatch, cells))):
+        return False
+    row = next((row for row in below if row.strip(" -+:=|,;\t")), "")
+    return len(_cells(row, joint)) == len(spans)
 
 
 def _asking(text: str) -> str:
@@ -2431,11 +2433,10 @@ def _asking(text: str) -> str:
             asking.add(at - 1)
         in_list = in_list or (asks and sentence.endswith(":"))
     if not asking:
-        return "\n".join(
-            sentence
-            for sentence, after in zip(sentences, [*sentences[1:], ""])
-            if _HOLDS_A_VALUE.search(sentence) is None and not _is_heading(sentence, after)
-        )
+        lines = [line.strip(" \r") for line in text.split("\n") if line.strip()]
+        lines = [line for at, line in enumerate(lines) if not _is_heading(line, lines[at + 1 : at + 3])]
+        sentences = [sentence.strip() for sentence in _SENTENCE.findall("\n".join(lines))]
+        return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
     return "\n".join(sentences[at] for at in sorted(asking))
 
 

@@ -91,7 +91,7 @@ reports may add narrower constraints; none should imply a broader assurance than
     Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
     ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
     When no sentence asks, a label counts (`Member ID:`, or `SSN` alone on its line or in a list), but
-    the heading of a table with two or more columns (`name,ssn`) does not. So a label that stands over
+    the heading of a table does not: two or more columns (`name,ssn`) with a row under it. So a label that stands over
     other text in the model's message (`Phone numbers`, then `Ana has none.`) still makes a number in
     the next short message look like an answer, and it is replaced.
     Not caught: a question that names no kind of number ("What's your number?"), a list after a
