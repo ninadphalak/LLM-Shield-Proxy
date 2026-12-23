@@ -35,10 +35,13 @@ def _allow_headers(request: Request) -> Optional[str]:
 
     The provider SDKs add headers of their own in a browser (`x-stainless-lang`,
     `anthropic-version`), and a browser stops the call when one of them is not allowed.
-    None for a page that asks for too many: the answer then allows no header, and the browser
-    reports a CORS error.
+    None with CORS_ALLOWED_ORIGINS empty, and for a page that asks for too many: the answer
+    then allows no header, and the browser reports a CORS error.
     """
-    if not _is_allowed(request, allowed_origins()):
+    allowed = allowed_origins()
+    if not allowed:
+        return None
+    if not _is_allowed(request, allowed):
         return _ALLOW_HEADERS
     asked_text = request.headers.get("access-control-request-headers", "")
     if len(asked_text) > _MAX_ASKED_CHARS or asked_text.count(",") >= _MAX_ASKED_HEADERS:
@@ -49,10 +52,8 @@ def _allow_headers(request: Request) -> Optional[str]:
 
 
 def preflight_response(request: Request) -> Response:
-    """The answer to a preflight. With CORS_ALLOWED_ORIGINS empty it allows no site; with it
-    set, `apply_cors_headers` replaces the origin by the allowed one, or by none."""
+    """The answer to a preflight. `apply_cors_headers` adds the origin when it is a listed one."""
     headers: Dict[str, str] = {
-        "Access-Control-Allow-Origin": "null",
         "Vary": "Origin",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS, PUT, DELETE",
     }
@@ -63,7 +64,7 @@ def preflight_response(request: Request) -> Response:
     return Response(status_code=204, headers=headers)
 
 
-def _route_path(request: Request) -> str:
+def route_path(request: Request) -> str:
     """The path the router matches: without the prefix a server adds with --root-path."""
     path, root = request.scope.get("path", ""), request.scope.get("root_path", "").rstrip("/")
     return path[len(root):] if root and path.startswith(root + "/") else path
@@ -82,11 +83,7 @@ def apply_cors_headers(request: Request, response: Response, own_pages: frozense
     They need no key by default, so no page of another site may read them, listed or not.
     """
     allowed = allowed_origins()
-    if not allowed:
-        return response
-    if "access-control-allow-origin" in response.headers:  # the preflight's "null"
-        del response.headers["access-control-allow-origin"]
-    if _route_path(request) in own_pages:
+    if not allowed or route_path(request) in own_pages:
         return response
     if "origin" not in (name.strip() for name in response.headers.get("vary", "").lower().split(",")):
         response.headers.add_vary_header("Origin")

@@ -49,7 +49,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
-from llm_shield_proxy.api.cors import allowed_origins, preflight_response
+from llm_shield_proxy.api.cors import allowed_origins, preflight_response, route_path
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
@@ -770,9 +770,9 @@ register_url_convertor("shield_guard_path", _GuardPathConvertor())
 @guard_router.api_route("/{guard_path:shield_guard_path}", methods=_ALL_METHODS, include_in_schema=False)
 async def guard_wrong_path(request: Request) -> Response:
     """404 (405 for a real guard route called with another method); never forwarded."""
+    if request.method == "OPTIONS" and allowed_origins() and route_path(request) in _GUARD_ROUTES:
+        return preflight_response(request)
     if request.url.path in _GUARD_ROUTES:
-        if request.method == "OPTIONS" and allowed_origins():
-            return preflight_response(request)
         return JSONResponse(
             status_code=405,
             content={"error": {"message": "The guard API accepts POST only.", "type": "invalid_request_error"}},

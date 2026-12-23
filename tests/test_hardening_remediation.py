@@ -393,7 +393,7 @@ def test_cors_preflight_strict_default_denies_reflection():
             headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "POST"},
         )
         assert response.status_code == 204
-        assert response.headers.get("Access-Control-Allow-Origin") == "null"
+        assert "Access-Control-Allow-Origin" not in response.headers
     finally:
         settings.CORS_ALLOWED_ORIGINS = original
 

@@ -273,6 +273,28 @@ def test_a_star_allows_every_origin_without_credentials(httpx_mock, monkeypatch)
     assert "access-control-allow-credentials" not in response.headers
 
 
+@pytest.mark.parametrize("origin", ["null", GOOD, ""])
+def test_with_the_setting_unset_no_page_is_allowed(httpx_mock, monkeypatch, origin):
+    """`Origin: null` is a sandboxed frame or a page opened from a file."""
+    monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", "")
+    _answer(httpx_mock, False)
+    preflight = client.options(CHAT, headers={"Access-Control-Request-Method": "POST", **({"Origin": origin} if origin else {})})
+
+    assert preflight.status_code == 204
+    assert _cors_names(preflight) == ["access-control-allow-methods", "access-control-max-age"]
+    assert _cors_names(_post(origin)) == []
+
+
+@pytest.mark.parametrize("root", ["", "/gateway"])
+@pytest.mark.parametrize("route", ["/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream"])
+def test_the_guard_preflight_is_answered_behind_a_root_path(root, route):
+    behind = TestClient(app, root_path=root)
+    response = behind.options(root + route, headers={"Origin": GOOD, "Access-Control-Request-Method": "POST"})
+
+    assert response.status_code == 204
+    assert _allows(response, GOOD) is True
+
+
 def test_with_the_setting_unset_a_reply_has_no_cors_header(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "CORS_ALLOWED_ORIGINS", "")
     _answer(httpx_mock, False)
