@@ -70,6 +70,36 @@ class AttemptTimeout(httpx.ReadTimeout):
     """One attempt passed its total time limit (see `attempt_limit`)."""
 
 
+class SharedConnectionLost(httpx.ReadError):
+    """Another request's timeout ended the HTTP/2 connection this request shared with it."""
+
+    client_message = "The connection to the upstream provider was lost before the reply was complete."
+
+
+# A timer may fire this much before its time (Windows' clock moves in steps of 16 ms).
+_TIMER_SLACK_SECONDS = 0.05
+
+
+def _classified_timeout(exc: httpx.TimeoutException, request: httpx.Request, waiting_since: Optional[float]) -> httpx.TransportError:
+    """What a read or write timeout means for this request. `waiting_since` is when it began to
+    go out, or when its provider last sent it something.
+
+    Not sent yet (a company proxy that did not answer CONNECT, a new connection that did not
+    take its first bytes): a failed connect. Sent, but this request has not waited for its
+    whole read or write limit: httpcore raises one stream's timeout in every stream of an
+    HTTP/2 connection, so this one lost its connection. Both are retried as connection
+    errors. Otherwise the provider did not answer this request in time. How long the request
+    has run in total does not matter here: that is the attempt limit, an `AttemptTimeout`.
+    """
+    if waiting_since is None:
+        return httpx.ConnectTimeout("the request was not sent", request=request)
+    kind = "write" if isinstance(exc, httpx.WriteTimeout) else "read"
+    limit = (request.extensions.get("timeout") or {}).get(kind)
+    if limit is not None and anyio.current_time() - waiting_since < limit - _TIMER_SLACK_SECONDS:
+        return SharedConnectionLost("the shared connection failed", request=request)
+    return exc
+
+
 def message_for_request_error(error: BaseException) -> str:
     """The client's message for a request that got no complete reply."""
     # An error that says itself what the client is told (a Bedrock request that could not be
@@ -97,6 +127,22 @@ def error_body(client_format: str, message: str, error_type: str, code: Any) -> 
     return body
 
 
+class _NotedStream(httpx.AsyncByteStream):
+    """A reply's body that calls `on_piece` for each piece the provider sent."""
+
+    def __init__(self, stream: httpx.AsyncByteStream, on_piece: Callable[[], None]) -> None:
+        self._stream = stream
+        self._on_piece = on_piece
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for piece in self._stream:
+            self._on_piece()
+            yield piece
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
 class UpstreamReplyTooLarge(Exception):
     """A successful reply passed MAX_UPSTREAM_RESPONSE_BYTES."""
 
@@ -118,7 +164,7 @@ async def read_capped(response: httpx.Response, limit: int) -> Tuple[bytes, bool
 
 
 @asynccontextmanager
-async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[None]:
+async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[Callable[[], None]]:
     """The total limit for one attempt (`attempt_limit`), counted from when the request
     starts to go out.
 
@@ -127,23 +173,37 @@ async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[None]:
     leaves its socket open. Past the limit, `AttemptTimeout` (an `httpx.ReadTimeout`) is
     raised, as for a provider that stops answering. An anyio cancel scope, like httpx's
     own timeouts, so httpcore can still close the connection when the limit cuts a read.
+    Through a company proxy, CONNECT has the same limit, and the clock starts again with the
+    request itself. httpx's own read and write timeouts are sorted by `_classified_timeout`;
+    the caller calls the yielded function whenever a piece of the reply arrives.
     """
     timeout, _ = attempt_limit()
-    if not timeout or timeout <= 0:
-        yield
-        return
+    waiting_since: Optional[float] = None
+
+    def heard() -> None:
+        nonlocal waiting_since
+        waiting_since = anyio.current_time()
+
     with anyio.CancelScope() as scope:
         earlier = request.extensions.get("trace")
 
         async def start_clock(event: str, info: Dict[str, Any]) -> None:
-            if event.endswith("send_request_headers.started") and scope.deadline == math.inf:
-                scope.deadline = anyio.current_time() + timeout
+            if event.endswith("send_request_headers.started") and waiting_since is None:
+                if timeout and timeout > 0:
+                    scope.deadline = anyio.current_time() + timeout
+                if getattr(info.get("request"), "method", b"") != b"CONNECT":
+                    heard()
             if earlier is not None:
                 await earlier(event, info)
 
         request.extensions["trace"] = start_clock
-        yield
+        try:
+            yield heard
+        except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+            raise _classified_timeout(exc, request, waiting_since) from exc
     if scope.cancelled_caught:
+        if waiting_since is None:
+            raise httpx.ConnectTimeout("the request was not sent", request=request)
         raise AttemptTimeout("total time limit reached", request=request)
 
 
@@ -255,8 +315,11 @@ async def _send_bounded(
     limit = settings.MAX_UPSTREAM_RESPONSE_BYTES
     response: Optional[httpx.Response] = None
     try:
-        async with _attempt_deadline(request):
+        async with _attempt_deadline(request) as heard:
             response = await client.send(request, stream=True)
+            heard()
+            if isinstance(response.stream, httpx.AsyncByteStream):
+                response.stream = _NotedStream(response.stream, heard)
             if response.status_code >= 400:
                 body, _ = await read_capped(response, error_body_limit)
                 return response, body

@@ -8,7 +8,7 @@ The **JSON Depth Limit** protects the proxy from deeply nested JSON payloads ("J
 ## How It Works
 The proxy inspects JSON payloads to locate strings that require redaction (e.g., within `messages` arrays or `tool_calls`). 
 
-1. **Streaming Lexer Interception:** As the Rust-backed `orjson` parser deserializes the payload, the proxy tracks the recursive depth of the Abstract Syntax Tree (AST).
+1. **Depth Tracking:** After Python's `json` module has parsed the payload, the proxy tracks the recursive depth of the Abstract Syntax Tree (AST).
 2. **Hard-Capped Traversal:** The engine enforces a strict recursive depth limit (default: 40).
 3. **Bounded Rejection:** If the parser detects nesting that exceeds this limit, traversal halts immediately and the proxy returns an HTTP `400 Bad Request`.
 

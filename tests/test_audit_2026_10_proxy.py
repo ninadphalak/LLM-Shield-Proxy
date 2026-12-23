@@ -9,12 +9,12 @@ import asyncio
 import json
 import os
 
-import orjson
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import UnsafeUpstreamPath, app, build_target_url
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
@@ -83,8 +83,8 @@ def stateless_key(monkeypatch):
 def test_ast_mutator_detects_on_normalized_text(value, originals):
     visitor = StatelessASTVisitor(StatelessPIICipher(key=os.urandom(32), session_id="s"))
     body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"arguments": {"q": value}}}
-    out, count = asyncio.run(visitor.mutate_counted(orjson.dumps(body)))
-    args = orjson.loads(out)["params"]["arguments"]
+    out, count = asyncio.run(visitor.mutate_counted(jsonio.dumps(body)))
+    args = jsonio.loads(out)["params"]["arguments"]
     assert count >= 1
     assert "_ctx_hash_q" in args
     for original in originals:
@@ -99,7 +99,7 @@ def test_jsonrpc_field_does_not_skip_the_blast_radius_limit(httpx_mock, vk, monk
     monkeypatch.setattr(settings, "BLAST_RADIUS_BURST_CAPACITY", 5)
     monkeypatch.setattr(settings, "BLAST_RADIUS_REPLENISH_RATE_PER_MIN", 1)
     emails = " ".join(f"user{i}@example.com" for i in range(20))
-    body = {"model": "m", "messages": [{"role": "user", "content": emails}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"to": emails}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 
@@ -113,7 +113,7 @@ def test_jsonrpc_reply_gets_response_pii_redaction(httpx_mock, vk, monkeypatch, 
         method="POST", url=OPENAI_CHAT,
         json={"choices": [{"message": {"role": "assistant", "content": "model says dave@example.net"}}]},
     )
-    body = {"model": "m", "messages": [{"role": "user", "content": "hello"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"q": "hello"}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 
@@ -123,7 +123,7 @@ def test_jsonrpc_reply_gets_response_pii_redaction(httpx_mock, vk, monkeypatch, 
 
 def test_scrub_mode_does_not_take_the_restorable_stateless_branch(httpx_mock, vk, stateless_key):
     httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": []})
-    body = {"model": "m", "messages": [{"role": "user", "content": "contact alice@example.com"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"q": "contact alice@example.com"}}}
 
     client.post("/v1/chat/completions", headers={**_auth(vk), "X-Shield-Masking-Mode": "SCRUB"}, json=body)
 
@@ -137,7 +137,8 @@ def test_streamed_jsonrpc_with_response_redaction_takes_the_scanned_path(httpx_m
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     sse = 'data: {"choices":[{"index":0,"delta":{"content":"model says dave@example.net"}}]}\n\ndata: [DONE]\n\n'
     httpx_mock.add_response(method="POST", url=OPENAI_CHAT, text=sse, headers={"content-type": "text/event-stream"})
-    body = {"model": "m", "stream": True, "messages": [{"role": "user", "content": "hello alice@example.com"}], "jsonrpc": "2.0"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "stream": True,
+            "params": {"arguments": {"q": "hello alice@example.com"}}}
 
     response = client.post("/v1/chat/completions", headers=_auth(vk), json=body)
 
@@ -179,13 +180,13 @@ def test_ast_walk_scans_numbers_and_keys():
     visitor = StatelessASTVisitor(StatelessPIICipher(key=os.urandom(32), session_id="s"))
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"arguments": {"card": CARD, "bob@example.com": True, "ids": [123456789, 7], "flag": False}}}
-    out, count = asyncio.run(visitor.mutate_counted(orjson.dumps(body)))
+    out, count = asyncio.run(visitor.mutate_counted(jsonio.dumps(body)))
     text = out.decode()
     # Only the Luhn-validated card detector runs on numbers (see test_audit_2026_10_review),
     # so the ordinary integer ids keep their value and type.
     assert str(CARD) not in text and "bob@example.com" not in text
     assert count >= 2
-    args = orjson.loads(out)["params"]["arguments"]
+    args = jsonio.loads(out)["params"]["arguments"]
     assert args["flag"] is False and args["ids"] == [123456789, 7]
 
 

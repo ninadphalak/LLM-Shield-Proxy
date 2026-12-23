@@ -105,7 +105,8 @@ jobs:
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/llm-shield-proxy
-          # `latest` is set only by the two raw entries below, never implied by a tag.
+          # `latest` is set only by the raw entry below, never implied by a tag. A manual run
+          # on main has no release, so it pushes `edge` and nothing else.
           flavor: |
             latest=false
           # The semver entries rank below the exact tag so `vX.Y.Z` stays the image
@@ -118,7 +119,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},priority=590,enable=${{ steps.floating.outputs.minor == 'true' }}
             type=semver,pattern={{major}},priority=580,enable=${{ steps.floating.outputs.major == 'true' }}
             type=raw,value=latest,enable=${{ steps.floating.outputs.latest == 'true' }}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=edge
 
       - name: Build & Push Image
         id: build
