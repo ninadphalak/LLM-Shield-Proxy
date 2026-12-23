@@ -1,9 +1,10 @@
-"""A card match ends on the card's last digit.
+"""In text, a card finding ends on the card's last digit.
 
-It used to take the space after the card too, unless an ASCII letter or digit followed. The
+It used to hold the space after the card too, unless an ASCII letter or digit followed. The
 provider got the text without the space, the same card had a second stand-in when no space
 followed it, and before a word in another script a synthetic stand-in stood glued to that word,
-where the reply does not restore it.
+where the reply does not restore it. Headers, URLs, identifiers and object keys keep the longer
+finding: their rules for bare numbers would let the card through without it.
 """
 
 from __future__ import annotations
@@ -104,3 +105,58 @@ def test_a_card_finding_holds_the_card_only(card):
     for after in (" д", " (", " ", "-", " -", " - ", "\u2015 ", ""):
         spans = pii_engine.detect_spans(f"n {card}{after}")
         assert [span[3] for span in spans] == [card], ascii(after)
+
+
+@pytest.mark.parametrize("card", ["4111111111111111", "4222222222222"])
+@pytest.mark.parametrize("after", [" (visa)", " , x", " / 7"])
+def test_a_card_outside_text_is_still_replaced(httpx_mock, card, after):
+    httpx_mock.add_response(method="POST", json={"id": "c", "choices": []})
+    value = f"{card}{after}"
+    response = client.post(
+        "/v1/chat/completions",
+        headers={**KEY, "X-Customer": value, "X-Card-Number": value},
+        json={
+            "model": "m",
+            "metadata": {value: "v"},  # an object key
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "tool", "tool_call_id": value, "content": "ok"},  # an identifier
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    request = httpx_mock.get_requests()[-1]
+    assert request.headers["X-Customer"].startswith("[REDACTED_CREDIT_CARD]")
+    assert request.headers["X-Card-Number"].startswith("[REDACTED_CREDIT_CARD]")
+    assert card not in request.content.decode()
+
+
+@pytest.mark.parametrize("card", ["4111111111111111", "4222222222222"])
+def test_a_card_in_a_url_is_still_replaced(httpx_mock, monkeypatch, card):
+    monkeypatch.setattr(settings, "QUERY_FORWARD_ALLOW", "card,note")
+    httpx_mock.add_response(method="GET", json={"data": []})
+    response = client.get(f"/v1/files/{card}%20(visa)?note=order%207&card={card}%20,%20x", headers=KEY)
+    assert response.status_code == 200, response.text
+    # A query value with a finding is dropped, the others are forwarded.
+    assert httpx_mock.get_requests()[-1].url.raw_path == b"/v1/files/REDACTED_CREDIT_CARD?note=order%207"
+
+
+@pytest.mark.parametrize("gap", ["  ", "- ", " - ", "--"])
+@pytest.mark.parametrize("first, last", [("3782 822463", "10005"), ("3056 930902", "5904")])
+def test_a_card_after_a_date_with_one_wider_gap_is_replaced(httpx_mock, first, last, gap):
+    sent, got = _echo(httpx_mock, f"2026-12-21 {first}{gap}{last} ok", "STRUCTURAL_TAG", False)
+    assert sent == "2026-12-21 [CREDIT_CARD_1] ok"
+    assert got == f"2026-12-21 {first}{gap}{last} ok"
+
+
+def test_a_13_digit_card_is_named_a_card_before_a_space(httpx_mock):
+    sent, _got = _echo(httpx_mock, "n 4222222222222 (visa)", "STRUCTURAL_TAG", False)
+    assert sent == "n [CREDIT_CARD_1] (visa)"
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_what_stands_next_to_a_local_address_is_cut_as_before(address):
+    # The card is cut after the local address is judged by what touches it.
+    text = f"4111111111111111-{address} x"
+    covered = {at for start, end, *_rest in pii_engine.detect_spans(text) for at in range(start, end)}
+    assert covered >= {at for at, character in enumerate(text) if character.isdigit()}
