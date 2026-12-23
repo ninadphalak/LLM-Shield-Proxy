@@ -101,9 +101,7 @@ def test_openai_sdk(stub, proxy, stream):
     from openai import OpenAI
 
     client = OpenAI(base_url=f"{proxy}/v1", api_key=CLIENT_KEY)
-    reply = client.chat.completions.create(
-        model=MODEL, messages=[{"role": "user", "content": PROMPT}], stream=stream
-    )
+    reply = client.chat.completions.create(model=MODEL, messages=[{"role": "user", "content": PROMPT}], stream=stream)
     if stream:
         text = "".join(chunk.choices[0].delta.content or "" for chunk in reply if chunk.choices)
     else:
