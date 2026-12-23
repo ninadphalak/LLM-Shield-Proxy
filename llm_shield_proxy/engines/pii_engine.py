@@ -3820,6 +3820,7 @@ class PIIEngine:
         active_profile: Optional[CompiledProfile] = None,
         depth: int = 0,
         max_depth: int = 20,
+        request_format: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Recursively traverses LLM payload dictionary and redacts string content.
 
@@ -3829,6 +3830,8 @@ class PIIEngine:
             active_profile: The compiled policy profile for the current tenant.
             depth: Current traversal recursion depth.
             max_depth: Maximum permitted JSON nesting depth before raising ValueError.
+            request_format: The format of the route the payload came on (request_walk.request_format). It
+                says at which places a number is a setting. None: every number is checked.
 
         Returns:
             A deep-redacted copy of the request payload.
@@ -3838,7 +3841,10 @@ class PIIEngine:
 
         The walk and the table of request shapes it follows are in engines/request_walk.py.
         """
-        return self._request_walk.redact_payload(payload, vault, active_profile, depth, max_depth)
+        from llm_shield_proxy.engines.request_walk import BODIES
+
+        place = BODIES.get(request_format) if request_format is not None else None
+        return self._request_walk.redact_payload(payload, vault, active_profile, depth, max_depth, place=place)
 
     def redact_json_value(
         self, value: Any, vault: Vault, active_profile: Optional[CompiledProfile] = None
