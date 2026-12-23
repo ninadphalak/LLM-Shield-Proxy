@@ -101,11 +101,11 @@ def _is_chain_anchor(record: Dict[str, Any]) -> bool:
 
 
 class ChainLink(NamedTuple):
-    """The last record of an earlier file, or of the logs a checkpoint covers, and the keys it can be signed with."""
+    """The last record of an earlier file, or of the logs a checkpoint covers, and the key it is signed with."""
 
     sequence: int
     record_hash: str
-    fingerprints: Tuple[str, ...]
+    fingerprint: str
 
 
 def _load_public_keys(pubkey_pem: Union[None, str, Sequence[str]]) -> Dict[str, Any]:
@@ -181,7 +181,7 @@ def verify_worm_log(
     chain_prior_hash: Dict[str, str] = {}
     chain_prior_sequence: Dict[str, int] = {}
     prior_hash: Optional[str] = None
-    current_keys: Tuple[str, ...] = ()  # the keys the next record may be signed with
+    current_key = ""  # the key that signed the record before
 
     with path.open("r", encoding="utf-8") as fh:
         for line_no, raw_line in enumerate(fh, start=1):
@@ -247,7 +247,7 @@ def verify_worm_log(
                 if start is not None and not chain_ids_seen:
                     chain_prior_hash[chain_id] = start.record_hash
                     chain_prior_sequence[chain_id] = start.sequence
-                    current_keys = start.fingerprints
+                    current_key = start.fingerprint
                 chain_ids_seen.add(chain_id)
                 chain_key = chain_id
             chain_hash = chain_prior_hash.get(chain_key)
@@ -339,15 +339,19 @@ def verify_worm_log(
                     summary["chain_breaks"].append(
                         {"line": line_no, "reason": "public_key_fingerprint_mismatch", **signer}
                     )
-                # A process signs with one key from its start to its end, and its first record in
-                # a file it continues is PROXY_RESUME. Anywhere else, the holder of another
-                # listed key wrote into this chain.
-                if current_keys and fingerprint not in current_keys and event_name != "PROXY_RESUME":
+                # A process signs with one key from its start to its end. Its first record in a file
+                # it continues is PROXY_RESUME, and that names the key before it when the key changed.
+                named_key = record.get("previous_public_key_fingerprint")
+                changed = fingerprint != current_key
+                if current_key and (
+                    (changed and (event_name != "PROXY_RESUME" or named_key != current_key))
+                    or (not changed and named_key not in (None, current_key))
+                ):
                     summary["chain_valid"] = False
                     summary["chain_breaks"].append(
-                        {"line": line_no, "reason": "signing_key_changed_without_restart", "event": event_name}
+                        {"line": line_no, "reason": "signing_key_change_not_declared", "event": event_name}
                     )
-                current_keys = (fingerprint,)
+                current_key = fingerprint
                 if not summary["signing_keys"] or summary["signing_keys"][-1]["fingerprint"] != fingerprint:
                     summary["signing_keys"].append({"fingerprint": fingerprint, "first_line": line_no})
 
@@ -456,7 +460,7 @@ def verify_audit_logs(
         for _, path in files:
             summary = verify_worm_log(path, pubkey_pem, start, known_hashes)
             summaries.append(summary)
-            last_key = tuple(key["fingerprint"] for key in summary["signing_keys"][-1:])
+            last_key = summary["signing_keys"][-1]["fingerprint"] if summary["signing_keys"] else ""
             start = ChainLink(summary["last_sequence"] or 0, summary["terminal_hash"] or "", last_key)
         if links and start is not None and start.sequence < max(links):
             summary = summaries[-1]
@@ -480,7 +484,7 @@ _BREAK_TEXTS = {
         "signed by key {fingerprint}, and no public key with that fingerprint was given. "
         "If it is not one of your own keys, treat the records as changed"
     ),
-    "signing_key_changed_without_restart": "another key signs from here on, but no PROXY_RESUME record starts here",
+    "signing_key_change_not_declared": "no PROXY_RESUME record here that names the key of the record before it",
 }
 
 

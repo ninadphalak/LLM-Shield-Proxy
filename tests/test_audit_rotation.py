@@ -312,10 +312,60 @@ def test_another_listed_key_cannot_write_into_a_chain(split, capsys):
     _write(1)
     files = ["a-1.jsonl", "a.jsonl"] if split else ["a.jsonl"]
     assert _verify(*files, keys=("audit", "other")) == 1
-    assert "another key signs from here on" in _said(capsys)
+    assert "names the key of the record before it" in _said(capsys)
     if split:
         assert _checkpoint("cp.json", "a-1.jsonl") == 0
         assert _verify("a.jsonl", keys=("audit", "other"), extra=_from("cp.json")) == 1
+
+
+def _resume_signed_with(key: str, **fields) -> None:
+    """A PROXY_RESUME record that is chained and signed correctly, by the holder of `key`."""
+    audit._AUDIT_SIGNING_KEY = _key(key)
+    audit._AUDIT_PUBLIC_KEY_FINGERPRINT = _fingerprint(_key(key))
+    AuditLogger._enqueue_log("INFO", {"event": "PROXY_RESUME", **fields})
+
+
+@pytest.mark.parametrize("claimed", [None, "other", "never-given"])
+@pytest.mark.parametrize("split", [False, True])
+def test_a_restart_record_must_name_the_key_before_it(claimed, split, capsys):
+    """Calling a record PROXY_RESUME is not enough to bring another given key into the chain."""
+    _start("a.jsonl")
+    _write()
+    if split:
+        os.replace("a.jsonl", "a-1.jsonl")
+        assert _checkpoint("cp.json", "a-1.jsonl") == 0
+    fields = {"previous_public_key_fingerprint": _fingerprint(_key(claimed))} if claimed else {}
+    _resume_signed_with("other", **fields)
+    _write(1)
+    _said(capsys)
+    files = ["a-1.jsonl", "a.jsonl"] if split else ["a.jsonl"]
+    assert _verify(*files, keys=("audit", "other")) == 1
+    line = f"line {1 if split else 5}: no PROXY_RESUME record here that names the key of the record before it"
+    out = _said(capsys)
+    assert line in out and out.count("no PROXY_RESUME record here") == 1
+    if split:
+        assert _verify("a.jsonl", keys=("audit", "other"), extra=_from("cp.json")) == 1
+        assert line in _said(capsys)
+
+
+def test_a_true_key_change_in_a_rotated_file_verifies_from_the_checkpoint():
+    _start("a.jsonl", "old")
+    _write()
+    _start("a.jsonl", "new")
+    os.replace("a.jsonl", "a-1.jsonl")
+    assert _checkpoint("cp.json", "a-1.jsonl", keys=("old", "new")) == 0
+    _write()
+    _start("a.jsonl", "newer")
+    assert _verify("a.jsonl", keys=("new", "newer"), extra=_from("cp.json")) == 0
+    assert _verify("a-1.jsonl", "a.jsonl", keys=("old", "new", "newer")) == 0
+
+
+@pytest.mark.parametrize(("claimed", "code"), [(None, 0), ("audit", 0), ("other", 1)])
+def test_a_restart_with_the_same_key(claimed, code):
+    _start("a.jsonl")
+    fields = {"previous_public_key_fingerprint": _fingerprint(_key(claimed))} if claimed else {}
+    _resume_signed_with("audit", **fields)
+    assert _verify("a.jsonl", keys=("audit", "other") if claimed == "other" else ("audit",)) == code
 
 
 def test_a_record_must_verify_with_the_key_it_names(capsys):
@@ -429,7 +479,7 @@ def test_a_cut_and_continued_file_needs_the_earlier_checkpoint():
     assert _checkpoint("cp3.json", "a.jsonl", extra=("--previous-checkpoint", "cp.json")) == 2
 
 
-def test_an_old_key_after_a_checkpointed_change_is_found_with_the_file_before():
+def test_an_old_key_after_a_checkpointed_change_is_found():
     _start("a.jsonl", "old")
     _start("a.jsonl", "new")
     os.replace("a.jsonl", "a-1.jsonl")
@@ -437,7 +487,7 @@ def test_an_old_key_after_a_checkpointed_change_is_found_with_the_file_before():
     audit._AUDIT_SIGNING_KEY = _key("old")
     audit._AUDIT_PUBLIC_KEY_FINGERPRINT = _fingerprint(_key("old"))
     _write(1)
-    assert _verify("a.jsonl", keys=("old", "new"), extra=_from("cp.json")) == 0  # the page says so
+    assert _verify("a.jsonl", keys=("old", "new"), extra=_from("cp.json")) == 1
     assert _verify("a-1.jsonl", "a.jsonl", keys=("old", "new"), extra=_from("cp.json")) == 1
 
 
@@ -461,14 +511,19 @@ def test_an_empty_or_absent_file_is_named(capsys):
         assert name in _said(capsys)
 
 
-def test_logs_of_1_12_0_verify(capsys):
-    """Written by 1.12.0: one rotation, then a restart with a new key."""
-    logs = [str(SAMPLE / name) for name in ("audit-1.jsonl", "audit-2.jsonl")]
+def test_logs_of_1_12_0(capsys):
+    """Written by 1.12.0: a rotation, then a restart with a new key, which 1.12.0 did not record."""
+    first, second = (str(SAMPLE / name) for name in ("audit-1.jsonl", "audit-2.jsonl"))
     keys = [str(SAMPLE / name) for name in ("key-a-public.pem", "key-b-public.pem")]
-    assert cli.audit_verify_main(["--audit-log", *logs, "--pubkey-file", *keys]) == 0
-    repeated = ["--audit-log", logs[0], "--audit-log", logs[1], "--pubkey-file", keys[0], "--pubkey-file", keys[1]]
-    assert cli.audit_verify_main([*repeated, "--json-out", "out.json"]) == 0
+    one_key = Path("audit-2.jsonl")
+    one_key.write_text(Path(second).read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
+
+    rotated = ["--audit-log", first, "--audit-log", str(one_key), "--pubkey-file", keys[0]]
+    assert cli.audit_verify_main([*rotated, "--json-out", "out.json"]) == 0
     assert [item["chain_status"] for item in json.loads(Path("out.json").read_text())["files"]] == ["verified"] * 2
-    assert cli.audit_verify_main(["--audit-log", logs[0], "--pubkey-file", keys[0], "--json-out", "one.json"]) == 0
+    assert cli.audit_verify_main(["--audit-log", first, "--pubkey-file", keys[0], "--json-out", "one.json"]) == 0
     assert json.loads(Path("one.json").read_text())["chain_status"] == "verified"
-    assert cli.audit_verify_main(["--audit-log", *logs, "--pubkey-file", keys[0]]) == 1
+
+    _said(capsys)
+    assert cli.audit_verify_main(["--audit-log", first, second, "--pubkey-file", *keys]) == 1
+    assert "line 2: no PROXY_RESUME record here that names the key" in _said(capsys)

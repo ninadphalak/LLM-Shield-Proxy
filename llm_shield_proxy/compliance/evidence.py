@@ -109,7 +109,9 @@ def load_checkpoint_links(paths: Iterable[str | Path], public_key_pems: Sequence
         if not any(verify_audit_checkpoint(checkpoint, pem)["valid"] for pem in public_key_pems):
             raise ValueError(f"Checkpoint signature not verified with the given key: {Path(path).name}")
         for item in _checkpoint_entries(checkpoint):
-            link = ChainLink(item["last_sequence"], item["terminal_hash"], tuple(item["audit_key_fingerprints"]))
+            # Checkpoints made before `last_key_fingerprint` existed cover files with one key only.
+            last_key = item.get("last_key_fingerprint") or "".join(item["audit_key_fingerprints"][:1])
+            link = ChainLink(item["last_sequence"], item["terminal_hash"], last_key)
             known = links.setdefault(item["chain_id"], {}).setdefault(link.sequence, link)
             if known.record_hash != link.record_hash:
                 raise ValueError(f"Two checkpoints disagree on record {link.sequence} of chain {item['chain_id']}")
@@ -163,6 +165,7 @@ def build_audit_checkpoint(
                 "first_timestamp": summary["first_timestamp"],
                 "last_timestamp": summary["last_timestamp"],
                 "audit_key_fingerprints": summary["fingerprints_seen"],
+                "last_key_fingerprint": summary["signing_keys"][-1]["fingerprint"],
                 "source_name": raw_path.name,
                 "source_sha256": _sha256_file(raw_path),
             }

@@ -142,7 +142,7 @@ llm-shield-proxy audit-verify \
   --pubkey-file audit-public-old.pem audit-public.pem
 ```
 
-`audit-checkpoint` takes several keys in the same way, after `--audit-pubkey-file`. When a key is missing, the command fails and names its fingerprint. **If that fingerprint is not one of your own keys, treat the records as changed.** Compare it with a list of your keys that you keep somewhere else, and never take a key from the log or from the person who sent it. When not one record of a file is signed by a key you gave, the command prints `TAMPER / DISCONTINUITY DETECTED`. The fingerprint of the current key is in `GET /api/v1/audit/pubkey`. Inside a chain, the key may change only at a `PROXY_RESUME` record. `audit-verify` lists the keys of such a file with the line each one starts at.
+`audit-checkpoint` takes several keys in the same way, after `--audit-pubkey-file`. When a key is missing, the command fails and names its fingerprint. **If that fingerprint is not one of your own keys, treat the records as changed.** Compare it with a list of your keys that you keep somewhere else, and never take a key from the log or from the person who sent it. When not one record of a file is signed by a key you gave, the command prints `TAMPER / DISCONTINUITY DETECTED`. The fingerprint of the current key is in `GET /api/v1/audit/pubkey`. Inside a chain, the key may change only at a `PROXY_RESUME` record that names the key of the record before it. 1.12.0 and earlier did not write that name: a file in which they went on with a new key does not verify. `audit-verify` lists the keys of such a file with the line each one starts at.
 
 ## What the Commands Detect
 
@@ -152,7 +152,7 @@ llm-shield-proxy audit-verify \
 | A whole file missing between two others | Detected | Detected |
 | The first files missing | Detected | Detected by `audit-checkpoint-verify` with `--audit-log`. `audit-verify` starts at the checkpoint you give and accepts the files after it |
 | Records of another worker copied into a file | Detected | Detected |
-| Records signed with another of the keys you gave, without a restart record | Detected | Detected. After a key change, verify a file together with the file before it: alone, from the checkpoint, a file that goes on with the old key is accepted |
+| Records signed with another of the keys you gave, without a `PROXY_RESUME` record that names the key before it | Detected | Detected |
 | Records cut from the end of the last file, or the last files missing | **Not detected** | Detected up to the last record a checkpoint names |
 | All files of one worker missing | **Not detected** | Detected by `audit-checkpoint-verify` with `--audit-log`. `audit-verify` prints a note only |
 
@@ -160,7 +160,7 @@ What no command here can detect:
 
 - **Records cut from the end of the newest file, after the last checkpoint.** If the proxy is stopped at that moment, it continues from the shortened file after the restart and leaves no gap. Rotate more often to keep this window short, and ship the current file continuously to storage the proxy host cannot change. You can also checkpoint a copy of the current file at any time. `audit-verify` with that checkpoint still accepts the file after it has grown, and rejects it when the records it had were cut.
 - **A worker that no checkpoint names.** If all its files are removed before the first checkpoint, nothing refers to them.
-- **Records written by someone who holds an audit signing key.** That person can cut records that no checkpoint names and continue the chain with records of their own. This includes the holder of only the new key after a key change, who can write a false `PROXY_RESUME` record. Records a checkpoint names stay protected. For this reason, make a checkpoint before you change the key, and give only public keys that signed your logs.
+- **Records written by someone who holds an audit signing key.** That person can cut records that no checkpoint names and continue the chain with records of their own. This includes the holder of any one key you give to the command, also an old one: that person can write a false `PROXY_RESUME` record that names the right key. Records a checkpoint names stay protected. For this reason, make a checkpoint before you change the key, and give only public keys that signed your logs.
 - **Checkpoints that were removed or replaced with older ones, or that someone with the checkpoint key signed.** Store checkpoints where they cannot be changed.
 - **Events that were never written.** `best_effort` mode can drop events under load.
 
