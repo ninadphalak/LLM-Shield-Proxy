@@ -2,8 +2,8 @@
 
 An issuer is accepted when it equals a configured issuer; a setting written as one string is
 read as a list of one. An enforcer mode that is not one of the documented modes gets the
-checks of the strictest one, and as the global setting it stops the start. No network is
-used: PyJWKClient.fetch_data is replaced by a table of key sets, one per issuer.
+checks of the strictest one, and as the global setting or in a policies file it stops the start. No
+network is used: PyJWKClient.fetch_data is replaced by a table of key sets, one per issuer.
 """
 
 from __future__ import annotations
@@ -84,6 +84,12 @@ def role(tmp_path, monkeypatch, jwks_fetches):
         (tmp_path / "policies.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
         settings.reload_policies(force=True)
 
+    def in_force(**values) -> None:
+        """The same role, put in force past the check of the policies file, which refuses an unknown mode."""
+        load()
+        settings._flattened_policies = {"default_role": {**settings._flattened_policies["default_role"], **values}}
+
+    load.in_force = in_force
     yield load
     for name, value in saved.items():
         setattr(settings, name, value)
@@ -156,7 +162,7 @@ _UNKNOWN_MODES = ["STRICT", "Lenient", "OFF", "", "true", None, 1, 0, ["lenient"
 
 @pytest.mark.parametrize("mode", ["strict", True, *_UNKNOWN_MODES])
 def test_strict_and_unknown_modes_check_the_method_and_the_url(role, mode):
-    role(agent_identity_enforcer=mode)
+    role.in_force(agent_identity_enforcer=mode)
     assert _call().status_code == 200
     assert _call(htm="GET").status_code == 401
     assert _call(htu="http://testserver/v1/guard/rehydrate").status_code == 401
@@ -179,7 +185,7 @@ def test_off_still_needs_no_token(role, mode):
 
 def test_an_unknown_mode_is_logged_once_as_an_error_without_its_value(role, caplog):
     identity._reported_modes.clear()
-    role(agent_identity_enforcer="Strict-c4n4ry")
+    role.in_force(agent_identity_enforcer="Strict-c4n4ry")
     with caplog.at_level(logging.ERROR, logger=identity.__name__):
         for _ in range(3):
             assert _call().status_code == 200

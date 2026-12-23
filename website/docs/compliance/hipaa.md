@@ -18,7 +18,7 @@ authorization, revocation, key custody, routing, and monitoring.
 
 ## Detection and masking
 
-- Tier 1 uses configured RE2 patterns for structured shapes such as SSNs, medical-record numbers,
+- Tier 1 uses regular expression patterns for structured shapes such as SSNs, medical-record numbers,
   phone numbers, and IP addresses.
 - Dates of birth are found when a label says what the date is (`DOB:`, `Date of birth`, `born
   on`), and US street addresses and PO boxes by their shape (`DATE_OF_BIRTH`, `POSTAL_ADDRESS`).
