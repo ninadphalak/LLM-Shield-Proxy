@@ -147,7 +147,8 @@ llm-shield-proxy audit-verify \
 | What happened to the files | `audit-verify` with the files alone | With checkpoints |
 | :--- | :--- | :--- |
 | A record changed, inserted, moved, or removed from the middle | Detected | Detected |
-| A whole file missing between two others, or the first files missing | Detected | Detected |
+| A whole file missing between two others | Detected | Detected |
+| The first files missing | Detected | Detected by `audit-checkpoint-verify` with `--audit-log`. `audit-verify` starts at the checkpoint you give and accepts the files after it |
 | Records of another worker copied into a file | Detected | Detected |
 | Records signed with another of the keys you gave, without a restart record | Detected | Detected |
 | Records cut from the end of the last file, or the last files missing | **Not detected** | Detected up to the last record a checkpoint names |
