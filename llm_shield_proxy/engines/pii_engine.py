@@ -366,8 +366,11 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
         "SLACK_TOKEN",
         re.compile(
             _ASCII_LEFT_BOUNDARY
-            + r"x(?:ox[baprse]|app)-(?:[0-9a-zA-Z]+-)+[0-9a-zA-Z]+"
+            # Two parts or more. Atomic groups of up to 500 parts, for the memory (see
+            # SSH_PRIVATE_KEY below), so each part checks where it ends itself.
+            + r"x(?:ox[baprse]|app)-[0-9a-zA-Z]++(?:(?>(?:-[0-9a-zA-Z]++"
             + _ASCII_RIGHT_BOUNDARY
+            + r"){1,500}))+"
         ),
     ),
     (
@@ -1561,9 +1564,10 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         # with none after it, must be under 256 characters. A base64 run past the 8,192
         # ceiling is read only at its edges, and its first 256 characters reach this pattern
         # as such a last line: they stay out of the key, as in 1.8.0. Linear: no part of the
-        # pattern can match "-----", and the line repeat is possessive. The 1.8.0 pattern
-        # still runs, so whatever it matched
-        # (the BEGIN line, or a block before the key) is still replaced.
+        # pattern can match "-----", and a line can be read in one way only. The lines are
+        # repeated in atomic groups of up to 500: a plain repeat of a group keeps some 200
+        # bytes for each round until the match ends. The 1.8.0 pattern still runs, so whatever
+        # it matched (the BEGIN line, or a block before the key) is still replaced.
         "SSH_PRIVATE_KEY",
         _Gated(
             re.compile(
@@ -1571,8 +1575,8 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
                 r"(?:"
                 r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}"
                 r"-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
-                r"|(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+"
-                r"(?:[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n)|[A-Za-z0-9+/=]{1,255}+[ \t]*+$))*"
+                r"|(?:(?>(?:(?:\r?\n|\\r\\n|\\n)[ \t]*+"
+                r"(?:[A-Za-z0-9+/=]++[ \t]*+(?=\r?\n|\\r\\n|\\n)|[A-Za-z0-9+/=]{1,255}+[ \t]*+$)){1,500}))*"
                 r")"
             ),
             ("PRIVATE KEY",),
