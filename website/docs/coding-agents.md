@@ -342,7 +342,7 @@ Other providers were not tested.
   the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
   system prompt is treated as the application's own text, not the user's.
   `SYSTEM_PROMPT_VALUES=restore` gives your value back. With it, the end user can get back any
-  value that stands in the system prompt. See
+  value that stands in the system prompt, a key or password included. See
   [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With the default `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
 - **Thinking text the model wrote is checked again when the agent sends it back.** A value the

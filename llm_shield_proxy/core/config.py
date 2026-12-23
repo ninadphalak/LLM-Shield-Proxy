@@ -925,7 +925,8 @@ class Settings(BaseSettings):
         description=(
             "When the provider answers 4xx/5xx, pass its error message back to the client after "
             "scrubbing it: every credential the proxy sent upstream is removed, the text goes "
-            "through the PII engine one-way, and it is cut at 512 characters. Off, the error body "
+            "through the PII engine one-way, and it is cut at 512 characters. The other members of "
+            "the provider's error body come back too, cleaned the same way. Off, the error body "
             "holds only 'Failed to communicate with upstream provider.' and the status; the "
             "provider's rate-limit headers are still passed on unless "
             "HIDE_UPSTREAM_RATE_LIMIT_HEADERS is on."
@@ -936,7 +937,7 @@ class Settings(BaseSettings):
         description=(
             "Give every relayed provider error the type 'upstream_error' and the HTTP status as "
             "its code, as 1.8.0 did. Off, the provider's own type, code and param stay in their "
-            "places in the error body (scrubbed like the message)."
+            "places in the error body (scrubbed like the message), and so do its other members."
         ),
     )
     HIDE_UPSTREAM_RATE_LIMIT_HEADERS: bool = Field(
@@ -1075,7 +1076,18 @@ class Settings(BaseSettings):
             "developer message). The provider gets a stand-in either way. 'one_way': the stand-in "
             "stays in the reply. 'restore': the value is put back, like one from a user message. "
             "Whoever reads the reply can then get any value of the system prompt, so use it only "
-            "when the prompt holds no other person's data. Settable per role."
+            "when the prompt holds no other person's data and no key or password. Settable per role."
+        ),
+    )
+    TOOL_DESCRIPTION_VALUES: Literal["one_way", "restore"] = Field(
+        default="one_way",
+        description=(
+            "What the reply holds when the model repeats a value of a tool description (every "
+            "description and title inside tools and functions). The provider gets a stand-in either "
+            "way. 'one_way': the stand-in stays in the reply. 'restore': the value is put back, like "
+            "one from a user message. Whoever reads the reply can then get any value of the tool "
+            "descriptions, so use it only when they hold no other person's data and no key or "
+            "password. Settable per role."
         ),
     )
     REDACTION_DISABLED_TYPES: str | list[str] = Field(

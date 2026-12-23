@@ -6,6 +6,8 @@ Provides AES-GCM authenticated envelope encryption for in-band masking.
 from __future__ import annotations
 
 import base64
+import copy
+import json
 import logging
 import os
 import re
@@ -115,15 +117,17 @@ def token_context(virtual_key_id: str, session_id: Optional[str]) -> bytes:
     return b"".join(len(p).to_bytes(4, "big") + p for p in parts)
 
 
-def encrypt_to_token(raw_pii: str, context: bytes) -> str:
+def encrypt_to_token(raw_pii: str, context: bytes, cipher: Optional[AESGCM] = None) -> str:
     """Encrypts a string to a Base64URL token bound to `context` (see token_context).
+
+    `cipher` replaces the one made from SHIELD_ENCRYPTION_KEY.
 
     WARNING: This uses a 96-bit random nonce (os.urandom(12)) under AES-GCM.
     To prevent birthday bound collisions, the SHIELD_ENCRYPTION_KEY MUST be
     rotated before 2^32 encryption operations.
     """
     nonce = os.urandom(12)
-    aesgcm = get_aesgcm()
+    aesgcm = cipher or get_aesgcm()
     ciphertext = aesgcm.encrypt(nonce, raw_pii.encode("utf-8"), context)
     # Payload is nonce + ciphertext (which includes the 16-byte tag at the end)
     payload = nonce + ciphertext
@@ -131,7 +135,7 @@ def encrypt_to_token(raw_pii: str, context: bytes) -> str:
     return f"{TOKEN_PREFIX}{b64_payload}]"
 
 
-def decrypt_from_token(token: str, context: bytes) -> str:
+def decrypt_from_token(token: str, context: bytes, cipher: Optional[AESGCM] = None) -> str:
     """Decrypts a token minted for `context`. Returns the token unchanged on any failure,
     including a token minted for a different virtual key or session."""
     if not token.startswith(TOKEN_PREFIX) or not token.endswith("]"):
@@ -150,7 +154,7 @@ def decrypt_from_token(token: str, context: bytes) -> str:
 
         nonce = payload[:12]
         ciphertext = payload[12:]
-        aesgcm = get_aesgcm()
+        aesgcm = cipher or get_aesgcm()
 
         decrypted = aesgcm.decrypt(nonce, ciphertext, context)
         return decrypted.decode("utf-8")
@@ -164,15 +168,18 @@ class StatelessCryptoVault:
 
     Tokens are bound to (virtual_key_id, session_id): a token decrypts only for the
     principal and session that minted it. Without a virtual_key_id the vault gets a
-    random context of its own, so its tokens decrypt only on this instance (used by
-    ext_proc, which has no principal: one vault per stream).
+    random context and a random key of its own, so its tokens decrypt only on this instance
+    and need no SHIELD_ENCRYPTION_KEY (used by ext_proc, which has no principal: one vault
+    per stream).
     """
 
     # Strict Base64URL extraction regex
     TOKEN_REGEX = re.compile(r"\[ENC_v2_[A-Za-z0-9\-_=]+\]")
 
     def __init__(self, virtual_key_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
+        self._cipher: Optional[AESGCM] = None  # None: from SHIELD_ENCRYPTION_KEY
         if virtual_key_id is None:
+            self._cipher = AESGCM(AESGCM.generate_key(bit_length=256))
             self._context = token_context("ephemeral:" + os.urandom(16).hex(), None)
         else:
             self._context = token_context(virtual_key_id, session_id)
@@ -183,12 +190,16 @@ class StatelessCryptoVault:
         # Whether the text this restores is JSON text, as in a body Envoy hands over.
         self.json_text = False
         self.sent_url = ""  # as `Vault.sent_url`
+        # Set by the Envoy listener: tool-call arguments of a stream are restored too, with each
+        # value escaped for the JSON string it stands in (see `for_json`).
+        self.restores_arguments = False
+        self._escapes = False
 
     def get_or_create_token(self, original_val: str, entity_type: str) -> str:
         """Encrypts the original value to a token."""
         self.type_counters[entity_type] = self.type_counters.get(entity_type, 0) + 1
         note_value_seen(original_val, entity_type)
-        return encrypt_to_token(original_val, self._context)
+        return encrypt_to_token(original_val, self._context, self._cipher)
 
     def get_or_create_one_way_token(self, original_val: str, entity_type: str) -> str:
         """A tag the reply cannot restore. An encrypted token would decrypt itself."""
@@ -199,6 +210,12 @@ class StatelessCryptoVault:
             token = f"[{entity_type}_REDACTED_{len(self._one_way) + 1}]"
             self._one_way[original_val] = token
         return token
+
+    def for_json(self, json_text: bool) -> "StatelessCryptoVault":
+        """This vault for text inside a JSON string."""
+        view = copy.copy(self)
+        view.json_text, view._escapes = json_text, True
+        return view
 
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         """Nothing to store: this vault lives as long as its request."""
@@ -228,7 +245,7 @@ class StatelessCryptoVault:
         last = len(preceding)
         for token in self.TOKEN_REGEX.finditer(text, last):
             url = urls.around(token.start())
-            value = decrypt_from_token(token[0], self._context)
+            value = decrypt_from_token(token[0], self._context, self._cipher)
             address, host = "", None
             if url:
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
@@ -238,7 +255,7 @@ class StatelessCryptoVault:
                 stop = min(stop, token.start())
                 break
             if not url or host is not False or self.own_urls.holds(address):
-                pieces += text[last : token.start()], value
+                pieces += text[last : token.start()], json.dumps(value, ensure_ascii=False)[1:-1] if self._escapes else value
                 last = token.end()
         pieces.append(text[last:stop])
         return "".join(pieces), stop - len(preceding)

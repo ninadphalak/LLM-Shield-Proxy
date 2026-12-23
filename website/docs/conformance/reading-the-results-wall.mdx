@@ -136,7 +136,8 @@ it is on the [results page](./results.md).
 1.6.8 the proxy never restores a value that came from the system prompt or a tool description:
 the application wrote that text, the end user did not, so handing it back would let a caller
 read the application's own data by getting it echoed. (`SYSTEM_PROMPT_VALUES=restore` turns this
-off for the system prompt.) On this profile those two request sites
+off for the system prompt, and `TOOL_DESCRIPTION_VALUES=restore` for tool descriptions. Both are
+off by default.) With both left off, on this profile those two request sites
 then count as fidelity misses, so a version with that behaviour scores `no-leak-profile-not-met`
 with the response scan on, with nothing leaked and the caller's own turns restored in full. The
 console prints that reason beside the row. No report for a version after 1.6.6 is on the wall
