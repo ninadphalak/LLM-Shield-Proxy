@@ -164,7 +164,7 @@ async def verify_agent_identity(request: Request, tenant_policy: Optional[Dict[s
         configured_mode = tenant_policy["agent_identity_enforcer"]
     else:
         configured_mode = settings.AGENT_IDENTITY_ENFORCER
-    # The label is "default_role", "global_env" or the key's fingerprint, never the key.
+    # The label is the role's name, "default_role" or "global_env", never the key.
     enforce_identity = _enforcer_mode(configured_mode, getattr(request.state, "applied_role_name", "unnamed"))
 
     if enforce_identity == "off":
