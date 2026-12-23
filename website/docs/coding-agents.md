@@ -9,8 +9,9 @@ description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at L
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. Claude Code, Codex CLI, the Continue and Cline CLIs, Aider and
-the OpenAI and Anthropic SDKs were also run through it: see [Tested recipes](#tested-recipes). The
+proxy with a local stand-in provider. CI runs Claude Code, the Continue and Cline CLIs, Aider and
+the OpenAI and Anthropic SDKs through it: see [Tested recipes](#tested-recipes). Codex CLI 0.178.0
+was run once by hand, with the command below, and is not part of a CI job. The
 editor extensions were not run. Their settings come from their own public documentation, so check it for your version.
 
 ## One command for Claude Code and Codex CLI
@@ -90,9 +91,10 @@ Only the model requests go through the proxy. Other connections the agent makes 
 update checks, telemetry and MCP servers, go where they always did. A claude.ai login cannot be
 used: see [What does not work yet](#what-does-not-work-yet).
 
-The command was run with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0 (`codex exec`)
-against a local stand-in provider. Each request reached the stand-in with an e-mail address and
-an AWS key replaced, and the agent showed the reply.
+The command was run once by hand with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0
+(`codex exec`) against a local stand-in provider. Each request reached the stand-in with an e-mail
+address and an AWS key replaced, and the agent showed the reply. In CI a small script takes the
+agent's place.
 
 ## Before you start
 

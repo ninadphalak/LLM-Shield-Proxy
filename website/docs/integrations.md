@@ -2,7 +2,7 @@
 
 LLM-Shield-Proxy provides an OpenAI-compatible reverse-proxy endpoint and a scoped JSON-RPC gateway for MCP.
 
-Short tested recipes per tool are on [Use it with the tools you have](use-with-your-tools.md).
+Short recipes per tool, each with its test status, are on [Use it with the tools you have](use-with-your-tools.md).
 Below are starting-point configuration recipes for common frameworks.
 [What is tested, and how](what-is-tested.md) says which paths CI runs against the real program.
 
