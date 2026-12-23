@@ -234,3 +234,16 @@ def test_text_that_is_no_json_ends_the_reading(text):
     reader = JsonReader()
     reader.read(text)
     assert reader.read(", 4155550132]") == []
+
+
+@pytest.mark.parametrize("size", [None, 1, 9])
+def test_the_caller_s_number_in_brackets_is_restored(size):
+    text = "Ana (5550132) and Bo (415-555-0177) called."
+    vault = Vault(synthetic=False)
+    vault.token_to_original.update({"7113376": "5550132", "628-555-0199": "415-555-0177"})
+    answer = "Ana (7113376) and Bo (628-555-0199) called."
+    if size is None:
+        assert redact_model_originated_text(answer, vault) == answer
+    else:
+        assert _streamed(answer, vault, lambda: size) == text
+    assert redact_model_originated_text("Cy (212-555-0111) called.", vault) == "Cy [PHONE_REDACTED]) called."

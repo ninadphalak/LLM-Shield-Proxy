@@ -273,7 +273,10 @@ _CARD_SPAN_TAIL = " -˗‐‑‒–—―⁃−ー"
 
 
 def _is_own_token(matched_text: str, known: Any) -> bool:
-    return matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known
+    if matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known:
+        return True
+    # The phone rule takes the bracket before a number with it: "Ana (415-555-0132)".
+    return matched_text[:1] == "(" and matched_text[1:].rstrip(_CARD_SPAN_TAIL) in known
 
 
 def redact_model_originated_text(
