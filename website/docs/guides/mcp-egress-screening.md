@@ -71,9 +71,9 @@ Tests: `test_a_rewritten_host_that_is_forbidden_is_blocked`, `test_every_forward
 
 ### 8. The upstream target is input too
 
-`X-Shield-Upstream-URL` and `UPSTREAM_MCP_BASE_URL` name the server the gateway will dial. They clear the same firewall as URLs inside the request, once per gateway call, and the dial goes to the pinned address. With `AIR_GAPPED_MODE` on, a request with a valid virtual key and `X-Shield-Upstream-URL` is refused with HTTP 403 before the name is looked up; for an `anonymous` caller (`OVERRIDE_CLIENT_AUTH=true`) the header is ignored, as with the mode off. This check still looks up the host of a URL inside a call's arguments in that mode, so the DNS resolver of the proxy's host sees the name: use an internal resolver there.
+`X-Shield-Upstream-URL` and `UPSTREAM_MCP_BASE_URL` name the server the gateway will dial. Each is checked once per gateway call, and the dial goes to the pinned address. The header comes from the caller, so it clears the same firewall as URLs inside the request. `UPSTREAM_MCP_BASE_URL` comes from the operator, so the built-in denied ranges do not apply to it: like `EGRESS_GATEWAY_URL` it may name any address, private, loopback and link-local included. The rules of the caller's role still apply to it (`egress_mode`, `allowed_domains`, `additional_denied_cidrs`). When its host name does not resolve, nothing is called and the answer is HTTP 503. With `AIR_GAPPED_MODE` on, a request with a valid virtual key and `X-Shield-Upstream-URL` is refused with HTTP 403 before the name is looked up; for an `anonymous` caller (`OVERRIDE_CLIENT_AUTH=true`) the header is ignored, as with the mode off. This check still looks up the host of a URL inside a call's arguments in that mode, so the DNS resolver of the proxy's host sees the name: use an internal resolver there.
 
-Test: `test_upstream_hostname_resolving_to_metadata_ip_is_blocked_before_any_dispatch`.
+Tests: `test_upstream_hostname_resolving_to_metadata_ip_is_blocked_before_any_dispatch`, `test_a_server_the_caller_names_is_refused_there`, `test_the_operators_server_may_be_on_any_address`.
 
 ### 9. The audit record names the host, not the URL
 

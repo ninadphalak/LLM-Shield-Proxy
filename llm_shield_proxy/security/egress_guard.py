@@ -57,8 +57,9 @@ AsyncResolver = Callable[[str], Awaitable[List[str]]]
 
 # Baseline denylist: RFC 1918 private space, loopback, link-local / cloud metadata
 # (169.254.169.254 lives here), CGNAT, IETF special-purpose/documentation ranges, and
-# their IPv6 equivalents. Applied on every policy regardless of mode -- there is no
-# override that re-opens these ranges, only `additional_denied_cidrs` to add more.
+# their IPv6 equivalents. Applied on every policy regardless of mode -- no policy key
+# re-opens these ranges, `additional_denied_cidrs` only adds more. The one address they do
+# not apply to is the MCP server the operator configured (`resolve_pinned_target`).
 BASELINE_DENIED_CIDRS: Sequence[str] = (
     "0.0.0.0/8",  # "this" network
     "10.0.0.0/8",  # RFC 1918
@@ -472,14 +473,22 @@ async def resolve_pinned_target(
     *,
     resolver: Optional[AsyncResolver] = None,
     timeout: float = DEFAULT_DNS_TIMEOUT_SECONDS,
+    operator_set: bool = False,
 ) -> PinnedTarget:
     """`evaluate_url` + `pin_url_to_ip`: the check and the pin as one indivisible step.
 
     This is the entry point for any caller that is about to dispatch a request. Calling
     `evaluate_url` and then requesting the original URL leaves the check-to-connect window
     open, which is the whole vulnerability the pin exists to close.
+
+    `operator_set` is for a URL from the proxy's own configuration, never for one a client
+    sent. Like EGRESS_GATEWAY_URL it may name any address, so the baseline ranges do not
+    apply. The rules in `policy` do, and the pin.
     """
-    candidate_ips = await evaluate_url(url, policy, resolver=resolver, timeout=timeout)
+    compiled = compile_policy(policy)
+    if operator_set:
+        compiled = replace(compiled, denied_networks=compiled.denied_networks[len(BASELINE_DENIED_NETWORKS) :])
+    candidate_ips = await _check_host(url, extract_host(url), compiled, resolver, timeout)
     if not candidate_ips:
         raise EgressPolicyViolationError(url=url, host=extract_host(url), reason="dns_resolution_empty")
     return pin_url_to_ip(url, candidate_ips[0])
