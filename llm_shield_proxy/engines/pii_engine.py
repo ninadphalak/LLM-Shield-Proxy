@@ -2099,7 +2099,7 @@ _PHONE_WORDS = re.compile(
 )
 _IDENTITY_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:ssn|ssns|social|security|sin|tin|itin|ein|taxpayer|tax id|tax number|"
-    r"national id|id number|identity|tax|taxes|irs|w-2|w2|1099)(?![a-z])"
+    r"national id|id number|identity|tax|taxes|irs|w-2|w2|(?<![0-9.,])1099(?![0-9]))(?![a-z])"
 )
 _CARD_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:card|cards|visa|mastercard|amex|discover|cc|ccn|pan|credit|debit|payment|"
@@ -2228,21 +2228,29 @@ class _Headings:
 # With " x 12" after it, it is a factor.
 _PLAIN_NUMBER = re.compile(r"\(?([0-9]+(?:[ .][0-9]+)*)(?: ?[xX] ?[0-9]+)?")
 _US_PHONE_DIGITS = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
-_TRUNK_PHONE_DIGITS = re.compile(r"0[1-9][0-9]{8,9}")
+_TRUNK_PHONE_DIGITS = re.compile(r"0[1-9][0-9]{8,10}")
 # Country codes (ITU-T E.164), for a number in groups with no "+".
 _COUNTRY_CODE = re.compile(
     r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
 )
 # The bounds of 32-bit integers.
 _INTEGER_LIMITS = frozenset({"2147483647", "2147483648", "4294967295", "4294967296"})
+# A time in milliseconds since 1970, from 2017 to 2033.
+_MILLISECONDS = re.compile(r"1[5-9][0-9]{11}")
 _DECIMALS_AFTER = re.compile(r"\.[0-9]")
 _AMOUNT_BEFORE = re.compile(r"[$\u20ac\u00a3\u00a5] ?\Z")
+# The status in an access log, before the size and the time ('" 404 3993815').
+_HTTP_STATUS = re.compile(r"20[0-6]|4(?:0[0-9]|1[0-8]|2[2-9])|50[0-5]")
+# Groups a phone is written in where the digits alone do not tell: "210 123 4567", "333 1234567",
+# and the start of "138 1234 5678" and "852 9123 4567", of which the pattern takes two groups.
+_PHONE_GROUPS = re.compile(r"[2-9][0-9]{2}([ .])[0-9]{3}\1[0-9]{4}|3[0-9]{2} [0-9]{7}")
+_THIRD_GROUP = re.compile(r" [0-9]{4}(?![0-9])")
 # The digits before belong to another number: a time, a version, an amount.
 _NUMBER_BEFORE = re.compile(r"[0-9][.:,]\Z")
 # The first part of a phone, which its pattern did not take: "+49 (0) ", "(09) ", "020 ".
 _PHONE_BEFORE = re.compile(
     r"(?:(?<![0-9)] )(?<![0-9)])\+[1-9][0-9]{0,3}[ ().\-/]{1,3}(?:0\)[ ]?)?(?:[0-9]{1,5}[ .\-/])?"
-    r"|\([0-9]{2,5}\)[ ]?|(?<![0-9:.,\-])0[0-9]{1,4}[ \-])\Z"
+    r"|\([0-9]{2,5}\)[ ]?|(?<![0-9:.,/\-])0[0-9]{1,4}[ /\-])\Z"
 )
 
 
@@ -2276,8 +2284,13 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
         if digits in _INTEGER_LIMITS or _DECIMALS_AFTER.match(text, end) or _AMOUNT_BEFORE.search(before):
             return True
         return _US_PHONE_DIGITS.fullmatch(digits) is None and _TRUNK_PHONE_DIGITS.fullmatch(digits) is None
+    status = _HTTP_STATUS.fullmatch(groups[0]) is not None or before.endswith('" ')
     if _US_PHONE_DIGITS.fullmatch(digits) is not None:
-        return False
+        return len(groups[1]) == 7 and status
+    if _PHONE_GROUPS.fullmatch(number) is not None:
+        return status
+    if digits[0] != "0" and len(digits) == 7 and _THIRD_GROUP.match(text, end) is not None:
+        return _COUNTRY_CODE.fullmatch(groups[0]) is None and not "130" <= groups[0] <= "199"
     if digits[0] == "0":
         return len(groups[0]) == 1 and _TRUNK_PHONE_DIGITS.fullmatch(digits) is None
     return len(digits) != len(groups[0]) + 10 or _COUNTRY_CODE.fullmatch(groups[0]) is None
@@ -2366,12 +2379,13 @@ def _lookalike(text: str, span: _Span, headings: Optional[_Headings] = None) -> 
         # digits and the Luhn check digit is wrong, so it cannot be charged. A number with a
         # known issuer prefix, or one that passes Luhn, is still replaced.
         # Next to a card word it is still replaced, typo or not.
+        # A time in milliseconds passes Luhn one time in ten, and no card of 13 digits starts with 1.
         digits = "".join(character for character in matched if character.isdigit())
         return (
             not _near(text, start, end, _CARD_WORDS)
             and _CARD_MIN_DIGITS <= len(digits) <= _CARD_MAX_DIGITS
             and not _is_payment_iin(digits)
-            and not _luhn_ok(digits)
+            and (not _luhn_ok(digits) or _MILLISECONDS.fullmatch(matched) is not None)
         )
     if entity_type == "EMAIL":
         # "postgres://app@db.internal:5432/orders": the user and host of a URL, with its port,
