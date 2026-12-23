@@ -8,6 +8,7 @@ and realistic synthetic unbracketed entities.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import codecs
 import json as stdlib_json
 import logging
@@ -856,17 +857,17 @@ MAX_HELD_IMAGE = 2048
 _IMAGE_ADDRESS = re.compile(r"\]\(https?://[^\s)]+(\)?)")
 
 
-def _image_still_open(text: str) -> bool:
-    """Whether more text could complete a Markdown image that starts in `text`.
+def _open_image(text: str) -> int:
+    """Where the Markdown image starts that more text could complete, or -1.
 
-    That is a "![" on the last line, after the last image there that has its whole address.
+    That is the first "![" on the last line, after the last image there that has its whole address.
     """
     line = text.rfind("\n") + 1
     opened = text.find("![", line)
     for address in _IMAGE_ADDRESS.finditer(text, line):
         if address[1] and -1 < opened < address.start():
             opened = text.find("![", address.end())
-    return opened >= 0
+    return opened
 
 
 class SSERehydrationBuffer:
@@ -944,7 +945,11 @@ class SSERehydrationBuffer:
                 # The "[" after a "!" may be held already, as the start of a stand-in.
                 after = "[" if self.content_buffer.startswith("[", consumed) else ""
                 start = read.find("![", max(0, end - MAX_HELD_IMAGE), end + 1)
-                if start >= 0 and (still_open or _image_still_open(mark + restored + after)):
+                if start >= 0 and not still_open:
+                    opened = _open_image(mark + restored + after)
+                    start = self._place_in_buffer(opened, read, start, end + 1, restore) if opened >= 0 else -1
+                # From `start` on no address is finished, so none is cut when the limit is passed.
+                if start >= 0:
                     start = max(0, start - len(mark))
                     restored, consumed = restore(len(self.content_buffer) - start) if start else ("", 0)
                 elif still_open:
@@ -955,6 +960,20 @@ class SSERehydrationBuffer:
         self.content_buffer = self.content_buffer[consumed:]
         self._held_for_image = ready - consumed
         return restored
+
+    def _place_in_buffer(
+        self, opened: int, read: str, first: int, end: int, restore: Callable[[int], Tuple[str, int]]
+    ) -> int:
+        """The first "![" of `read[first:end]` that is not before place `opened` of its restored text, or -1.
+
+        `read` is the buffer, after the "!" sent before it, if any.
+        """
+        mark = len(read) - len(self.content_buffer)
+        starts = [match.start() for match in re.finditer(r"!\[", read[:end]) if match.start() >= first]
+        found = bisect.bisect_left(
+            starts, opened, key=lambda at: mark + len(restore(len(read) - at)[0]) if at else 0
+        )
+        return starts[found] if found < len(starts) else -1
 
     def _response_retention_length(self, text: str) -> int:
         """Characters to hold back so a detectable value cannot straddle the boundary.

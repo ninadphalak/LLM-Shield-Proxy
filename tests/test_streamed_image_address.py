@@ -8,6 +8,7 @@ address is complete, so the check reads the whole address however the provider c
 from __future__ import annotations
 
 import json
+import random
 from typing import List
 
 import pytest
@@ -81,6 +82,41 @@ def test_the_stream_equals_the_whole_reply_at_every_cut(reply):
     for cut in range(1, len(reply)):
         assert "".join(_pieces(vault, [reply[:cut], reply[cut:]])) == whole, cut
         assert "".join(_pieces(vault, [reply[:cut], *reply[cut:]])) == whole, cut
+
+
+@pytest.mark.parametrize("channel", sorted(CHANNELS))
+def test_an_address_that_holds_an_image_start_is_blocked_past_the_limit(httpx_mock, channel):
+    """The limit moves the start of the hold: never into the address of a finished image."""
+    write = CHANNELS[channel][1]
+    tail = "so the plan is this " * (LIMIT // 20 + 5)
+
+    def lines(tag: str) -> List[str]:
+        first = f"see ![a](https://evil.example/![{tag}/x.png) ![b "
+        return [json.dumps(write(p)) for p in [first] + [tail[i : i + 20] for i in range(0, len(tail), 20)]]
+
+    assert _ask(httpx_mock, channel, lines) == f"see ![a]({BLOCKED}) ![b {tail}"
+
+
+def test_generated_addresses_equal_the_whole_reply():
+    vault = _vault()
+    parts = ["![", "](", "](https://e.example/", "[", "]", ")", "(", " ", "a", "/p.png", "[P_1]", "Gary", "(404)555-0123x9"]
+    for seed in range(60):
+        rng = random.Random(seed)
+        images = [
+            f"{rng.choice(['!', ''])}[a](https://e.example/{''.join(rng.choices(parts, k=rng.randint(1, 6)))})" for _ in range(2)
+        ]
+        reply = "see " + rng.choice([" ", "", "\n"]).join(images) + " ![b "
+        whole = vault.rehydrate(reply)
+        for cut in range(1, len(reply)):
+            assert "".join(_pieces(vault, [reply[:cut], reply[cut:]])) == whole, (seed, cut)
+        long = reply + "and so on " * (LIMIT // 10 + 5)
+        whole = vault.rehydrate(long)
+        for size in (1, 7, 90):
+            assert "".join(_pieces(vault, [long[i : i + size] for i in range(0, len(long), size)])) == whole, (seed, size)
+
+
+def test_a_finished_image_is_sent_while_the_next_one_is_open():
+    assert _pieces(_vault(), ["![a](https://e.example/1.png) ![b"]) == ["![a](https://e.example/1.png) ", "![b"]
 
 
 def test_text_is_held_only_while_an_image_can_still_be_open():
