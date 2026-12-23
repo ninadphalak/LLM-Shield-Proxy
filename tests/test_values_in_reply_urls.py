@@ -49,6 +49,18 @@ KEPT = [
     "[x](https://site.example/it's\"{})",
     "[x](https://crm.example/other/{})",
     "https://crm.example/customer/x<img/src=https://img.example/{}>",
+    # An attribute that a browser loads or opens, whatever its value looks like.
+    '<a href="/users/{}">x</a> <a href={}>x</a> <A\nHREF = \'people/{}.html\'>x</A>',
+    '<img alt=">" src="\\\\img.example\\{}"> <img src=\\\\img.example\\{}><img alt="src=\'"src="a b {}">',
+    '<img src="&#104;ttps://img.example/a b {}"> <video poster="https&colon;&#47;&#47;img.example/{}">',
+    '<img src="ht\ntps://img.example/a b {}"> <img src="/\t/img.example/a b {}">',
+    '<p style="background:url(\\2f\\2f img.example/{})">x</p> <svg><a xlink:href="a {}">x</a></svg>',
+    '<img srcset="mailto:a.png 1x, {} 2x"> <form action="{}"> <object data="{}"> <a ping="{}" title="x">',
+    '<META http-equiv=refresh content="{}"> <img imagesrcset="{}"> <iframe srcdoc="{}"> <param value={}>',
+    '<TD background="{}"> <button formaction="{}"> <q cite="{}">x</q> <applet code="{}">',
+    "<style>a > b { background: url({}) } /* {} */</style> <STYLE type='x'>{}</STYLE>",
+    '<!-- <b x=" --><img src="{}"> <a href="mai&#108;to:{}">x</a> <a href="see mailto:{}">x</a>',
+    '<img src="https://crm.example/customer/{} 2x">',
 ]
 RESTORED = [
     "write to {} now",
@@ -62,11 +74,18 @@ RESTORED = [
     "\\\\server\\share\\{} or \\\\server\\{}",
     "/^{}$/ and /\\d+/ {} and s/a/{}/",
     "mailto:{} or note: {}",
+    '<img src="/a.png" title="Tom &amp; {}" alt="It&#39;s {} &#104;"> Tom &amp; {}',
+    '<a href="mailto:{}">{}</a> <a href=" MailTo:{}?subject=Hi&amp;body=Dear {}">x</a> <a href=\'tel:{}\'>x</a>',
+    '<p data-src="{}" value="{}" aria-label="src {}">&#47;&#47;a {}</p> <a href="/a">\\\\server\\{}</a>',
+    '<Card data="{}" action="{}" value="{}" content="{}"> <input value="{}"> <meta name="{}">',
+    '<style>a > b { c: d }</style> {} <styled>{}</styled> for (i=0;i<n;i++) { } const data = "{}"',
+    '<p s&#114;c="{}">x</p> src = "C:\\Users\\{}" and data="{}"',
     # What the caller sent, as it stands in links, prose and tags.
     f"[your page]({OWN}) and {OWN}, or <{OWN}>.",
     f"[{OWN}]({OWN})",
     f'**{OWN}** <a href="{OWN}">x</a>',
     f"<p>{OWN}</p> and {OWN}<br>",
+    f"<a class=x href = ' {OWN}'>x</a> <a href={OWN}>x</a>",
 ]
 
 
@@ -176,6 +195,10 @@ def _streamed(vault: Any, pieces: List[str]) -> str:
         ('{"a":"<a href=\\"https://e.example/?a= [P_1]\\">[P_1]"}', '{"a":"<a href=\\"https://e.example/?a= [P_1]\\">ann@example.org"}'),
         ('{"a":"x\\n//e.example/[P_1] \\nhttps://own.example/[P_1]"}', '{"a":"x\\n//e.example/[P_1] \\nhttps://own.example/ann@example.org"}'),
         ('{"a":"<img src=\\"\\thttps://e.example/? [P_1]\\">[P_1]"}', '{"a":"<img src=\\"\\thttps://e.example/? [P_1]\\">ann@example.org"}'),
+        ('{"a":"<img\\nsrc=\\"a b [P_1]\\" alt=\\"[P_1]\\">[P_1]"}', '{"a":"<img\\nsrc=\\"a b [P_1]\\" alt=\\"ann@example.org\\">ann@example.org"}'),
+        ('{"a":"<a href=\'mailto:[P_1]\' ping=\'[P_1]\'>","b":"[P_1]"}', '{"a":"<a href=\'mailto:ann@example.org\' ping=\'[P_1]\'>","b":"ann@example.org"}'),
+        ('{"a":"<a href=\\"https:\\/\\/own.example\\/[P_1]\\">"}', '{"a":"<a href=\\"https:\\/\\/own.example\\/ann@example.org\\">"}'),
+        ('{"a":"<style>[P_1]<\\/style>[P_1] <style>[P_1]","b":"[P_1]"}', '{"a":"<style>[P_1]<\\/style>ann@example.org <style>[P_1]","b":"ann@example.org"}'),
         # An escaped backslash before an "n", and an escaped quote: the URL goes on.
         ('{"a":"(https://e.example/\\\\n[P_1])"}', '{"a":"(https://e.example/\\\\n[P_1])"}'),
         ('{"a":"(https://e.example/\\"[P_1])"}', '{"a":"(https://e.example/\\"[P_1])"}'),
@@ -212,6 +235,38 @@ def test_a_stream_cut_anywhere_equals_the_whole_reply():
         for cut in range(1, len(text)):
             assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
         assert _streamed(vault, list(text)) == whole, text
+
+
+@pytest.mark.parametrize("json_text", [False, True])
+def test_a_stream_of_html_cut_anywhere_equals_the_whole_reply(json_text):
+    rng = random.Random(7)
+    slash, quote, line = ("\\\\", '\\"', "\\n") if json_text else ("\\", '"', "\n")
+    parts = ["src=", "href = ", "title=", "hr", "ef=", quote, quote, "'", " ", slash, line, "/", ">", "<b ", "<form ", "<style>", "</style>", "action=", "<", "mailto:", "x", ", "]
+    parts += ["https://own.example/[P_1]", "https://e.example/", "[P_1]", "[P_1]", "Gary", "x" * 60, " " * 70]
+    kept = 0
+    for _ in range(200):
+        text = "<img " + rng.choice(["src=", "href = ", "alt="]) + "".join(rng.choice(parts) for _ in range(rng.randint(2, 11)))
+        vault = _vault("https://own.example/[P_1]")
+        vault = json_escaped_vault(vault) if json_text else vault
+        whole = vault.rehydrate(text)
+        kept += "[P_1]" in whole
+        for cut in range(1, len(text)):
+            assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
+        assert _streamed(vault, list(text)) == whole, text
+    assert 20 < kept < 180
+
+
+def test_a_tag_of_any_length_is_followed_to_its_end():
+    vault = _vault()
+    text = f"<!-- <b x=\" --><img title='{'a > b ' * 2_000}' src='[P_1]' alt='[P_1]'\"> [P_1] <path d=\"{'M1 2 ' * 2_000}\" id='[P_1]'> [P_1]"
+    text += f"<style>{'a > b { c: d } ' * 500}</style> [P_1] <form title='{'x ' * 3_000}' data='[P_1]'>"
+    window = SSERehydrationBuffer(vault)
+    out = ""
+    for i in range(0, len(text), 50):
+        out += window.process_delta_text(text[i : i + 50])
+        assert len(window._sent_end) < 5_000
+    out += window.process_delta_text("", is_final=True)
+    assert out == vault.rehydrate(text) == text.replace("[P_1]", "ann@example.org").replace("src='ann@example.org'", "src='[P_1]'")
 
 
 def test_a_url_shows_a_marker_for_a_made_up_value():
@@ -281,6 +336,7 @@ HOSTS = [
     "[page](http://{}/a?b=c#d) and [http://{}/](http://{}/)",
     "ssh://root@{} and //{}/x",
     "<td>http://{}:80</td>",
+    '<a href="http://{}:80/a">x</a> <img src=http://{}>',
 ]
 NOT_HOSTS = [
     "http://{}.site.example/",
@@ -294,6 +350,10 @@ NOT_HOSTS = [
     "http://site.example/?a={}",
     "http://site.example/@{}/",
     "[https://site.example/](http://{}/)",
+    "[x](http://site.example&sol;@{}/)",
+    '<a href="http://{}&#46;site.example/">x</a>',
+    '<a href="http://{}\t.site.example/">x</a>',
+    '<a href="&#47;/{}/">x</a>',
 ]
 
 

@@ -307,6 +307,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
   or an email is the common case. In tool-call arguments the end of the JSON
   string also ends the URL.
+- A value inside a link or image address of an HTML tag shows a placeholder, also in a relative link
+  such as `/users/NAME`; `mailto:` and `tel:` links keep the value, and so does an address that is
+  wholly a URL the caller sent (see below). The name of the attribute decides: `href`, `src`,
+  `srcset` and `style` on any tag, and others on their own tag, such as `action` on `form`, `data` on
+  `object` and `content` on `meta`. The text of a `<style>` element shows placeholders too. Text
+  between other tags and attributes such as `title` and `alt` follow the rule above.
 - The host of a URL is restored when it is an IP address and nothing else, as in
   `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
   rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
