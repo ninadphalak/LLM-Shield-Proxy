@@ -34,7 +34,10 @@ PROXY_GROUP = "10001"
 EMAIL = "maria.keller@example.com"
 PHONE = "415-555-0132"
 TEXT = f"Please write to {EMAIL} or call {PHONE} today."
-LINES = "Use this key:\n-----BEGIN PRIVATE KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8\nAgEAAkEAq7BFUpkGp3+LQmlQ\n-----END PRIVATE KEY-----\nThanks."
+# The shape of a key and no key: the header in parts, and a filler word as the body.
+FILLER = "EXAMPLE" * 6
+KEY_BLOCK = f"{'-----' + 'BEGIN PRIVATE KEY' + '-----'}\n{FILLER[:40]}\n{FILLER[:24]}\n{'-----' + 'END PRIVATE KEY' + '-----'}"
+LINES = f"Use this key:\n{KEY_BLOCK}\nThanks."
 
 LONG = "The report goes on. " * 5000 + TEXT
 EMBEDDINGS = {"model": "stub", "input": "words", "dimensions": 4400}
@@ -253,7 +256,7 @@ class Setup:
         """One chat: the provider gets no real value, the client gets its text back."""
         status, reply = self.send(chat(text, stream, model))
         requests = self.seen()
-        values = [value for value in (EMAIL, PHONE, "MIIBVgIBADAN") if value in text]
+        values = [value for value in (EMAIL, PHONE, FILLER[:24]) if value in text]
         sent = [value for value in values if value in json.dumps(requests)]
         try:
             back = reply_text(reply.decode(), stream)

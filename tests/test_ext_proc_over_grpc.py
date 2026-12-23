@@ -113,9 +113,10 @@ async def test_every_kind_of_answer_reaches_envoy():
     await _run(talk)
 
 
-KEY_BLOCK = (
-    "-----BEGIN PRIVATE KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8\n"
-    "AgEAAkEAq7BFUpkGp3+LQmlQ\n-----END PRIVATE KEY-----"
+# The shape of a key and no key: the header in parts, and a filler word as the body.
+FILLER = "EXAMPLE" * 6
+KEY_BLOCK = "\n".join(
+    ["-----" + "BEGIN PRIVATE KEY" + "-----", FILLER[:40], FILLER[:24], "-----" + "END PRIVATE KEY" + "-----"]
 )
 
 
@@ -126,7 +127,7 @@ async def test_a_value_with_line_breaks_is_written_as_the_reply_needs_it(kind):
         await envoy.ask(_headers("request_headers", START))
         answer = await envoy.ask(_body("request_body", _chat(KEY_BLOCK)))
         text = json.loads(answer.request_body.response.body_mutation.body)["messages"][0]["content"]
-        assert "MIIBVg" not in text
+        assert "EXAMPLE" not in text
         await envoy.ask(_headers("response_headers", {"content-type": kind}))
         reply = text if kind == "text/plain" else json.dumps({"content": text})
         answer = await envoy.ask(_body("response_body", reply.encode()))
