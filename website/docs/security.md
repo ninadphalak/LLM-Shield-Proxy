@@ -35,10 +35,8 @@ The project includes automated adversarial testing for specific threat vectors.
 
 The project publishes security fixes for the latest release line only. 
 
-If you discover a security vulnerability, **do not open a public GitHub issue**.
+**Do not open a public GitHub issue for a vulnerability.** Report it through [GitHub private vulnerability reporting](https://github.com/ninadphalak/LLM-Shield-Proxy/security/advisories/new). The report stays private until a fix is published.
 
-Report the issue confidentially to:
-- **Contact:** Ninad Phalak
-- **Email:** `ninad.phalak@gmail.com`
+Include the affected version, the configuration and the smallest reproduction you can.
 
-Please include reproduction steps and an impact assessment. We aim to respond within 48 hours.
+This is a single-maintainer project. There is no guaranteed response time. The full policy is in [SECURITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md).
