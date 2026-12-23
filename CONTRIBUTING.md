@@ -148,13 +148,12 @@ page:
   cannot upgrade yet, and each behaviour change with the setting that controls it.
 - For a security fix, publish the repository security advisory as well, so pip users with
   Dependabot alerts get one.
-- If the email list is set up, send the same facts to it as plain text, with links written out.
+- Send the same facts to the email list as plain text, with links written out.
   Check that open and click tracking are still off before sending.
 
-The email signup is off until one URL is set, in two places that a test keeps equal:
+The email list runs on Buttondown. Its signup URL is set in two places that a test keeps equal:
 `SECURITY_LIST_FORM_URL` in `website/docusaurus.config.ts` (the form on the site) and
-`SECURITY_LIST_SIGNUP_URL` in `llm_shield_proxy/cli.py` (`llm-shield-proxy subscribe`). Use the
-list provider's form action URL, for example
-`https://buttondown.com/api/emails/embed-subscribe/<username>`. While both are `''`, the page
-shows only the routes that need no signup, and the command prints them. The site build refuses
+`SECURITY_LIST_SIGNUP_URL` in `llm_shield_proxy/cli.py` (`llm-shield-proxy subscribe`). Both hold
+the list's form action URL. If both are set to `''`, the signup is off: the page shows only
+the routes that need no signup, and the command prints them. The site build refuses
 a value that is not an `https://` URL. The command takes effect from the next release.
