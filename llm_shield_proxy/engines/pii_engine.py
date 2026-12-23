@@ -2373,6 +2373,8 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
         return _near(text, start, end, _CARD_WORDS)
     if gap == "\t" or sum(character.isdigit() for character in matched) < 10:
         return False
+    if re.match("[-/:.,]?[0-9]", text[end : end + 2]) is not None:
+        return False  # the next line starts with a date or a longer number
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
 
 

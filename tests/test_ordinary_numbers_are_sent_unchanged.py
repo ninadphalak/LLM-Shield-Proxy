@@ -142,6 +142,12 @@ def test_a_line_with_a_phone_is_no_heading_for_the_next_line(httpx_mock):
     assert _forwarded(text, httpx_mock) == expected
 
 
+def test_a_date_on_the_next_line_is_no_part_of_a_phone(httpx_mock):
+    text = "mobile +1 415 555 0132\n2026-07-24 mobile 500 666 726\n2026-07-24"
+    sent = _forwarded(text, httpx_mock)
+    assert sent.startswith("mobile [PHONE_1]\n2026-07-24") and sent.endswith("\n2026-07-24")
+
+
 def test_a_number_in_a_field_named_as_a_phone_is_replaced(httpx_mock):
     fields = {"contactPhone": "5550132", "mobile": ["4915112345678"], "total": "1204500", "national_id": "12345678"}
     httpx_mock.add_response(method="POST", json={"content": []})
