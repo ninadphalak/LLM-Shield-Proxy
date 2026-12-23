@@ -67,7 +67,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   in one run with no `+` (`4915112345678`), and a mistyped store card. A phone, identity, account
   or card word also counts as the heading of the column (CSV, tab-separated or Markdown) or on the
   line above, except for two groups of four, and as the name of the JSON field in a tool call,
-  except for two groups of four and nine digits (`{"ssn": "536228147"}` is sent). In the other direction, a bare number of 10 digits is replaced
+  except for two groups of four and nine digits (`{"ssn": "536228147"}` is sent). In the other
+  direction, a bare number of 10 digits is replaced
   when it fits a US or Canadian phone number (`4155550132`), so some large amounts and ids are
   too. So are some numbers separated by single spaces, which together have the shape of a card. A card with other digits before or after it
   is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
