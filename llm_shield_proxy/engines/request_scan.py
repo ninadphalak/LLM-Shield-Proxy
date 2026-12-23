@@ -611,7 +611,7 @@ def _scan_catch_all_body(
 
 
 def _scan_ext_proc_body(
-    raw_body: bytes, vault: Any, virtual_key_id: str, request_id: Optional[str], body_format: Optional[str]
+    raw_body: bytes, vault: Any, virtual_key_id: str, request_id: Optional[str], body_format: Optional[str] = None
 ) -> ScannedRequest:
     """The Envoy body phase: any JSON root walked.
 

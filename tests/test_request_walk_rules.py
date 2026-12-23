@@ -306,7 +306,8 @@ def test_a_protected_extra_body_is_not_walked(monkeypatch):
 @pytest.mark.parametrize("key", ["tools", "functions"])
 def test_numbers_in_a_tool_definition_go_out_as_sent(key):
     body = {key: [{"name": "f", "limits": {"account": CARD_INT, "phone": 4155551234}}]}
-    assert _sent(copy.deepcopy(body)) == body
+    sent = pii_engine.redact_payload(copy.deepcopy(body), Vault(synthetic=False), request_format="openai chat")
+    assert sent == body
 
 
 def test_reasoning_content_past_the_blob_ceiling_is_scanned_whole(monkeypatch):
