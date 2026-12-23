@@ -824,8 +824,10 @@ class Vault:
         if touching.isascii() and (touching.isalnum() or touching == "_"):
             return True
         if any(c in "0123456789@_" for c in token):
-            # A number, an address or a key: no word of any script holds it. Only what the
-            # detectors take for part of a value counts, and that is the line above.
+            # A number, an address or a key: no word of any script holds it. The line above has
+            # the characters of the detectors' own boundary (pii_engine._ASCII_LEFT_BOUNDARY).
+            # Beside a digit of another script the restore is wider: a detector can take that
+            # digit into the value, here the value is put back beside it.
             return False
         # A plain word, such as a name: "Mark" is part of "Markéting", not of "для Markа".
         edge_name, *names = (unicodedata.name(c, "") for c in (edge, touching, neighbour))
