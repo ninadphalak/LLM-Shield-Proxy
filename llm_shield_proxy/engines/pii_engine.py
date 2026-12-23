@@ -1565,9 +1565,9 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
         # ceiling is read only at its edges, and its first 256 characters reach this pattern
         # as such a last line: they stay out of the key, as in 1.8.0. Linear: no part of the
         # pattern can match "-----", and a line can be read in one way only. The lines are
-        # repeated in atomic groups of up to 500: a plain repeat of a group keeps some 200
-        # bytes for each round until the match ends. The 1.8.0 pattern still runs, so whatever
-        # it matched (the BEGIN line, or a block before the key) is still replaced.
+        # repeated in atomic groups of up to 500: a plain repeat of a group keeps memory
+        # for each round until the match ends. The 1.8.0 pattern still runs, so whatever it
+        # matched (the BEGIN line, or a block before the key) is still replaced.
         "SSH_PRIVATE_KEY",
         _Gated(
             re.compile(

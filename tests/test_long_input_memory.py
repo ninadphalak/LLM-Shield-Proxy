@@ -1,7 +1,7 @@
 """Patterns that repeat a group hold a bounded amount of memory on a long text, and match as before.
 
-`re` keeps some 200 bytes for each round of a plain repeated group until the match ends. The
-patterns below repeat their parts in atomic groups of up to 500 instead.
+`re` keeps memory for each round of a plain repeated group until the match ends. The patterns
+below repeat their parts in atomic groups of up to 500 instead.
 """
 
 from __future__ import annotations
