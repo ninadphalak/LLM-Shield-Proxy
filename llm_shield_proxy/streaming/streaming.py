@@ -980,7 +980,7 @@ class SSERehydrationBuffer:
             sent = self._sent_end + self.content_buffer[:consumed]
             self._sent_end = text_to_keep(sent, self.vault.json_text)
             if len(self._sent_end) > 2 * MAX_OWN_URL:
-                self._sent_end = without_middle(self._sent_end, text_before_next(sent))
+                self._sent_end = without_middle(self._sent_end, text_before_next(sent), self.vault.json_text)
         self.content_buffer = self.content_buffer[consumed:]
         return restored
 

@@ -49,6 +49,10 @@ KEPT = [
     "[x](https://site.example/it's\"{})",
     "[x](https://crm.example/other/{})",
     "https://crm.example/customer/x<img/src=https://img.example/{}>",
+    # A link that starts inside a URL in quotes goes on after the quote.
+    '"https://x.example [a](https://site.example/"{})',
+    "'https://x.example [a](https://site.example/?d='{})",
+    '"https://x.example[a](//site.example/"{}) and <https://x.example [a](https://site.example/>{})',
     # An attribute that a browser loads or opens, whatever its value looks like.
     '<a href="/users/{}">x</a> <a href={}>x</a> <A\nHREF = \'people/{}.html\'>x</A>',
     '<img alt=">" src="\\\\img.example\\{}"> <img src=\\\\img.example\\{}><img alt="src=\'"src="a b {}">',
@@ -66,6 +70,9 @@ RESTORED = [
     "write to {} now",
     "see https://site.example/a?b=c and {} now",
     '"https://site.example/a",{}',
+    '"https://site.example/a" {} and "https://site.example/?u=https://x.example/b",{}',
+    '{"url":"https://site.example/a","email":"{}"} {"url": "https://site.example/a", "email": "{}"}',
+    '"https://x.example [a](https://site.example/b) c",{}',
     "<a href='https://site.example/a'>{}</a>",
     "(see <https://site.example/a>) {}",
     "a = b // {}",
@@ -87,7 +94,16 @@ RESTORED = [
     f"<p>{OWN}</p> and {OWN}<br>",
     f"<a class=x href = ' {OWN}'>x</a> <a href={OWN}>x</a>",
 ]
-
+# An image loads without a click. Its address shows a placeholder, or is replaced whole.
+IMAGES = [
+    '"https://x.example ![a](https://img.example/"{})',
+    '"https://x.example ![a](https://img.example/"{} "t") and "https://x.example ![a](HTTPS://img.example/"{})',
+    "'https://x.example ![a](https://img.example/'{} \"t\") and 'https://x.example ![a](HTTPS://img.example/'{} 't')",
+    "<https://x.example ![a](https://img.example/>{}) and <https://x.example ![a](HTTPS://img.example/>{} 't')",
+    '![a](https://img.example/"{}) and ![a](https://img.example/"b"{} "t") and ![a](<https://img.example/a b "c"{}>)',
+    '"https://x.example ![a](<https://img.example/a b"{}>) and https://x.example![a](<https://img.example/a b {}>)',
+    "![a](<https://img.example/\\>{}>) and \"https://x.example\n[1]: https://img.example/\"{}",
+]
 
 @pytest.fixture(autouse=True)
 def defaults(monkeypatch):
@@ -136,6 +152,13 @@ def test_only_the_callers_own_urls_get_values(httpx_mock, mode, size):
     assert tag != EMAIL
     shown = "[EMAIL_REDACTED]" if mode == "SYNTHETIC" else tag
     assert text.split("\n\n") == "\n\n".join([t.replace("{}", shown) for t in KEPT] + [t.replace("{}", EMAIL) for t in restored]).split("\n\n")
+
+
+@pytest.mark.parametrize("size", [0, 1, 8])
+@pytest.mark.parametrize("mode", MODES)
+def test_no_image_address_gets_a_value(httpx_mock, mode, size):
+    text, _tag = _chat(httpx_mock, mode, "\n\n".join(IMAGES + ["to {}"]), size)
+    assert [part for part in text.split("\n\n") if EMAIL in part] == [f"to {EMAIL}"]
 
 
 def test_a_stateless_token_is_restored_in_the_callers_own_url():
@@ -199,6 +222,8 @@ def _streamed(vault: Any, pieces: List[str]) -> str:
         ('{"a":"<a href=\'mailto:[P_1]\' ping=\'[P_1]\'>","b":"[P_1]"}', '{"a":"<a href=\'mailto:ann@example.org\' ping=\'[P_1]\'>","b":"ann@example.org"}'),
         ('{"a":"<a href=\\"https:\\/\\/own.example\\/[P_1]\\">"}', '{"a":"<a href=\\"https:\\/\\/own.example\\/ann@example.org\\">"}'),
         ('{"a":"<style>[P_1]<\\/style>[P_1] <style>[P_1]","b":"[P_1]"}', '{"a":"<style>[P_1]<\\/style>ann@example.org <style>[P_1]","b":"ann@example.org"}'),
+        ('{"a":"\\"https://x.example [a](https://e.example/\\"[P_1]) [P_1]"}', '{"a":"\\"https://x.example [a](https://e.example/\\"[P_1]) ann@example.org"}'),
+        ('{"a":"\\"https://x.example [a](https://e.example/","b":"[P_1]"}', '{"a":"\\"https://x.example [a](https://e.example/","b":"ann@example.org"}'),
         # An escaped backslash before an "n", and an escaped quote: the URL goes on.
         ('{"a":"(https://e.example/\\\\n[P_1])"}', '{"a":"(https://e.example/\\\\n[P_1])"}'),
         ('{"a":"(https://e.example/\\"[P_1])"}', '{"a":"(https://e.example/\\"[P_1])"}'),
@@ -287,6 +312,18 @@ def test_a_long_url_is_followed_to_its_end_and_holds_nothing_back():
     assert "".join(window.process_delta_text(text[i : i + 500]) for i in range(0, len(text), 500)) == text
     assert window.process_delta_text("[P_1]/") == "[P_1]/" and len(window._sent_end) < 5_000
     assert window.process_delta_text(") [P_1] ") == ") ann@example.org "
+
+
+@pytest.mark.parametrize("json_text", [False, True])
+def test_a_long_link_inside_a_url_in_quotes_is_followed_to_its_end(json_text):
+    quote = '\\"' if json_text else '"'
+    vault = json_escaped_vault(_vault()) if json_text else _vault()
+    for before, after in ((9_000, 1), (1, 9_000), (9_000, 9_000)):
+        text = f"{quote}https://x.example [a](https://e.example/{'b' * before}{quote}{'c' * after}[P_1]) [P_1]"
+        window = SSERehydrationBuffer(vault)
+        out = "".join(window.process_delta_text(text[i : i + 50]) for i in range(0, len(text), 50))
+        assert out + window.process_delta_text("", is_final=True) == vault.rehydrate(text)
+        assert vault.rehydrate(text) == text[:-5] + "ann@example.org"
 
 
 def test_a_url_stays_open_when_other_text_reached_the_client():

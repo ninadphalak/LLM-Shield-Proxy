@@ -7,6 +7,7 @@ that same URL. `Vault.restore_prefix` asks here, for whole replies and for strea
 A URL starts at `scheme://`, at `http:` or `https:` right before a host, and at `//host`. It ends
 at the next white space or control character of ASCII. A URL that opens right after a quote or
 `<`, or after a quote and blanks in an HTML attribute, ends at the matching quote or `>` instead.
+A link that starts inside a URL has an end of its own, and what is before the last end is in the URL.
 
 A host that is wholly the stand-in of an IP address is restored too: the client then connects to
 that address, so no other server gets it.
@@ -47,6 +48,7 @@ _ATTRIBUTE_OPEN = re.compile(_ATTRIBUTE + r"\Z", re.IGNORECASE)
 # The same, with the start of a URL that is not recognised yet, or without its quote.
 _ATTRIBUTE_STARTS = re.compile(rf"(?:{_ATTRIBUTE}|=\s*)([a-z0-9+.\-]{{0,32}}[:/\\]{{0,5}})\Z", re.IGNORECASE)
 _BLANK = re.compile(r"[\x00-\x20]")
+_END_OF_ANGLE = re.compile(r"(?<!\\)>")
 # In JSON text: an escape, or a character that can end a URL.
 _JSON_STEP = re.compile(r"""\\(?:u[0-9a-fA-F]{4}|.)|["'>\x00-\x20]""", re.DOTALL)
 _JSON_BLANK = re.compile(r"\\(?:[bfnrt]|u00(?:[01][0-9a-fA-F]|20))|[\x00-\x20]")
@@ -167,7 +169,28 @@ def _attributes(text: str, json_text: bool) -> Tuple[List[_Attribute], List[_Att
     return found, unfinished
 
 
-def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[str, int, int]]:
+class _Url(NamedTuple):
+    opening: str  # the quote it opens with
+    start: int
+    end: int
+    still: Tuple[str, ...] = ()  # what still has to end at the end of the text: "", a quote or "<"
+
+
+def _end_of(text: str, at: int, opening: str, json_text: bool) -> int:
+    """Where a URL with this opening ends: the matching sign, or white space for no opening."""
+    if json_text:
+        for step in _JSON_STEP.finditer(text, at):
+            sign = step[0]
+            if sign == '"' or (sign == ">" and opening == "<" and text[step.start() - 1] != "\\"):
+                return step.start()
+            if (sign == opening and opening) or (not opening and _JSON_BLANK.fullmatch(sign)):
+                return step.start()
+        return len(text)
+    end = (_BLANK if not opening else _END_OF_ANGLE if opening == "<" else re.compile(opening)).search(text, at)
+    return end.start() if end else len(text)
+
+
+def _url_at(text: str, at: int, json_text: bool) -> Optional[_Url]:
     """The first URL of `text` from `at` on: what it opens with (a quote), where it starts and ends.
     It ends at the length of `text` when nothing there ends it."""
     found = _START.search(text, at)
@@ -184,23 +207,23 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[str, int, int
     if closing is None and (attribute := _ATTRIBUTE_OPEN.search(text, at, start)):
         before = attribute[1]
         closing = before[-1]
-    if not json_text:
-        end = text.find(closing, found.end()) if closing else -1
-        if not closing:
-            blank = _BLANK.search(text, found.end())
-            end = blank.start() if blank else -1
-        return _opening(before, closing), start, len(text) if end < 0 else end
-    if closing == '"':
+    opening = before[-1:] if closing else ""
+    if json_text and opening == '"':
         # An escaped quote opens inside a JSON string; a plain one is the start of the string.
-        closing = '\\"' if before[:1] == "\\" else None
-    for step in _JSON_STEP.finditer(text, found.start()):
-        if step[0] == '"' or step[0] == closing or (closing is None and _JSON_BLANK.fullmatch(step[0])):
-            return _opening(before, closing), start, step.start()
-    return _opening(before, closing), start, len(text)
-
-
-def _opening(before: str, closing: Optional[str]) -> str:
-    return "" if closing is None else before if closing == '\\"' else before[-1:]
+        opening = '\\"' if before[:1] == "\\" else ""
+    ends = {opening: _end_of(text, found.start() if json_text else found.end(), opening, json_text)}
+    for link in _START.finditer(text, found.end()):
+        if link.start() >= max(ends.values()):
+            break
+        first = link.start()
+        while link[0][0] == ":" and first > found.end() and _SCHEME.match(text, first - 1):
+            first -= 1
+        kind = "<" if text[first - 1] == "<" else ""
+        # After "/" or "=" it is a part of the path or the query.
+        if text[first - 1] not in "/=" and ends.get(kind, 0) <= link.start():
+            ends[kind] = _end_of(text, link.end(), kind, json_text)
+    end = max(ends.values())
+    return _Url(opening, start, end, tuple(kind for kind in ends if ends[kind] == len(text)))
 
 
 def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], value: str) -> Optional[bool]:
@@ -246,7 +269,7 @@ class ReplyUrls:
     def __init__(self, text: str, json_text: bool) -> None:
         self._text = text
         self._json_text = json_text
-        self._url: Optional[Tuple[str, int, int]] = ("", 0, 0)
+        self._url: Optional[_Url] = _Url("", 0, 0)
         tags = _attributes(text, json_text)[0] if "<" in text else ()
         self._values = sorted({tag.value for tag in tags if tag.value}, reverse=True)  # the first one last
         self._open_values: List[Tuple[int, int]] = []
@@ -287,10 +310,13 @@ def text_to_keep(text: str, json_text: bool) -> str:
         run -= 1
     # A run of backslashes stays odd or even when its start is left out.
     keep = max(run - 1, ended) if keep - run <= _CONTEXT else keep - _CONTEXT + (keep - run) % 2
+    if json_text and (keep - ended - len(text[ended:keep].rstrip("\\"))) % 2:
+        keep -= 1  # not in the middle of an escape
     if "<" in text:
         found, unfinished = _attributes(text, json_text)
         if unfinished:
-            return _text_of_tag(text, found, unfinished, [*urls, url] if url else urls, attribute.start() if attribute else keep, keep)
+            start = url.start + 1 if url else attribute.start() if attribute else keep  # "+ 1": see its opening
+            return _text_of_tag(text, found, unfinished, [*urls, url] if url else urls, start, keep)
     if url:
         return url[0] + text[url[1] :]
     if attribute:
@@ -300,7 +326,7 @@ def text_to_keep(text: str, json_text: bool) -> str:
 
 
 def _text_of_tag(
-    text: str, found: List[_Attribute], unfinished: List[_Attribute], urls: List[Tuple[str, int, int]], start: int, keep: int
+    text: str, found: List[_Attribute], unfinished: List[_Attribute], urls: List[_Url], start: int, keep: int
 ) -> str:
     """`text_to_keep` in a tag that is not finished: from the start of its last attribute on."""
     opening = ""
@@ -330,13 +356,20 @@ def _text_of_tag(
     kept += "".join(sorted({f"<{part.on}/" for part in unfinished if part.tag < keep and part.tag not in apart}))
     url = urls[-1] if urls and urls[-1][2] == len(text) and urls[-1][1] < keep else None
     if url:
-        return kept + ("" if url[0] and kept.endswith(url[0]) else "," + url[0]) + f"x://x{_CUT}" + text[keep:]
+        short, quote = _short(url), url.still[0].strip("<")
+        return kept + (short[len(quote) :] if quote and kept.endswith(quote) else "," + short) + text[keep:]
     return kept + ("" if text[keep - 1 : keep].isspace() else ",") + text[keep:]
 
 
-def without_middle(text: str, tail: str) -> str:
+def _short(url: _Url) -> str:
+    """A short text that stands for an open URL that is too long to be one of the caller's."""
+    return "".join(f"({kind}x://x{_CUT}" if kind in ("", "<") else f"{kind}x://x{_CUT}" for kind in url.still)
+
+
+def without_middle(text: str, tail: str, json_text: bool) -> str:
     """The sent start of an open URL that is too long to be one of the caller's."""
-    return text[:_CONTEXT] + _CUT + tail
+    url = _url_at(text, 0, json_text)
+    return (_short(url) if url and url.end == len(text) else text[:_CONTEXT] + _CUT) + tail
 
 
 def after_a_gap(text: str, json_text: bool) -> str:

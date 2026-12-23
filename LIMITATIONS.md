@@ -303,7 +303,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
   before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
   space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
-  `>`. So a value written right after a URL with no space between them is not restored either, nor is
+  `>`, and when a link or image starts inside it, to the end of that one too. So a value written right
+  after a URL with no space between them is not restored either, nor is
   one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
   or an email is the common case. In tool-call arguments the end of the JSON
   string also ends the URL.
