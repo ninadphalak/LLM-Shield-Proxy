@@ -242,7 +242,9 @@ def test_every_word_has_its_part_in_the_quick_check(name):
     words = getattr(pii_engine_module, name)
     for word in (word.replace("_", " ") for word in WORDS[name].split()):
         assert words.search(word), word
-        assert pii_engine_module._WORD_PARTS[words].search(word.lower()), word
+        assert pii_engine_module._WORD_PART.search(word.lower()), word
+        if words.search(f"{word}_no"):
+            assert pii_engine_module._WORD_PART.search(f"{word}_no".lower()), word
 
 
 def test_the_headings_of_a_text_are_read_once():
@@ -258,7 +260,7 @@ def test_the_headings_of_a_text_are_read_once():
     text = "phone,1204500\n" * 2000 + "\n" + "phone\n1204500\n" * 2000
     pii_engine_module._cells = counted
     try:
-        pii_engine_module._labeled_columns(text, pii_engine_module._PHONE_WORDS)
+        pii_engine_module._WordsAbout(text).say(len(text) - 8, len(text) - 1)
     finally:
         pii_engine_module._cells = cells
     assert reads < 10_000

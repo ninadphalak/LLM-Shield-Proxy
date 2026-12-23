@@ -2140,25 +2140,19 @@ _NUMBER_WORDS = re.compile(
     r"card|cards|visa|mastercard|amex|cc|ccn|pan)(?![" + _LATIN + r"])"
     r"|(?-i:(?<=[a-z])SSN(?![a-z]))"  # "employeeSSN"
 )
-# In lower case, a part of every word of a set: finds in a long table, much faster than the words
-# themselves, where one of them can be.
-_WORD_PARTS: Dict[Any, "re.Pattern[str]"] = {
-    _PHONE_WORDS: re.compile(
-        r"phon|fon|foon|f\u00f3n|t[e\u00e9]l|mob|mbl|cel|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
-        r"fax|sms|dial|ring|reach me|text me|my number|my \#|\bph\b|puhelin|portable|handy|rufn|\b[mtpf]\.?:|"
-        r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
-        r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|[\u260e\u260f\u2706\U0001f4de\U0001f4f1\U0001f4f2]"
-    ),
-    _IDENTITY_WORDS: re.compile(
-        r"ssn|social|security|sin|tin|ein|tax|national id|id number|identity|irs|w-2|w2|1099"
-    ),
-    _CARD_WORDS: re.compile(r"card|visa|amex|discover|cc|pan|credit|debit|payment|billing|charge"),
-    _NUMBER_WORDS: re.compile(
-        r"ss|soc|s\.s\.|sin|tin|ein|w-?9|tax|steuer|idnr|national|id[ _-]?card|nummer|personnr|number|id\b|no\b|num\b|nhs|"
-        r"identity|aadha|cpf|cnpj|pesel|dni|nif|bsn|curp|dula|cuit|kimlik|sociale|passe?port|pasaporte|licen|medic|mrn|"
-        r"acct|account|iban|compte|konto|a/c|cuenta|num[e\u00e9]ro de compte|nir|rut|cpr|card|visa|amex|cc|pan"
-    ),
-}
+# In lower case, a part of every word of the four sets: finds in a long table, much faster than the
+# words themselves, where one of them can be. Each part starts with a plain letter, and short ones end a word, for speed.
+_WORD_PART = re.compile(
+    r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
+    r"fax|sms|dial|ring(?![a-z])|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|m:|t:|p:|f:|m\.:|t\.:|p\.:|f\.:|"
+    r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
+    r"\u0647\u0627\u062a\u0641|\u05d8\u05dc\u05e4\u05d5\u05df|\u092b\u094b\u0928|\u03c4\u03b7\u03bb|\u260e|\u260f|\u2706|\U0001f4de|\U0001f4f1|\U0001f4f2|"
+    r"ssn|ss ?\#|ss[ _]?n|soc|s\.s\.|security|sin(?![a-z])|tin(?![a-z])|ein(?![a-z])|w-?9|w-?2|1099|tax|irs|steuer|national|nummer|personnr|"
+    r"id[ _-]?n|id[ _-]?card|identi|nhs|customer|client|patient|member|employee|emp(?![a-z])|emp[ _-]?[in]|student|citizen|policy|"
+    r"insurance|routing|personal|"
+    r"aadha|cpf|cnpj|pesel|dni|nif|bsn|curp|dula|cuit|kimlik|passe?port|reisepass|pasaporte|licen|medic|mrn|acct|account|compte|"
+    r"iban|konto|a/c|cuenta|nir(?![a-z])|rut(?![a-z])|cpr|card|visa|amex|discover|cc(?![a-z])|ccn|pan(?![a-z])|credit|debit|payment|billing|charge"
+)
 _CONTEXT_BEFORE = 48
 _CONTEXT_AFTER = 24
 _FOUR_FOUR = re.compile(r"[0-9]{4}[ .-][0-9]{4}")
@@ -2175,13 +2169,13 @@ def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
 
 def names_a_number(label: Any) -> bool:
     """Whether `label`, the name of a JSON field, names a phone, identity or card number."""
-    if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS:
+    if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS or _WORD_PART.search(label.lower()) is None:
         return False
-    lowered = label.lower()
-    return any(
-        _WORD_PARTS[words].search(lowered) is not None and words.search(label) is not None
-        for words in (_PHONE_WORDS, _NUMBER_WORDS)
-    )
+    return _says_a_number(label)
+
+
+def _says_a_number(words: str) -> bool:
+    return _PHONE_WORDS.search(words) is not None or _NUMBER_WORDS.search(words) is not None
 
 
 # A line longer than this is no heading and no row of a table.
@@ -2210,8 +2204,9 @@ def _cells(line: str, joint: str) -> List[Tuple[int, int]]:
     return cells
 
 
-def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int]]:
-    """The parts of `text` under a heading that holds one of `words`, in text order.
+def _labeled_columns(text: str, places: List[int]) -> List[Tuple[int, int]]:
+    """The parts of `text` under a heading that names a phone, identity, account or card number, in
+    text order. `places`: where a word of one can be.
 
     A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
     after it, or a short line of its own over the number that starts the next line (with a colon at its
@@ -2219,13 +2214,11 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
     """
     found: List[Tuple[int, int]] = []
     done = 0  # the text before this is read
-    lowered = text.lower()
-    places = _WORD_PARTS[words].finditer(lowered) if len(lowered) == len(text) else words.finditer(text)
-    for word in places:
-        if word.start() < done:
+    for place in places:
+        if place < done:
             continue
-        line_start = text.rfind("\n", done, word.start()) + 1 or done
-        line_end = text.find("\n", word.start())
+        line_start = text.rfind("\n", done, place) + 1 or done
+        line_end = text.find("\n", place)
         if line_end < 0:
             break
         done = line_end + 1
@@ -2238,7 +2231,7 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
             at
             for at, (first, last) in enumerate(heading)
             if last - first <= _MAX_HEADING_CHARS
-            and words.search(line[first:last]) is not None
+            and _says_a_number(line[first:last])
             and _HOLDS_A_VALUE.search(line[first:last]) is None
         ]
         blank_line = False
@@ -2267,38 +2260,41 @@ def _labeled_columns(text: str, words: "re.Pattern[str]") -> List[Tuple[int, int
 
 
 class _WordsAbout:
-    """The words of one text that say what its numbers are. What is asked of the whole text (can it
-    hold such a word at all, and as a heading) is asked once, by the first number."""
+    """The words of one text that say what its numbers are. What is asked of the whole text (where
+    such a word can be, and what is under a heading) is asked once, by the first number."""
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self.lowered = ""
-        self.present: Dict[Any, bool] = {}
-        self.columns: Dict[Any, List[Tuple[int, int]]] = {}
+        # Where a word can be (_WORD_PART), in text order.
+        self.places: Optional[List[int]] = None
+        self.columns: Optional[List[Tuple[int, int]]] = None
+
+    def _places(self) -> List[int]:
+        if self.places is None:
+            lowered = self.text.lower()
+            if len(lowered) != len(self.text):  # a letter that is two in lower case
+                lowered = "".join(one if len(one := letter.lower()) == 1 else letter for letter in self.text)
+            self.places = [part.start() for part in _WORD_PART.finditer(lowered)]
+        return self.places
 
     def near(self, start: int, end: int, *word_sets: "re.Pattern[str]") -> bool:
         """Whether a word of one of the sets is near text[start:end] (_near)."""
-        for words in word_sets:
-            present = self.present.get(words)
-            if present is None:
-                self.lowered = self.lowered or self.text.lower()
-                present = self.present[words] = _WORD_PARTS[words].search(self.lowered) is not None
-            if present and _near(self.text, start, end, words):
-                return True
-        return False
+        places = self._places()
+        at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
+        if at == len(places) or places[at] >= end + _CONTEXT_AFTER:
+            return False
+        return any(_near(self.text, start, end, words) for words in word_sets)
 
     def say(self, start: int, end: int) -> bool:
         """Whether a word near text[start:end] or the heading over it says it is a phone, identity,
         account or card number."""
-        return any(self.near(start, end, words) or self.over(start, words) for words in (_PHONE_WORDS, _NUMBER_WORDS))
-
-    def over(self, start: int, words: "re.Pattern[str]") -> bool:
-        """Whether text[start] is under a heading that holds one of `words`. For after `near`."""
-        if not self.present.get(words):
-            return False
-        columns = self.columns.get(words)
+        if self.near(start, end, _PHONE_WORDS, _NUMBER_WORDS):
+            return True
+        columns = self.columns
         if columns is None:
-            columns = self.columns[words] = _labeled_columns(self.text, words)
+            columns = self.columns = _labeled_columns(self.text, self._places())
+        if not columns:
+            return False
         at = bisect.bisect_right(columns, (start, len(self.text))) - 1
         return at >= 0 and start < columns[at][1]
 
@@ -2348,11 +2344,15 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
     A phone number is told by its digits (a US or Canadian number, a trunk 0 or, in groups, a
     country code before ten digits) or by what is written right before it ("+", "(09) ").
     """
-    shape = _PLAIN_NUMBER.fullmatch(matched)
-    if shape is None:
-        return False
-    number = shape.group(1)
-    groups = re.split("[ .]", number)
+    if matched.isascii() and matched.isdigit():
+        number = matched
+        groups = [matched]
+    else:
+        shape = _PLAIN_NUMBER.fullmatch(matched)
+        if shape is None:
+            return False
+        number = shape.group(1)
+        groups = re.split("[ .]", number)
     if "x" in matched.lower() and " x " not in matched.lower():
         return False  # "5550132x204" is a phone with its extension, "1500000 x 12" a product
     before = text[max(0, start - 24) : start]
