@@ -130,19 +130,7 @@ def test_a_responses_stream_that_never_ends_is_stopped_at_the_stream_deadline(pr
     assert wait_until(stub.all_closed, 5)
 
 
-def test_a_client_that_leaves_a_responses_stream_releases_everything(proxy, stub, monkeypatch):
-    cleared: List[str] = []
-    store = proxy_main.vault_store
-    original = getattr(store, "clear_session_async", None) or store.clear_session
-
-    async def recording(session_id: str, virtual_key_id: str = "default") -> None:
-        cleared.append(session_id)
-        result = original(session_id, virtual_key_id)
-        if asyncio.iscoroutine(result):
-            await result
-
-    monkeypatch.setattr(store, "clear_session_async", recording, raising=False)
-
+def test_a_client_that_leaves_a_responses_stream_releases_everything_but_its_session(proxy, stub):
     async def forever(conn: StubConnection) -> None:
         await conn.sse_head()
         number = 0
@@ -166,4 +154,5 @@ def test_a_client_that_leaves_a_responses_stream_releases_everything(proxy, stub
     assert wait_until(stub.all_closed, 5)
     assert wait_until(lambda: llm_shield_sse_active_streams._value.get() == streams_before, 5)
     assert wait_until(lambda: proxy.tasks() <= tasks_before, 5), (proxy.tasks(), tasks_before)
-    assert wait_until(lambda: cleared == ["responses-leaver"], 5), cleared
+    # The session stays until SESSION_TTL_SECONDS: a later reply can hold its stand-ins.
+    assert any(key.endswith("responses-leaver") for key in proxy_main.vault_store._sessions)
