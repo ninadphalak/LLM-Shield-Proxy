@@ -6,15 +6,14 @@
 The **Tier 1 Regex Engine** applies precompiled regular expressions to detect structured sensitive data, such as SSNs, email addresses, credit card numbers, and custom identifier shapes. It intercepts and redacts matches before the request is forwarded to the upstream LLM.
 
 ## How It Works
-The proxy leverages **`google-re2`**, a regular expression engine that guarantees linear-time execution, strictly avoiding the catastrophic backtracking vulnerabilities inherent to standard regex engines.
+Tier 1 uses two regex engines. The built-in patterns use Python's `re` engine, which backtracks. Custom patterns use `google-re2`, which runs in linear time.
 
-1. **Startup Compilation:** During the FastAPI `lifespan` startup event, all predefined PII patterns and user-supplied custom regexes are compiled down into Deterministic Finite Automatons (DFAs).
-2. **Safe Execution:** The `google-re2` engine executes matches without backtracking.
-3. **Bounded Pattern Language:** To guarantee safety, RE2 rejects complex features like lookbehinds and backreferences. Unsupported constructs will fail to compile.
+1. **Compilation:** Built-in patterns are compiled when the proxy loads. Custom patterns are compiled with `google-re2` from the file named in `CUSTOM_REGEX_PATH`.
+2. **Bounded Pattern Language:** For custom patterns, RE2 rejects features like lookbehinds and backreferences. Unsupported constructs fail to compile.
 
 ```mermaid
 flowchart LR
-    A[Raw Payload] --> B(google-re2 DFA Engine)
+    A[Raw Payload] --> B(Regex patterns)
     B --> C(Pattern Match?)
     C -->|Yes| D[Route to Vault Storage]
     C -->|No| E[Pass to Tier 2]
@@ -43,13 +42,13 @@ custom_patterns:
 ## FAQ
 
 **Q: Can I use lookaheads or lookbehinds in my custom regex?**
-A: No. RE2 explicitly rejects lookbehinds and backreferences to guarantee linear execution time. If your rule requires unsupported context, redesign the rule or evaluate using the Tier 3 NER model instead.
+A: No. Custom patterns use RE2, which rejects lookaheads, lookbehinds and backreferences. If your rule requires unsupported context, redesign the rule or evaluate using the Tier 3 NER model instead.
 
 **Q: Does injecting thousands of custom regexes slow down the proxy?**
-A: Yes. While RE2 avoids catastrophic backtracking, evaluating thousands of rules still increases CPU overhead and memory footprint. Always benchmark your configured rules under load.
+A: Yes. While RE2 avoids catastrophic backtracking in custom patterns, evaluating thousands of rules still increases CPU overhead and memory footprint. Always benchmark your configured rules under load.
 
 ## Practical Effect
-Tier 1 efficiently and safely identifies structured text shapes without exposing the proxy to ReDoS (Regular Expression Denial of Service) attacks. It forms the high-speed baseline for the redaction cascade.
+Tier 1 identifies structured text shapes. Custom patterns cannot cause catastrophic backtracking, because RE2 runs them. Tier 1 forms the high-speed baseline for the redaction cascade.
 
 ## Related Tests
 Tests: [`tests/test_pii_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_pii_engine.py).

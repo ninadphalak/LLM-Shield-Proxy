@@ -19,7 +19,7 @@ Brief definitions for technical terms used across the project documentation.
 | **Shannon Entropy** | A mathematical measure of randomness. Used to heuristically identify unstructured secrets like API keys. |
 | **NER (Named-Entity Recognition)** | An NLP model technique used to identify entities like names, organizations, or locations in text. |
 | **ONNX** | A portable machine learning model format used to run the local NER model. |
-| **DFA Regex (`google-re2`)** | A regular expression engine that guarantees linear-time execution, preventing ReDoS (Regex Denial of Service) attacks. |
+| **DFA Regex (`google-re2`)** | A regular expression engine that guarantees linear-time execution, preventing ReDoS (Regex Denial of Service) attacks. The proxy uses it for custom patterns. The built-in patterns use Python's `re`. |
 | **MCP (Model Context Protocol)** | A protocol standardizing how LLMs discover and interact with external tools and data sources. |
 
 ## Access and Network Security
