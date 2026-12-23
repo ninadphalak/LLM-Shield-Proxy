@@ -1,0 +1,8 @@
+data-retention:
+  label: Data retention
+  permalink: /data-retention
+  description: What providers store, and for how long
+soc-2:
+  label: SOC 2
+  permalink: /soc-2
+  description: Evidence and controls for a SOC 2 examination
