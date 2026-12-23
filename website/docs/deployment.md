@@ -144,18 +144,28 @@ Kubernetes ConfigMap or Secret update of a mounted folder. (Kubernetes never upd
 `subPath`.) To remove a client key, take it out of `VALID_VIRTUAL_KEYS` in the file. New requests
 with that key get a 401 after the next check. A request that is already running goes on to its end.
 
+Save by rename: write a new file, then move it over the old one. A file written in place can be read
+half-written, and its settings then apply until the next check.
+
 - Each worker logs one line for a change it applied, with the file, the first 8 characters of the
   file's SHA-256 and how many client keys are accepted now: `Settings reloaded after a change in
   /app/config.yaml (sha256 1f2e3d4c). Client keys accepted: 3`.
 - A file that cannot be read, or that holds a value the proxy rejects, changes nothing. It is
   logged once as a warning.
-- Deleting a file changes nothing either, and is logged once as a warning. Take the line out of
-  the file, or restart the proxy.
+- Only the files found at start-up are read again. A file that appears later, also one in the
+  working folder, is not read until a restart. A new `config.yaml` or `.env` in the working folder is
+  logged once as a warning.
+- Deleting a file changes nothing, and is logged once as a warning. What it set stays in force, also
+  when another settings file changes, until the file is back or the proxy restarts. A `.env` in a
+  parent folder does not take its place before a restart. To remove a setting, take its line out of
+  the file.
 - **A setting made in the process environment needs a restart.** The proxy reads its environment
   only once. This includes keys that Docker (`environment:`, `env_file:`) or Kubernetes (`env`,
   `envFrom`) passes as environment variables, and the environment wins over `.env`: a key removed
   from `.env` still works while the environment sets `VALID_VIRTUAL_KEYS`.
 - `HOST`, `PORT`, `WORKERS` and `LOG_LEVEL` apply only at start-up.
+- On Windows with more than one worker, a worker with no requests can apply a change only after its
+  next request. Use one worker there, or restart after you remove a key.
 
 ### API Keys
 Provide the central API keys the proxy will use to authenticate with upstream providers.

@@ -65,13 +65,15 @@ def _symlink_swap(path: Path, text: str) -> None:
     (version / path.name).write_text(text, encoding="utf-8")
     try:
         os.symlink(version.name, folder / "..data_tmp", target_is_directory=True)
+        if os.name == "nt" and (folder / "..data").is_symlink():
+            (folder / "..data").rmdir()  # Windows does not rename over a link to a folder
         os.replace(folder / "..data_tmp", folder / "..data")
         if not path.is_symlink():
             os.symlink(os.path.join("..data", path.name), path)
     except OSError as exc:
-        if os.name != "nt":
+        if getattr(exc, "winerror", None) != 1314:  # Windows: this account may not make links
             raise
-        pytest.skip(f"symbolic links are not available here ({type(exc).__name__}); this runs on Linux CI")
+        pytest.skip("this Windows account may not make symbolic links")
 
 
 @contextmanager
@@ -144,14 +146,41 @@ def test_a_broken_or_deleted_file_changes_nothing_and_is_logged_once(file, app_d
 
 def test_every_worker_applies_the_change(app_dir, stub):  # noqa: F811
     path, output = app_dir / "config.yaml", []
+    log = app_dir.parent / "proxy.log"
+
+    def all_applied() -> bool:
+        # On Windows an idle worker can wait in accept(): a request, not time alone, wakes it.
+        _chat(port, KEPT)
+        return len(_lines_naming(log.read_text(encoding="utf-8", errors="replace"), RELOADED)) == 3
+
     _replace(path, _text("config.yaml", KEPT, REMOVED))
     with _running(app_dir, stub, output, WORKERS="3") as port:
         _replace(path, _text("config.yaml", KEPT))
-        time.sleep(INTERVAL + 3)
+        assert wait_until(all_applied, INTERVAL + 15, 0.1)
         # Each request opens its own connection, so the requests spread over the workers.
         assert {_chat(port, REMOVED) for _ in range(40)} == {401}
         assert {_chat(port, KEPT) for _ in range(5)} == {200}
-    assert len(_lines_naming(output[0], RELOADED)) == 3, output[0][-3000:]
+
+
+def test_only_the_files_found_at_start_are_read(app_dir, stub):  # noqa: F811
+    """A deleted `.env` does not let one of a parent folder in, nor does a new config.yaml count."""
+    env, output = app_dir / ".env", []
+    _in_place(env, _text(".env", KEPT))
+    _in_place(app_dir.parent / ".env", _text(".env", ADDED, more="OVERRIDE_CLIENT_AUTH=true\n"))
+    with _running(app_dir, stub, output) as port:
+        assert [_chat(port, key) for key in (KEPT, ADDED)] == [200, 401]
+        env.unlink()
+        time.sleep(3 * INTERVAL)
+        assert [_chat(port, key) for key in (KEPT, ADDED, "nobody")] == [200, 401, 401]
+        _in_place(app_dir / "config.yaml", _text("config.yaml", ADDED, more="OVERRIDE_CLIENT_AUTH: true\n"))
+        time.sleep(3 * INTERVAL)
+        assert [_chat(port, key) for key in (KEPT, ADDED, "nobody")] == [200, 401, 401]
+        _in_place(env, _text(".env", REMOVED))  # back, with another key
+        assert _becomes(port, KEPT, 401)
+        assert [_chat(port, key) for key in (REMOVED, ADDED, "nobody")] == [200, 401, 401]
+    assert len(_lines_naming(output[0], str(env), "is gone")) == 1, output[0][-3000:]
+    assert len(_lines_naming(output[0], str(app_dir / "config.yaml"), "was not there when the proxy started")) == 1
+    assert len(_lines_naming(output[0], RELOADED)) == 1, output[0][-3000:]
 
 
 def _settings(folder: Path, monkeypatch) -> Settings:
@@ -164,6 +193,65 @@ def _settings(folder: Path, monkeypatch) -> Settings:
     return settings
 
 
+def _look(settings: Settings) -> bool:
+    change = settings.read_changed_files()
+    if change is not None:
+        settings.apply_changed_files(change)
+    return change is not None
+
+
+def test_a_file_that_was_not_there_at_start_is_named_not_read(app_dir, monkeypatch, caplog):  # noqa: F811
+    settings = _settings(app_dir, monkeypatch)
+    before = settings.model_dump()
+    _in_place(app_dir / ".env", _text(".env", ADDED))
+    assert not _look(settings) and not _look(settings)
+    assert settings.model_dump() == before
+    assert len([m for m in caplog.messages if "was not there when the proxy started" in m]) == 1
+
+
+@pytest.mark.parametrize("deleted, edited", [FILES, FILES[::-1]])
+def test_what_a_deleted_file_set_stays_when_another_file_changes(deleted, edited, app_dir, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("MAX_RETRIES", raising=False)
+    _in_place(app_dir / deleted, _text(deleted, KEPT))
+    _in_place(app_dir / edited, "MAX_RETRIES: 1\n")
+    settings = _settings(app_dir, monkeypatch)
+    (app_dir / deleted).unlink()
+    assert not _look(settings)
+    _in_place(app_dir / edited, "MAX_RETRIES: 3\n" if edited == "config.yaml" else "MAX_RETRIES=3\n")
+    assert _look(settings)
+    assert (settings.valid_virtual_keys_set, settings.MAX_RETRIES) == ({KEPT}, 3)
+
+
+def test_a_parent_dotenv_is_not_looked_at_beside_a_config_yaml(app_dir, monkeypatch, caplog):  # noqa: F811
+    _in_place(app_dir / "config.yaml", _text("config.yaml", KEPT))
+    _in_place(app_dir.parent / ".env", _text(".env", ADDED))
+    settings = _settings(app_dir, monkeypatch)
+    _in_place(app_dir.parent / ".env", _text(".env", REMOVED))
+    assert not _look(settings)
+    assert settings.valid_virtual_keys_set == {KEPT} and RELOADED not in caplog.text.lower()
+
+
+def test_a_look_gives_the_settings_a_fresh_start_gives(app_dir, monkeypatch):  # noqa: F811
+    """The content is parsed from memory after a change; quotes, comments, lists and so on read the same."""
+    text = (
+        "# comment\r\nexport max_retries='4'\r\nALLOWED_ISSUERS=[\"https://a.example\", \"https://b.example\"]\r\n"
+        "UPSTREAM_BASE_URL=\"https://x.example/${NAME_IN_FILE}\"  # why\nNAME_IN_FILE=v1\n"
+        "NAME_IN_FILE=v2\nCANARY_TOKEN='two\nlines \u00e9'\nPORT=\"9000\"\nNO_VALUE\nOPENAI_API_KEY=\n"
+    )
+    for name in ("MAX_RETRIES", "ALLOWED_ISSUERS", "UPSTREAM_BASE_URL", "CANARY_TOKEN", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    _in_place(app_dir / ".env", "MAX_RETRIES=1\n")
+    _in_place(app_dir / "config.yaml", "HTTP_TIMEOUT_SECONDS: 5\n")
+    settings = _settings(app_dir, monkeypatch)
+    (app_dir / ".env").write_bytes(text.encode())
+    _in_place(app_dir / "config.yaml", "http_timeout_seconds: 7\nPORT: 9001\n")
+    assert _look(settings)
+    fresh = _settings(app_dir, monkeypatch)
+    assert settings.model_dump() == fresh.model_dump()
+    assert settings.model_fields_set == fresh.model_fields_set
+    assert (settings.MAX_RETRIES, settings.PORT, settings.HTTP_TIMEOUT_SECONDS) == (4, 9001, 7)
+
+
 def test_an_older_file_put_back_is_applied(app_dir, monkeypatch):  # noqa: F811
     """`cp -p` and `mv` of a backup give the file an older time than the one it replaces."""
     path = app_dir / "config.yaml"
@@ -171,7 +259,7 @@ def test_an_older_file_put_back_is_applied(app_dir, monkeypatch):  # noqa: F811
     settings = _settings(app_dir, monkeypatch)
     _replace(path, _text("config.yaml", KEPT))
     os.utime(path, (1, 1))
-    settings.reload_if_files_changed()
+    _look(settings)
     assert settings.valid_virtual_keys_set == {KEPT}
 
 
@@ -179,7 +267,7 @@ def test_a_change_between_start_and_first_look_is_applied(app_dir, monkeypatch):
     _in_place(app_dir / ".env", _text(".env", KEPT))
     settings = _settings(app_dir, monkeypatch)
     _in_place(app_dir / ".env", _text(".env", ADDED))
-    settings.reload_if_files_changed()
+    _look(settings)
     assert settings.valid_virtual_keys_set == {ADDED}
 
 
@@ -189,7 +277,7 @@ def test_a_dotenv_in_a_parent_folder_is_looked_at_too(app_dir, monkeypatch):  # 
     settings = _settings(app_dir, monkeypatch)
     assert settings.valid_virtual_keys_set == {KEPT, REMOVED}
     _replace(parent, _text(".env", KEPT))
-    settings.reload_if_files_changed()
+    _look(settings)
     assert settings.valid_virtual_keys_set == {KEPT}
 
 
@@ -198,5 +286,5 @@ def test_settings_that_come_from_no_file_are_never_replaced(app_dir, monkeypatch
     settings = _settings(app_dir, monkeypatch)
     settings.use_settings_of(Settings(_env_file=None, VALID_VIRTUAL_KEYS=KEPT))  # type: ignore[call-arg]
     _in_place(app_dir / ".env", _text(".env", ADDED))
-    settings.reload_if_files_changed()
+    _look(settings)
     assert settings.valid_virtual_keys_set == {KEPT}

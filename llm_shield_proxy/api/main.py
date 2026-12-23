@@ -603,13 +603,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     shutdown_ev = app_state.shutdown_event
 
+    async def _apply_changed_settings_files() -> None:
+        try:
+            # Read and checked off the event loop, put in force on it between two steps of any request.
+            change = await asyncio.to_thread(settings.read_changed_files)
+            if change is not None:
+                settings.apply_changed_files(change)
+        except Exception as e:
+            logger.error("Settings reload task error: %s", type(e).__name__)
+
     async def _watch_policies() -> None:
         while not app_state.is_draining:
-            try:
-                # First, so a policies file is judged under the settings now in force.
-                settings.reload_if_files_changed()
-            except Exception as e:
-                logger.error("Settings reload task error: %s", type(e).__name__)
+            # First, so a policies file is judged under the settings now in force.
+            await _apply_changed_settings_files()
             try:
                 settings.reload_policies()
             except Exception as e:
@@ -619,6 +625,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.TimeoutError:
                 pass
 
+    # Once before the first request: a file saved while this worker was starting counts already.
+    await _apply_changed_settings_files()
     policy_watch_task = asyncio.create_task(_watch_policies())
 
     # Move in-memory vault eviction off the request hot path.
