@@ -150,10 +150,12 @@ _IPV4_NUMBER = re.compile(r"0x0*([0-9a-f]{0,8})|0+([0-7]{0,11})|([1-9][0-9]{0,9}
 # Where some client reads a host and `_URL_FINDER` finds no URL: after `_`, `-`, a brace (curl expands
 # `{a,b}` and `[1-9]`) or a character outside ASCII that is no letter. The group is a lookahead, so a
 # URL inside it is found too. A user name (an `@` follows) is no host.
+# The parts are repeated in atomic groups of 500, not by `(?:...)*+`, which does not match the same on
+# every supported Python version. One plain `*` would keep 200 bytes for each part until the end.
 _UNFOUND_HOST = re.compile(
     r""":(?:(?<=[hH][tT][tT][pP]:)|(?<=[hH][tT][tT][pP][sS]:))([\\/]*)(?=[_\-{]|[^\x00-\x7f\s\w])
     (?![^\s"'<>\\/?\#,;|)\]}]{0,100}@)
-    (?=((?:[^\s"'<>\\/?\#@:{}\[\]]++|\{[^{}]*+\}|\[(?:[0-9]{1,9}-[0-9]{1,9}|[a-zA-Z]-[a-zA-Z])(?::[0-9]{1,9})?\])*+))""",
+    (?=((?:(?>(?:[^\s"'<>\\/?\#@:{}\[\]]++|\{[^{}]*+\}|\[(?:[0-9]{1,9}-[0-9]{1,9}|[a-zA-Z]-[a-zA-Z])(?::[0-9]{1,9})?\]){1,500}))*))""",
     re.VERBOSE,
 )
 _CURL_PATTERN = re.compile(r"\{([^{}]*)\}|\[(\w+)-(\w+)[^\]]*\]|([^{\[]+)")
@@ -166,7 +168,8 @@ _MAX_ADDED_LOOKUPS = 32  # names in one call
 _METADATA_NAME = re.compile(r"metadata\.google\.internal|metadata\.goog")
 _DENIED_NAME = re.compile(rf"(?:.+\.)?localhost|{_METADATA_NAME.pattern}")
 # A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
-_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|(?:[0-9a-z._\-]|[^\x00-\x7f\s])++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
+# The class of a name: `0-9a-z._-` and what is neither ASCII nor white space.
+_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
 # "No such name" and "no address for it"; some systems lack the second constant.
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
