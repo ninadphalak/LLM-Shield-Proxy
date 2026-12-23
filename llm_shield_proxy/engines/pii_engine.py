@@ -315,6 +315,26 @@ _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
+class _Linear:
+    """A pattern scanned in time that grows with the text, not with its square.
+
+    Where no match can start before a certain place, `regex` takes the text up to there, so it
+    is not read again from the next possible start. Such a match has no group 1 and is dropped.
+    Acts as the compiled pattern for the calls the engine makes.
+    """
+
+    __slots__ = ("regex", "pattern", "flags")
+
+    def __init__(self, regex: re.Pattern[str]) -> None:
+        self.regex, self.pattern, self.flags = regex, regex.pattern, regex.flags
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return (match for match in self.regex.finditer(text) if match.group(1) is not None)
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        return next(self.finditer(text), None)
+
+
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
@@ -372,14 +392,13 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     ),
     (
         "SSH_PRIVATE_KEY",
-        re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL),
+        _Linear(re.compile(r"-----BEGIN(?:.*?(PRIVATE KEY-----)|.*)", re.DOTALL)),
     ),
     (
         "JWT_TOKEN",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]*"
-            + _ASCII_RIGHT_BOUNDARY
+        # The last part takes every character that the right boundary forbids.
+        _Linear(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"ey[A-Za-z0-9-_=]++(?:\.[A-Za-z0-9-_=]++(\.)[A-Za-z0-9-_.+/=]*+)?")
         ),
     ),
     ("MRN", re.compile(_ASCII_LEFT_BOUNDARY + r"\d{3}-\d{2}-\d{2}[A-Za-z0-9]" + _ASCII_RIGHT_BOUNDARY)),
@@ -570,7 +589,7 @@ def _escape_aware(pattern: Any) -> Any:
     built-in pattern: a compiled pattern compares equal to one compiled from the same text, so
     the copies a reload of the custom patterns makes (tier1_patterns) add none.
     """
-    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked)):
+    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked, _Linear)):
         return pattern
     twin = _ESCAPE_AWARE_TWINS.get(pattern)
     if twin is None:
@@ -580,6 +599,9 @@ def _escape_aware(pattern: Any) -> Any:
         elif isinstance(pattern, _Anchored):
             full = _escape_aware(pattern.full)
             twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
+        elif isinstance(pattern, _Linear):
+            regex = _escape_aware(pattern.regex)
+            twin = pattern if regex is pattern.regex else _Linear(regex)
         else:
             source = pattern.pattern
             for old, new in _ESCAPE_AWARE_REWRITES:
@@ -658,6 +680,9 @@ def _after_an_escape(pattern: Any) -> Any:
     pattern that _escape_aware leaves as it is, a custom (RE2) pattern included. Cached as
     _escape_aware is.
     """
+    if isinstance(pattern, _Linear):
+        form = _after_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _AFTER_AN_ESCAPE_FORMS:
@@ -1899,7 +1924,8 @@ _BYTES_KEYS: frozenset[str] = frozenset(
 )
 
 # A query pair of a URL, for the signed parameters a reference scan leaves alone.
-_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
+# A name with no "=" is taken too, without a value, so that it is read once.
+_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*+)(?:=([^&#]*+))?")
 
 # A canonical UUID (8-4-4-4-12 hex digits). When its first three groups are all digits, the
 # card pattern reads them as a card number written 8-4-4, and some of those also pass the
@@ -3948,7 +3974,7 @@ class PIIEngine:
             signed = [
                 pair.span(2)
                 for pair in _URL_QUERY_PAIR.finditer(working)
-                if unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
+                if pair.group(2) is not None and unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
             ]
             spans = [
                 span

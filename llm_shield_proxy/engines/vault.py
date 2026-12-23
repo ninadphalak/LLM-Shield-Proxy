@@ -304,6 +304,16 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
 _LEADING_JSON_ESCAPES = re.compile(r"^(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))+")
 
 
+# A Markdown image with a web address: "![", any text on the line up to the first "](https://...)",
+# and that address. An address that no ")" closes is part of the text. With no image in the rest of
+# the line, the line is taken without groups, so that it is read once. The parts of the text are
+# repeated in atomic groups of up to 500: a plain repeat of a group keeps memory for each round.
+_MARKDOWN_IMAGE = re.compile(
+    r"!\[(?:((?>(?:(?>(?:[^\]\n]++|\](?!\(https?://[^\s)])|\]\(https?://[^\s)]++(?!\))){1,500}))*))"
+    r"\]\((https?://[^\s)]+)\)|.*)"
+)
+
+
 def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
     """Whether the stand-in gives away the value it replaces, ignoring case.
 
@@ -996,11 +1006,11 @@ class Vault:
         if "![" not in result:
             return result
         originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
-        return re.sub(
-            r"!\[(.*?)\]\((https?://[^\s)]+)\)",
+        return _MARKDOWN_IMAGE.sub(
             lambda m: (
                 f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
-                if (
+                if m.group(2) is not None
+                and (
                     "?" in m.group(2)
                     or "leak" in m.group(2).lower()
                     or any(orig in m.group(2) for orig in originals_ge_4)
