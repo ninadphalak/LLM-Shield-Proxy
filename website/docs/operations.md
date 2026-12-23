@@ -27,5 +27,5 @@ If you use Redis for stateful PII mapping (`REDIS_URL`):
 If you suspect sensitive data leaked to an upstream provider:
 1. **Preserve Evidence Safely:** Do not copy or paste the suspected PII into plaintext ticketing systems (e.g., Jira, Slack).
 2. **Review Audit Logs:** Retrieve the hash-chained audit events for the relevant timeframe.
-3. **Verify Signatures:** Use `llm-shield-proxy audit-checkpoint-verify` to confirm the audit logs haven't been tampered with.
+3. **Verify Signatures:** Use `llm-shield-proxy audit-verify` on the log files, and `llm-shield-proxy audit-checkpoint-verify` with `--audit-log` to compare them with their checkpoint. See [Immutable Retention and Checkpoints](/docs/immutable-retention#5-verify).
 4. **Identify the Caller:** Check `virtual_key_id`, `session_id` and `request_id` (the `X-Request-ID` reply header) in the verified audit log. The audit log holds no IP address. For the client address, use the server's access log lines on stdout, or the logs of your load balancer or reverse proxy.

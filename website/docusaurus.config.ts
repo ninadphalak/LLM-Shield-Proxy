@@ -12,7 +12,7 @@ import {readAdopters, securityListFormAction} from './scripts/site-fields.mjs';
  * 'https://buttondown.com/api/emails/embed-subscribe/<username>'. Anything other than an
  * https:// URL stops the build.
  */
-const SECURITY_LIST_FORM_URL = '';
+const SECURITY_LIST_FORM_URL = 'https://buttondown.com/api/emails/embed-subscribe/ninadphalak';
 
 /**
  * The adopters list has one source, ADOPTERS.md at the repository root, which people edit by
