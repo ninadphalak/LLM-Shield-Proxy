@@ -187,6 +187,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   the stand-in: it reads as part of a longer word. With `ENABLE_RESPONSE_PII_REDACTION` on, a
   streamed reply may keep a bracket tag there too. Both values are still replaced in the
   request.
+- With synthetic masking, a stand-in in a reply is restored only where it is no part of a longer
+  word. A stand-in that holds a digit, an `@` or a `_` (a card, a phone number, an e-mail address, a
+  key) stays when an ASCII letter, a digit `0` to `9` or `_` touches it. A stand-in that is a plain
+  word (a name) stays also beside a Latin letter with an accent or a digit of any script. Beside a
+  letter of another script both are restored: `для Markа`, `คุณMarkครับ`. So a word that mixes Latin and
+  another script and starts or ends with a stand-in name (`Markетинг`) gets the real name in that place.
+  A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
