@@ -50,9 +50,8 @@ with an error that names the setting. In `config.yaml`, a key with no value coun
 `STARTUP_SETTINGS_FILE_CHECK=warn` starts the proxy without a file that holds such a value.
 
 In a role, only the three lower-case words and YAML booleans count (`true`, `false`, and an
-unquoted `on`, `off`, `yes` or `no`). Any other value, `"OFF"` and `0` included, is treated as
-`"strict"`. Each process logs it at `ERROR` once for each key mapped to the role and once for all
-callers that get it as the `default_role`, up to 1,000 lines.
+unquoted `on`, `off`, `yes` or `no`). Any other value, `"OFF"`, `0` and no value included, stops the
+start. On a reload the policy in force stays and one error is logged.
 
 When the Enforcer is on (`"lenient"` or `"strict"`), it also needs:
 
