@@ -11,7 +11,7 @@ LLM-Shield-Proxy exposes Prometheus metrics at `/metrics`. Define alert threshol
 | `llm_shield_latency_ms` | Exceeds established P99 SLO | Check CPU saturation and detector load. Scale proxy replicas. |
 | `llm_shield_redaction_count_total` | Spikes above baseline | Investigate traffic mix or malformed clients. Could indicate bulk data exfiltration attempt. |
 | `redis_connection_errors_total` | `> 0` | Check Redis network connectivity and authentication. |
-| `llm_shield_agent_breaker_trips` | Spikes above baseline | Review session IDs; agents may be stuck in polling loops or repeatedly triggering tool failures. |
+| `CIRCUIT_BREAKER_TRIPPED` (an audit event, not a metric) | Spikes above baseline | Review the session references; agents may be stuck in polling loops or repeatedly triggering tool failures. |
 
 ## 2. Redis Sizing
 
