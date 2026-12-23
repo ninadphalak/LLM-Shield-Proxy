@@ -185,6 +185,25 @@ def test_the_reply_holds_the_value_with_restore_and_the_stand_in_without(name, s
     assert restored.text == f"{PROMPT} | {QUESTION}"
 
 
+@pytest.mark.parametrize("path, fields", [
+    ("/model/m/converse", {"system": [{"text": PROMPT}]}),
+    ("/api/generate", {"system": PROMPT}),
+    ("/v1/chat/completions", {"extra_body": {"system": PROMPT}}),
+    ("/v1/chat/completions", {"extra_body": {"messages": [{"role": "system", "content": PROMPT}]}}),
+])
+def test_the_other_places_of_a_system_prompt_follow_the_setting_too(path, fields, httpx_mock, monkeypatch):
+    httpx_mock.add_callback(lambda request: httpx.Response(200, json={"said": json.loads(request.content)}), is_reusable=True)
+    seen = {}
+    for value in ("one_way", "restore"):
+        monkeypatch.setattr(settings, "SYSTEM_PROMPT_VALUES", value)
+        answer = client.post(path, headers=AUTH, json={"model": "m", "stream": False, "prompt": QUESTION, **fields})
+        seen[value] = answer.json()["said"]
+        assert SUPPORT not in httpx_mock.get_requests()[-1].content.decode()
+
+    assert seen["restore"] == {"model": "m", "stream": False, "prompt": QUESTION, **fields}
+    assert seen["one_way"]["prompt"] == QUESTION and SUPPORT not in json.dumps(seen["one_way"])
+
+
 @WHOLE_AND_STREAMED
 def test_an_allowed_contact_detail_of_the_prompt_reaches_the_reader_as_written(stream, httpx_mock, monkeypatch):
     """The other answer the quick start gives."""
