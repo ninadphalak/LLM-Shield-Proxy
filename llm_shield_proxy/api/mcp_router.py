@@ -508,6 +508,11 @@ async def _enforce_key_policy(request: Request, virtual_key: str, authenticated:
     return response
 
 
+async def _record_event(**event: Any) -> None:
+    """Every audit record this route writes: off the event loop when a durable mode waits for the disk."""
+    await AuditLogger.write_off_loop(functools.partial(AuditLogger.log_security_event, **event))
+
+
 async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) -> bool:
     """The entity-weighted limit of the provider routes (ENABLE_BLAST_RADIUS_LIMITS), charged
     with the values replaced in one MCP call; the key has one budget on all routes."""
@@ -519,7 +524,7 @@ async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) 
 
     if await blast_radius_limiter.check_blast_radius(virtual_key_id, entities):
         return True
-    AuditLogger.log_security_event(
+    await _record_event(
         event_type="BLAST_RADIUS_EXCEEDED",
         severity="CRITICAL",
         details={"reason": "Data exfiltration threshold exceeded", "method": method, "total_entities_detected": entities},
@@ -571,15 +576,7 @@ async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: A
         # Too long to write: which tool ran can still be told.
         details["tool_name_fingerprint"] = get_virtual_key_id(tool_name)
         details["tool_name_length"] = len(tool_name)
-    await AuditLogger.write_off_loop(
-        functools.partial(
-            AuditLogger.log_security_event,
-            event_type="mcp_tool_allowed",
-            severity="INFO",
-            details=details,
-            virtual_key_id=virtual_key_id,
-        )
-    )
+    await _record_event(event_type="mcp_tool_allowed", severity="INFO", details=details, virtual_key_id=virtual_key_id)
 
 
 async def _process_single_call(
@@ -640,7 +637,7 @@ async def _process_single_call(
             details: Dict[str, Any] = {"reason": "Tool forbidden for active role", "tool_name": named, "method": method}
             if name_types:
                 details["tool_name_entity_types"] = name_types
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_tool_forbidden",
                 severity="CRITICAL",
                 details=details,
@@ -650,7 +647,7 @@ async def _process_single_call(
     elif _is_fail_closed(allowed):
         # A fail-closed role has no grants at all, so tools/list and resources/read are
         # refused here too rather than reaching the upstream server.
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_method_forbidden",
             severity="CRITICAL",
             details={"reason": "Fail-closed policy denies every method", "method": method},
@@ -658,7 +655,7 @@ async def _process_single_call(
         )
         return _jsonrpc_error(req_id, JSONRPC_TOOL_FORBIDDEN, "Forbidden for active role") if has_id else None
     elif method == "resources/read" and _is_resource_forbidden(params.get("uri"), egress_policy):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_resource_forbidden",
             severity="CRITICAL",
             # The URI itself is caller-shaped and may carry identifiers; log only its form.
@@ -721,7 +718,7 @@ async def _process_single_call(
     try:
         checked = await scan_arguments(params, egress_policy)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -770,7 +767,7 @@ async def _process_single_call(
         if forward_params != params:
             await scan_arguments(forward_params, egress_policy, checked=checked)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -837,7 +834,7 @@ async def _process_single_call(
         raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
         try:
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_upstream_failure",
                 severity="CRITICAL",
                 details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
@@ -926,7 +923,7 @@ async def mcp_gateway(
 
     # Refused before the body is read and before any lookup of the name.
     if settings.AIR_GAPPED_MODE and _names_upstream(x_shield_upstream_url, authenticated):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -994,7 +991,7 @@ async def mcp_gateway(
         try:
             upstream = await resolve_pinned_target(upstream_url, egress_policy, operator_set=operator_set)
         except EgressPolicyViolationError as exc:
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_egress_policy_violation",
                 severity="CRITICAL",
                 details={

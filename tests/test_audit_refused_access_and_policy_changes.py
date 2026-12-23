@@ -398,6 +398,86 @@ def test_the_running_proxy_records_a_policy_change_off_the_event_loop(records, t
     assert len(threads) == 1 and threads[0] != loop
 
 
+def _tools(tool: str = "search", method: str = "tools/call", **params: Any) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {"name": tool, "arguments": {"q": "x"}}}
+
+
+LINK_LOCAL = "http://169.254.169.254/x"
+OFF_LOOP = {
+    "provider 401": ("ACCESS_REFUSED", WRONG, "/v1/chat/completions", CHAT, {}),
+    "provider 403": ("ACCESS_REFUSED", NO_ROLE, "/v1/chat/completions", CHAT, {}),
+    "guard 401": ("ACCESS_REFUSED", WRONG, "/v1/guard/redact", {"texts": ["x"]}, {}),
+    "guard 403": ("ACCESS_REFUSED", NO_ROLE, "/v1/guard/redact", {"texts": ["x"]}, {}),
+    "mcp 401": ("ACCESS_REFUSED", WRONG, "/v1/mcp", _tools(), {}),
+    "mcp 403": ("ACCESS_REFUSED", NO_ROLE, "/v1/mcp", _tools(), {}),
+    "allowed": ("mcp_tool_allowed", KEY, "/v1/mcp", _tools(), {}),
+    "server failed": ("mcp_upstream_failure", KEY, "/v1/mcp", _tools(), {"fails": True}),
+    "tool forbidden": ("mcp_tool_forbidden", KEY, "/v1/mcp", _tools("shell"), {}),
+    "method forbidden": ("mcp_method_forbidden", KEY, "/v1/mcp", _tools(method="tools/list"), {"policy": {}}),
+    "resource forbidden": ("mcp_resource_forbidden", KEY, "/v1/mcp", _tools(method="resources/read", uri="file:///x"), {}),
+    "url forbidden": ("mcp_egress_policy_violation", KEY, "/v1/mcp", _tools(name="search", arguments={"u": LINK_LOCAL}), {}),
+    "scanned url forbidden": ("mcp_egress_policy_violation", KEY, "/v1/mcp",
+                              _tools(name="search", arguments={"q": "ana.lopez@example.com"}), {"second_check": True}),
+    "server address forbidden": ("mcp_egress_policy_violation", KEY, "/v1/mcp", _tools(), {"server": LINK_LOCAL}),
+    "server header refused": ("mcp_egress_policy_violation", KEY, "/v1/mcp", _tools(), {"air_gapped": True}),
+    "too many values": ("BLAST_RADIUS_EXCEEDED", KEY, "/v1/mcp", _tools(), {"over_limit": True}),
+    "unhandled error": ("UNHANDLED_EXCEPTION", KEY, "/v1/mcp", _tools(), {"crashes": True}),
+}
+
+
+@pytest.mark.parametrize("mode", ["required", "durable"], indirect=True)
+@pytest.mark.parametrize("case, batch", [(case, batch) for case in OFF_LOOP for batch in (False, True)
+                                         if not batch or OFF_LOOP[case][2] == "/v1/mcp"])  # only it takes a batch
+async def test_no_record_is_written_on_the_event_loop(records, httpx_mock, monkeypatch, case, batch):
+    """A durable mode waits for the disk. On the event loop that wait would hold up every request."""
+    import threading
+
+    from llm_shield_proxy.api import mcp_router
+    from llm_shield_proxy.security.egress_guard import EgressPolicyViolationError
+
+    event, key, path, body, setup = OFF_LOOP[case]
+    httpx_mock.add_response(url=SERVER, status_code=500 if setup.get("fails") else 200, json={"result": {}}, is_optional=True)
+    headers = {"Authorization": f"Bearer {key}"}
+    if "server" in setup or "air_gapped" in setup:
+        headers["X-Shield-Upstream-URL"] = setup.get("server", SERVER)
+    if "air_gapped" in setup:
+        monkeypatch.setattr(settings, "AIR_GAPPED_MODE", True)
+    if "policy" in setup:
+        monkeypatch.setattr(_Resolver, "resolve_policy", lambda self, key: _allows([]))
+    if "over_limit" in setup:
+        from llm_shield_proxy.security.rate_limit import blast_radius_limiter
+
+        async def refuse(*_arguments: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(blast_radius_limiter, "check_blast_radius", refuse)
+        monkeypatch.setattr(settings, "ENABLE_BLAST_RADIUS_LIMITS", True)
+        body = _call(arguments={"q": "ana.lopez@example.com"})
+    if "crashes" in setup:
+        monkeypatch.setattr(mcp_router, "_check_depth", lambda _params: 1 / 0)
+    if "second_check" in setup:
+        async def scan(_arguments: Any, _policy: Any, checked: Any = None) -> Any:
+            if checked is not None:
+                raise EgressPolicyViolationError(url=LINK_LOCAL, host="169.254.169.254", reason="test")
+            return {}
+
+        monkeypatch.setattr(mcp_router, "scan_arguments", scan)
+
+    written = []
+    enqueue = AuditLogger._enqueue_log
+
+    def noted(severity: str, entry: Dict[str, Any]) -> None:
+        written.append((entry["event"], threading.get_ident()))
+        enqueue(severity, entry)
+
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", noted)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://shield.test") as http:
+        await http.post(path, headers=headers, json=[body] if batch else body)
+    assert event in [name for name, _ in written]
+    assert [name for name, thread in written if thread == threading.get_ident()] == []
+
+
 @pytest.mark.parametrize("mode", ["required"], indirect=True)
 def test_the_chain_with_the_new_records_verifies(records, httpx_mock, tmp_path):
     from llm_shield_proxy.cli import audit_verify_main

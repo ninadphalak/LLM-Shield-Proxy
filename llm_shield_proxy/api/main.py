@@ -861,11 +861,14 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         error_frames(exc),
     )
-    AuditLogger.log_unhandled_exception(
-        request_id=request_id,
-        path=logged_path,
-        method=request.method,
-        exc=exc,
+    await AuditLogger.write_off_loop(
+        functools.partial(
+            AuditLogger.log_unhandled_exception,
+            request_id=request_id,
+            path=logged_path,
+            method=request.method,
+            exc=exc,
+        )
     )
     response = JSONResponse(
         status_code=500,
