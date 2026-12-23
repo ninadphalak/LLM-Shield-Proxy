@@ -2394,11 +2394,31 @@ _POINTS_BACK = re.compile(
 )
 _LIST_ITEM = re.compile(r"[-*\u2022]|[0-9]{1,2}[.)] ")
 
+# A cell of a heading, or a label on a line of its own: "ssn", "Customer phone", "tax_id".
+_LABEL_CELL = re.compile(r"[^\W\d][\w'#/-]*(?: [\w'#/-]+){0,2}")
+# "Your SSN" and "Now the SSN" speak to the reader.
+_TO_THE_READER = re.compile(r"(?i)\b(?:your|the|ihre?|deine?|su|tu|votre|seu|sua|uw)\b")
+
+
+def _is_heading(line: str, after: str) -> bool:
+    """Whether `line`, with the line `after` it, is the heading of a table ("name,ssn") or a label
+    alone ("Phone numbers"). With a colon or a question mark at its end it asks: "SSN:"."""
+    if line.endswith((":", "?", "\uff1a", "\uff1f")) or _TO_THE_READER.search(line) is not None:
+        return False
+    if "\t" in line or "|" in line:
+        return True
+    joint = max(",;", key=line.count)
+    cells = [cell.strip(' "') for cell in line.strip("#*_ ").split(joint)]
+    if not all(_LABEL_CELL.fullmatch(cell) for cell in cells if cell):
+        return False
+    # "Now, the SSN" is no heading. "name, ssn" is one, over a row of as many cells.
+    return len(cells) == 1 or joint + " " not in line or after.count(joint) == line.count(joint)
+
 
 def _asking(text: str) -> str:
     """The sentences of `text` that ask for something ("Your phone plan is active. How many minutes
-    did you use?" asks for no phone number). When none does, those that hold no value of their own:
-    "Member ID:", but not "Tax 1204500"."""
+    did you use?" asks for no phone number). When none does, those that hold no value of their own
+    and are no heading: "Member ID:", but not "Tax 1204500" or "name,ssn"."""
     sentences = [sentence.strip() for sentence in _SENTENCE.findall(text) if sentence.strip()]
     asking: Set[int] = set()
     in_list = False  # of the items after "Please provide:"
@@ -2412,7 +2432,11 @@ def _asking(text: str) -> str:
             asking.add(at - 1)
         in_list = in_list or (asks and sentence.endswith(":"))
     if not asking:
-        return "\n".join(sentence for sentence in sentences if _HOLDS_A_VALUE.search(sentence) is None)
+        return "\n".join(
+            sentence
+            for sentence, after in zip(sentences, [*sentences[1:], ""])
+            if _HOLDS_A_VALUE.search(sentence) is None and not _is_heading(sentence, after)
+        )
     return "\n".join(sentences[at] for at in sorted(asking))
 
 
