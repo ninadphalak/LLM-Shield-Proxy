@@ -742,6 +742,37 @@ app = FastAPI(
 app.add_middleware(StartupRefusalReporter)
 
 
+class StoreErrorResponder:
+    """Answers a session-store error with `session_store_exception_handler`.
+
+    Not an `app.exception_handler`: that takes the error class when the app is built, and
+    redis is loaded only when there is a Redis store."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def noting_the_start(message: Any) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, noting_the_start)
+        except session_vaults.store_errors() as exc:
+            if started:
+                raise RuntimeError("The session store failed after the response had started.") from exc
+            await (await session_store_exception_handler(Request(scope), exc))(scope, receive, send)
+
+
+app.add_middleware(StoreErrorResponder)
+
+
 app.include_router(health_router)
 # Off unless asked for. It used to be mounted on every install, unauthenticated unless
 # K8S_WEBHOOK_AUTH_TOKEN was set, on a proxy that binds 0.0.0.0 by default.
@@ -893,24 +924,16 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     return _with_cors(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
-try:
-    from redis.exceptions import RedisError as _RedisError
-except ImportError:  # pragma: no cover  # redis is only needed with REDIS_URL
-    _RedisError = None  # type: ignore[assignment,misc]
-
-if _RedisError is not None:
-
-    @app.exception_handler(_RedisError)
-    async def session_store_exception_handler(request: Request, exc: Exception) -> Response:
-        """A session-store failure outside the vault load (for example the agent breaker's
-        state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
-        store denies when the store fails."""
-        logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
-        response = JSONResponse(
-            status_code=503,
-            content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
-        )
-        return apply_security_headers(response, getattr(request.state, "request_id", None))
+async def session_store_exception_handler(request: Request, exc: BaseException) -> Response:
+    """A session-store failure outside the vault load (for example the agent breaker's
+    state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
+    store denies when the store fails."""
+    logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
+    response = JSONResponse(
+        status_code=503,
+        content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
+    )
+    return apply_security_headers(response, getattr(request.state, "request_id", None))
 
 
 def get_http_client(request: Request) -> httpx.AsyncClient:
@@ -1874,8 +1897,8 @@ async def proxy_catch_all(
             llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
             status = getattr(exc, "status_code", None)
             if not isinstance(status, int):
-                # A session-store error is answered 503 by its handler, anything else 500.
-                status = 503 if _RedisError is not None and isinstance(exc, _RedisError) else 500
+                # A session-store error is answered 503 by StoreErrorResponder, anything else 500.
+                status = 503 if isinstance(exc, session_vaults.store_errors()) else 500
             _record_traffic(request, path, x_session_id, status)
             raise exc
 
@@ -2451,7 +2474,7 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:
-                if isinstance(e, session_vaults.STORE_ERRORS):
+                if isinstance(e, session_vaults.store_errors()):
                     # A session-store error (the blast-radius counter): 503 in both modes.
                     return session_vaults.store_failure_response(client_api_format(path), e)
                 if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
