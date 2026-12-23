@@ -127,7 +127,7 @@ def test_the_words_of_the_same_line_count_in_a_heading_for_nine_digits(form, wor
 
 
 def test_the_words_of_the_same_line_count_in_a_field_name_for_nine_digits(httpx_mock):
-    fields = {"tax": SSN, "payment": {"value": OTHER}, "charge": "1204500", "billing": {"value": "13507500"}, "total": SSN}
+    fields = {"tax": SSN, "payment": {"value": OTHER}, "charge": "1204500", "billing": {"value": "13507500"}, "total": "857436502"}
     httpx_mock.add_response(method="POST", json={"content": []})
     call = {"type": "tool_use", "id": "t1", "name": "f", "input": fields}
     body = {"model": "claude-x", "max_tokens": 9, "messages": [{"role": "assistant", "content": [call]}]}
