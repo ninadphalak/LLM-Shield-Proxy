@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from itertools import islice
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 
 from faker import Faker
@@ -427,6 +428,12 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 
 
+# An http(s) address after "](", with ")" as the second group when it ends in one, or a line break.
+# No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
+# (python/cpython#106052), and a plain one takes memory for every round.
+_ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
+
+
 def json_escape_ends_at(text: str, end: int) -> bool:
     """Whether ``text[:end]`` ends with a whole JSON escape whose backslash is not escaped.
 
@@ -562,6 +569,11 @@ class Vault:
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
         self._next_start: Optional[re.Pattern[str]] = None
+        # The first four characters of every value that long, with the lengths of the values that
+        # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
+        self._value_lengths: Dict[str, set[int]] = {}
+        self._values_map: Optional[Dict[str, str]] = None
+        self._values_seen: int = 0
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -1038,24 +1050,55 @@ class Vault:
         pieces.append(text[last:end])
         return "".join(pieces), end - skipped
 
+    def _holds_a_value(self, address: str) -> bool:
+        """Whether `address` contains a value of four characters or more.
+
+        The cost depends on the length of the address, not on how many values the vault holds:
+        only a few values are looked for one by one.
+        """
+        with self._lock:
+            values = self.original_to_token
+            if len(values) <= 200:
+                return any(len(value) >= 4 and value in address for value in values)
+            if values is not self._values_map or len(values) < self._values_seen:
+                self._value_lengths, self._values_map, self._values_seen = {}, values, 0
+            if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
+                for value in islice(values, self._values_seen, None):
+                    if len(value) >= 4:
+                        self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                self._values_seen = len(values)
+            return any(
+                address[at : at + length] in values
+                for at in range(len(address) - 3)
+                for length in self._value_lengths.get(address[at : at + 4], ())
+            )
+
     def block_image_exfiltration(self, result: str) -> str:
         """Replaces the address of a Markdown image that could carry a value out."""
-        if "![" not in result:
-            return result
-        originals_ge_4 = [orig for orig in self.original_to_token.keys() if len(orig) >= 4]
-        return re.sub(
-            r"!\[(.*?)\]\((https?://[^\s)]+)\)",
-            lambda m: (
-                f"![{m.group(1)}]([IMAGE_EXFILTRATION_BLOCKED])"
-                if (
-                    "?" in m.group(2)
-                    or "leak" in m.group(2).lower()
-                    or any(orig in m.group(2) for orig in originals_ge_4)
-                )
-                else m.group(0)
-            ),
-            result,
-        )
+        return self.check_images(result)[0]
+
+    def check_images(self, text: str) -> Tuple[str, int]:
+        """`text` with the address of each Markdown image that could carry a value out replaced,
+        and where in it an image starts that more text could still finish (its length if none).
+
+        An image runs from a "![" to the first address on its line that ends in ")". The text is
+        read once: an address that does not end so is passed over whole.
+        """
+        pieces: list[str] = []
+        done = 0
+        at = image = text.find("![")
+        while image >= 0 and (found := _ADDRESS.search(text, at)):
+            at = found.end()
+            address = found[1]
+            if address and not found[2]:
+                continue
+            if address and ("?" in address or "leak" in address.lower() or self._holds_a_value(address)):
+                pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
+                done = found.end(1)
+            at = image = text.find("![", at)
+        unfinished = len(text) - image if image >= 0 else 0
+        result = "".join(pieces) + text[done:]
+        return result, len(result) - unfinished
 
 
 # Capacity bucket shared by every fingerprint not derived from a configured key.
