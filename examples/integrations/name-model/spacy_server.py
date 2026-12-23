@@ -13,7 +13,7 @@ then start the proxy with
 It speaks the proxy's name-detection contract (see llm_shield_proxy/engines/ner_plugin.py):
 POST {"text": ..., "language": ..., "entities": ["PERSON"]} and answer a list of
 {"start", "end", "entity_type"} in character offsets. Swap the model for any spaCy
-pipeline with a PERSON label, or replace `find_names` with your own model.
+pipeline with one of the PERSON_LABELS below, or replace `find_names` with your own model.
 
 Standard library only, apart from spaCy. One model, loaded once; requests are served on
 threads, and spaCy's `nlp` is safe to call from them for inference.
@@ -23,10 +23,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
+
+# What spaCy's trained pipelines call a person. The labels differ by training data.
+PERSON_LABELS = frozenset(
+    {
+        "PERSON",  # English, Chinese, Dutch, Japanese and others, e.g. en_core_web_sm
+        "PER",  # German, French, Spanish and others, e.g. de_core_news_sm
+        "persName",  # Polish, e.g. pl_core_news_sm
+        "PRS",  # Swedish, e.g. sv_core_news_sm
+        "PS",  # Korean, e.g. ko_core_news_sm
+    }
+)
 
 
 def build_find_names(model: str) -> Any:
@@ -34,11 +46,20 @@ def build_find_names(model: str) -> Any:
 
     nlp = spacy.load(model, disable=["lemmatizer", "tagger", "parser", "attribute_ruler"])
 
+    labels = {label for pipe in ("ner", "beam_ner", "entity_ruler") for label in nlp.pipe_labels.get(pipe, ())}
+    if not labels & PERSON_LABELS:
+        print(
+            f"WARNING: model {model} will find no names: none of its NER labels "
+            f"({', '.join(sorted(labels)) or 'none'}) is one of {', '.join(sorted(PERSON_LABELS))}.",
+            file=sys.stderr,
+            flush=True,
+        )
+
     def find_names(text: str) -> List[Dict[str, Any]]:
         return [
             {"start": ent.start_char, "end": ent.end_char, "entity_type": "PERSON", "text": ent.text}
             for ent in nlp(text).ents
-            if ent.label_ in ("PERSON", "PER")
+            if ent.label_ in PERSON_LABELS
         ]
 
     return find_names
@@ -79,7 +100,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", default="127.0.0.1", help="Address to listen on. Keep it inside your network.")
     parser.add_argument("--port", type=int, default=5002)
-    parser.add_argument("--model", default="en_core_web_sm", help="A spaCy pipeline with a PERSON label.")
+    parser.add_argument("--model", default="en_core_web_sm", help="A spaCy pipeline that labels people.")
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), make_handler(build_find_names(args.model)))
     print(f"Name-detection service on http://{args.host}:{args.port}/analyze", flush=True)

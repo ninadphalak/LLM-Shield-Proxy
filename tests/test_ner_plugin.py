@@ -632,8 +632,8 @@ def test_fail_open_still_refuses_when_the_service_fails_again(proxied, httpx_moc
 # --- The spaCy example server -------------------------------------------------------------
 
 
-def test_the_example_server_speaks_the_contract():
-    """examples/integrations/name-model/spacy_server.py, with a stand-in for spaCy."""
+def _example_server():
+    """Load examples/integrations/name-model/spacy_server.py. It imports spaCy only when used."""
     import importlib.util
     from pathlib import Path
 
@@ -642,6 +642,52 @@ def test_the_example_server_speaks_the_contract():
     assert spec and spec.loader
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
+    return example
+
+
+def _fake_spacy(monkeypatch, labels: List[str], ents: List[tuple]) -> None:
+    """Stand in for spaCy: a model with these NER labels that finds these (word, label) entities."""
+    import sys
+    from types import SimpleNamespace
+
+    class Model:
+        pipe_labels = {"ner": labels}
+
+        def __call__(self, text: str) -> Any:
+            found = []
+            for word, label in ents:
+                start = text.index(word)
+                found.append(SimpleNamespace(label_=label, start_char=start, end_char=start + len(word), text=word))
+            return SimpleNamespace(ents=found)
+
+    monkeypatch.setitem(sys.modules, "spacy", SimpleNamespace(load=lambda name, **kwargs: Model()))
+
+
+@pytest.mark.parametrize("label", ["PERSON", "PER", "persName", "PRS", "PS"])
+def test_the_example_server_returns_every_person_label_as_a_person(monkeypatch, capsys, label):
+    _fake_spacy(monkeypatch, [label, "placeName"], [("Jan Kowalski", label), ("Krakowie", "placeName")])
+
+    find_names = _example_server().build_find_names("some_model")
+
+    assert find_names("Jan Kowalski mieszka w Krakowie.") == [
+        {"start": 0, "end": 12, "entity_type": "PERSON", "text": "Jan Kowalski"}
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_the_example_server_warns_when_the_model_has_no_person_label(monkeypatch, capsys):
+    _fake_spacy(monkeypatch, ["ORG", "LOC"], [])
+
+    _example_server().build_find_names("some_model")
+
+    warning = capsys.readouterr().err
+    assert warning.count("\n") == 1
+    assert "WARNING" in warning and "some_model" in warning and "LOC, ORG" in warning
+
+
+def test_the_example_server_speaks_the_contract():
+    """examples/integrations/name-model/spacy_server.py, with a stand-in for spaCy."""
+    example = _example_server()
 
     def find_names(text: str) -> List[Dict[str, Any]]:
         return [dict(span, text=text[span["start"] : span["end"]]) for span in _find(text)]

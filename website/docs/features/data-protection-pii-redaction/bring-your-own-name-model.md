@@ -53,6 +53,10 @@ python spacy_server.py --host 127.0.0.1 --port 5002 --model en_core_web_sm
 NER_PLUGIN_URL=http://127.0.0.1:5002/analyze llm-shield-proxy
 ```
 
+It counts an entity as a person when spaCy labels it `PERSON`, `PER`, `persName` (Polish),
+`PRS` (Swedish) or `PS` (Korean), and prints a warning at start-up if the model has none of
+these labels.
+
 Replace its `find_names` function to serve any other model.
 
 ## The Contract (Version 1)
