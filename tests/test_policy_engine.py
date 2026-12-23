@@ -195,10 +195,10 @@ async def test_audit_log_applied_role_name(temp_policies_file):
                 # Check that applied_role_name was passed
                 found = False
                 for call in mock_log.mock_calls:
-                    if call.kwargs.get("applied_role_name") == "strict-tenant-id":
+                    if call.kwargs.get("applied_role_name") == "strict_role":
                         found = True
                         break
-                assert found, "AuditLogger should be called with applied_role_name='strict-tenant-id'"
+                assert found, "AuditLogger should be called with applied_role_name='strict_role'"
 
 
 def test_forced_reload_records_the_file_mtime(temp_policies_file, caplog):

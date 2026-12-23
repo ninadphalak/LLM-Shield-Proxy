@@ -49,7 +49,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from llm_shield_proxy.api import session_vaults
-from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -66,7 +66,7 @@ from llm_shield_proxy.engines.vault import (
     vault_store,
 )
 from llm_shield_proxy.security.credentials import match_configured_key
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
+from llm_shield_proxy.streaming.streaming import MAX_HELD_IMAGE, SSERehydrationBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +85,8 @@ guard_router = APIRouter()
 MAX_TEXTS_PER_REQUEST = settings.GUARD_MAX_TEXTS_PER_REQUEST
 MAX_TOTAL_TEXT_CHARS = settings.GUARD_MAX_TOTAL_TEXT_CHARS
 
-# The carry-over is bounded by the vault's retention window, which is at most
-# max_placeholder_length - 1. A caller returning a huge carry is either buggy or
+# The carry-over is bounded by what a stream holds back: the start of a stand-in, the reply scan's
+# window, and an open Markdown image (streaming.MAX_HELD_IMAGE). A caller returning a huge carry is either buggy or
 # hostile; either way it must not become an unbounded server-side allocation.
 MAX_CARRY_CHARS = 64 * 1024
 
@@ -204,10 +204,10 @@ def note_refused_key(route: str, header: Optional[str]) -> None:
     """Logs why a 401 was answered: no key header, or which header held a key not listed.
 
     The answer itself is the same for both, so a caller learns nothing. Only ``route`` (a
-    fixed label) and ``header`` (a name from KEY_HEADERS, or None) reach the line, never
+    fixed label) and ``header`` (a name from KEY_HEADERS, VIRTUAL_KEY_HEADER or None) reach the line, never
     the key or anything else from the request. Rate limited like the 413 lines.
     """
-    if header in KEY_HEADERS:
+    if header in KEY_HEADERS or header == VIRTUAL_KEY_HEADER:
         reason = f"the key sent in header {header} is not in VALID_VIRTUAL_KEYS"
         if not settings.valid_virtual_keys_set:
             reason += " (VALID_VIRTUAL_KEYS is empty)"
@@ -246,7 +246,7 @@ def _note_restore_without_vault(route: str) -> None:
     )
 
 
-def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
+async def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
     """Resolves the caller to a virtual key id, fail-closed.
 
     Deliberately stricter than the proxy path in ``api/main.py``. The proxy may
@@ -263,10 +263,13 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
         lookup and never logged.
     """
     headers = request.headers
-    client_auth = headers.get("authorization", "").strip()
-    if client_auth.lower().startswith("bearer "):
-        client_auth = client_auth[7:].strip()
-    key_header = KEY_HEADERS[0]
+    client_auth = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    key_header = VIRTUAL_KEY_HEADER
+    if not client_auth:
+        client_auth = headers.get("authorization", "").strip()
+        key_header = KEY_HEADERS[0]
+        if client_auth.lower().startswith("bearer "):
+            client_auth = client_auth[7:].strip()
     for name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -286,9 +289,11 @@ def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional
     if settings.OVERRIDE_CLIENT_AUTH:
         return "anonymous", None, None
 
-    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE
+    from llm_shield_proxy.api.main import INVALID_PROXY_KEY_MESSAGE, _record_refused
 
-    note_refused_key(route, key_header_for_log(key_header, client_auth))
+    sent_header = key_header_for_log(key_header, client_auth)
+    note_refused_key(route, sent_header)
+    await _record_refused(request, client_auth if sent_header else "", 401)
     return None, None, _error(401, INVALID_PROXY_KEY_MESSAGE, "authentication_error")
 
 
@@ -301,7 +306,7 @@ async def _authorize(request: Request, route: str, stream_step: bool = False) ->
     chunk) takes its token from the key's own stream bucket instead, so a long stream that
     was admitted does not use up the request limit; that bucket is bounded too.
     """
-    virtual_key_id, matched_key, auth_error = _authenticate(request, route)
+    virtual_key_id, matched_key, auth_error = await _authenticate(request, route)
     if auth_error is not None:
         return None, auth_error
     assert virtual_key_id is not None
@@ -732,7 +737,17 @@ async def guard_rehydrate_stream(
         logger.error("guard.rehydrate_stream failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
-    return JSONResponse(content={"text": emitted, "carry": buffer.content_buffer})
+    kept = buffer.content_buffer
+    if buffer.image_is_open:
+        # The carry is the model's own text, so the step that opens an image is kept whole.
+        if len(carry) + len(text) <= MAX_HELD_IMAGE:
+            emitted, kept = "", carry + text
+        else:
+            _text, image, mark = buffer.held
+            emitted += image
+            if mark and not image:  # sent already, but its "[" is still held
+                emitted, kept = emitted[: -len(mark)], mark + kept
+    return JSONResponse(content={"text": emitted, "carry": kept})
 
 
 # The real guard routes. Any other path under /v1/guard/, or one that ends in a guard

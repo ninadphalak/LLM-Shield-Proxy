@@ -136,6 +136,7 @@ _C0_OR_SPACE = "".join(chr(c) for c in range(0x21))
 _AUTHORITY_END = re.compile(r"[/?#]")
 _SPACE = re.compile(r"\s")
 _SCHEME = re.compile(r"https?:[\\/]*", re.IGNORECASE)
+_BLANK_AT_PORT = re.compile(r":\s*([+\-\d_]+)\s*\Z")  # a port, not the rest of a sentence
 _LEADING_BLANKS = re.compile(r"\A[\s\x00-\x1f\ufeff]+")  # what a caller or client trims
 # A whole value that is a URL and holds a quote, `<` or `>` right after its host, with no white
 # space from there to the end of the authority: a client reads one unbroken host through it.
@@ -150,10 +151,12 @@ _IPV4_NUMBER = re.compile(r"0x0*([0-9a-f]{0,8})|0+([0-7]{0,11})|([1-9][0-9]{0,9}
 # Where some client reads a host and `_URL_FINDER` finds no URL: after `_`, `-`, a brace (curl expands
 # `{a,b}` and `[1-9]`) or a character outside ASCII that is no letter. The group is a lookahead, so a
 # URL inside it is found too. A user name (an `@` follows) is no host.
+# The parts are repeated in atomic groups of 500, not by `(?:...)*+`, which does not match the same on
+# every supported Python version. One plain `*` would keep 200 bytes for each part until the end.
 _UNFOUND_HOST = re.compile(
     r""":(?:(?<=[hH][tT][tT][pP]:)|(?<=[hH][tT][tT][pP][sS]:))([\\/]*)(?=[_\-{]|[^\x00-\x7f\s\w])
     (?![^\s"'<>\\/?\#,;|)\]}]{0,100}@)
-    (?=((?:[^\s"'<>\\/?\#@:{}\[\]]++|\{[^{}]*+\}|\[(?:[0-9]{1,9}-[0-9]{1,9}|[a-zA-Z]-[a-zA-Z])(?::[0-9]{1,9})?\])*+))""",
+    (?=((?:(?>(?:[^\s"'<>\\/?\#@:{}\[\]]++|\{[^{}]*+\}|\[(?:[0-9]{1,9}-[0-9]{1,9}|[a-zA-Z]-[a-zA-Z])(?::[0-9]{1,9})?\]){1,500}))*))""",
     re.VERBOSE,
 )
 _CURL_PATTERN = re.compile(r"\{([^{}]*)\}|\[(\w+)-(\w+)[^\]]*\]|([^{\[]+)")
@@ -166,7 +169,8 @@ _MAX_ADDED_LOOKUPS = 32  # names in one call
 _METADATA_NAME = re.compile(r"metadata\.google\.internal|metadata\.goog")
 _DENIED_NAME = re.compile(rf"(?:.+\.)?localhost|{_METADATA_NAME.pattern}")
 # A plain host at the start of a mapped authority, up to its end or a sign that ends a URL in text.
-_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|(?:[0-9a-z._\-]|[^\x00-\x7f\s])++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
+# The class of a name: `0-9a-z._-` and what is neither ASCII nor white space.
+_NAME = re.compile(r"(\[[0-9a-f:.]+(?:%[^\s\]]*)?\]|[^\x00-,/:-^`{-\x7f\s]++)(?=(?::[0-9]*+)?(?:\Z|[/?#,;|)\]}*!`]))")
 # "No such name" and "no address for it"; some systems lack the second constant.
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 
@@ -336,7 +340,40 @@ def is_public_ip(ip_str: str) -> bool:
     return _blocking_network(ip_str, BASELINE_DENIED_NETWORKS) is None
 
 
+_BRACKETED = re.compile(r"\[([^\[\]]*)\](?::[^\[\]]*)?")
+_IP_FUTURE = re.compile(r"v[0-9a-fA-F]+\..+")  # RFC 3986
+_DOT = re.compile(r"[.%]")  # also an escaped one
+_BLANK_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
+
+
+def check_authority(netloc: str) -> None:
+    """Raises ValueError for a malformed `netloc`, so that the answer does not depend on the interpreter.
+
+    Brackets hold an IPv6 address, or an RFC 3986 `v1.x`, and are the whole host. After the
+    host, no second name stands between two colons. Other text there is ordinary: `http://a.example:PORT/`,
+    `http://a.example:80: refused`, `http://a.example:80,http://b.example:80`.
+    """
+    user, _, host = netloc.rpartition("@")
+    if "[" in netloc or "]" in netloc:
+        bracketed = _BRACKETED.fullmatch(host)
+        if bracketed is None or "[" in user or "]" in user:
+            raise ValueError("brackets outside an IPv6 host")
+        if not _IP_FUTURE.fullmatch(bracketed.group(1)):
+            ipaddress.IPv6Address(bracketed.group(1))
+    between = host.rpartition("]")[2].partition(":")[2].rpartition(":")[0]
+    if _DOT.search(between) and not _BLANK_OR_CONTROL.search(between):
+        raise ValueError("a name between two colons")
+
+
+def port_is_plain(netloc: str) -> bool:
+    """Whether the port in `netloc` is missing or only ASCII digits. `int()` also reads `+80`
+    and `8_0`."""
+    port = netloc.rpartition("@")[2].rpartition("]")[2].partition(":")[2]
+    return not port or (port.isascii() and port.isdigit())
+
+
 def extract_host(url: str) -> str:
+    url = url.lstrip(_C0_OR_SPACE)
     # Fail closed on forms where Python's urlsplit and the WHATWG URL Standard disagree
     # about the host. A backslash ends the authority for WHATWG but not for urlsplit
     # (`http://internal\@public/` is `internal` to Node, `public` here), and a scheme
@@ -348,6 +385,7 @@ def extract_host(url: str) -> str:
             raise EgressPolicyViolationError(url=url, host="", reason="non_canonical_url_form")
     try:
         parsed = urlsplit(url)
+        check_authority(parsed.netloc)
         host = parsed.hostname
     except ValueError:
         raise EgressPolicyViolationError(url=url, host="", reason="malformed_url") from None
@@ -465,8 +503,8 @@ def pin_url_to_ip(url: str, ip: str) -> PinnedTarget:
     A URL whose host is already an IP literal is returned unchanged with empty overrides --
     there is no name to re-resolve, so there is nothing to pin.
     """
-    parsed = urlsplit(url)
     host = extract_host(url)
+    parsed = urlsplit(url.lstrip(_C0_OR_SPACE))
 
     if _literal_ip(host) is not None:
         return PinnedTarget(url=url, headers={}, extensions={}, host=host, ip=host)
@@ -481,6 +519,8 @@ def pin_url_to_ip(url: str, ip: str) -> PinnedTarget:
         port = parsed.port
     except ValueError as exc:
         raise EgressPolicyViolationError(url=url, host=host, reason="invalid_port") from exc
+    if not port_is_plain(parsed.netloc):
+        raise EgressPolicyViolationError(url=url, host=host, reason="invalid_port")
 
     try:
         ip_obj = ipaddress.ip_address(ip)
@@ -578,6 +618,7 @@ def _whole_value_host(value: str) -> Optional[str]:
         return None
     # A backslash ends the authority for WHATWG and urllib3, not for httpx: two readings.
     readings = [a.rpartition("@")[2] for a in (authority, authority.partition("\\")[0]) if "@" in a]
+    readings = [_BLANK_AT_PORT.sub(r":\1", reading) for reading in readings]
     if all(_SPACE.search(reading) for reading in readings):
         return None
     host = _PLAIN_HOST.fullmatch(_as_client_reads(readings[0]))
@@ -652,6 +693,9 @@ class _AddedHosts:
     def read_text(self, text: str) -> None:
         for found in _UNFOUND_HOST.finditer(text):
             slashes, authority = found.groups()
+            # A host does not start with a full-width bracket.
+            if slashes and unicodedata.normalize("NFKC", authority[:1]) in ("[", "]"):
+                raise EgressPolicyViolationError(url="", host="", reason="ambiguous_host")
             pattern = "{" in authority or "[" in authority
             word = "." not in authority and "%" not in authority and authority.isascii()  # after a sign: no host
             if authority in self.read or (not slashes if pattern else word):

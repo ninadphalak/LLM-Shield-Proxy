@@ -3,7 +3,7 @@
 Over real sockets: the first chunk reaches the client before the provider sends its last
 one; a provider that hangs, resets or runs past STREAM_MAX_DURATION_SECONDS gets what was
 received delivered restored and then one error event the client's SDK parses; a client that
-leaves releases the provider connection, the stream counter, its tasks and its session.
+leaves releases the provider connection, the stream counter and its tasks, and keeps its session.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, Callable, Iterator, List
+from typing import Any, Iterator, List
 
 import httpx
 import pytest
@@ -189,19 +189,7 @@ def test_a_stream_that_never_ends_is_stopped_at_the_stream_deadline(proxy, stub,
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
-def test_a_client_that_leaves_releases_everything(proxy, stub, monkeypatch, fmt):
-    cleared: List[str] = []
-    store = proxy_main.vault_store
-    original: Callable[..., Any] = getattr(store, "clear_session_async", None) or store.clear_session
-
-    async def recording(session_id: str, virtual_key_id: str = "default") -> None:
-        cleared.append(session_id)
-        result = original(session_id, virtual_key_id)
-        if asyncio.iscoroutine(result):
-            await result
-
-    monkeypatch.setattr(store, "clear_session_async", recording, raising=False)
-
+def test_a_client_that_leaves_releases_everything_but_its_session(proxy, stub, fmt):
     async def forever(conn: StubConnection) -> None:
         await _head(conn, fmt)
         while True:
@@ -221,4 +209,5 @@ def test_a_client_that_leaves_releases_everything(proxy, stub, monkeypatch, fmt)
     assert wait_until(stub.all_closed, 5)
     assert wait_until(lambda: llm_shield_sse_active_streams._value.get() == streams_before, 5)
     assert wait_until(lambda: proxy.tasks() <= tasks_before, 5), (proxy.tasks(), tasks_before)
-    assert wait_until(lambda: cleared == [f"{fmt}-leaver"], 5), cleared
+    # The session stays until SESSION_TTL_SECONDS: a later reply can hold its stand-ins.
+    assert any(key.endswith(f"{fmt}-leaver") for key in proxy_main.vault_store._sessions)
