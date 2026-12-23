@@ -19,7 +19,6 @@ exercises the new instrument.
 from __future__ import annotations
 
 import json
-import socket
 import sys
 from pathlib import Path
 
@@ -28,6 +27,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pii-leak-benchmark"))
 
 from pii_leak_benchmark import v2_emitter as v2  # noqa: E402
+
+from tests.held_port import held_port
 
 NEEDLE = "nuwpcbba@example.com"
 ECHO_EMAIL = "zqxjvkwy@example.com"
@@ -217,12 +218,6 @@ def test_chunk_local_violates_invariance_but_its_leak_is_complete_not_partial() 
     assert row.partial_emission is False
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def test_external_gateway_path_uses_the_threshold_detector(carryover_policy) -> None:
     """`--gateway-url`: the harness cannot run the whole-string filter, only look.
 
@@ -231,7 +226,7 @@ def test_external_gateway_path_uses_the_threshold_detector(carryover_policy) -> 
     """
     from pii_leak_benchmark import partial_emission as pe
 
-    port = _free_port()
+    port = held_port()
     gateway, url = v2._serve(v2._make_gateway(f"http://127.0.0.1:{port}/v1/chat/completions", carryover_policy))
     try:
         segments = v2.build_segments("a1b2c3d4e5f60001")

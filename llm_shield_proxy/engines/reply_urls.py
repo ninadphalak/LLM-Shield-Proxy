@@ -7,9 +7,15 @@ that same URL. `Vault.restore_prefix` asks here, for whole replies and for strea
 A URL starts at `scheme://`, at `http:` or `https:` right before a host, and at `//host`. It ends
 at the next white space or control character of ASCII. A URL that opens right after a quote or
 `<`, or after a quote and blanks in an HTML attribute, ends at the matching quote or `>` instead.
+A link that starts inside a URL has an end of its own, and what is before the last end is in the URL.
 
 A host that is wholly the stand-in of an IP address is restored too: the client then connects to
 that address, so no other server gets it.
+
+In an HTML tag, the whole value of an attribute that a browser loads or opens is read as one URL,
+whatever is written in it: the name of the attribute decides. The same goes for the address of a
+Markdown link or image, `[text](address "title")`, of a definition, `[text]: address "title"`, and
+of a link in angle brackets, `<address>`.
 """
 
 from __future__ import annotations
@@ -17,7 +23,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
-from typing import Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 # The longest URL of a request that is remembered, and how much of them one session keeps.
 MAX_OWN_URL = 2048
@@ -26,6 +32,7 @@ _MAX_OWN_CHARACTERS = 64 * 1024
 
 # Every match starts with one of three signs, so text without them is passed over fast.
 _SIGN = re.compile(r"[:/\\]")
+_OPENS = re.compile(r"[=<\[\]]")
 _START = re.compile(
     r"""[:/\\](?:
     (?<=:)(?:(?:\\?/){2} | (?:(?<=http:)|(?<=https:))[\\/]*(?=[^\W_]|[\[%@:]))
@@ -44,13 +51,15 @@ _ATTRIBUTE_OPEN = re.compile(_ATTRIBUTE + r"\Z", re.IGNORECASE)
 # The same, with the start of a URL that is not recognised yet, or without its quote.
 _ATTRIBUTE_STARTS = re.compile(rf"(?:{_ATTRIBUTE}|=\s*)([a-z0-9+.\-]{{0,32}}[:/\\]{{0,5}})\Z", re.IGNORECASE)
 _BLANK = re.compile(r"[\x00-\x20]")
+_END_OF_ANGLE = re.compile(r"(?<!\\)>")
 # In JSON text: an escape, or a character that can end a URL.
 _JSON_STEP = re.compile(r"""\\(?:u[0-9a-fA-F]{4}|.)|["'>\x00-\x20]""", re.DOTALL)
 _JSON_BLANK = re.compile(r"\\(?:[bfnrt]|u00(?:[01][0-9a-fA-F]|20))|[\x00-\x20]")
 # The start of a JSON escape whose end has not arrived.
 _OPEN_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,3}\Z")
-# Up to the host of a URL, and what can follow a host. A user name may stand before the host.
-_BEFORE_HOST = re.compile(r"(?:[a-z0-9+.\-]*:)?(?:\\?/){2}(?:[\w.~%!$&*+,;=:\-]*@)?(\[?)\Z", re.IGNORECASE | re.ASCII)
+# Up to the host of a URL, and what can follow a host. A user name may stand before the host, with
+# no "&" in it: HTML and Markdown read `&sol;` as a slash.
+_BEFORE_HOST = re.compile(r"(?:[a-z0-9+.\-]*:)?(?:\\?/){2}(?:[\w.~%!$*+,;=:\-]*@)?(\[?)\Z", re.IGNORECASE | re.ASCII)
 # What prose, Markdown and JSON write right after a URL.
 _AFTER_URL = ".,;:!?)]}*_~`'\"|<>\\"
 _AFTER_HOST = re.compile(rf"(?::[0-9]{{0,5}})?(?:(\\?/|[?#])|[{re.escape(_AFTER_URL)}]*\Z)")
@@ -60,8 +69,230 @@ _CONTEXT = 48
 # Stands for the middle of a long URL. It is in no URL that is remembered.
 _CUT = "\uffff"
 
+# The attributes that a browser loads or opens: on any tag, and on some tags only.
+_LOADED = frozenset("href src srcset imagesrcset srcdoc style xlink:href attributionsrc".split())
+_LOADED_ON = {
+    tag: _LOADED.union(names.split())
+    for tags, names in (
+        ("object", "data codebase archive code"), ("applet", "codebase archive code"), ("form", "action"),
+        ("button input", "formaction"), ("video", "poster"), ("blockquote q del ins", "cite"), ("html", "manifest"),
+        ("body table thead tbody tfoot tr td th", "background"), ("a area", "ping"), ("img iframe frame", "longdesc"),
+        ("meta", "content"), ("param", "value"), ("style", ""), ("set animate", "to from by values"),
+    )
+    for tag in tags.split()
+}
+_END_OF_STYLE = re.compile(r"</style", re.IGNORECASE)
+_END_OF_STYLE_IN_JSON = re.compile(r"""<\\?/style|(?<!\\)\"""", re.IGNORECASE)
+_MAIL_OR_PHONE = re.compile(r"(?:mailto|tel):", re.IGNORECASE)
 
-def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[str, int, int]]:
+
+# In Markdown: what can stand before a definition on its line, the definition, one that is not
+# finished, the signs that open and close an address, and the blanks before it. The next line is no
+# address when a "[" starts it that is not the start of a tag or token: it is relative then, and can
+# be a definition of its own.
+_LINE_START = " \t>*+-.0123456789)"
+_DEFINITION = (
+    r"(?:{start})[ \t>*+\-0-9.)]*\[(?:{label}|\\.){{1,999}}\]:"
+    r"{space}*(?:{line}[ \t>]*)?(?![ \t>*+\-0-9.)]*\[(?!(?:[A-Z][A-Z_]*|ENC_v2)_[\w=\-]+\](?!:)))(?P<address><{inner}*|{word}*)(?:[ \t]+(?:\\?[\"'(]{rest}*)?)?"
+)
+_LINK_IN_TEXT = (
+    re.compile(_DEFINITION.format(start=r"^|[\r\n]", label=r"[^\[\]\\]", space=r"[ \t\r]", line=r"[\r\n]", inner=r"[^>\n]", word=r"\S", rest=r"[^\r\n]")),
+    re.compile(r"(?:^|[\r\n])[ \t>*+\-0-9.)]*(?:\[(?:[^\[\]\\]|\\.){0,999}\\?(?:\]:?[ \t\r]*(?:(?<=[: \t\r])[\r\n][ \t>]*)?)?)?\Z"),
+    re.compile(r"\\[^\n]|\]\(|[()]|\n[ \t]*\r?(?=\n)"),
+    re.compile(r"[ \t\r\n]*"),
+)
+_LINK_IN_JSON = (
+    re.compile(
+        _DEFINITION.format(
+            start=r"^|(?<!\\)\"|\\[nr]", label=r"""[^\[\]\\"]""", space=r"(?:[ \t]|\\[tr])", line=r"\\[nr]", inner=r"""(?:[^>"\\]|\\[^n]|\\\Z)""",
+            word=r"""(?:[^\s"\\]|\\[^nrt]|\\\Z)""", rest=r"""(?:[^"\\]|\\[^nr])""",
+        )
+    ),
+    re.compile(
+        r"""(?:^|(?<!\\)"|\\[nr])[ \t>*+\-0-9.)]*(?:\[(?:[^\[\]\\"]|\\.){0,999}(?:\]:?(?:[ \t]|\\[tr])*(?:(?<=[: \ttr])\\[nr][ \t>]*)?)?)?\\?\Z"""
+    ),
+    re.compile(r"""\\\\(?:\\[^n]|[^\\"])|\]\(|[()]|\\n(?:[ \t]|\\[tr])*(?=\\n)|\\.|\""""),
+    re.compile(r"(?:[ \t]|\\[nrt])*"),
+)
+# A link that is written as "<" and an address with any scheme.
+_ANGLE_LINK = re.compile(r"<[a-z][a-z0-9+.\-]{1,31}:[^\s<>]*", re.IGNORECASE)
+_ANGLE_LINK_IN_JSON = re.compile(r"""<[a-z][a-z0-9+.\-]{1,31}:(?:[^\s<>"\\]|\\[^nrt"])*(?:\\\Z)?""", re.IGNORECASE)
+_END_OF_ADDRESS = re.compile(r"(?<!\\)>|\n")
+_END_OF_ADDRESS_IN_JSON = re.compile(r"""(?<!\\)[>"]|\\n""")
+
+
+_AT_LINE_IN_JSON = re.compile(r"""(?:\\[nr]|(?<!\\)")\Z""")
+
+
+def _tag_patterns(blank: str, slash: str, other: str, ends: str, double: str, single: str, bare: str) -> Tuple["re.Pattern[str]", ...]:
+    """A tag up to its first attribute, one attribute, and blanks, as HTML reads them. `other` is any
+    character but a blank, a slash, ">" and "=", and `ends` what follows a value in double quotes."""
+    value = rf"""(?P<open>{ends})(?P<double>{double}*)(?P<close>(?:{ends})?)|(?P<open1>')(?P<single>{single}*)(?P<close1>'?)"""
+    return (
+        re.compile(rf"<(?=[a-zA-Z])(?:{other}|=)+"),
+        re.compile(
+            rf"(?:{blank}|{slash})*(?P<name>=?{other}*)"
+            rf"(?:{blank}*={blank}*(?:{value}|(?P<bare>(?!{ends}|'){bare}+))?)?"
+        ),
+        re.compile(rf"{blank}*"),
+    )
+
+
+_TAG_IN_TEXT = _tag_patterns(r"[ \t\n\r\f]", "/", r"[^ \t\n\r\f/>=]", '"', r"""[^"]""", "[^']", r"[^ \t\n\r\f>]")
+_TAG_IN_JSON = _tag_patterns(
+    r"(?:[ \t\n\r\f]|\\[nrtf])", r"\\?/", r"""(?:[^ \t\n\r\f/>="\\]|\\[^nrtf/])""", r'\\"', r"""(?:[^"\\]|\\[^"])""", r"""(?:[^'"\\]|\\.)""",
+    r"""(?:[^ \t\n\r\f>"\\]|\\[^nrtf])""",
+)
+
+
+class _Place(NamedTuple):
+    """An attribute of a tag, or the address and title of a Markdown link."""
+
+    start: int  # of its name; for the name of a tag, of its "<"
+    end: int
+    tag: int  # where its tag starts
+    on: str  # the name of the tag, when that decides anything; "b" for others
+    name: str  # "src" for one that is loaded, "x" for another one
+    quote: str
+    opens: int  # after the quote or the first character of the value
+    value: Optional[Tuple[int, int, int]]  # of a loaded one: where its address starts and ends, and its end
+
+
+def _links(text: str, json_text: bool, enough: Optional[int] = None) -> Tuple[List[_Place], List[_Place], str]:
+    """The addresses of Markdown links in `text` with their titles, those that are not finished at
+    its end, and the signs that are still open there. No text before "](" is read: which "[" it
+    belongs to does not matter for the address. With `enough`, no more than so many of the ones that
+    end together are returned, the first ones."""
+    definition, unfinished_definition, signs, blanks = _LINK_IN_JSON if json_text else _LINK_IN_TEXT
+    found: List[_Place] = []
+    unfinished: List[_Place] = []
+    opened: List[Optional[Tuple[int, int, int]]] = []  # each "](", where its address starts and ends; None for "("
+    ends = {">": -1, " ": -1}  # the next end of an address of each kind
+
+    def close(start: int, address: int, end_of_address: int, end: int, quote: str) -> None:
+        if text[address : address + 1] == "<":
+            address, end = address + 1, max(end, end_of_address)
+        value = None
+        if not _MAIL_OR_PHONE.match(text, address, end):
+            value = address, min(end_of_address, end), end
+        found.append(_Place(start, end, start, "", "", quote, address, value))
+        if end == len(text):
+            unfinished.append(found[-1])
+
+    def close_all(end: int) -> None:
+        last = None if enough is None else len(found) + enough
+        for link in filter(None, opened):
+            # One in "<" and ">" can end later, and a mailto: link does not count.
+            if last is None or len(found) < last or text[link[1] : link[1] + 1] == "<":
+                close(*link, end, "](")
+                last = last + 1 if last is not None and not found[-1].value else last
+
+    for sign in signs.finditer(text) if "](" in text else ():
+        if sign[0] == "](":
+            address = blanks.match(text, sign.end()).end()  # type: ignore[union-attr]
+            kind = ">" if text[address : address + 1] == "<" else " "
+            if ends[kind] < address:
+                angle, blank = (_END_OF_ADDRESS_IN_JSON, _JSON_BLANK) if json_text else (_END_OF_ADDRESS, _BLANK)
+                last = (angle if kind == ">" else blank).search(text, address)
+                ends[kind] = last.start() if last else len(text)
+            opened.append((sign.start(), address, ends[kind]))
+        elif sign[0] == "(":
+            opened += [None] if opened else []
+        elif sign[0] == ")":
+            if opened and (link := opened.pop()):
+                close(*link, sign.start(), "](")
+        elif sign[0] == '"' or sign[0].startswith("\\n" if json_text else "\n"):  # the end of the string or the paragraph
+            close_all(sign.start())
+            opened.clear()
+    close_all(len(text))
+    if "]:" in text:
+        for part in definition.finditer(text):
+            close(part.start(), part.start("address"), part.end("address"), part.end(), "]:")
+    for part in (_ANGLE_LINK_IN_JSON if json_text else _ANGLE_LINK).finditer(text):
+        close(part.start(), part.start() + 1, part.end(), part.end(), "<")
+    if rest := unfinished_definition.search(text):
+        unfinished.append(_Place(rest.start(), len(text), rest.start(), "", "", "", len(text) + 1, None))
+        found.append(unfinished[-1])
+    return found, unfinished, "".join("](" if link else "(" for link in opened)
+
+
+def _attributes(text: str, json_text: bool) -> Tuple[List[_Place], List[_Place]]:
+    """The attributes of the tags of `text`, and those that are not finished at its end.
+
+    Which "<" is a tag is not known without a parser (it can stand in a comment or in another
+    value), so each one is read. Two readings that meet in the same kind of tag go on as one."""
+    tags, attribute, blanks = _TAG_IN_JSON if json_text else _TAG_IN_TEXT
+    found: List[_Place] = []
+    unfinished: List[_Place] = []
+    seen = set()
+    at_most = len(text) + 1
+    # An escape whose end has not arrived is part of what stands before it.
+    length = len(text) - (json_text and (len(text) - len(text.rstrip("\\"))) % 2)
+    for tag in tags.finditer(text):
+        on = tag[0][1:].lower()
+        on = on if on in _LOADED_ON else "b"
+        found.append(_Place(tag.start(), tag.end(), tag.start(), on, "", "", at_most, None))
+        at = tag.end()
+        if at >= length:
+            unfinished.append(found[-1])
+            continue
+        while (on, at) not in seen:
+            seen.add((on, at))
+            part = attribute.match(text, at)
+            assert part is not None  # nosec B101  # it matches the empty text
+            at = part.end()
+            name = part["name"].lower()
+            kind = next((kind for kind in ("double", "single", "bare") if part[kind] is not None), "")
+            if not kind and (rest := blanks.match(text, at)) and rest.end() >= length:
+                at = rest.end()  # "=" and a value can follow
+            closed = bool(part["close"] or part["close1"])
+            value = None
+            if kind and name in _LOADED_ON.get(on, _LOADED):
+                first = blanks.match(text, *part.span(kind))
+                end = len(text) if at >= length and not closed else part.end(kind)
+                value = first.end() if first else at, end, end
+                if name.endswith("href") and _MAIL_OR_PHONE.match(text, value[0], end):
+                    value = None
+            short = "src" if value or (name in _LOADED_ON.get(on, _LOADED) and not kind) else "x"
+            quote = part["open"] or part["open1"] or ""
+            here = _Place(part.start("name"), at, tag.start(), on, short, quote, part.start(kind) if kind else at_most, value)
+            if at >= length:
+                unfinished.append(here)
+            if name:
+                found.append(here)
+            if on == "style" and not name and text[at : at + 1] == ">":  # the text of the element is one value
+                end = (_END_OF_STYLE_IN_JSON if json_text else _END_OF_STYLE).search(text, at)
+                here = _Place(tag.start(), end.start() if end else len(text), tag.start(), on, "", ">", at + 1, None)
+                found.append(here._replace(value=(at + 1, here.end, here.end)))
+                if not end:
+                    unfinished.append(found[-1])
+            if not name or at >= length:
+                break
+    return found, unfinished
+
+
+class _Url(NamedTuple):
+    opening: str  # the quote it opens with
+    start: int
+    end: int
+    still: Tuple[str, ...] = ()  # what still has to end at the end of the text: "", a quote or "<"
+
+
+def _end_of(text: str, at: int, opening: str, json_text: bool) -> int:
+    """Where a URL with this opening ends: the matching sign, or white space for no opening."""
+    if json_text:
+        for step in _JSON_STEP.finditer(text, at):
+            sign = step[0]
+            if sign == '"' or (sign == ">" and opening == "<" and text[step.start() - 1] != "\\"):
+                return step.start()
+            if (sign == opening and opening) or (not opening and _JSON_BLANK.fullmatch(sign)):
+                return step.start()
+        return len(text)
+    end = (_BLANK if not opening else _END_OF_ANGLE if opening == "<" else re.compile(opening)).search(text, at)
+    return end.start() if end else len(text)
+
+
+def _url_at(text: str, at: int, json_text: bool) -> Optional[_Url]:
     """The first URL of `text` from `at` on: what it opens with (a quote), where it starts and ends.
     It ends at the length of `text` when nothing there ends it."""
     found = _START.search(text, at)
@@ -78,23 +309,23 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[Tuple[str, int, int
     if closing is None and (attribute := _ATTRIBUTE_OPEN.search(text, at, start)):
         before = attribute[1]
         closing = before[-1]
-    if not json_text:
-        end = text.find(closing, found.end()) if closing else -1
-        if not closing:
-            blank = _BLANK.search(text, found.end())
-            end = blank.start() if blank else -1
-        return _opening(before, closing), start, len(text) if end < 0 else end
-    if closing == '"':
+    opening = before[-1:] if closing else ""
+    if json_text and opening == '"':
         # An escaped quote opens inside a JSON string; a plain one is the start of the string.
-        closing = '\\"' if before[:1] == "\\" else None
-    for step in _JSON_STEP.finditer(text, found.start()):
-        if step[0] == '"' or step[0] == closing or (closing is None and _JSON_BLANK.fullmatch(step[0])):
-            return _opening(before, closing), start, step.start()
-    return _opening(before, closing), start, len(text)
-
-
-def _opening(before: str, closing: Optional[str]) -> str:
-    return "" if closing is None else before if closing == '\\"' else before[-1:]
+        opening = '\\"' if before[:1] == "\\" else ""
+    ends = {opening: _end_of(text, found.start() if json_text else found.end(), opening, json_text)}
+    for link in _START.finditer(text, found.end()):
+        if link.start() >= max(ends.values()):
+            break
+        first = link.start()
+        while link[0][0] == ":" and first > found.end() and _SCHEME.match(text, first - 1):
+            first -= 1
+        kind = "<" if text[first - 1] == "<" else ""
+        # After "/" or "=" it is a part of the path or the query.
+        if text[first - 1] not in "/=" and ends.get(kind, 0) <= link.start():
+            ends[kind] = _end_of(text, link.end(), kind, json_text)
+    end = max(ends.values())
+    return _Url(opening, start, end, tuple(kind for kind in ends if ends[kind] == len(text)))
 
 
 def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], value: str) -> Optional[bool]:
@@ -108,20 +339,30 @@ def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], val
 def _is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
     """Whether `token`, the stand-in of `value`, is an IP address and the whole host of the URL
     `before + token + after`. None when that is so if the URL ends here."""
-    link_text, _, target = before.rpartition("](")
-    if link_text:  # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule
-        first, _, rest = link_text.partition(token)
-        if _is_host(first, token, rest[:_MAX_AFTER_HOST], value) is False:
-            return False
-    host = _BEFORE_HOST.fullmatch(target)
     try:
-        if not host or (ipaddress.ip_address(value).version == 6) != bool(host[1]):
-            return False
+        bracket = ipaddress.ip_address(value).version == 6
     except ValueError:
+        return False
+    link_text, _, target = before.rpartition("](")
+    answer = _host_ends(target, after, bracket)
+    # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule. A loop: a reply can
+    # hold any number of "](".
+    while link_text and answer is not False:
+        first, _, rest = link_text.partition(token)
+        link_text, _, target = first.rpartition("](")
+        if _host_ends(target, rest[:_MAX_AFTER_HOST], bracket) is False:
+            return False
+    return answer
+
+
+def _host_ends(before: str, after: str, bracket: bool) -> Optional[bool]:
+    """`_is_host` for one URL, where `bracket` says whether its host stands in "[" and "]"."""
+    host = _BEFORE_HOST.fullmatch(before)
+    if not host or bracket != bool(host[1]):
         return False
     full = len(after) == _MAX_AFTER_HOST  # more can follow than was read
     after = _OPEN_ESCAPE.sub("", after)
-    if host[1]:
+    if bracket:
         if after[:1] != "]":
             return False if after.strip("\\") else None
         after = after[1:]
@@ -131,19 +372,47 @@ def _is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
     return True if end[1] else None
 
 
+_NO_OWN_URL = (-1, 0)  # an empty text
+
+
 class ReplyUrls:
     """Answers, for places of `text` from left to right, whether they are inside a URL."""
 
     def __init__(self, text: str, json_text: bool) -> None:
         self._text = text
         self._json_text = json_text
-        self._url: Optional[Tuple[str, int, int]] = ("", 0, 0)
+        self._url: Optional[_Url] = _Url("", 0, 0)
+        places = _attributes(text, json_text)[0] if "<" in text else []
+        # Three that end together are enough: `around` asks whether a place is in more than one.
+        links = _links(text, json_text, 3)[0] if "<" in text or "](" in text or "]:" in text else []
+        # A value that comes first in the address of a Markdown link names no server the provider
+        # chose: the value is the caller's, and what follows it is a part of a relative address.
+        self._first = {link.value[0] for link in links if link.value and link.quote != "<"}
+        places += links
+        self._values = sorted({place.value for place in places if place.value}, reverse=True)  # the first one last
+        self._open_values: List[Tuple[int, int, int]] = []
 
     def around(self, place: int) -> Optional[Tuple[int, int]]:
         """The start and end of the URL that `place` is in, after its first character. A tag after
-        `place` ends it."""
+        `place` ends it. An attribute that is loaded, or the address of a Markdown link, is one URL,
+        and its first character counts, except in the address of a Markdown link."""
+        while self._values and self._values[-1][0] <= place:
+            self._open_values.append(self._values.pop())
+        # By the start of the address, the one that ends last. Three are enough: one can start at `place`, and two are
+        # more than one.
+        open_values = {v[0]: v for v in sorted(self._open_values, key=lambda v: (v[2], v[1])) if v[2] > place}
+        self._open_values = [*open_values.values()][-3:]
+        start = end = 0
+        inside = [value for value in self._open_values if value[0] < place or place not in self._first]
+        if inside:
+            # In a title, or with two readings of the text, it is not a URL the caller sent.
+            start, end, _ = inside[-1]
+            if len(inside) > 1 or place >= end:
+                return _NO_OWN_URL
         while self._url and self._url[2] <= place:
             self._url = _url_at(self._text, self._url[2], self._json_text)
+        if inside and (not self._url or self._url[1] >= start):
+            return start, end  # else a URL in the text of the link, which goes on into the address
         if not self._url or self._url[1] >= place:
             return None
         end = self._url[2]
@@ -155,28 +424,100 @@ class ReplyUrls:
 
 def text_to_keep(text: str, json_text: bool) -> str:
     """What is left of sent `text` that says whether the next character is in a URL."""
-    if not _SIGN.search(text) and "=" not in text:
-        return text[-_CONTEXT:]
+    if not _SIGN.search(text) and not _OPENS.search(text):
+        return _from(text, max(0, len(text) - _CONTEXT), json_text)
     url = _url_at(text, 0, json_text)
-    ended = 0
+    urls = []
     while url and url[2] < len(text):
-        ended = url[2]
-        url = _url_at(text, ended, json_text)
-    if url:
-        return url[0] + text[url[1] :]
-    if attribute := _ATTRIBUTE_STARTS.search(text, ended):
-        # The blanks after the quote are not counted: there can be any number of them.
-        return f"={attribute[1] or ''} {attribute[2]}"
+        urls.append(url)
+        url = _url_at(text, url[2], json_text)
+    ended = urls[-1][2] if urls else 0
+    attribute = None if url else _ATTRIBUTE_STARTS.search(text, ended)
     keep = run = max(len(text) - _CONTEXT, ended)
     while run > ended and text[run - 1] in "/\\":
         run -= 1
     # A run of backslashes stays odd or even when its start is left out.
-    return text[max(run - 1, ended) if keep - run <= _CONTEXT else keep - _CONTEXT + (keep - run) % 2 :]
+    keep = max(run - 1, ended) if keep - run <= _CONTEXT else keep - _CONTEXT + (keep - run) % 2
+    escaping = keep - ended - len(text[ended:keep].rstrip("\\"))
+    # Not in the middle of an escape, nor of one of Markdown's in JSON text.
+    keep -= escaping % (4 if json_text else 2)
+    found, unfinished = _attributes(text, json_text) if "<" in text else ([], [])
+    links, open_links, _ = _links(text, json_text)
+    if unfinished or open_links:
+        start = url.start + 1 if url else attribute.start() if attribute else keep  # "+ 1": see its opening
+        return _text_of_open(text, found + links, unfinished + open_links, [*urls, url] if url else urls, start, keep, json_text)
+    if url:
+        return _from(text, url[1], json_text, url[0])
+    if attribute:
+        # The blanks after the quote are not counted: there can be any number of them.
+        line = re.search(r"\\[nr]" if json_text else r"[\r\n]", attribute[0])
+        blank = line[0] if line else " "
+        return f"={attribute[1] or ''}{blank}{attribute[2]}"
+    return _from(text, keep, json_text)
 
 
-def without_middle(text: str, tail: str) -> str:
+def _from(text: str, start: int, json_text: bool, kept: str = "") -> str:
+    """`kept` and `text[start:]`, with a sign before it that says whether it can be the start of a line."""
+    before = text[:start].rstrip(_LINE_START)
+    at_line = _AT_LINE_IN_JSON.search(before) if json_text else before[-1:] in ("\n", "\r")
+    if start and (not before or at_line):
+        return kept + ("\\n" if json_text else "\n") + text[start:]
+    return kept + ("," if start and not kept and text[start : start + 1] in f"{_LINE_START}[" else "") + text[start:]
+
+
+
+def _text_of_open(
+    text: str, found: List[_Place], unfinished: List[_Place], urls: List[_Url], start: int, keep: int, json_text: bool
+) -> str:
+    """`text_to_keep` in a tag or link that is not finished: from the start of its last part on."""
+    opening = ""
+    parts = [(part.start, part.end, "") for part in found] + [(url[1], url[2], url[0]) for url in urls]
+    for first, end, before in sorted(parts, reverse=True):
+        if first < start and (start < end or end == len(text)):
+            start, opening = first, before
+        elif first == start:
+            opening = opening or before
+    if len(text) - start <= 2 * MAX_OWN_URL - _CONTEXT and sum(part.start >= start for part in found) <= _CONTEXT:
+        tags = "".join(sorted({f"<{part.on} " for part in unfinished if part.tag < start}))
+        return _from(text, start, json_text, tags + opening)
+    # Too long to be one of the caller's, or no text that anyone writes: what is open at `keep`.
+    for part in sorted(found, reverse=True):
+        if part.start < keep < min(part.end, part.opens) and keep - part.start <= _CONTEXT:
+            keep = part.start
+    around = [part for part in found if part.start < keep and (keep < part.end or part.end == len(text))]
+    around = [part for part in around if part.quote != ">" or part.opens <= keep]
+    kept = ("\\n" if json_text else "\n") + "[a]:x" if any(part.quote == "]:" and part.opens <= keep for part in around) else ""
+    angle = any(part.quote == "<" and part.opens <= keep for part in around)
+    # Parentheses in an address are not nested deeper than 32.
+    kept += _links(text[:keep], json_text)[2][-2 * _CONTEXT :]
+    kept += "," if kept else ""
+    around = [part for part in around if part.on]
+    for kind in (">", '\\"', '"', "'", "", None):  # None: its value has not started
+        open_here = [part for part in around if kind == (part.quote if part.opens <= keep else None)]
+        kept += "".join(sorted({f"<{part.on}" + "/" * (kind != ">") for part in open_here}))
+        if open_here and kind != ">":
+            kept += "src" if any(part.name == "src" for part in open_here) else "x"
+            kept += "=" if any("=" in text[part.start : min(keep, part.opens)] for part in open_here) else ""
+        kept += kind or "" if open_here else ""
+    apart = {part.tag for part in around}
+    kept += "".join(sorted({f"<{part.on}/" for part in unfinished if part.on and part.tag < keep and part.tag not in apart}))
+    kept += "<xx:x" if angle else ""
+    url = urls[-1] if urls and urls[-1][2] == len(text) and urls[-1][1] < keep else None
+    if url:
+        short, quote = _short(url), url.still[0].strip("<")
+        return kept + (short[len(quote) :] if quote and kept.endswith(quote) else "," + short) + text[keep:]
+    return _from(text, keep, json_text, kept + ("" if text[keep - 1 : keep].isspace() else ","))
+
+
+def _short(url: _Url) -> str:
+    """A short text that stands for an open URL that is too long to be one of the caller's."""
+    return "".join(f",{kind}x://x{_CUT}" if kind in ("", "<") else f"{kind}x://x{_CUT}" for kind in url.still)
+
+
+def without_middle(text: str, tail: str, json_text: bool) -> str:
     """The sent start of an open URL that is too long to be one of the caller's."""
-    return text[:_CONTEXT] + _CUT + tail
+    url = _url_at(text, 0, json_text)
+    return (_short(url) if url and url.end == len(text) else text[:_CONTEXT] + _CUT) + tail
 
 
 def after_a_gap(text: str, json_text: bool) -> str:

@@ -318,7 +318,8 @@ def test_batch_json_rpc_requests_processed_independently(httpx_mock):
 
     # Only the authorized batch item should have reached the upstream MCP server.
     assert len(httpx_mock.get_requests()) == 1
-    mock_log.assert_called_once()
+    events = [call.kwargs["event_type"] for call in mock_log.call_args_list]
+    assert events == ["mcp_tool_allowed", "mcp_tool_forbidden"]
 
 
 def test_tools_call_ssrf_metadata_ip_blocked_and_does_not_route_upstream(httpx_mock):
@@ -765,8 +766,7 @@ def test_every_forwarded_url_was_actually_checked(httpx_mock, monkeypatch):
     substituted value is Faker-generated and deliberately not reproducible: every URL in
     the payload actually forwarded must have had its host evaluated.
     """
-    import orjson
-
+    from llm_shield_proxy.core import jsonio
     from llm_shield_proxy.security.egress_guard import extract_host, find_urls
 
     _override_policy({"allowed_tools": ["fetch"], "blocked_tools": []})
@@ -806,7 +806,7 @@ def test_every_forwarded_url_was_actually_checked(httpx_mock, monkeypatch):
 
     forwarded = [r for r in httpx_mock.get_requests() if str(r.url) == UPSTREAM_URL]
     assert forwarded, "nothing was forwarded upstream"
-    payload = orjson.loads(forwarded[-1].content)
+    payload = jsonio.loads(forwarded[-1].content)
 
     forwarded_hosts = {extract_host(url) for url in find_urls(payload["params"]["arguments"])}
     assert forwarded_hosts, "fixture forwarded no URL, so it proves nothing"

@@ -34,11 +34,12 @@ from __future__ import annotations
 
 import json
 import re
-import socket
 from typing import Any
 
 import pytest
 from pii_leak_benchmark import explain
+
+from tests.held_port import held_port
 
 SPECIMEN_EMAIL = "nuwpcbba@example.com"
 SPECIMEN_SSN = "907-31-4459"
@@ -738,9 +739,7 @@ def test_the_ci_command_leaves_no_specimen_in_any_file_it_writes(tmp_path: Any) 
     fixture, _ = seeded_fixture(seed, True)
     # A concrete port, because `ci` refuses port 0: the gateway it normally manages has
     # to be told an address, and "whatever the kernel picks" is not one.
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = held_port()
     exit_code = ci.main([
         "--target-base-url", "capture://self", "--out", str(out), "--seed", seed,
         "--iterations", "1", "--capture-port", str(port), "--duty", "anonymize",

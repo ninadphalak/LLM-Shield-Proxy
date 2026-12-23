@@ -33,25 +33,25 @@ from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from urllib.parse import ParseResult, urlparse
 
 import httpx
-import orjson
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
+    VIRTUAL_KEY_HEADER,
     provider_key_header,
     put_provider_key,
 )
 from llm_shield_proxy.api.webhook import webhook_router
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import (
     StartupRefusal,
@@ -277,14 +277,6 @@ async def _client_destination(
     ip_str = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
     port_str = f":{parsed.port}" if parsed.port else ""
     return parsed, f"{parsed.scheme}://{ip_str}{port_str}"
-
-
-class ConfigHandler(FileSystemEventHandler):
-    """File watcher triggering dynamic config reloads."""
-
-    def on_modified(self, event: Any) -> None:
-        if event.src_path.endswith("config.yaml") or event.src_path.endswith(".env"):
-            settings.reload()
 
 
 def build_upstream_client() -> httpx.AsyncClient:
@@ -615,16 +607,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.http_client = build_upstream_client()
     await warn_if_mcp_policy_is_empty_at_startup(app)
 
-    observer = Observer()
-    observer.schedule(ConfigHandler(), path=".", recursive=False)
-    observer.start()
-
     shutdown_ev = app_state.shutdown_event
+
+    async def _apply_changed_settings_files() -> None:
+        try:
+            # Read and checked off the event loop, put in force on it between two steps of any request.
+            change = await asyncio.to_thread(settings.read_changed_files)
+            if change is not None:
+                settings.apply_changed_files(change)
+        except Exception as e:
+            logger.error("Settings reload task error: %s", type(e).__name__)
 
     async def _watch_policies() -> None:
         while not app_state.is_draining:
+            # First, so a policies file is judged under the settings now in force.
+            await _apply_changed_settings_files()
             try:
-                settings.reload_policies()
+                # Off the loop: a durable audit mode waits for the disk to record a change.
+                await asyncio.to_thread(settings.reload_policies)
             except Exception as e:
                 logger.error("Policy reload task error: %s", type(e).__name__)
             try:
@@ -632,6 +632,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             except asyncio.TimeoutError:
                 pass
 
+    # Once before the first request: a file saved while this worker was starting counts already.
+    await _apply_changed_settings_files()
     policy_watch_task = asyncio.create_task(_watch_policies())
 
     # Move in-memory vault eviction off the request hot path.
@@ -709,8 +711,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
 
-    observer.stop()
-    await asyncio.get_running_loop().run_in_executor(None, observer.join)
     await app.state.http_client.aclose()
 
     from llm_shield_proxy.security.vault_client import vault_provider
@@ -788,11 +788,11 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
 async def security_and_tracing_middleware(request: Request, call_next: Any) -> Response:
     """Attach request IDs and enterprise security headers."""
     if app_state.is_draining:
-        return JSONResponse(
+        return _with_cors(request, JSONResponse(
             status_code=429,
             content={"error": {"message": "Service Unavailable: Pod Draining", "type": "server_error"}},
             headers={"Retry-After": "5"}
-        )
+        ))
 
     with app_state.active_requests_lock:
         app_state.active_requests += 1
@@ -806,7 +806,7 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
         with request_scan_budget():
             response: Response = await call_next(request)
-        return apply_security_headers(response, request_id)
+        return _with_cors(request, apply_security_headers(response, request_id))
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
         with app_state.active_requests_lock:
@@ -829,6 +829,17 @@ def _route_paths(routes: Any) -> Iterator[str]:
 def _fixed_paths() -> frozenset:
     """The app's route paths without a parameter (`/health`): written as sent in log lines."""
     return frozenset(path for path in _route_paths(app.routes) if "{" not in path)
+
+
+@functools.lru_cache(maxsize=1)
+def _own_pages() -> frozenset:
+    """The app's fixed paths outside its two client APIs: metrics, health, docs, audit key, webhook."""
+    return frozenset(p for p in _fixed_paths() if p != "/v1/mcp" and not p.startswith("/v1/guard/"))
+
+
+def _with_cors(request: Request, response: Response) -> Response:
+    """CORS headers for the routes a client calls with a key, never for the proxy's own pages."""
+    return apply_cors_headers(request, response, _own_pages())
 
 
 # The ASGI server's access line names the request target as sent; it is written scanned.
@@ -864,18 +875,21 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         error_frames(exc),
     )
-    AuditLogger.log_unhandled_exception(
-        request_id=request_id,
-        path=logged_path,
-        method=request.method,
-        exc=exc,
+    await AuditLogger.write_off_loop(
+        functools.partial(
+            AuditLogger.log_unhandled_exception,
+            request_id=request_id,
+            path=logged_path,
+            method=request.method,
+            exc=exc,
+        )
     )
     response = JSONResponse(
         status_code=500,
         content={"error": {"message": "Internal Server Error", "type": "server_error"}},
     )
     # Don't echo placeholder request ID.
-    return apply_security_headers(response, request_id if request_id != "n/a" else None)
+    return _with_cors(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
 try:
@@ -920,8 +934,6 @@ _UPSTREAM_ERROR_MAX_MESSAGE_CHARS = 512
 # this prefix can appear in it, and a 64 KiB HTML error page never reaches the detectors.
 _UPSTREAM_ERROR_MAX_SCRUB_CHARS = 2048
 _CREDENTIAL_HEADERS = KEY_HEADERS
-# A browser client may send its key in any of the key headers.
-_CORS_ALLOW_HEADERS = ", ".join(("Authorization", "Content-Type", *KEY_HEADERS[1:], "x-session-id"))
 
 
 def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
@@ -979,7 +991,7 @@ def _provider_error_fields(raw: bytes) -> Tuple[Optional[str], Dict[str, Any]]:
     """
     text = raw.decode("utf-8", "replace")
     try:
-        parsed: Any = orjson.loads(raw)
+        parsed: Any = jsonio.loads(raw)
     except Exception:  # noqa: BLE001
         parsed = None
     if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
@@ -1092,10 +1104,14 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     provider's retry-after, and a retry-after over 60 s ends the retries. Any other 4xx but
     408 is not retried: the same request gets the same answer. A 408 or 5xx is retried
     unless the provider sent x-should-retry: false, and each wait is at least its
-    retry-after; a retry-after over 10 s ends the retries. A connection error or timeout is
-    retried with backoff. Failover to the fallback provider is decided by the caller.
+    retry-after; a retry-after over 10 s ends the retries. A connection error is retried
+    with backoff, and so is a timeout before the request was sent (connecting, or waiting
+    for a free connection). Once sending has started, a request that used up its own time
+    limit is not retried: the wait would start again, and the provider may be working on it
+    and bill each one. (A timeout before that limit is a lost connection, see upstream_io.)
+    Failover to the fallback provider is decided by the caller.
     """
-    if attempt >= max_retries:
+    if attempt >= max_retries or isinstance(err, (httpx.ReadTimeout, httpx.WriteTimeout)):
         return None
     # Security Note: random.uniform is used for backoff jitter, not cryptographic operations
     backoff = min(5.0, 0.5 * (2 ** attempt)) * random.uniform(0.5, 1.0)  # nosec B311 noqa: S311
@@ -1640,6 +1656,24 @@ def _role_label(key: str, role: Any, virtual_key_id: str) -> str:
     return written_role_name(name, virtual_key_id)
 
 
+async def _record_refused(
+    request: Request, sent_key: Optional[str], status_code: int, virtual_key_id: str = "anonymous"
+) -> None:
+    """The ACCESS_REFUSED record. `sent_key` is the text sent as the key ("" for none), or None
+    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on: that of
+    the key itself, without the `Bearer` scheme in any case, so it matches the key's own."""
+    if sent_key and sent_key[:7].lower() == "bearer ":
+        sent_key = sent_key[7:].strip()
+    reason = "key_without_role" if sent_key is None else "unknown_key" if sent_key else "no_key"
+    await AuditLogger.log_access_refused(
+        getattr(request.scope.get("route"), "path", "n/a"),  # the template, never the caller's path
+        reason,
+        status_code,
+        get_virtual_key_id(sent_key) if sent_key else virtual_key_id,
+        getattr(request.state, "request_id", None),
+    )
+
+
 async def enforce_key_policy(
     request: Request,
     virtual_key_id: str,
@@ -1673,9 +1707,11 @@ async def enforce_key_policy(
     """
     applied_role_name = "global_env"
     resolved_role: Optional[Dict[str, Any]] = None
+    # Asked before the map is read: a reload in another thread sets the map first.
+    active = _policies_active()
     policies = settings._flattened_policies or {}
 
-    if _policies_active():
+    if active:
         if matched_key and matched_key in policies:
             resolved_role = policies[matched_key]
             applied_role_name = _role_label(matched_key, resolved_role, virtual_key_id)
@@ -1689,6 +1725,7 @@ async def enforce_key_policy(
             request.state.applied_role_name = applied_role_name
             request.state.resolved_role = None
             request_policy_ctx.set({})
+            await _record_refused(request, None, 403, virtual_key_id)
             return None, JSONResponse(
                 status_code=403,
                 content={"error": {"message": "Unauthorized virtual key", "type": "security_error"}},
@@ -1851,26 +1888,7 @@ async def _proxy_catch_all_internal(
 
     # CORS Preflight
     if request.method == "OPTIONS":
-        origin = request.headers.get("origin", "")
-        allowed_origins = {o.strip() for o in settings.CORS_ALLOWED_ORIGINS.split(",") if o.strip()}
-        if "*" in allowed_origins:
-            allow_origin = "*"
-        elif origin and origin in allowed_origins:
-            allow_origin = origin
-        else:
-            # Strict-by-default: invalid origins get `null`.
-            allow_origin = "null"
-
-        return Response(
-            status_code=204,
-            headers={
-                "Access-Control-Allow-Origin": allow_origin,
-                "Vary": "Origin",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS, PUT, DELETE",
-                "Access-Control-Allow-Headers": _CORS_ALLOW_HEADERS,
-                "Access-Control-Max-Age": "86400",
-            },
-        )
+        return preflight_response(request)
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
@@ -1939,8 +1957,9 @@ async def _proxy_catch_all_internal(
     key_header = provider_key_header(upstream_host, urlparse(target_url).path)
 
     # Extract client authorization
-    client_auth = headers.get("authorization", "").replace("Bearer ", "").strip()
-    client_key_header = KEY_HEADERS[0]
+    shield_key = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    client_auth = shield_key or headers.get("authorization", "").replace("Bearer ", "").strip()
+    client_key_header = VIRTUAL_KEY_HEADER if shield_key else KEY_HEADERS[0]
     for key_name in KEY_HEADERS[1:]:
         if client_auth:
             break
@@ -1956,7 +1975,7 @@ async def _proxy_catch_all_internal(
     if matched_key:
         is_virtual_key = True
         virtual_key_id = get_virtual_key_id(matched_key)
-    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and client_auth.startswith(settings.byok_key_prefixes):
+    elif settings.ENABLE_OPEN_BYOK_PASSTHROUGH and not shield_key and client_auth.startswith(settings.byok_key_prefixes):
         # Direct genuine BYOK provider key passthrough. Gated behind ENABLE_OPEN_BYOK_PASSTHROUGH
         # (default False): a prefix match alone doesn't authenticate the caller as an entitled
         # proxy user -- without this flag, an unrecognized key falls through to the 401 below
@@ -1968,8 +1987,16 @@ async def _proxy_catch_all_internal(
     elif settings.OVERRIDE_CLIENT_AUTH:
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
+        if shield_key:
+            # An unknown caller, as on /v1/mcp. What the other key headers hold may be a proxy key
+            # or an agent's token: it is not read, and it must not reach the provider either.
+            client_auth = ""
+            for key_name in KEY_HEADERS:
+                headers.pop(key_name, None)
     else:
-        note_refused_key("The proxy route", key_header_for_log(client_key_header, client_auth))
+        sent_header = key_header_for_log(client_key_header, client_auth)
+        note_refused_key("The proxy route", sent_header)
+        await _record_refused(request, client_auth if sent_header else "", 401)
         return JSONResponse(
             status_code=401,
             content={"error": {"message": INVALID_PROXY_KEY_MESSAGE, "type": "authentication_error"}},
@@ -2065,6 +2092,21 @@ async def _proxy_catch_all_internal(
 
         if resolved_key:
             put_provider_key(headers, resolved_key, key_header)
+        elif shield_key and settings.ENABLE_OPEN_BYOK_PASSTHROUGH and any(
+            headers.get(name, "").removeprefix("Bearer ").startswith(settings.byok_key_prefixes) for name in KEY_HEADERS
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": (
+                            "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
+                            "it. Leave X-Shield-Virtual-Key out to use your own provider key."
+                        ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         else:
             return JSONResponse(
                 status_code=500,
@@ -2292,7 +2334,7 @@ async def _proxy_catch_all_internal(
                 if scanned.fail_open_fallback:
                     # FAIL_OPEN's text-level pass: forwarded as it is, as before (no
                     # entity count, so no blast radius, canary or adapter).
-                    redacted_bytes = orjson.dumps(redacted_payload)
+                    redacted_bytes = jsonio.dumps(redacted_payload)
                 else:
                     if enable_blast_radius_limits and entities_detected > 0:
                         from llm_shield_proxy.security.rate_limit import blast_radius_limiter
@@ -2341,7 +2383,7 @@ async def _proxy_catch_all_internal(
 
                     if converted_to_anthropic:
                         anthropic_payload = AnthropicAdapter.transform_request(redacted_payload)
-                        redacted_bytes = orjson.dumps(anthropic_payload)
+                        redacted_bytes = jsonio.dumps(anthropic_payload)
                         # Swap the path, never the destination. This used to hardcode
                         # https://api.anthropic.com/v1/messages, which discarded the
                         # operator's configured upstream: it bypassed the air-gapped
@@ -2362,7 +2404,7 @@ async def _proxy_catch_all_internal(
                         # A native Messages call keeps its body, path and reply shape; only the
                         # credential and version headers are made right for Anthropic.
                         _prepare_native_anthropic_headers(headers, target_provider)
-                        redacted_bytes = orjson.dumps(redacted_payload)
+                        redacted_bytes = jsonio.dumps(redacted_payload)
             except ToolConversionError as e:
                 # A tool call or tool message the conversion cannot carry faithfully. The
                 # reason names the part, never a value from the request.
@@ -2387,7 +2429,7 @@ async def _proxy_catch_all_internal(
                 logger.error("PII Engine failure (FAIL_OPEN): %s", type(e).__name__)
                 target_provider = None
                 converted_to_anthropic = False
-                redacted_bytes = orjson.dumps(redacted_payload)
+                redacted_bytes = jsonio.dumps(redacted_payload)
 
             x_shield_fallback_url = request.headers.get("x-shield-fallback-url")
             # SSRF guard: a client-supplied failover target is a routing override just like
@@ -3137,10 +3179,10 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
     not UTF-8 (a binary file download) cannot be scanned and are returned as they are.
     """
     try:
-        parsed = orjson.loads(content)
+        parsed = jsonio.loads(content)
         # Before the redaction walk, which has no bound of its own.
         check_reply_depth(parsed)
-    except (orjson.JSONDecodeError, ReplyTooDeep) as exc:
+    except (jsonio.JSONDecodeError, ReplyTooDeep) as exc:
         if isinstance(exc, ReplyTooDeep):
             logger.warning("Structured response rehydration failed (%s), using raw-text fallback", type(exc).__name__)
         try:
@@ -3156,7 +3198,7 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
         parsed = _redact_model_originated_json_response(parsed, vault)
     if rehydrate:
         parsed = restore_reply(parsed, vault, _RehydrateBudget())
-    return orjson.dumps(parsed)
+    return jsonio.dumps(parsed)
 
 
 # httpx decodes the body it was sent (the proxy drops the client's Accept-Encoding, so
@@ -3168,8 +3210,13 @@ _DROPPED_REPLY_HEADERS = _FRAMING_HEADERS | file_upload.PROVIDER_UPLOAD_URL_HEAD
 
 
 def _without_framing_headers(upstream_headers: Any) -> Dict[str, str]:
-    """The provider's response headers minus its wire encoding and any upload address."""
-    return {name: value for name, value in upstream_headers.items() if name.lower() not in _DROPPED_REPLY_HEADERS}
+    """The provider's response headers minus its wire encoding, any upload address and its CORS
+    answer (`access-control-*`): which pages may read a reply is the proxy's to say, set or not."""
+    return {
+        name: value
+        for name, value in upstream_headers.items()
+        if name.lower() not in _DROPPED_REPLY_HEADERS and not name.lower().startswith("access-control-")
+    }
 
 
 def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:

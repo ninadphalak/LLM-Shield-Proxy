@@ -18,8 +18,6 @@ character reaches the provider exactly as sent. The Russian-prose test below pin
 
 from __future__ import annotations
 
-import pathlib
-
 import pytest
 
 from llm_shield_proxy.engines.pii_engine import pii_engine
@@ -103,23 +101,27 @@ def test_a_plain_ascii_address_still_works():
 # --- drift guard -----------------------------------------------------------------
 
 
-def test_the_two_vendored_tables_are_identical():
+def test_the_two_vendored_tables_differ_only_in_two_digits():
     """The proxy and the benchmark each carry a copy; they must not drift.
 
     `pii-leak-benchmark` is a standalone distribution, so neither package can import
     the other. `scripts/build_confusables.py` writes both from one source. If this
-    fails, one copy was edited or regenerated alone.
+    fails, one copy was edited or regenerated alone. PROXY_ROWS in the script says why
+    the proxy keeps two rows more.
     """
-    root = pathlib.Path(__file__).resolve().parents[1]
-    proxy = root / "llm_shield_proxy" / "engines" / "confusables.py"
-    benchmark = root / "pii-leak-benchmark" / "pii_leak_benchmark" / "confusables.py"
+    from pii_leak_benchmark import confusables as benchmark
 
-    # Text, not bytes. Both files are LF in the repository, but git rewrites line endings
-    # on checkout per platform and per file age, so on Windows the newly added copy came
-    # back CRLF and the older one LF. Comparing raw bytes therefore failed on a platform
-    # artefact while the tracked content was byte-identical, which is a test that cries
-    # wolf about the one thing it exists to detect.
-    assert proxy.read_text(encoding="utf-8") == benchmark.read_text(encoding="utf-8")
+    from llm_shield_proxy.engines import confusables as proxy
+
+    assert proxy.CONFUSABLE_TO_ASCII == {**benchmark.CONFUSABLE_TO_ASCII, "\U00011DE0": "o", "\U00011DE1": "l"}
+    assert proxy.CONFUSABLE_TO_DIGIT == {**benchmark.CONFUSABLE_TO_DIGIT, "\U00011DE0": "0", "\U00011DE1": "1"}
+    assert proxy.SOURCE_SHA256 == benchmark.SOURCE_SHA256
+
+
+@pytest.mark.parametrize("address", ["b\U00011DE0b@example.com", "bob@examp\U00011DE1e.com", "bob@example.c\U00011DE0m"])
+def test_an_address_with_a_digit_that_looks_like_a_letter_is_found_whole(address):
+    """On every Python, whether or not its Unicode version knows the character as a digit."""
+    assert [s[3] for s in pii_engine.detect_spans(f"mail {address} now")] == [address]
 
 
 def test_the_fold_never_changes_length():

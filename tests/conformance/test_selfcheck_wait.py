@@ -6,7 +6,6 @@ loop on curl. When the gateway failed to start, or curl was missing, that loop n
 
 from __future__ import annotations
 
-import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,11 +14,7 @@ from typing import Any, Iterator, List
 import pytest
 from pii_leak_benchmark import http_profile, selfcheck
 
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+from tests.held_port import held_port
 
 
 class _NotFound(BaseHTTPRequestHandler):
@@ -35,7 +30,7 @@ class _NotFound(BaseHTTPRequestHandler):
 @pytest.fixture
 def late_gateway() -> Iterator[tuple[int, List[float]]]:
     """A gateway that starts listening 1.5 seconds from now; yields (port, [start time])."""
-    port = _free_port()
+    port = held_port()
     started: List[float] = []
     servers: List[ThreadingHTTPServer] = []
 
@@ -70,7 +65,7 @@ def test_a_gateway_that_comes_up_late_is_waited_for_then_checked(late_gateway, m
 
 
 def test_a_gateway_that_never_comes_up_stops_with_one_line(monkeypatch, capsys):
-    port = _free_port()
+    port = held_port()
 
     def run(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the check must not run")
@@ -88,7 +83,7 @@ def test_a_gateway_that_never_comes_up_stops_with_one_line(monkeypatch, capsys):
 
 def test_without_wait_the_check_starts_at_once(monkeypatch):
     """The default is unchanged: no waiting, the check runs straight away."""
-    port = _free_port()
+    port = held_port()
     calls: List[float] = []
 
     def run(*args: Any, **kwargs: Any) -> Any:
@@ -112,6 +107,6 @@ def test_a_url_without_a_scheme_is_not_waited_for(monkeypatch):
 
     monkeypatch.setattr(http_profile, "run_http_conformance", run)
     began = time.monotonic()
-    url = f"127.0.0.1:{_free_port()}/v1"
+    url = f"127.0.0.1:{held_port()}/v1"
     assert selfcheck.main(["--wait", "20", "--target-base-url", url]) == selfcheck.EXIT_NOT_MEASURED
     assert calls and calls[0] - began < 5.0

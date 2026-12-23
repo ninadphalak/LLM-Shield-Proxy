@@ -6,9 +6,9 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-import orjson
 from opentelemetry import trace
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.observability.tracing import ErrorTypeTracer
 
 from .oscal import build_assessment_results, build_observation
@@ -31,7 +31,7 @@ class MerkleTreeWORM:
 
     def append_record(self, record: dict) -> str:
         # Deterministic serialization to prevent log/schema injection
-        serialized = orjson.dumps(record, option=orjson.OPT_SORT_KEYS)
+        serialized = jsonio.dumps(record, sort_keys=True)
 
         # Hash of the new record
         record_hash = hashlib.sha256(serialized).hexdigest()
@@ -159,4 +159,4 @@ class DecisionTraceExporter:
             ),
             observations=observations,
         )
-        return orjson.dumps(oscal_payload, option=orjson.OPT_SORT_KEYS)
+        return jsonio.dumps(oscal_payload, sort_keys=True)

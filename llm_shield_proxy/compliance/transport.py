@@ -3,7 +3,8 @@ import asyncio
 import logging
 
 import httpx
-import orjson
+
+from llm_shield_proxy.core import jsonio
 
 try:
     import aiofiles
@@ -38,7 +39,7 @@ class SidecarFileTransport(BaseGRCTransport):
 
     async def dispatch(self, oscal_payload: dict):
         try:
-            line = orjson.dumps(oscal_payload).decode("utf-8") + "\n"
+            line = jsonio.dumps(oscal_payload).decode("utf-8") + "\n"
             if aiofiles:
                 async with aiofiles.open(self.file_path, mode="a", encoding="utf-8") as f:
                     await f.write(line)

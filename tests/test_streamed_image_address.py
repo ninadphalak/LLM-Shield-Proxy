@@ -187,6 +187,9 @@ def _signature(rng: random.Random, letters: str, size: int) -> str:
     return "".join(rng.choices(letters, k=size))
 
 
+PICTURES = ["https://cdn.acme.com/logo.png", "https://quickchart.io/chart?c={type:'bar'}"]
+
+
 def _ordinary_addresses() -> List[str]:
     rng = random.Random(7)
     word, digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "0123456789abcdef"
@@ -201,6 +204,7 @@ def _ordinary_addresses() -> List[str]:
         f"https://acct.blob.core.windows.net/c/p.png?sv=2024-11-04&se=2026-12-24T00%3A00%3A00Z&sig={quote(_signature(rng, word + '+/', 43), safe='')}%3D",
         f"https://raw.example/o/r/main/p.png?token={_signature(rng, word, 29)}",
         "https://img.example/logo.png?v=3",
+        *PICTURES,
         "https://img.example/leak-detection/pipe.png",
     ]
 
@@ -215,6 +219,14 @@ def test_an_ordinary_picture_is_shown(httpx_mock, monkeypatch, mode, size):
     # The same pictures beside a stand-in.
     assert _chat(httpx_mock, mode, reply + "\nfor {} ok", size)[0] == f"{reply}\nfor {EMAIL} ok"
     crypto_vault.zeroize_crypto_material()
+
+
+@pytest.mark.parametrize("session", [None, "picture-session"])
+@pytest.mark.parametrize("size", [0, 5])
+@pytest.mark.parametrize("address", PICTURES)
+def test_a_picture_stays_with_and_without_a_value_after_it(httpx_mock, address, size, session):
+    for reply in (f"![a]({address})", f"![a]({address}) for {{}} now"):
+        assert _chat(httpx_mock, "SYNTHETIC", reply, size, session=session)[0] == reply.replace("{}", EMAIL)
 
 
 @pytest.mark.parametrize("size", [0, 1, 8])

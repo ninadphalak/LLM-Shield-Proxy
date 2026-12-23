@@ -12,9 +12,9 @@ import asyncio
 import json
 import os
 
-import orjson
 import pytest
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 from llm_shield_proxy.engines.stateless_mutation_engine.crypto import StatelessPIICipher
 
@@ -23,7 +23,7 @@ EMAIL = "alice@example.com"
 
 def _mutate(body: dict) -> dict:
     visitor = StatelessASTVisitor(StatelessPIICipher(key=os.urandom(32), session_id="s1"))
-    return orjson.loads(asyncio.run(visitor.mutate(orjson.dumps(body))))
+    return jsonio.loads(asyncio.run(visitor.mutate(jsonio.dumps(body))))
 
 
 def _forwarded_text(redacted: dict) -> str:
