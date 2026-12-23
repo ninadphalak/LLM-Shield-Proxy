@@ -511,8 +511,8 @@ def test_blanks_before_a_url_in_an_attribute_do_not_end_it(httpx_mock, mode, siz
 def test_a_url_with_many_link_signs_is_read(httpx_mock, monkeypatch, mode, size, value):
     monkeypatch.setitem(globals(), "EMAIL", value)
     for padding in ("](" * 1_000, "//](" * 500):
-        text, _tag = _chat(httpx_mock, mode, f"[a](https://site.example/{padding}{{}}) ok, {{}}", size)
-        assert text.startswith(f"[a](https://site.example/{padding}[") and text.endswith(f" ok, {value}")
+        text, _tag = _chat(httpx_mock, mode, f"[a](https://site.example/{padding}{{}})\n\nok, {{}}", size)
+        assert text.startswith(f"[a](https://site.example/{padding}[") and text.endswith(f"\n\nok, {value}")  # the blank line ends every open address
         text, _tag = _chat(httpx_mock, mode, f"//{padding}//{{}}/x ok", size)
         assert text.endswith("/x ok")
 
