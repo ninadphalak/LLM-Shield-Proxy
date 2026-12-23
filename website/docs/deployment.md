@@ -448,6 +448,11 @@ set `webhook.sidecarSecretName` to the Secret each injected sidecar should load 
 from. The chart runs as the image's non-root user, adds a PodDisruptionBudget, and requests
 128Mi of memory with a 256Mi limit: the proxy holds about 75-100 MiB idle.
 
+`service.httpPort` is the Service's port (8000 by default). The proxy listens on the same port
+inside the pod, and the health checks follow it. For a port below 1024, such as 80, the proxy
+listens on 8000 in the pod and the Service passes requests on to it. The Service has no port for
+the Envoy listener, which is a [Unix socket in the pod](features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md).
+
 From a release on, the chart is also published to GHCR, signed, under the release version.
 `helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version X.Y.Z`
 installs it without a checkout; [Signed supply chain](features/secure-infrastructure-service-mesh/ci-cd-supply-chain-security.md)

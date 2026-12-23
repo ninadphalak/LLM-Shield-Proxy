@@ -498,3 +498,69 @@ def test_extra_volumes_join_the_webhook_certificate():
     assert [volume["name"] for volume in pod["volumes"]] == ["tmp", "webhook-tls", "ca"]
     assert pod["volumes"][-1]["secret"] == {"secretName": "company-ca"}
     assert pod["containers"][0]["volumeMounts"][-1] == {"name": "ca", "mountPath": "/etc/company-ca"}
+
+
+# ---------------------------------------------------------------------------
+# The port: what the proxy listens on, the container port, the probes and the Service agree
+# ---------------------------------------------------------------------------
+
+
+def _ports(*set_args: str) -> dict[str, Any]:
+    documents = _render(DEPLOY_CHART, *set_args)
+    (deployment,) = _by_kind(documents, "Deployment")
+    (service,) = _by_kind(documents, "Service")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    env = [str(item.get("value")) for item in container["env"] if item["name"] == "PORT"]
+    assert len(env) <= 1, "PORT is set twice"
+    args = container.get("args", [])
+    # As the llm-shield-proxy command reads it: --port, then PORT, then 8000.
+    listens_on = args[args.index("--port") + 1] if "--port" in args else (env or ["8000"])[0]
+    (container_port,) = container["ports"]
+    (service_port,) = service["spec"]["ports"]
+    assert container_port["name"] == service_port["targetPort"] == "http"
+    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert container[probe]["httpGet"]["port"] == "http"
+    return {
+        "listens_on": int(listens_on),
+        "container": container_port["containerPort"],
+        "service": service_port["port"],
+        "env": env,
+    }
+
+
+@pytest.mark.parametrize(
+    "set_args,listens_on,service",
+    [
+        ((), 8000, 8000),
+        (("service.httpPort=9000",), 9000, 9000),
+        # A user without extra rights may not be able to open a port below 1024.
+        (("service.httpPort=80",), 8000, 80),
+        (("service.httpPort=9000", "webhook.enabled=true"), 9000, 9000),
+        (("service.httpPort=443", "webhook.enabled=true"), 8000, 443),
+        # PORT set by hand wins.
+        (("service.httpPort=9000", "extraEnv[0].name=PORT", "extraEnv[0].value=9000"), 9000, 9000),
+        (("extraEnv[0].name=PORT", "extraEnv[0].value=9100"), 9100, 8000),
+        (("service.httpPort=80", "extraEnv[0].name=PORT", "extraEnv[0].value=9100"), 9100, 80),
+    ],
+    ids=["default", "9000", "80", "9000-webhook", "443-webhook", "env-same", "env-other", "env-and-80"],
+)
+def test_the_proxy_listens_where_the_probes_and_the_service_send(set_args, listens_on, service):
+    ports = _ports(*set_args)
+    assert (ports["listens_on"], ports["container"], ports["service"]) == (listens_on, listens_on, service)
+
+
+def test_the_default_port_adds_no_setting():
+    assert _ports()["env"] == []
+
+
+def test_no_tcp_port_is_published_for_the_envoy_listener():
+    """The listener is a Unix socket in the pod, so a TCP port for it would lead nowhere."""
+    documents = _render(DEPLOY_CHART, "networkPolicy.enabled=true", "extProc.enabled=true")
+    (service,) = _by_kind(documents, "Service")
+    (deployment,) = _by_kind(documents, "Deployment")
+    (policy,) = _by_kind(documents, "NetworkPolicy")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert [port["name"] for port in service["spec"]["ports"]] == ["http"]
+    assert [port["name"] for port in container["ports"]] == ["http"]
+    assert policy["spec"]["ingress"][0]["ports"] == [{"port": "http"}]
+    assert "/var/run/llm-shield" in [mount["mountPath"] for mount in container["volumeMounts"]]

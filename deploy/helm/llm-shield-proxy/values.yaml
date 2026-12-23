@@ -185,7 +185,8 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Envoy ext_proc listener (gRPC over a Unix socket at /var/run/llm-shield/ext_proc.sock).
+# Envoy ext_proc listener (gRPC over a Unix socket at /var/run/llm-shield/ext_proc.sock). It has
+# no TCP port, so an Envoy that uses it runs in the same pod.
 # The chart sets ENABLE_EXT_PROC from this value explicitly, so a listener that cannot start
 # fails the pod rather than leaving Envoy without an answer. The image includes its gRPC
 # libraries. In the Envoy ext_proc filter keep `failure_mode_allow: false`: with true, Envoy
@@ -196,8 +197,9 @@ extProc:
 
 service:
   type: ClusterIP
+  # The Service's port. The proxy listens on the same port inside the pod, or on 8000 when this
+  # is below 1024 (80 or 443). A PORT in extraEnv sets the port inside the pod by itself.
   httpPort: 8000
-  grpcPort: 50051
 
 # The proxy rejects every request until it knows its client keys and has a provider key.
 # Put both in a Secret and reference it here, for example:
