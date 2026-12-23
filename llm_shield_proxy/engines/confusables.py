@@ -5,7 +5,7 @@ GENERATED FILE -- do not edit by hand. Run ``scripts/build_confusables.py``.
 PROVENANCE. Derived mechanically from the Unicode Security Mechanisms confusables
 table (UTS #39), retrieved from
 
-    https://www.unicode.org/Public/security/latest/confusables.txt
+    https://www.unicode.org/Public/17.0.0/security/confusables.txt
 
     Version:  17.0.0
     Dated:    2025-07-22 05:49:37 GMT
@@ -46,11 +46,15 @@ the LETTER ``O`` (``0030 ; 004F``) and for the one family the LETTER ``l``
 families, mapped to ``0`` and ``1``. It builds an ADDITIONAL haystack rather than
 replacing the first, and it too touches no ASCII character -- so it can only ever
 match text that really did contain a non-ASCII look-alike.
+
+TWO ROWS THAT ONLY THIS COPY HAS. U+11DE0 and U+11DE1 are digits in Unicode 17, and the
+benchmark's copy leaves them out. The detector has no digit check before this table, so
+here they still fold to ``o`` and ``l``. See PROXY_ROWS in the script.
 """
 
 from __future__ import annotations
 
-SOURCE_URL = "https://www.unicode.org/Public/security/latest/confusables.txt"
+SOURCE_URL = "https://www.unicode.org/Public/17.0.0/security/confusables.txt"
 SOURCE_VERSION = "17.0.0"
 SOURCE_SHA256 = "091c7f82fc39ef208faf8f94d29c244de99254675e09de163160c810d13ef22a"
 
