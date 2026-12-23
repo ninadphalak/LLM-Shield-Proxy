@@ -38,12 +38,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   in it is not found, whatever its file name.
 - `UNMAPPED_BLOB_POLICY=block` does not refuse every long file: one whose sampled bytes are mostly
   printable, as in many PDFs, is not a blob and goes out when no value is found at its start or end.
-- An integer card number is not replaced in some places, also in a tool call's input, a tool result or
-  `metadata`: under a key named like a numeric setting (`seed`, `top_k`), under a structural key (`index`,
-  `type`) outside an Anthropic `tool_use` input, and below a field named like a schema keyword or container
-  (`parameters`, `schema`, `enum`). Nor is a bare number checked as the whole `input` or `prompt` (or in a list
-  of numbers there), or as the whole `content` of a Responses item, of a block nested in a tool result, or of
-  a document source.
+- A JSON number is checked for one thing, a card number. Other identifiers sent as a number (an SSN, a
+  phone number) are not found. A card number sent as a number is not replaced in these places of a request:
+  as the whole `input` or `prompt`, or in a list of numbers there (token ids); anywhere in the `tools` and
+  `functions` definitions; below a bound, `default`, `const`, `enum` or example of a response schema or
+  another tool schema; under a numeric setting (`seed`, `top_k`) of the body or of a settings object. The
+  [exact places](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#numbers-that-are-sent-as-they-are)
+  are listed. In the body's own `tools` that includes data, such as the `value` of a file search filter and
+  the numbers in Anthropic `input_examples`. A key you list in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys` is not checked, and
+  `/v1/mcp` does not check numbers at all.
+- In a JSON-RPC body on a provider route, a plain `id` and the `method` name are sent as written, whatever they
+  hold: the reply has to carry the same id.
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,

@@ -178,18 +178,55 @@ JSON is schemaless, so a deployment's own field names cannot be known in advance
 is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
 and `examples` the built-in keys are only field names, so they are scanned in full there.
 
-## Numeric settings and token weights
+## Numbers that are sent as they are
 
-These are forwarded as sent, and only when the value has the shape the provider's API defines:
+A JSON number is checked for a card number: 13 to 19 digits, a card prefix and a valid check digit. One that
+is found is replaced by a stand-in, which is a JSON string. By chance, about 3.3% of random ids of 13 to 19
+digits pass that check too. Timestamps do not. To send such an id unchanged, list its key in
+`PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. That has no effect inside an Anthropic `tool_use` input or
+in a JSON-RPC body.
 
-- a number or boolean under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
-  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`;
-- `logit_bias` as a flat map of token ids to weights from -100 to 100.
+In a request body, a number is left as sent only in the places below. A place is the full path from the top
+of the body. A field with the same name in a message, a tool call's input, a tool result or `metadata` is
+data, and its numbers are checked. The same places count inside an `extra_body` object.
 
-A key counts here by its name, wherever it is in the request. So an integer card number under one of these
-names is not replaced, nor is one under a built-in structural key (`index`, `type`, `model`) outside an
-Anthropic `tool_use` input, or below a JSON Schema keyword or container (`parameters`, `schema`, `enum`,
-`default`). That holds in a tool call's input, a tool result and `metadata` too.
+- **Settings.** A number directly under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
+  `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in one of these objects:
+  - the body itself, `reasoning`, `thinking`, `options` (Ollama), `parameters` (Vertex predict, TGI);
+  - `generationConfig` and its `thinkingConfig` (Gemini);
+  - `inferenceConfig`, `textGenerationConfig`, `imageGenerationConfig`, `additionalModelRequestFields`, and in
+    the last one `thinking`, `reasoning_config` and `inferenceConfig` (Bedrock).
+- **Tool definitions.** Every number in `tools` and `functions` of the body.
+- **Schemas.** A number below `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`,
+  `default`, `const`, `enum`, `example`, `examples`, or a length or count limit (`maxLength`, `minItems` and
+  the like), in one of these schemas:
+  - `response_format` below `json_schema`, `schema` or `value`, `text.format.schema`,
+    `output_config.format.schema`, `output_format.schema`, `format` (Ollama), `guided_json`,
+    `structured_outputs.json`, `json_schema`, `parameters.grammar.value`;
+  - in `generationConfig`: `responseSchema`, `responseJsonSchema`, `_responseJsonSchema`,
+    `responseFormat.text.schema`;
+  - `toolConfig.tools[].toolSpec.inputSchema.json`, and in `additionalModelRequestFields`
+    `tools[].input_schema` and `output_config.format.schema`;
+  - the tools in a Responses input item of type `mcp_list_tools`, `tool_search_output` or `additional_tools`.
+- **Token ids.** A number that is the whole `input` or `prompt`, or is in a list there, or in a list in that list.
+
+The Gemini names count in snake case too (`generation_config`). The settings and schemas of an Anthropic
+batch (`requests[].params`), a Gemini batch (`batch.input_config.requests.requests[].request`) and a Gemini
+token count (`generateContentRequest`) are at the same places below those bodies, with the input schemas of
+their tools. In a JSON-RPC body the places are the tool schemas in a `tools/list` result and in
+`sampling/createMessage`, `requestedSchema` in `elicitation/create`, and a plain `id`.
+
+In a JSON-RPC body on a provider route, an `id` that is a string, a number or null and a `method` that is a
+string are sent as written, also when they hold an email address or a card number: the reply has to carry the
+same id. An object or a list under `id` or `method` is scanned like any other.
+
+A card number in any other scanned place is replaced. With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, fields the
+proxy does not recognise are not scanned, numbers included. If a provider defines a seed or a schema elsewhere, a number
+there that looks like a card number is replaced as well.
+
+## Token weights
+
+`logit_bias` is forwarded as sent only as a flat map of token ids to weights from -100 to 100.
 
 Since 1.13.0 any other value under `logit_bias` is scanned like an unrecognised field, wherever
 the key appears. So are the fields of a `prompt` object besides `variables`, an `extra_body` that
