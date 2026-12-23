@@ -27,8 +27,8 @@ Open `http://localhost:3000` after a minute or two, make the first account, pick
 
 ## Open WebUI is already running
 
-Start the Shield where Open WebUI can reach it, then sign in as an administrator and open the
-admin settings, **Connections**. Edit the OpenAI connection: set the URL to the Shield's address
+Start the Shield where Open WebUI can reach it, then sign in as an administrator and open
+**Settings**, **Connections**. Edit the OpenAI connection: set the URL to the Shield's address
 with `/v1`, such as `http://llm-shield:8000/v1`, and the key to one of the Shield's
 `VALID_VIRTUAL_KEYS`. In a container, `localhost` is the container itself. Turn off or edit every
 other connection: a connection that names a provider directly goes past the Shield.
