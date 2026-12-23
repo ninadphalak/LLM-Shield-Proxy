@@ -1,0 +1,60 @@
+{
+  "comment": [
+    "What a submitted run did not switch on, by issue number, for runs whose own report does not say it.",
+    "scripts/process_conformance_submission.py puts `set` on the row each time the issue is read, so an edited issue keeps it.",
+    "`run` is the Actions run it was checked for. An issue edited to link another run gets nothing from here.",
+    "Only these three fields may be set. The measured numbers always come from the report."
+  ],
+  "overrides": {
+    "56": {
+      "run": "36495598565",
+      "set": {
+        "requestRedaction": "off"
+      }
+    },
+    "101": {
+      "run": "36206023318",
+      "set": {
+        "requestRedaction": "off",
+        "responseRedaction": "off",
+        "setupNote": "The output check had no key in this run, so Portkey’s PII feature was not enabled. This shows the gateway without it."
+      }
+    },
+    "107": {
+      "run": "36223257023",
+      "set": {
+        "requestRedaction": "off"
+      }
+    },
+    "108": {
+      "run": "36223272391",
+      "set": {
+        "requestRedaction": "off",
+        "responseRedaction": "off",
+        "setupNote": "The output check had no key in this run, so Portkey’s PII feature was not enabled. This shows the gateway without it."
+      }
+    },
+    "125": {
+      "run": "36343970530",
+      "set": {
+        "requestRedaction": "off",
+        "responseRedaction": "off",
+        "setupNote": "The output check had no key in this run, so Portkey’s PII feature was not enabled. This shows the gateway without it."
+      }
+    },
+    "129": {
+      "run": "36344884134",
+      "set": {
+        "requestRedaction": "off"
+      }
+    },
+    "176": {
+      "run": "37254251177",
+      "set": {
+        "requestRedaction": "off",
+        "responseRedaction": "not-its-own",
+        "setupNote": "Run with patterns written by this project, not with Guardrails AI’s own PII detector. The numbers say how the library holds back a stream, not what it detects."
+      }
+    }
+  }
+}

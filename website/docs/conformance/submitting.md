@@ -4,9 +4,12 @@ The [results table](./results.md) is open to independent verification. This page
 
 To submit a run, you must provide both the generated report and the exact configuration used. A result only achieves "replicated" status when three separate individuals submit runs for the exact same gateway and configuration.
 
+The rule this project follows for its own rows, and how to correct one, is on
+[how rows are made](./how-rows-are-made.md).
+
 ## Why Replication is Counted (Not Averaged)
 
-Currently, the results table relies primarily on initial project measurements. We encourage independent runs to validate these findings.
+No independent run has been submitted yet, and we would like them.
 
 For each target, the table publishes:
 - **Runs:** Total number of complete artifacts.
@@ -17,7 +20,7 @@ For each target, the table publishes:
 
 Until three different people submit runs, the result is marked as `unreplicated`. This applies to all gateways, including LLM-Shield-Proxy. 
 
-*Note: Runs performed by a gateway's maintainer do not count toward the required three independent replications.*
+*Note: Runs performed by a gateway's maintainer or by this project, and runs the wall marks "Not an independent submission", do not count toward the required three independent replications.*
 
 ### Handling Disagreements
 

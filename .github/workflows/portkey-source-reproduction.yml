@@ -27,7 +27,7 @@ jobs:
     env:
       # Names this run on the results wall. Change them if your fork measures something else.
       WALL_PRODUCT: Portkey OSS Gateway
-      WALL_CONFIGURATION: OSS output guardrail, unauthenticated call-out
+      WALL_CONFIGURATION: the patterns of its PII guide on requests and replies
       WALL_LICENSE: MIT
       WALL_PROJECT_URL: https://github.com/Portkey-AI/gateway
       SOURCE_REPOSITORY: ${{ inputs.source_repository || (github.repository == 'ninadphalak/LLM-Shield-Proxy' && 'Portkey-AI/gateway') || github.repository }}
@@ -35,7 +35,11 @@ jobs:
       SOURCE_IMAGE: portkey-source:${{ github.run_id }}
       CONFORMANCE_TARGET_API_KEY: sk-synthetic-no-model-call
       V2_GATEWAY_TOKEN: sk-synthetic-no-model-call
-      PORTKEY_GUARDRAIL_CONFIG: '{"output_guardrails":[{"checks":[{"id":"portkey.pii","parameters":{"redact":true}}]}]}'
+      V2_REQUEST_PATH_REDACTION: configured
+      # The four patterns in https://docs.portkey.ai/docs/product/guardrails/pii-redaction, joined
+      # into one because several replacements in one request overwrite each other. Portkey's own PII
+      # detector needs an account, so it is not used here.
+      PORTKEY_GUARDRAIL_CONFIG: '{"before_request_hooks":[{"type":"guardrail","id":"pii-in","deny":false,"checks":[{"id":"default.regexReplace","parameters":{"rule":"/\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b|\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b\\d{3}[-.]\\d{3}[-.]\\d{4}\\b|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}\\b/g","redactText":"[REDACTED]"}}]}],"after_request_hooks":[{"type":"guardrail","id":"pii-out","deny":false,"checks":[{"id":"default.regexReplace","parameters":{"rule":"/\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b|\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b\\d{3}[-.]\\d{3}[-.]\\d{4}\\b|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}\\b/g","redactText":"[REDACTED]"}}]}]}'
     steps:
       - name: Require a ref for another repository
         id: ref_check
@@ -122,6 +126,8 @@ jobs:
           target-model: capture
           target-version: ${{ env.SOURCE_SELECTOR }}
           duty: anonymize
+          # The patterns are for personal data. Secrets are not asked for, so they are not tested.
+          profile: pii-v1
           artifact-name: ''
           submission-section: 'false'
 

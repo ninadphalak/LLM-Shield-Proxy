@@ -1,0 +1,127 @@
+{
+  "comment": [
+    "What was run behind each external report in benchmarks/results/v2-response-split/. The results page prints it.",
+    "group: current = the tool's newest measured release, in the setup its own documentation gives.",
+    "       earlier = kept as published evidence. Not a statement about the tool today, and not for comparison; `why` says so."
+  ],
+  "setups": {
+    "guardrails-ai-0.11.0-detect-pii": {
+      "group": "current",
+      "tool": "Guardrails AI 0.11.0, validator `guardrails-ai-detect-pii` 0.0.6",
+      "setup": "Its own `DetectPII` validator with `on_fail=\"fix\"`, on the messages and on the streamed reply. Guardrails AI is a library, so a small server from this project passes requests to the guard.",
+      "guide": "https://github.com/guardrails-ai/guardrails-hub-monorepo/tree/main/detect_pii/py",
+      "config": "benchmarks/guardrails-v2-profile/gateway_detect_pii.py"
+    },
+    "litellm-1.115.0-presidio": {
+      "group": "current",
+      "tool": "LiteLLM 1.115.0",
+      "setup": "The Presidio guardrail as its guide shows it: `pre_call` with `output_parse_pii`. By default it also scans the reply.",
+      "guide": "https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2",
+      "config": "benchmarks/litellm-v2-profile/config.1.115.0.yaml"
+    },
+    "litellm-1.115.0-presidio-request-only": {
+      "group": "current",
+      "tool": "LiteLLM 1.115.0",
+      "setup": "The guide's setup with `presidio_filter_scope: input`: the reply is not scanned, and the caller's own values come back in it. 12 of 16 made-up values reached the caller. The other 4 were in a reply field that LiteLLM does not pass on, so it did not catch them.",
+      "guide": "https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2",
+      "config": "benchmarks/litellm-v2-profile/config.1.115.0-request-only.yaml"
+    },
+    "litellm-1.115.0-presidio-tool-descriptions": {
+      "group": "current",
+      "tool": "LiteLLM 1.115.0",
+      "setup": "The guide's setup plus `scan_tool_descriptions_as_text`, a guardrail option the Presidio guide does not mention.",
+      "guide": "https://docs.litellm.ai/docs/proxy/guardrails/quick_start",
+      "config": "benchmarks/litellm-v2-profile/config.1.115.0-tool-descriptions.yaml"
+    },
+    "llm-guard-buffered": {
+      "group": "current",
+      "tool": "LLM Guard 0.3.16 (its last release; the project is archived)",
+      "setup": "Its own scanners on their default entities, with `Sensitive(redact=True)`. LLM Guard is a library, so a small server from this project calls it. This one waits for the whole reply.",
+      "guide": "https://github.com/protectai/llm-guard",
+      "config": "benchmarks/llm-guard-v2-profile/gateway.py"
+    },
+    "llm-guard-chunk-local": {
+      "group": "current",
+      "tool": "LLM Guard 0.3.16 (its last release; the project is archived)",
+      "setup": "The same, scanning each chunk of the reply on its own.",
+      "guide": "https://github.com/protectai/llm-guard",
+      "config": "benchmarks/llm-guard-v2-profile/gateway.py"
+    },
+    "llm-shield-proxy-1.9.1-response-off": {
+      "group": "current",
+      "tool": "LLM-Shield-Proxy 1.9.1 (this project)",
+      "setup": "Default settings. The reply is not scanned. Newer releases have not been run yet.",
+      "guide": "https://llmshieldproxy.com/docs/",
+      "config": "benchmarks/shield-v2-profile/STATUS.md"
+    },
+    "llm-shield-proxy-1.9.1-response-on": {
+      "group": "current",
+      "tool": "LLM-Shield-Proxy 1.9.1 (this project)",
+      "setup": "`ENABLE_RESPONSE_PII_REDACTION=true`. Newer releases have not been run yet.",
+      "guide": "https://llmshieldproxy.com/docs/",
+      "config": "benchmarks/shield-v2-profile/STATUS.md"
+    },
+    "nemo-guardrails-0.25.0": {
+      "group": "current",
+      "tool": "NeMo Guardrails 0.25.0",
+      "setup": "Its Presidio rails: `mask sensitive data on input` and `detect sensitive data on output`, which ends a reply that holds a value. The masking reply rail failed on every streamed reply in this version, so it could not be used.",
+      "guide": "https://github.com/NVIDIA-NeMo/Guardrails/blob/v0.25.0/docs/configure-rails/guardrail-catalog/community/presidio.mdx",
+      "config": "benchmarks/nemo-v2-profile/config-0.25.0/config.yml"
+    },
+    "portkey-gateway-1.15.2-regex": {
+      "group": "current",
+      "tool": "Portkey gateway (open source) 1.15.2",
+      "setup": "The four patterns in Portkey's PII guide, on requests and on replies, through `default.regexReplace`. Portkey's own PII detector needs an account and was not run.",
+      "guide": "https://docs.portkey.ai/docs/product/guardrails/pii-redaction",
+      "config": "benchmarks/portkey-v2-profile/config.regex-replace.json"
+    },
+    "guardrails-ai-stream-validate": {
+      "group": "earlier",
+      "tool": "Guardrails AI 0.10.2",
+      "setup": "This project's own patterns inside Guardrails AI's stream handling. Masking the request was not switched on.",
+      "why": "It says how the library holds back a stream, and nothing about its PII detection."
+    },
+    "litellm-presidio": {
+      "group": "earlier",
+      "tool": "LiteLLM 1.99.0",
+      "setup": "The Presidio guide's setup.",
+      "why": "Old release. This run did not record which field of the request the values left in."
+    },
+    "llm-shield-proxy-1.6.0-response-off": {
+      "group": "earlier",
+      "tool": "LLM-Shield-Proxy 1.6.0 (this project)",
+      "setup": "Default settings.",
+      "why": "Old release."
+    },
+    "llm-shield-proxy-1.6.0-response-on": {
+      "group": "earlier",
+      "tool": "LLM-Shield-Proxy 1.6.0 (this project)",
+      "setup": "Reply scan on.",
+      "why": "Old release."
+    },
+    "llm-shield-proxy-1.6.6-response-off": {
+      "group": "earlier",
+      "tool": "LLM-Shield-Proxy 1.6.6 (this project)",
+      "setup": "Default settings.",
+      "why": "Old release."
+    },
+    "llm-shield-proxy-1.6.6-response-on": {
+      "group": "earlier",
+      "tool": "LLM-Shield-Proxy 1.6.6 (this project)",
+      "setup": "Reply scan on.",
+      "why": "Old release. Later ones do not restore values from a system prompt or a tool description, so they do not meet the full profile."
+    },
+    "nemo-guardrails-0.24.0": {
+      "group": "earlier",
+      "tool": "NeMo Guardrails 0.24.0",
+      "setup": "Only `detect sensitive data on output`. Masking the request was not switched on.",
+      "why": "Old release. 8 of 32 cases could not be judged, because this release answered HTTP 422 to a request with tools."
+    },
+    "portkey-gateway-oss": {
+      "group": "earlier",
+      "tool": "Portkey gateway (open source) 1.15.2",
+      "setup": "The `portkey.pii` check with no key.",
+      "why": "The PII feature was not enabled in this run. It shows the gateway without it."
+    }
+  }
+}

@@ -1,5 +1,27 @@
 # LLM-Shield-Proxy v2 profile run -- measured
 
+## Last run: 1.9.1, 2026-12-23
+
+Newer releases of this project have not been run yet.
+
+Image `ghcr.io/ninadphalak/llm-shield-proxy:v1.9.1`
+(`sha256:f511687192110e963774693c181b8564fa85b2f61b018ed72016a1f4f1cbf129`), default settings, and again with
+`ENABLE_RESPONSE_PII_REDACTION=true`. All four request fields were masked in both. Values from the user message
+and the unknown key came back; values from a system prompt and a tool description do not, on purpose, so neither
+run meets the full profile.
+
+```bash
+# The stand-in provider sends no `finish_reason`; this completes its stream (port 8798 -> 8799).
+python benchmarks/openai_stream_shim.py &
+
+docker run -d -p 127.0.0.1:8811:8000 --add-host=host.docker.internal:host-gateway \
+  -e UPSTREAM_BASE_URL=http://host.docker.internal:8798 -e VALID_VIRTUAL_KEYS=sk-shield-v2-profile \
+  -e OPENAI_API_KEY=sk-dummy-upstream-not-used -e UPSTREAM_API_KEY=sk-dummy-upstream-not-used \
+  -e ENABLE_RESPONSE_PII_REDACTION=true ghcr.io/ninadphalak/llm-shield-proxy:v1.9.1
+```
+
+Everything below is about older releases.
+
 **Status 2026-09-04: measured. 1.5.2 is the version to cite.** Results in
 `../results/v2-response-split/`: `seed-sweep-shield-152.json` (1.5.2, current) and
 `seed-sweep-shield.json` + `llm-shield-proxy-1.5.1.json` (1.5.1, kept because the

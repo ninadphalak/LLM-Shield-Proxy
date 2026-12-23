@@ -57,7 +57,7 @@ def test_litellm_configs_route_both_profiles_to_local_capture(tmp_path):
     env.update({"RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "github-env"),
                 "ANALYZER_PORT": "30001", "ANONYMIZER_PORT": "30002"})
     subprocess.run([sys.executable, "-c", script], env=env, check=True, capture_output=True)
-    for name, port in (("operator", 8765), ("response", 8799)):
+    for name, port in (("operator", 8765), ("response", 8798)):
         config = yaml.safe_load((root / f"{name}-config.yaml").read_text(encoding="utf-8"))
         assert config["model_list"][0]["litellm_params"]["api_base"] == f"http://127.0.0.1:{port}/v1"
         guardrail = config["guardrails"][0]["litellm_params"]

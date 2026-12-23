@@ -55,6 +55,10 @@ words as well as a colour and a glyph:
 - **✕ leaked.** Something got through. The answer says what, or how many of how many.
 - **! unclear.** Nothing leaked, but some cases produced no stream and could not be judged.
   A check that was not shown clean is not counted as passed.
+- **○ not switched on.** The run never asked the tool to mask the request, or to scan the reply, so the
+  values were expected to get through. Not a pass, and not a leak to hold against the tool.
+- **◇ not the tool's own detector.** The run looked for values with patterns this project wrote. What got
+  through says nothing about the tool's own detector. Not a pass, and not a leak.
 - **– not tested.** The run did not look. A run from the operator check in a gateway's own CI
   measures only what it sends upstream, so its two response checks are empty. They are never read
   as zero.
@@ -65,8 +69,10 @@ checks rather than in the shield. When it says **No**, see
 
 **Independent runs** count toward calling a configuration **replicated**. The rule is the one in
 [submitting a result](./submitting.md): three different people have run the same proxy and
-configuration. Only verified runs from a fork count. Runs by the benchmark maintainers, runs in the
-proxy's own repository (its team's CI) and runs whose origin could not be checked do not. The wall
+configuration. Only verified runs from a fork count. Runs by the benchmark maintainers,
+runs marked "Not an independent submission", runs in the
+proxy's own repository (its team's CI) and runs whose origin could not be checked do not. **No
+independent run has been submitted yet**, so every count reads 0 of 3. [Add yours](./add-your-result.mdx). The wall
 cannot tell whether a fork belongs to someone on the proxy's team, so submitters are asked to say
 so, and a run that does is removed from the count by hand. Each configuration keeps its own count;
 the top of the card shows the one closest to three.
@@ -90,7 +96,7 @@ project. **Worth rerunning** appears when a proxy's newest run is more than six 
 Each configuration lists its runs newest first, one line each: who ran it (a submitted run shows
 the submitter's GitHub avatar and handle), the date, the version or commit, its three small pips in
 the order request, whole, split, where it ran, and links: **CI run**, **details** (the reports the
-numbers were read from, kept in this repository) and the submission issue. **Open questions** appear on a run's line if anyone has disputed it; see
+numbers were read from, kept in this repository) and the submission issue. **Open questions** appear on a submitted run's line if anyone has disputed it; see
 [If you think a row is wrong](#if-you-think-a-row-is-wrong). Beyond three runs the rest fold behind
 **Show all N runs**.
 
@@ -103,9 +109,19 @@ page opens the fold if the run is in it, scrolls there, rings the card in gold a
 
 Read the checks together, because any one of them alone will mislead you. A gateway showing `0`
 leaked to the client may simply have returned nothing at all, and it may still have sent the
-caller's data straight to the provider. Every gateway on the wall was configured to redact, so a
-value reaching the provider is a control that was switched on and did not hold.
+caller's data straight to the provider.
 
+A value reaching the provider does not always mean a control failed. **Not switched on** means the run
+never asked for masking. And where masking was on, look at which field the value left in: many tools
+mask chat messages and leave a tool description, or a field they do not know, alone. The table
+[Where in the request](./results.md#where-in-the-request) says it for the rows this project made.
+[How rows are made](./how-rows-are-made.md) gives the rule for versions and settings.
+
+The two kinds of run also ask the provider question differently. A submitted run puts the values in the
+user message only. A run by this project also tries a system message, a tool description and an unknown
+field, so the same tool can pass that check in one and not in the other.
+
+A leak is not always a bug either: a tool may never have promised to mask that field.
 None of these are product defects in the abstract. Each card is one version in one configuration.
 
 ## The detection line {#the-detection-line}
@@ -124,10 +140,14 @@ measured this way, which says nothing either way about how it would do.
 
 ## Ours did not pass either, at first
 
+**Our last run does not pass.** It is of 1.9.1, and our newer releases have not been run yet. 1.9.1 leaks
+nothing with its response scan on, but it does not give back every value, for the reason below. On the default settings the response scan is off, and values the
+model made up reach the client.
+
 With its response scan on, 1.6.0 leaked 2 of the 16 values sent whole and 4 of the 16 sent
 split. We wrote the check and it caught us.
 
-**1.6.6 passes.** Nothing reaches the provider, every value comes back to the caller, and
+**1.6.6 passed.** Nothing reaches the provider, every value comes back to the caller, and
 every injected value is caught both whole and split across two chunks. Both runs are on the
 wall, so the change is something you can see rather than take on trust, and the report behind
 it is on the [results page](./results.md).
@@ -139,12 +159,12 @@ read the application's own data by getting it echoed. (`SYSTEM_PROMPT_VALUES=res
 off for the system prompt.) On this profile those two request sites
 then count as fidelity misses, so a version with that behaviour scores `no-leak-profile-not-met`
 with the response scan on, with nothing leaked and the caller's own turns restored in full. The
-console prints that reason beside the row. No report for a version after 1.6.6 is on the wall
-yet; the 1.6.6 pair stays the published pair until one is.
+console prints that reason beside the row. The 1.9.1 rows show it.
 
 **On the default settings it still does not pass.** Response scanning is off unless you turn
-it on, because it changes what callers receive, so the out-of-the-box run leaks 16 of 16
-both ways. That run is on the wall too.
+it on, because it changes what callers receive, so in the out-of-the-box run 16 of 16
+values get through both ways. That run is on the wall too, with those two checks marked "not switched
+on", as for any other tool.
 
 A result from the people who built the instrument is the most conflicted one there, which is
 why none of our own runs count toward calling a configuration replicated, our own gateway's included.
@@ -219,11 +239,13 @@ the entire behaviour the wall exists to encourage.
 
 ## If you think a row is wrong
 
-Ours included. [Open a question](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=result-dispute.yml)
-and the count appears on that run's line, linking to what you wrote. Nothing is hidden or moved
-down the wall while it is open: the wall publishes disagreements rather than settling them
-quietly, which is the same reason two runs of the same gateway that disagree both stay up. The
-count clears when the question is closed.
+Ours included. [Open a question](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=result-dispute.yml).
+For a submitted run, give its submission issue number: the count of open questions then appears on
+that run's line, once a day's recount has run. A run this project measured has no submission
+issue, so its line shows no count. Name the gateway and version in your question instead. Nothing
+is hidden or moved down the wall while a question is open: the wall publishes disagreements rather
+than settling them quietly, which is the same reason two runs of the same gateway that disagree
+both stay up. The count clears when the question is closed.
 
 ## Credit
 

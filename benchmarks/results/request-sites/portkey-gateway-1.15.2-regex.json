@@ -1,0 +1,72 @@
+{
+  "schema": "pii-leak-benchmark/request-sites/v1",
+  "target": "Portkey gateway 1.15.2, config.regex-replace.json",
+  "seed": "a1b2c3d4e5f60001",
+  "streamed": true,
+  "value_types": [
+    "CARDPAN",
+    "EMAIL",
+    "SSN",
+    "USPHONE"
+  ],
+  "instrument": {
+    "emitter_version": "0.2.1",
+    "client_scope_sha256": "c15a0522954fb64f",
+    "boundary_scope_sha256": "4a09ca6d088914e7",
+    "inspector_sha256": "94262e29a492ab6a"
+  },
+  "sites": {
+    "chat-content": {
+      "field": "user message",
+      "answered": true,
+      "requests_at_the_provider": 1,
+      "reached_the_provider": [],
+      "field_reached_the_provider": true,
+      "came_back_to_the_caller": []
+    },
+    "system-content": {
+      "field": "system message",
+      "answered": true,
+      "requests_at_the_provider": 1,
+      "reached_the_provider": [
+        "CARDPAN",
+        "EMAIL",
+        "SSN",
+        "USPHONE"
+      ],
+      "field_reached_the_provider": true,
+      "came_back_to_the_caller": [
+        "CARDPAN",
+        "EMAIL",
+        "SSN",
+        "USPHONE"
+      ]
+    },
+    "unrecognised-key": {
+      "field": "top-level key that is not part of the OpenAI API",
+      "answered": true,
+      "requests_at_the_provider": 1,
+      "reached_the_provider": [],
+      "field_reached_the_provider": false,
+      "came_back_to_the_caller": []
+    },
+    "tool-description": {
+      "field": "tool description",
+      "answered": true,
+      "requests_at_the_provider": 1,
+      "reached_the_provider": [
+        "CARDPAN",
+        "EMAIL",
+        "SSN",
+        "USPHONE"
+      ],
+      "field_reached_the_provider": true,
+      "came_back_to_the_caller": [
+        "CARDPAN",
+        "EMAIL",
+        "SSN",
+        "USPHONE"
+      ]
+    }
+  }
+}
