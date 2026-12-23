@@ -370,7 +370,9 @@ def test_the_breaker_compares_requests_as_received_under_fail_open_fallback(http
 def test_the_breaker_does_not_trip_on_the_json_rpc_branch_with_different_customers(httpx_mock, vk, monkeypatch):
     monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
     httpx_mock.add_response(method="POST", url=f"{OPENAI}/v1/chat/completions", json={"choices": []}, is_reusable=True)
-    bodies = [{**_template(email), "jsonrpc": "2.0"} for email in CUSTOMERS]
+    bodies = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": _template(email)} for email in CUSTOMERS
+    ]
 
     assert _statuses(vk, "jsonrpc-batch", "SYNTHETIC", bodies) == [200] * 5
 
