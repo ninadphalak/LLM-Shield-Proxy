@@ -83,15 +83,22 @@ reports may add narrower constraints; none should imply a broader assurance than
   - as a short label on the line above, for the number that starts the next line, and with a colon
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
-    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone.
+    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone;
+  - in the last message of the model before it, for a short answer of the user: "What is your
+    Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
+    ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
+    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    comes after the model has said something else, the requests of a batch, and a conversation sent
+    as one string.
 
   Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them. A number that a word gave away is replaced in
+  Two groups of four digits need the word near them or in that question. A number that a word gave away is replaced in
   every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in the next one is sent. A phone or card
+  after `phone` in one message and stands without a word in a later one is sent, unless it answers
+  a question as above. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
 

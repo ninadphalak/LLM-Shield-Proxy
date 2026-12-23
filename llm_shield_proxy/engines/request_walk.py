@@ -52,6 +52,7 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_media_field,
     _reference_memo,
     _token_minter,
+    answers_in,
     field_label,
     is_binary,
     is_text_format,
@@ -963,6 +964,37 @@ def _holds_conversation(value: Dict[str, Any]) -> bool:
     )
 
 
+def _message_texts(message: Dict[str, Any]) -> List[str]:
+    """The texts of a message in any provider's shape, without its other parts (a picture, the
+    reasoning, the result of a tool)."""
+    content = next((message[key] for key in ("content", "parts", "message", "text") if message.get(key)), "")
+    parts = content if isinstance(content, list) else [content]
+    texts = [part.get("text") if isinstance(part, dict) else part for part in parts]
+    return [text for text in texts if isinstance(text, str)]
+
+
+def _turns(request: Dict[str, Any]) -> List[Tuple[str, List[str]]]:
+    """The texts of each message of the user, with the nearest earlier message of the model."""
+    turns: List[Tuple[str, List[str]]] = []
+    for key in (*CONVERSATION_KEYS, "input"):
+        messages = request.get(key)
+        if not isinstance(messages, list):
+            continue
+        if key == "chat_history" and isinstance(request.get("message"), str):
+            messages = [*messages, {"role": "user", "message": request["message"]}]  # Cohere v1
+        question = ""
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role", "user")).lower()
+            texts = _message_texts(message)
+            if role in ("assistant", "model", "chatbot"):
+                question = "\n".join(texts) or question
+            elif role == "user" and question and texts:
+                turns.append((question, texts))
+    return turns
+
+
 def _is_schema_container(key: Any, value: Any) -> bool:
     """True for a field that holds a JSON schema: `response_format`, or a schema container such
     as a tool's `parameters` whose value is a schema and not other data."""
@@ -1107,11 +1139,12 @@ class RequestWalk:
         if not isinstance(payload, dict):
             return payload
         node = payload.copy()
-        read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", place)
-        assert read is not None  # REQUEST has a READ_SETTINGS row
-        return self._request_rest(
-            node, read.protected, read.ceiling, vault, profile, depth, max_depth, place, every_field
-        )
+        with answers_in(_turns(payload)):
+            read = self._fields(node, REQUEST, vault, profile, depth, max_depth, "", True, "", place)
+            assert read is not None  # REQUEST has a READ_SETTINGS row
+            return self._request_rest(
+                node, read.protected, read.ceiling, vault, profile, depth, max_depth, place, every_field
+            )
 
     def _conversations(
         self,
