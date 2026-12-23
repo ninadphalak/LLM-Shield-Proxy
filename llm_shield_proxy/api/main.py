@@ -50,6 +50,7 @@ from llm_shield_proxy.api.upstream_credential import (
     provider_key_header,
     put_provider_key,
 )
+from llm_shield_proxy.api.upstream_io import client_api_format
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
@@ -976,10 +977,23 @@ async def _scrub_provider_text(text: str, sent_headers: Optional[Dict[str, Any]]
         )
     except Exception:  # noqa: BLE001  # the relay must never fail the error response itself
         return _UPSTREAM_ERROR_GENERIC
-    cleaned = " ".join(cleaned.split())
-    if len(cleaned) > _UPSTREAM_ERROR_MAX_MESSAGE_CHARS:
-        cleaned = cleaned[:_UPSTREAM_ERROR_MAX_MESSAGE_CHARS].rstrip() + " [truncated]"
-    return cleaned
+    return _cut_provider_message(" ".join(cleaned.split()))
+
+
+def _cut_provider_message(text: str) -> str:
+    """At most _UPSTREAM_ERROR_MAX_MESSAGE_CHARS characters, and a marker when it was longer."""
+    if len(text) <= _UPSTREAM_ERROR_MAX_MESSAGE_CHARS:
+        return text
+    return text[:_UPSTREAM_ERROR_MAX_MESSAGE_CHARS].rstrip() + " [truncated]"
+
+
+def _provider_error_object(raw: bytes) -> Any:
+    """The provider's error body as JSON (the first item of Google's one-element list), or None."""
+    try:
+        parsed: Any = jsonio.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    return parsed[0] if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict) else parsed
 
 
 def _provider_error_fields(raw: bytes) -> Tuple[Optional[str], Dict[str, Any]]:
@@ -990,12 +1004,7 @@ def _provider_error_fields(raw: bytes) -> Tuple[Optional[str], Dict[str, Any]]:
     ``{"error": {"code", "message", "status"}}``. Anything else: the body as text.
     """
     text = raw.decode("utf-8", "replace")
-    try:
-        parsed: Any = jsonio.loads(raw)
-    except Exception:  # noqa: BLE001
-        parsed = None
-    if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
-        parsed = parsed[0]
+    parsed = _provider_error_object(raw)
     error = parsed.get("error") if isinstance(parsed, dict) else None
     if isinstance(error, str):
         return error, {}
@@ -1134,14 +1143,45 @@ def _retry_delay(err: Exception, attempt: int, max_retries: int) -> Optional[flo
     return max(backoff, wait) if wait <= cap else None
 
 
-def _provider_fields_in_place(error: Dict[str, Any], upstream: Dict[str, Any], client_format: str) -> None:
-    """The provider's type, code and param where its own error body has them."""
-    if isinstance(upstream.get("type"), str):
-        error["type"] = upstream["type"]
-    if "code" in upstream:
-        error["code"] = upstream["code"]
-    if "param" in upstream and client_format != "anthropic":
-        error["param"] = upstream["param"]
+# OpenRouter's rate-limit members. The reset time, 13 digits, would be read as a phone number.
+_RATE_LIMIT_MEMBERS = frozenset({"X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"})
+
+
+async def _add_provider_members(content: Dict[str, Any], raw: bytes, sent_headers: Optional[Dict[str, Any]]) -> None:
+    """Every other member of the provider's error body, where the provider has it: beside
+    `error` and inside it (OpenRouter's `metadata`, Google's `details`, Anthropic's `request_id`).
+
+    A member the proxy's error body already has is not replaced. The credentials the proxy sent
+    are removed and personal data is redacted, as in the message; no stand-in is restored.
+    `id`, `model`, `type` and similar keys are not scanned, as in a normal reply. Nothing is
+    added when a step here fails, the scan included, when the members are nested too deep or
+    when they hold the canary. Their size is bounded by the 64 KiB read of the body.
+    """
+    from llm_shield_proxy.engines.masking import ScrubVault
+
+    body = _provider_error_object(raw)
+    if not isinstance(body, dict):
+        return
+    inner = body.get("error")
+    error = {k: v for k, v in inner.items() if k not in content["error"]} if isinstance(inner, dict) else {}
+    added: Any = [{k: v for k, v in body.items() if k not in content}, error]
+    try:
+        text = jsonio.dumps(added).decode()
+        for secret in _sent_credentials(sent_headers):
+            text = text.replace(jsonio.dumps(secret).decode()[1:-1], "[REDACTED]")
+        added = jsonio.loads(text)
+        check_reply_depth(added)
+        if await _reply_holds_canary(json_holds_canary, added):
+            return
+        scan = functools.partial(redact_model_originated_tree, raise_on_error=True)
+        beside, error = await asyncio.to_thread(scan, added, ScrubVault(), _RATE_LIMIT_MEMBERS)  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001  # members that were not checked never reach the client
+        logger.warning("Members of a provider error left out (%s)", type(exc).__name__)
+        return
+    if isinstance(beside.get("message"), str):  # a body with no `error` object has its message here
+        beside["message"] = _cut_provider_message(beside["message"])
+    content.update(beside)
+    content["error"].update(error)
 
 
 async def _upstream_error_response(
@@ -1168,13 +1208,15 @@ async def _upstream_error_response(
     if message:
         scrubbed = await _scrub_provider_text(message, sent_headers)
         content["error"]["message"] = f"Upstream provider answered HTTP {status_code}: {scrubbed}"
+    upstream: Dict[str, Any] = {}
     if details:
-        upstream: Dict[str, Any] = {}
         for key, value in details.items():
             upstream[key] = await _scrub_provider_text(value, sent_headers) if isinstance(value, str) else value
         content["error"]["upstream"] = upstream
-        if not settings.UPSTREAM_ERROR_GENERIC_TYPE:
-            _provider_fields_in_place(content["error"], upstream, client_format)
+    if not settings.UPSTREAM_ERROR_GENERIC_TYPE:
+        # A type is always text; a number in its place stays under `upstream`.
+        content["error"].update({k: v for k, v in upstream.items() if k != "type" or isinstance(v, str)})
+        await _add_provider_members(content, raw, sent_headers)
     return JSONResponse(status_code=status_code, content=content, headers=headers)
 
 class UnsafeUpstreamPath(ValueError):
@@ -1198,16 +1240,6 @@ def _check_client_path(path: str) -> None:
             raise UnsafeUpstreamPath(path)
     if any(ch in unquote(path) for ch in "?#"):
         raise UnsafeUpstreamPath(path)
-
-
-def client_api_format(path: str) -> str:
-    """The API the client spoke, read from the path it called: "anthropic" or "openai".
-
-    A reply is shaped for the client that will parse it. The upstream's own format, or
-    the provider the request was routed to, does not decide it: an Anthropic SDK client
-    can reach any upstream through the proxy and still reads Anthropic events.
-    """
-    return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
 
 
 def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:

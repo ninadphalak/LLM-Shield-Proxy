@@ -119,6 +119,16 @@ def message_for_request_error(error: BaseException) -> str:
     return UPSTREAM_DISCONNECTED
 
 
+def client_api_format(path: str) -> str:
+    """The API the client spoke, read from the path it called: "anthropic" or "openai".
+
+    A reply is shaped for the client that will parse it. The upstream's own format, or
+    the provider the request was routed to, does not decide it: an Anthropic SDK client
+    can reach any upstream through the proxy and still reads Anthropic events.
+    """
+    return "anthropic" if path.strip("/").endswith("v1/messages") else "openai"
+
+
 def error_body(client_format: str, message: str, error_type: str, code: Any) -> Dict[str, Any]:
     """An error body in the client's API shape."""
     body: Dict[str, Any] = {"error": {"message": message, "type": error_type, "code": code}}
