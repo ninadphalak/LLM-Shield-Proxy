@@ -31,6 +31,7 @@ flowchart TD
 
 ## Implementation Details & Edge Cases
 * **Container Context:** This defense mitigates a specific race condition. However, if multiple containers share the same volume (e.g., a Kubernetes `emptyDir`), you must still ensure that only authorized containers run with the correct UID/GID to access the 660-permissioned socket.
+* **Folder:** The proxy also sets the mode of the socket's folder to `1770`, which only the folder's owner may do. In a folder made by root, such as a mounted `emptyDir`, name a subfolder in `EXT_PROC_SOCK_PATH`: the proxy makes it and owns it. The Helm chart does this.
 
 ## FAQ
 

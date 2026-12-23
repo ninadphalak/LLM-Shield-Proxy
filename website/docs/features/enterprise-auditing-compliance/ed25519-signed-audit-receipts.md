@@ -27,6 +27,8 @@ Signing records detects tampering within the file but relies on secure key custo
   ```bash
   llm-shield-proxy audit-verify --audit-log audit.jsonl --pubkey-file audit-public-key.pem
   ```
+  A log signed with more than one key needs each public key: `--pubkey-file old.pem new.pem`. When one is missing, the CLI names its fingerprint and exits `1`. See [Change the Signing Key](/docs/immutable-retention#6-change-the-signing-key).
+
   Without `--pubkey-file`, the CLI checks only that the hash chain is continuous, which an attacker can trivially forge. It then prints `NOT VERIFIED: continuity only` and exits `1`; `--allow-unsigned` accepts that with exit `0`. The `--json-out` file has the same `chain_status` and `chain_valid` as the [compliance pack](./compliance-pack-cli-export.md#audit-chain-status).
 
 ## FAQ

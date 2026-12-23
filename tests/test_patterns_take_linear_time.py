@@ -25,8 +25,8 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import json_text, query_scan, reply_urls, request_walk, url_scan, vault
 from llm_shield_proxy.engines import pii_engine as pe
-from llm_shield_proxy.engines import query_scan, reply_urls, request_walk, url_scan, vault
 from llm_shield_proxy.observability import metrics
 from llm_shield_proxy.security import canary, egress_guard
 
@@ -37,14 +37,16 @@ PACKAGE = ROOT / "llm_shield_proxy"
 FROM_ONE_PLACE = {
     pattern.pattern
     for pattern in (
-        canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME,
+        canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME, json_text._JSON_START,
         metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
-# `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table, and
-# `address_is_host` reads no more than MAX_OWN_URL characters before a host.
-SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, *(route for route, _ in request_walk._ROUTES))}
+# `request_format` does not read a path of more than 1,024 characters, `Place.add` reads the paths in our own table,
+# `address_is_host` reads no more than MAX_OWN_URL characters before a host, and `_ordinary_number` reads one phone
+# number that the phone pattern found.
+# `keep_json` looks for strings only in a text that json.loads accepted, where every quote that opens one is closed.
+SHORT_TEXT = {r"\[[^\]]*\]|[^.\[\]]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, json_text._JSON_STRING, pe._PLAIN_NUMBER, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh
 # process, so the result does not depend on the other tests.
@@ -160,12 +162,15 @@ def _text(parts: tuple, length: int) -> str:
     return start + repeated * (length // len(repeated)) + end
 
 
-def _seconds(run, text: str, times: int) -> float:
+def _seconds(run, text: str, times: int, enough: float = 0) -> float:
+    """The best of `times` runs. One run is enough when it takes no more than `enough`, or over half a second."""
     best = float("inf")
     for _ in range(times):
         started = time.perf_counter()
         run(text)
         best = min(best, time.perf_counter() - started)
+        if best <= enough or best >= 0.5:
+            break
     return best
 
 
@@ -173,16 +178,21 @@ def _grows_too_fast(run, parts: tuple) -> bool:
     """Whether the time of `run` grows clearly faster than the text.
 
     The text gets longer until it takes 5 ms; a linear pattern takes less for 10,000 characters, so
-    most texts are done here. Then it is timed against a text of four times the length: linear is 4
-    times the time and quadratic 16. Each time is the best of a few runs, and the ratio must be over 9
-    three times in a row: a busy machine makes one run slow, not all of them.
+    most texts are done here. Then it is timed against four times the length, and that against four
+    times again: linear is 4 times the time and quadratic 16, and both must be over 9. The time of a
+    linear pattern can jump once, where a longer text needs a larger block of memory, but not twice.
+    Each time is the best of five runs, as another job on the machine makes some of them slow.
     """
     length = 625
-    while _seconds(run, _text(parts, length), 1) < 0.005:
+    while _seconds(run, _text(parts, length), 3, 0.005) <= 0.005:
         length *= 4
         if length > 10_000:
             return False
-    return all(_seconds(run, _text(parts, 4 * length), 2) > 9 * _seconds(run, _text(parts, length), 3) for _ in range(3))
+    for at in (length, 4 * length):
+        limit = 9 * _seconds(run, _text(parts, at), 5)
+        if _seconds(run, _text(parts, 4 * at), 5, limit) <= limit:
+            return False
+    return True
 
 
 def _slow_texts(pattern: str, flags: int) -> list:
@@ -219,6 +229,7 @@ def test_no_pattern_of_the_package_takes_quadratic_time():
 # --- The changed patterns find what they found before ---
 
 _LEFT, _RIGHT = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+# The detector finds a key by its two ends with str.find, so a static check of the patterns has none to read.
 KEY = re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL)
 TOKEN = re.compile(_LEFT + r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]*" + _RIGHT)
 IMAGE = re.compile(r"!\[(.*?)\]\((https?://[^\s)]+)\)")
@@ -227,7 +238,7 @@ _BEGIN, _END = "-----BEGIN", "PRIVATE" + " KEY-----"
 
 
 def _spans(matches, *groups: int) -> list:
-    return [[match.span(group) for group in groups or (0,)] for match in matches]
+    return [[match.span(group) for group in groups] or [match.span()] for match in matches]
 
 
 @pytest.mark.parametrize("name, pieces", [

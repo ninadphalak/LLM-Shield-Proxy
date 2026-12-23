@@ -7,7 +7,7 @@ review.
 
 ## Data minimization and erasure
 
-- The proxy can replace detected values before it builds a request for the configured upstream. Detection has false positives and false negatives, so test it on the languages and data in scope. Note that name (PERSON) redaction requires a loaded ONNX NER model; without it, name redaction is inactive.
+- The proxy can replace detected values before it builds a request for the configured upstream. Detection has false positives and false negatives, so test it on the languages and data in scope. Note that name (PERSON) redaction needs a name model: a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, name redaction is inactive.
 - Structured audit events are designed to record categories and decisions instead of prompt and
   response bodies. Verify errors, traces, custom attributes, and downstream log systems
   separately.
