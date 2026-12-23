@@ -13,6 +13,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.request_scan import scan_request_sync
 from llm_shield_proxy.engines.vault import Vault, _parse_redis_vault
 
 CHAT = "https://api.openai.com/v1/chat/completions"
@@ -215,9 +216,18 @@ def test_a_mode_that_stores_nothing_replaces_the_value_in_the_whole_request(mode
     assert "hunter2" not in httpx_mock.get_requests()[-1].content.decode()
 
 
-def test_the_guard_route_replaces_the_value_in_every_text():
+def test_an_mcp_call_replaces_the_value_in_every_argument():
+    params = {"name": "note", "arguments": {"text": "Ana 5550132", "customer": '{"customer_phone": "5550132"}'}}
+    scanned = scan_request_sync(route="mcp", method="tools/call", body=params, vault=Vault(synthetic=False))
+    assert scanned.body["name"] == "note"
+    assert scanned.body["arguments"] == {"text": "Ana [PHONE_1]", "customer": '{"customer_phone": "[PHONE_1]"}'}
+
+
+def test_the_guard_route_replaces_the_value_in_every_text(monkeypatch):
+    monkeypatch.setattr(settings, "VALID_VIRTUAL_KEYS", "known-values-key")
+    monkeypatch.setattr(settings, "_valid_virtual_keys_set", frozenset({"known-values-key"}))
     texts = ["Is hunter2 weak?", "password: hunter2", "ok, hunter2"]
-    response = client.post("/v1/guard/redact", headers={"Authorization": "Bearer dev-key"},
+    response = client.post("/v1/guard/redact", headers={"Authorization": "Bearer known-values-key"},
                            json={"session_id": "known-values-guard", "texts": texts})
     assert response.status_code == 200, response.text
     assert "hunter2" not in response.text
