@@ -17,9 +17,8 @@ import re
 from collections import Counter
 from typing import AbstractSet, Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-import orjson as json
-
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
+from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
@@ -51,12 +50,8 @@ class _UnreadEvent(Exception):
 
 
 def event_json(event: Any) -> str:
-    """An event as JSON text. orjson reads deeper nesting than it writes (254 levels), so a
-    deeper event is written by Python's own encoder and stays an ordinary event."""
-    try:
-        return json.dumps(event).decode("utf-8")
-    except TypeError:
-        return stdlib_json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+    """An event as JSON text."""
+    return json.dumps(event).decode("utf-8")
 
 
 def is_output_limit(exc: Exception) -> bool:
@@ -637,7 +632,7 @@ def _finite_or_none(number: str) -> Optional[float]:
 
 
 def parse_lenient(text: str) -> Any:
-    """JSON as common clients read it: what orjson refuses but Python's own parser takes.
+    """JSON as common clients read it: what the strict reader refuses but Python's own parser takes.
 
     NaN, Infinity and numbers past the float range become null, and half a surrogate pair
     becomes U+FFFD, so the event can be written back as valid JSON. NOT_JSON when it is not.
@@ -651,7 +646,7 @@ def parse_lenient(text: str) -> Any:
 
 
 async def _parse_loose(data: str, large: int) -> Any:
-    """Data orjson refused; past `large` characters the slow parser runs in a worker thread."""
+    """Data the strict reader refused; past `large` characters the slow parser runs in a worker thread."""
     node = await asyncio.to_thread(parse_lenient, data) if len(data) > large else parse_lenient(data)
     if node is NOT_JSON:
         raise _UnreadEvent

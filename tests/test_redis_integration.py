@@ -28,11 +28,11 @@ import os
 from typing import Any, AsyncGenerator, Optional
 from unittest.mock import patch
 
-import orjson
 import pytest
 import redis.asyncio as aioredis
 from fastapi.testclient import TestClient
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.vault import RedisVaultStore
 from llm_shield_proxy.middleware.mcp_pruner import MCPDiscoveryPrunerMiddleware
 
@@ -172,7 +172,7 @@ async def test_vault_applies_and_rolls_the_server_side_ttl(store, raw_redis):
 
 async def test_a_vault_written_by_1_7_3_is_still_read(store, raw_redis):
     """During a rolling upgrade 1.7.3 replicas keep writing the old JSON document."""
-    legacy = orjson.dumps(
+    legacy = jsonio.dumps(
         {
             "original_to_token": {"carol@example.com": "[EMAIL_1]"},
             "token_to_original": {"[EMAIL_1]": "carol@example.com"},
@@ -325,7 +325,7 @@ class _CountingUpstream:
                 return None
 
             async def aiter_bytes(self):
-                yield orjson.dumps(outer.payload)
+                yield jsonio.dumps(outer.payload)
 
         class _Stream:
             async def __aenter__(self):
@@ -401,7 +401,7 @@ UPSTREAM_TOOLS = {
     },
 }
 
-TOOLS_LIST_REQUEST = orjson.dumps({"jsonrpc": "2.0", "method": "tools/list", "id": 7})
+TOOLS_LIST_REQUEST = jsonio.dumps({"jsonrpc": "2.0", "method": "tools/list", "id": 7})
 
 
 async def _run_pruner(pruner, scope, body=TOOLS_LIST_REQUEST) -> _Send:
@@ -419,14 +419,14 @@ async def test_pruner_writes_the_pruned_catalog_into_real_redis(raw_redis):
     with patch("httpx.AsyncClient", upstream.client_factory):
         send = await _run_pruner(pruner, _scope())
 
-    body = orjson.loads(send.body())
+    body = jsonio.loads(send.body())
     assert [t["name"] for t in body["result"]["tools"]] == ["safe_tool_1"]
     assert body["id"] == 7
     assert upstream.calls == 1
 
     keys = await raw_redis.keys("mcp:tools:tenant-mcp:*")
     assert len(keys) == 1, "pruned catalog was not cached in Redis"
-    cached = orjson.loads(await raw_redis.get(keys[0]))
+    cached = jsonio.loads(await raw_redis.get(keys[0]))
     assert [t["name"] for t in cached["result"]["tools"]] == ["safe_tool_1"]
     # ttlMs 120000 -> 120s, inside the 30..3600 clamp.
     assert 0 < await raw_redis.ttl(keys[0]) <= 120
@@ -441,7 +441,7 @@ async def test_pruner_second_call_is_served_from_the_redis_cache(raw_redis):
         second = await _run_pruner(pruner, _scope())
 
     assert upstream.calls == 1, "cache hit did not prevent a second upstream fetch"
-    assert [t["name"] for t in orjson.loads(second.body())["result"]["tools"]] == ["safe_tool_1"]
+    assert [t["name"] for t in jsonio.loads(second.body())["result"]["tools"]] == ["safe_tool_1"]
 
 
 async def test_pruner_cache_is_isolated_per_tenant(raw_redis):
@@ -457,7 +457,7 @@ async def test_pruner_cache_is_isolated_per_tenant(raw_redis):
     assert len(await raw_redis.keys("mcp:tools:tenant-two:*")) == 1
 
 
-NOTIFICATION = orjson.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+NOTIFICATION = jsonio.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
 
 async def test_list_changed_notification_increments_the_real_policy_version(raw_redis):

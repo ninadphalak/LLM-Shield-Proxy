@@ -6,7 +6,7 @@ Every event of a stream gets the reply rules, whatever its form:
 - NaN and Infinity, which some servers write for a log probability, are read, and sent as null;
 - a line that is not JSON has its stand-ins restored and, with response redaction on, its text
   scanned, and stays one line;
-- an event nested deeper than orjson writes is an ordinary event;
+- an event nested several hundred levels deep is an ordinary event;
 - JSON that is not an object, or a failure while an event is handled, ends the stream under FAIL_CLOSED, and concerns that event only
   under FAIL_OPEN.
 
@@ -281,7 +281,7 @@ NEST = "[" * 300 + "1" + "]" * 300
 
 
 def deep(event: str) -> str:
-    """An object event with a field nested deeper than orjson writes."""
+    """An object event with a field nested several hundred levels deep."""
     return event[:-1] + ', "x": ' + NEST + "}"
 
 

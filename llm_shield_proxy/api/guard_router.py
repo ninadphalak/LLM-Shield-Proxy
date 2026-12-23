@@ -43,7 +43,6 @@ import time
 import weakref
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
-import orjson
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
@@ -51,6 +50,7 @@ from starlette.convertors import Convertor, register_url_convertor
 from llm_shield_proxy.api import session_vaults
 from llm_shield_proxy.api.cors import allowed_origins, preflight_response, route_path
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -418,7 +418,7 @@ async def _read_json(request: Request, route: str = "/v1/guard") -> Tuple[Option
         return None, _error(400, "Could not read request body", "invalid_request_error")
 
     try:
-        payload = orjson.loads(raw) if raw else {}
+        payload = jsonio.loads(raw) if raw else {}
     except Exception:
         return None, _error(400, "Parse error: invalid JSON payload", "invalid_request_error")
 
