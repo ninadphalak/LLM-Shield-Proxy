@@ -50,8 +50,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `/v1/mcp` does not check numbers at all.
 - About 3.3% of random ids of 13 to 19 digits pass the card check. Such an id sent as a number is replaced by a
   string anywhere else, also a `seed` under another provider's path (`options.seed` on the chat route).
-- In a JSON-RPC body on a provider route, a plain `id` and the `method` name are sent as written, whatever they
-  hold: the reply has to carry the same id.
+- In a [JSON-RPC message](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#json-rpc-messages-on-the-provider-routes)
+  on a provider route, the `id` and the `method` name are sent as written in the restorable masking modes, whatever they
+  hold: the reply has to carry the same id. The scan of a message does not read files or documents, does not know a
+  password or a key by the name of its field, does not look for the names of participants in a conversation, and
+  does not use a role's own detection profile.
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
@@ -83,17 +86,28 @@ reports may add narrower constraints; none should imply a broader assurance than
   - as a short label on the line above, for the number that starts the next line, and with a colon
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
-    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone.
+    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone;
+  - in the last message of the model before it, for a short answer of the user: "What is your
+    Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
+    ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
+    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    comes after the model has said something else, the requests of a batch, and a conversation sent
+    as one string.
 
   Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them. A number that a word gave away is replaced in
+  Two groups of four digits need the word near them or in that question. A number that a word gave away is replaced in
   every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in the next one is sent. A phone or card
+  after `phone` in one message and stands without a word in a later one is sent, unless it answers
+  a question as above. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
+
+  With such a word, a national number in groups is found too when it starts with 0 and has 9 to 12
+  digits (`Tel: 01 42 68 53 07`, `Tel. 030 901820`, `Mobile: 0412 345 678`). In groups of other
+  sizes than a US number's it is sent when no word goes with it.
 
   In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
@@ -308,7 +322,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway that speaks the OpenAI format keep
   that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
-  client sees the stand-in, not the original.
+  client sees the stand-in, not the original. With synthetic stand-ins, the default, that is a
+  made-up address or phone number that looks real, so a support address in the prompt reaches the
+  customer as another one. List your own contact details in `REDACTION_ALLOW_VALUES`, or set
+  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, whoever reads the reply can get any value of the
+  system prompt, and a text in a retrieved document can ask the model for one. Use it only
+  when the prompt holds no other person's data.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
   every provider: Cohere, Bedrock and a provider this proxy does not know included. On a method
   other than POST, the reply is restored only when the request body carried values, as before.
@@ -326,7 +345,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
-- The streamed reply to a `"jsonrpc": "2.0"` body on a provider route is read like any other
+- The streamed reply to a JSON-RPC message on a provider route is read like any other
   stream, line by line. A value is restored only when its ciphertext (`_ctx_hash_<name>`) comes back
   in the same JSON object, in one event; a line that is not JSON leaves with the replacements. With
   `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the
