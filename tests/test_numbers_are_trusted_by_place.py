@@ -216,9 +216,10 @@ def test_a_card_number_under_any_key_name_in_data_is_replaced(httpx_mock, vk, pl
     "place", [name for name in DATA_PLACES if name != "chat custom call"]
 )
 def test_the_same_in_a_json_rpc_body(httpx_mock, vk, place, form):
-    # "jsonrpc": "2.0" selects the stateless scan, which has its own walk.
+    # A JSON-RPC message gets the stateless scan, which has its own walk.
     data = {key: FORMS[form] for key in KEYS}
-    assert _paths(json.loads(_sent(httpx_mock, vk, {**DATA_PLACES[place](data), "jsonrpc": "2.0"}))) == []
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": DATA_PLACES[place](data)}
+    assert _paths(json.loads(_sent(httpx_mock, vk, body))) == []
 
 
 @pytest.mark.parametrize("form", FORMS)

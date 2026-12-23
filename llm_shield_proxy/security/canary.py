@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, List, Optional
 
-import orjson
+from llm_shield_proxy.core import jsonio
 
 # One JSON string escape: \uXXXX or one of the short forms. Matched left to right, so an
 # escaped backslash followed by "u0041" stays a backslash and the letters, as JSON reads it.
@@ -87,7 +87,7 @@ def reply_may_be_text(content_type: Optional[str]) -> bool:
 
 def _line_json(text: str, start: int, end: int) -> Any:
     """One line of `text`, parsed as JSON. Raises ValueError when it is not JSON."""
-    return orjson.loads(text[start:end])
+    return jsonio.loads(text[start:end])
 
 
 def body_holds_canary(text: str, canary: str) -> bool:
@@ -105,7 +105,7 @@ def body_holds_canary(text: str, canary: str) -> bool:
         return False  # nothing is escaped: the text the client reads is the text checked above
     if _JSON_LINE_START.match(text):
         try:
-            return json_holds_canary(orjson.loads(text), canary)
+            return json_holds_canary(jsonio.loads(text), canary)
         except ValueError:
             pass
     lines = chars = 0

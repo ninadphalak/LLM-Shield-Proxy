@@ -50,8 +50,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `/v1/mcp` does not check numbers at all.
 - About 3.3% of random ids of 13 to 19 digits pass the card check. Such an id sent as a number is replaced by a
   string anywhere else, also a `seed` under another provider's path (`options.seed` on the chat route).
-- In a JSON-RPC body on a provider route, a plain `id` and the `method` name are sent as written, whatever they
-  hold: the reply has to carry the same id.
+- In a [JSON-RPC message](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#json-rpc-messages-on-the-provider-routes)
+  on a provider route, the `id` and the `method` name are sent as written in the restorable masking modes, whatever they
+  hold: the reply has to carry the same id. The scan of a message does not read files or documents, does not know a
+  password or a key by the name of its field, does not look for the names of participants in a conversation, and
+  does not use a role's own detection profile.
 - With `ENABLE_DEEP_PAYLOAD_REDACTION=false`, tool definitions a Bedrock Converse request carries
   in `additionalModelRequestFields` are not scanned; those in `toolConfig` are.
 - Tier 1 needs a boundary around a value. A value glued to letters or digits (`ID219-09-9999`,
@@ -83,17 +86,28 @@ reports may add narrower constraints; none should imply a broader assurance than
   - as a short label on the line above, for the number that starts the next line, and with a colon
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
-    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone.
+    `raw`, `formatted` or `digits`, for a string. A JSON number there is not read as a phone;
+  - in the last message of the model before it, for a short answer of the user: "What is your
+    Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
+    ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
+    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    comes after the model has said something else, the requests of a batch, and a conversation sent
+    as one string.
 
   Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them. A number that a word gave away is replaced in
+  Two groups of four digits need the word near them or in that question. A number that a word gave away is replaced in
   every place of the same text. It is not looked up in later messages: a number that was replaced
-  after `phone` in one message and stands without a word in the next one is sent. A phone or card
+  after `phone` in one message and stands without a word in a later one is sent, unless it answers
+  a question as above. A phone or card
   number split over a line break, or a card split over table cells, is sent when no word is near.
   `REDACT_LOOKALIKES=true` covers all of these as 1.12.0 did.
+
+  With such a word, a national number in groups is found too when it starts with 0 and has 9 to 12
+  digits (`Tel: 01 42 68 53 07`, `Tel. 030 901820`, `Mobile: 0412 345 678`). In groups of other
+  sizes than a US number's it is sent when no word goes with it.
 
   In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
@@ -288,10 +302,49 @@ reports may add narrower constraints; none should imply a broader assurance than
   written. A `data:` URI of binary data, an image for example, is forwarded as written too. If
   something is found in the decoded text, the part before the comma loses them.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
-  card-length digit run reaches the provider with that segment replaced. The end user still sees the
-  original link once the response is rehydrated, but a model asked to act on the URL -- a tool call
-  that fetches it -- sees the replaced form. There is no URL entity type: hostnames and ordinary path
-  segments are never rewritten.
+  card-length digit run reaches the provider with that segment replaced. A reply that repeats the
+  link exactly gets the original back. A reply that changes it, or that builds a new URL with a
+  replaced value, shows a placeholder in the URL (see the next item), and a model asked to act on
+  the URL sees the replaced form. There is no URL entity type: hostnames and ordinary path segments are
+  never rewritten.
+- In a reply, a stand-in inside a URL is not restored, because a client that loads or opens the URL
+  sends what is in it to a server the provider chose. What a reader sees there is a placeholder: the
+  tag (`[EMAIL_1]`) or the token (`[ENC_v2_...]`) as it is, and in `SYNTHETIC` mode a marker with the
+  type (`[EMAIL_REDACTED]`, or `[REDACTED]` when the type is not known) in place of the made-up value,
+  so nobody takes that for a real one. A made-up value the model writes in another form, such as
+  `name%40example.com`, is not recognised: it stays as the model wrote it, in a URL and outside. This holds for links, images, HTML and plain text, for
+  whole replies and streams, in every mode that restores. No setting turns it off. A URL is read as
+  `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
+  before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
+  space, line break or tab. One that opens right after a quote or `<` runs to the matching quote or
+  `>`. So a value written right after a URL with no space between them is not restored either, nor is
+  one right after a comment sign (`//Name`). A line of a CSV file with a web address and then a name
+  or an email is the common case. In tool-call arguments the end of the JSON
+  string also ends the URL.
+- The host of a URL is restored when it is an IP address and nothing else, as in
+  `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
+  rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
+- The other exception is a URL the caller sent. The proxy remembers, per session, the URLs of the request
+  in which it replaced a value, as the provider received them: the newest 256, up to 2,048
+  characters each and 65,536 in all. A reply gets the values back in exactly such a URL, when a space,
+  punctuation or an HTML tag follows it. In a stream,
+  the rest of the reply waits while a URL can still become one of these. The URLs are kept with
+  the session: in Redis with `REDIS_URL`, so every replica knows them, else in the memory of the one
+  process. A request without a session id, and `STATELESS_CRYPTO` mode, have no stored session. There
+  only the URLs of the same request count, and `/v1/guard/rehydrate`, which is a request of its own,
+  shows a placeholder in every URL. While an earlier version uses the same Redis, a URL that it
+  received is not known.
+- The rule reads URL text only. An address without a scheme (`www.example.com/...`) or a `mailto:` link
+  is not read as a URL, so values in it are restored. A regular expression written between slashes
+  with a backslash right after the first slash (`/\bName\b/`) reads as a URL, so a value in it shows
+  a placeholder.
+  The arguments of a tool call are restored outside URLs, and a tool that sends them somewhere sends
+  the values.
+- The Envoy `ext_proc` listener reads a streamed reply as raw text, not as events, and does not
+  apply this rule to a URL that goes on from one event to the next. Use the HTTP proxy for streamed
+  replies.
+- A URL is read within one text field. One that starts in one content block or field of a reply and
+  goes on in the next is not seen as one URL.
 - AST mutation preserves valid JSON for supported values, but it can change schema types for some
   array leaves. Schema rewriting does not force a model or provider to echo context fields.
 - Provider adapters cover documented subsets. Tool calls, structured output, multimodal blocks,
@@ -308,7 +361,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   `DEFAULT_UPSTREAM_PROVIDER` is `anthropic`, so for a gateway that speaks the OpenAI format keep
   that setting at `openai`.
 - Values in a system prompt are replaced one way, on purpose. If the model repeats one, the
-  client sees the stand-in, not the original.
+  client sees the stand-in, not the original. With synthetic stand-ins, the default, that is a
+  made-up address or phone number that looks real, so a support address in the prompt reaches the
+  customer as another one. List your own contact details in `REDACTION_ALLOW_VALUES`, or set
+  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, whoever reads the reply can get any value of the
+  system prompt, and a text in a retrieved document can ask the model for one. Use it only
+  when the prompt holds no other person's data.
 - In a successful JSON reply that is not streamed, values are restored in every string, for
   every provider: Cohere, Bedrock and a provider this proxy does not know included. On a method
   other than POST, the reply is restored only when the request body carried values, as before.
@@ -326,7 +384,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   Gemini and Ollama native routes a value cut across two chunks of an array reply stays cut. An
   error reply (status 400 or above) keeps its stand-ins. A streamed reply is restored in the
   known fields of its format only; the items below list them for the native and Responses routes.
-- The streamed reply to a `"jsonrpc": "2.0"` body on a provider route is read like any other
+- The streamed reply to a JSON-RPC message on a provider route is read like any other
   stream, line by line. A value is restored only when its ciphertext (`_ctx_hash_<name>`) comes back
   in the same JSON object, in one event; a line that is not JSON leaves with the replacements. With
   `ENABLE_RESPONSE_PII_REDACTION` on, values are not restored in such a stream: the client gets the
@@ -358,8 +416,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   match the client's own text when a value in the document was replaced by a stand-in of another
   length. In a stream, the results of server tools (web search, web fetch, code execution), MCP
   tool results, `stop_sequence`, and a citation's `url` and other fields are passed on as the
-  provider sent them. In a reply that is not streamed they are restored like every other string,
-  except the sealed `encrypted_index`.
+  provider sent them. In a reply that is not streamed they are restored like every other string
+  (not inside a URL, see above), except the sealed `encrypted_index`.
 - On the OpenAI Responses API, values are restored in message text, refusals, reasoning
   text, function-call arguments, custom tool input, `local_shell_call` commands and
   `output_text`. In a stream, values in other output items, such as the queries of a web or
@@ -372,13 +430,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   four characters or more, because a client that shows the image fetches the address. This needs a
   session that holds a value. A stream holds the text back from the `![` until the address is
   complete, the line ends or 2,048 characters are held. An image longer than 2,048 characters,
-  counted with the values restored, is not checked in a stream. Not checked at all: an image
-  written as `![text][name]` with its address elsewhere, an address in `<` `>`, one that holds a
-  space or has a title after it, an HTML `<img>` tag, an address that does not start with `http://`
-  or `https://` in small letters, a link a person has to click, and replies in the stateless mode.
-  On `/v1/guard/rehydrate/stream`, an image cut between its `!` and its `[` is not checked, because
-  nothing is kept between two calls, and neither is one that is not finished in a step whose `text`
-  and `carry` together have more than 2,048 characters.
+  counted with the values restored, is not checked in a stream. Other written forms of an image and
+  replies in `STATELESS_CRYPTO` mode do not get this replacement: they show a placeholder in the
+  address, as every URL does. The same goes on `/v1/guard/rehydrate/stream` for an image cut between
+  its `!` and its `[`.
+- `/v1/guard/rehydrate/stream` returns the text of an open image or URL as `carry` until it ends. In
+  a step whose `text` and `carry` together have more than 2,048 characters it sends the text, and what
+  comes in a later step is not seen as part of that URL.
 - In a stream, each `data:` line is read on its own and sent on at once. A line that is not JSON
   is handled as text: every stand-in that is whole in it is restored, and with
   `ENABLE_RESPONSE_PII_REDACTION` on it is scanned. An event written over several `data:` lines,

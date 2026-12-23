@@ -45,12 +45,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
-import orjson
+from cachetools import LRUCache
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive
 
 from llm_shield_proxy.api import upstream_io
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines import request_scan
 from llm_shield_proxy.engines.masking import ScrubVault
 from llm_shield_proxy.engines.pii_engine import (
@@ -62,6 +63,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.observability.audit_sink import AuditPersistenceError
 from llm_shield_proxy.security.credentials import match_configured_key
 from llm_shield_proxy.security.egress_guard import (
     EgressPolicyViolationError,
@@ -563,11 +565,16 @@ async def _enforce_key_policy(request: Request, virtual_key: str, authenticated:
     if refused is None:
         return None
     code = JSONRPC_TOOL_FORBIDDEN if refused.status_code == 403 else JSONRPC_UPSTREAM_ERROR
-    message = orjson.loads(bytes(refused.body))["error"]["message"]
+    message = jsonio.loads(bytes(refused.body))["error"]["message"]
     response = _jsonrpc_error_response(None, code, message, status_code=refused.status_code)
     if "retry-after" in refused.headers:
         response.headers["Retry-After"] = refused.headers["retry-after"]
     return response
+
+
+async def _record_event(**event: Any) -> None:
+    """Every audit record this route writes: off the event loop when a durable mode waits for the disk."""
+    await AuditLogger.write_off_loop(functools.partial(AuditLogger.log_security_event, **event))
 
 
 async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) -> bool:
@@ -581,7 +588,7 @@ async def _within_entity_limit(virtual_key_id: str, entities: int, method: str) 
 
     if await blast_radius_limiter.check_blast_radius(virtual_key_id, entities):
         return True
-    AuditLogger.log_security_event(
+    await _record_event(
         event_type="BLAST_RADIUS_EXCEEDED",
         severity="CRITICAL",
         details={"reason": "Data exfiltration threshold exceeded", "method": method, "total_entities_detected": entities},
@@ -601,6 +608,41 @@ def _client_gone_response() -> Response:
     return Response(status_code=499)
 
 
+class _SentWithoutRecord(AuditPersistenceError):
+    """The MCP server failed to answer a call, and the record of that could not be written."""
+
+
+# What `tool_name_for_audit` said of the tool names last used, so that a call to a known tool
+# does not run the detectors again: at most 1,024 names of at most 256 characters. The header
+# rules it uses do not depend on the role. Used on the event loop only.
+_checked_tool_names: LRUCache[str, Tuple[Optional[str], List[str]]] = LRUCache(maxsize=1024)
+
+
+async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: Any, request_id: Optional[str]) -> None:
+    """The record of a tool call that passed every check, before it is sent: when a durable mode
+    cannot write it, the call is not sent. It names the tool as the record of a forbidden one does."""
+    checked = _checked_tool_names.get(tool_name)
+    if checked is None:
+        audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
+        checked = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, audit_name)
+        if any(checked):  # neither: too long, or a detector failed
+            _checked_tool_names[tool_name] = checked
+    named, name_types = checked
+    details: Dict[str, Any] = {
+        "tool_name": named,
+        "method": "tools/call",
+        "applied_role_name": role_name,
+        "request_id": request_id or "n/a",
+    }
+    if name_types:
+        details["tool_name_entity_types"] = name_types
+    elif named is None and len(tool_name) > 256:
+        # Too long to write: which tool ran can still be told.
+        details["tool_name_fingerprint"] = get_virtual_key_id(tool_name)
+        details["tool_name_length"] = len(tool_name)
+    await _record_event(event_type="mcp_tool_allowed", severity="INFO", details=details, virtual_key_id=virtual_key_id)
+
+
 async def _process_single_call(
     item: Any,
     allowed: set,
@@ -611,6 +653,7 @@ async def _process_single_call(
     egress_policy: Dict[str, Any],
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
+    request_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Processes one JSON-RPC 2.0 request object (batch item or the sole top-level request).
 
@@ -658,7 +701,7 @@ async def _process_single_call(
             details: Dict[str, Any] = {"reason": "Tool forbidden for active role", "tool_name": named, "method": method}
             if name_types:
                 details["tool_name_entity_types"] = name_types
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_tool_forbidden",
                 severity="CRITICAL",
                 details=details,
@@ -668,7 +711,7 @@ async def _process_single_call(
     elif _is_fail_closed(allowed):
         # A fail-closed role has no grants at all, so tools/list and resources/read are
         # refused here too rather than reaching the upstream server.
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_method_forbidden",
             severity="CRITICAL",
             details={"reason": "Fail-closed policy denies every method", "method": method},
@@ -676,7 +719,7 @@ async def _process_single_call(
         )
         return _jsonrpc_error(req_id, JSONRPC_TOOL_FORBIDDEN, "Forbidden for active role") if has_id else None
     elif method == "resources/read" and _is_resource_forbidden(params.get("uri"), egress_policy):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_resource_forbidden",
             severity="CRITICAL",
             # The URI itself is caller-shaped and may carry identifiers; log only its form.
@@ -739,7 +782,7 @@ async def _process_single_call(
     try:
         checked = await scan_arguments(params, egress_policy)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -788,7 +831,7 @@ async def _process_single_call(
         if forward_params != params:
             await scan_arguments(forward_params, egress_policy, checked=checked)
     except EgressPolicyViolationError as exc:
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -819,6 +862,9 @@ async def _process_single_call(
     if not await _within_entity_limit(audit_id, scanned.entities, method):
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Data exfiltration threshold exceeded.") if has_id else None
 
+    if method == "tools/call":
+        await _record_allowed_tool(tool_name, audit_id, egress_policy.get("role_name", audit_id), request_id)
+
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
 
     try:
@@ -838,7 +884,7 @@ async def _process_single_call(
             http_client.build_request(
                 "POST",
                 upstream.url,
-                content=orjson.dumps(forward_payload),
+                content=jsonio.dumps(forward_payload),
                 headers={"content-type": "application/json", **upstream.headers},
                 extensions=upstream.extensions,
                 timeout=30.0,
@@ -847,16 +893,19 @@ async def _process_single_call(
             client_receive=client_receive,
         )
         upstream_res.raise_for_status()
-        upstream_json = orjson.loads(upstream_body)
+        upstream_json = jsonio.loads(upstream_body)
     except upstream_io.ClientGone:
         raise  # not an MCP server failure: the gateway ends the whole request
     except Exception as exc:
-        AuditLogger.log_security_event(
-            event_type="mcp_upstream_failure",
-            severity="CRITICAL",
-            details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
-            virtual_key_id=audit_id,
-        )
+        try:
+            await _record_event(
+                event_type="mcp_upstream_failure",
+                severity="CRITICAL",
+                details={"reason": "MCP Upstream Unavailable", "error_type": type(exc).__name__, "method": method},
+                virtual_key_id=audit_id,
+            )
+        except AuditPersistenceError as unwritten:
+            raise _SentWithoutRecord() from unwritten
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "Upstream MCP server unreachable") if has_id else None
 
     if not isinstance(upstream_json, dict):
@@ -923,6 +972,10 @@ async def mcp_gateway(
     # make the worker do no body buffering, parsing, policy lookup or upstream work.
     virtual_key, authenticated = _authenticate_caller(x_shield_virtual_key, authorization)
     if virtual_key is None:
+        from llm_shield_proxy.api.main import _record_refused
+
+        presented = _extract_virtual_key(x_shield_virtual_key, authorization)
+        await _record_refused(request, "" if presented == "anonymous" else presented, 401)
         return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
 
     # Also before the body is read, as on the provider routes.
@@ -934,7 +987,7 @@ async def mcp_gateway(
 
     # Refused before the body is read and before any lookup of the name.
     if settings.AIR_GAPPED_MODE and _names_upstream(x_shield_upstream_url, authenticated):
-        AuditLogger.log_security_event(
+        await _record_event(
             event_type="mcp_egress_policy_violation",
             severity="CRITICAL",
             details={
@@ -962,7 +1015,7 @@ async def mcp_gateway(
         return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: body read timed out", status_code=408)
 
     try:
-        req_data = orjson.loads(raw_body) if raw_body else {}
+        req_data = jsonio.loads(raw_body) if raw_body else {}
     except Exception:
         return _jsonrpc_error_response(None, JSONRPC_PARSE_ERROR, "Parse error: invalid JSON payload")
 
@@ -1002,7 +1055,7 @@ async def mcp_gateway(
         try:
             upstream = await resolve_pinned_target(upstream_url, egress_policy, operator_set=operator_set)
         except EgressPolicyViolationError as exc:
-            AuditLogger.log_security_event(
+            await _record_event(
                 event_type="mcp_egress_policy_violation",
                 severity="CRITICAL",
                 details={
@@ -1046,10 +1099,23 @@ async def mcp_gateway(
         responses = []
         try:
             for item in req_data:
-                resp = await _process_single_call(
-                    item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-                    client_receive=request.receive,
-                )
+                try:
+                    resp = await _process_single_call(
+                        item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+                        client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
+                    )
+                except AuditPersistenceError as unwritten:
+                    # Only this call fails: an HTTP 500 for the batch would lose the results of
+                    # the calls that ran, and the client would send those again.
+                    logger.error("MCP batch: the audit record of a call was not written, so the call failed")
+                    resp = None
+                    if isinstance(item, dict) and "id" in item:
+                        outcome = (
+                            "The call was sent and may have run" if isinstance(unwritten, _SentWithoutRecord)
+                            else "The call was not sent"
+                        )
+                        message = f"The audit record of this call could not be written. {outcome}."
+                        resp = _jsonrpc_error(item["id"], JSONRPC_UPSTREAM_ERROR, message)
                 if resp is not None:
                     responses.append(resp)
         except ScanBudgetExceeded as budget_error:
@@ -1067,7 +1133,7 @@ async def mcp_gateway(
     try:
         resp = await _process_single_call(
             req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
-            client_receive=request.receive,
+            client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)

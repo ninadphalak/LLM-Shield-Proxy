@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -534,6 +535,11 @@ class Vault:
     Thread-safe and supports multi-tenant namespace isolation.
     """
 
+    # Whether the text this restores is JSON text, where an escape or a quote can end a URL.
+    json_text: bool = False
+    # Text sent before every text that `rehydrate` gets: a URL that is still open.
+    sent_url: str = ""
+
     def __init__(
         self,
         tenant_id: str = "default",
@@ -579,6 +585,10 @@ class Vault:
         self._value_lengths: Dict[str, set[int]] = {}
         self._values_map: Optional[Dict[str, str]] = None
         self._values_seen: int = 0
+        # The caller's URLs, inside which a reply gets its values (see reply_urls).
+        self.own_urls = OwnUrls()
+        # The type of each value, by its stand-in, for the marker a URL shows.
+        self._token_types: Dict[str, str] = {}
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -804,6 +814,7 @@ class Vault:
             # restored there: a confirmation of the application's text.
             self._check_capacity()
             token = self._allocate(original_val, entity_type, one_way=False)
+            self._token_types[token] = entity_type
             self._register_restorable(original_val, token)
 
         self._saved()
@@ -839,6 +850,7 @@ class Vault:
                 "token_to_original": dict(self.token_to_original),
                 "one_way_original_to_token": dict(self.one_way_original_to_token),
                 "type_counters": dict(self.type_counters),
+                "token_types": dict(self._token_types),
                 "max_token_length": self.max_token_length,
             }
 
@@ -850,7 +862,19 @@ class Vault:
             self.one_way_original_to_token = state.get("one_way_original_to_token", {})
             self._one_way_tokens = set(self.one_way_original_to_token.values())
             self.type_counters = state.get("type_counters", {})
+            self._token_types = state.get("token_types", {})
             self.max_token_length = state.get("max_token_length", 0)
+
+    def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
+        """The caller sent URLs not remembered before. For a store that shares vaults."""
+
+    def _in_a_url(self, token: str) -> str:
+        """What a URL shows for a stand-in that is not restored: a tag as it is, and a marker for
+        a made-up value, which a reader would take for a real one."""
+        if token[0] == "[" and token[-1] == "]":
+            return token
+        entity_type = self._token_types.get(token)
+        return f"[{entity_type}_REDACTED]" if entity_type else "[REDACTED]"
 
     def _is_word_char(self, c: str) -> bool:
         """Determines if character is an alphanumeric word character, including NFKC normalized Unicode."""
@@ -931,7 +955,7 @@ class Vault:
         """
         if not text or not self.token_to_original:
             return text
-        restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes)
+        restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes, self.sent_url)
         result = restored + text[consumed:]
         if retention_length == 0:
             result = self.block_image_exfiltration(result)
@@ -943,6 +967,8 @@ class Vault:
         retention_length: int = 0,
         max_output_bytes: Optional[int] = None,
         preceding: str = "",
+        more: bool = False,
+        in_urls: bool = False,
     ) -> Tuple[str, int]:
         """Restores the start of `text` and says how much of it was read.
 
@@ -958,6 +984,12 @@ class Vault:
         A stand-in that would end inside the trailing `retention_length` characters stops
         the read where it starts, so a stream never emits part of a stand-in; without one,
         the read stops where those characters begin.
+
+        A stand-in inside a URL is not restored, unless the caller sent that URL or it is an IP
+        address and the whole host (see `reply_urls` and `_in_a_url`).
+        `more` says that text can follow. Then the read also stops at a stand-in in a URL that
+        is not complete and can still be one the caller sent. `in_urls` restores in every URL, to
+        look at the result.
 
         The cost is the length of `text` times at most the length of the longest stand-in,
         whatever the number of stand-ins the vault holds.
@@ -998,6 +1030,7 @@ class Vault:
         stop += skipped
         pieces: list[str] = []
         last = skipped  # text[skipped:last] is covered by pieces
+        urls: Optional[ReplyUrls] = None
         for pos in starts:
             if pos < last:
                 continue  # inside the stand-in just replaced
@@ -1028,9 +1061,19 @@ class Vault:
                 # Reaches into the held end: leave it, and all after it, for later.
                 stop = pos
                 break
-
+            if urls is None:
+                urls = ReplyUrls(text, self.json_text)
             token = text[pos:match_end]
             original = tokens[token]
+            if not in_urls and (url := urls.around(pos)):
+                address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
+                host = address_is_host(text, url, (pos, match_end), original)
+                if more and url[1] == length and (host is None or self.own_urls.may_hold(address)):
+                    stop = pos
+                    break
+                if host is False and not self.own_urls.holds(address):
+                    original = self._in_a_url(token)
+
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)
                 if projected_characters > max_output_bytes:
@@ -1056,11 +1099,14 @@ class Vault:
         return "".join(pieces), end - skipped
 
     def _holds_a_value(self, address: str) -> bool:
-        """Whether `address` contains a value of four characters or more.
+        """Whether `address` contains a value of four characters or more, or the stand-in of one.
 
         The cost depends on the length of the address, not on how many values the vault holds:
         only a few values are looked for one by one.
         """
+        if "REDACTED]" in address:  # the marker of one (see `_in_a_url`)
+            return True
+        address = self.restore_prefix(address, in_urls=True)[0]
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
@@ -1344,6 +1390,8 @@ class VaultStore:
 #   t:<token>  -> "<r|w>:<entity type>:<value>". The claim, written with HSETNX, so
 #                 exactly one value ever owns a token. r = restorable, w = one-way.
 #   c:<type>   -> last structural-tag number handed out for that entity type (HINCRBY).
+#   u:<url>    -> when the caller sent this URL (see reply_urls.OwnUrls). A
+#                 version that does not know the field leaves it alone.
 #   n          -> entries in the session (restorable and one-way), counted atomically
 #                 with HINCRBY before a claim is written. VAULT_MAX_ENTRIES_PER_SESSION is
 #                 enforced against this count, so it holds across requests and replicas.
@@ -1368,6 +1416,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     different values is restored by neither and never handed out again.
     """
     claimed: Dict[str, Tuple[str, str]] = {}
+    token_types: Dict[str, str] = {}
     minted: Dict[str, int] = {}
     numbering: Dict[str, int] = {}
     if isinstance(fields, dict):
@@ -1381,6 +1430,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                 # would match everywhere in every reply.
                 if len(parts) == 3 and parts[0] in ("r", "w") and rest and parts[2]:
                     claimed[rest] = (parts[0], parts[2])
+                    token_types[rest] = parts[1]
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
             elif prefix == "c":
                 try:
@@ -1437,6 +1487,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
         "token_to_original": token_to_original,
         "one_way_original_to_token": one_way,
         "type_counters": type_counters,
+        "token_types": token_types,
         "max_token_length": max((len(t) for t in token_to_original), default=0),
     }
     seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
@@ -1508,6 +1559,18 @@ class RedisVault(Vault):
         self._client = client
         self._redis_key = redis_key
         self._ttl = ttl
+
+    def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
+        try:
+            with self._client.pipeline(transaction=False) as pipe:
+                pipe.hset(self._redis_key, mapping={"u:" + url: time.time_ns() for url in new})
+                if dropped:
+                    pipe.hdel(self._redis_key, *("u:" + url for url in dropped))
+                pipe.expire(self._redis_key, self._ttl)
+                pipe.execute()
+        except Exception as exc:  # noqa: BLE001
+            # Without them a later reply shows a placeholder in these URLs. Type name only.
+            logger.warning("The URLs of a request were not stored (%s)", type(exc).__name__)
 
     def _claim(self, token: str, claim: str) -> Optional[str]:
         """Claims `token` for `claim` ("<r|w>:<type>:<value>").
@@ -1631,6 +1694,8 @@ class RedisVaultStore:
         vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
         vault.load_state(state)
         vault._reserved_tokens = reserved
+        sent = {n[2:]: str(at) for n, at in (fields or {}).items() if isinstance(n, str) and n.startswith("u:")}
+        vault.own_urls.add(sorted(sent, key=lambda url: (len(sent[url]), sent[url])))
         vault.max_entries = _session_entry_cap()
         # The first 1.8.0 load of a session starts the count at the entries already held,
         # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.

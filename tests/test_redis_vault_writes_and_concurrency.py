@@ -22,6 +22,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import RedisVaultStore
 from tests.fake_redis import FakeRedisServer
 
@@ -435,3 +436,47 @@ async def test_one_new_value_sent_by_two_vaults_at_once_counts_once_in_total(red
     assert _emails_counted() - before == 1
     # Both calls hold the same placeholder for the value.
     assert first.result().json()["texts"][0].split(" ", 1)[1] == second.json()["texts"][0].split(" ", 1)[1]
+
+
+# -- the URLs a caller sent -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["STRUCTURAL_TAG", "SYNTHETIC"])
+def test_guard_gives_the_callers_own_url_back_through_redis(redis_backed, mode):
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer vk-guard", "X-Session-ID": f"guard-url-{mode}", "X-Shield-Masking-Mode": mode}
+    page = f"see https://crm.example/c/{ALICE} ok"
+    masked = client.post("/v1/guard/redact", headers=headers, json={"texts": [page]}).json()["texts"][0]
+    assert_absent(ALICE, masked)
+    other = masked.replace("/c/", "/other/")
+    texts = client.post("/v1/guard/rehydrate", headers=headers, json={"texts": [masked, other]}).json()["texts"]
+    assert texts[0] == page
+    assert_absent(ALICE, texts[1])
+    step = {"text": masked, "carry": "", "final": True}
+    assert client.post("/v1/guard/rehydrate/stream", headers=headers, json=step).json()["text"] == page
+    if mode == "SYNTHETIC":
+        assert texts[1] == "see https://crm.example/other/[EMAIL_REDACTED] ok"
+
+
+def test_the_stored_urls_are_bounded_and_live_as_long_as_the_session(server):
+    vault = _store(server).get_vault("urls", "tenant")
+    token = vault.get_or_create_token(ALICE, "EMAIL")
+    key = next(key for key in server.hashes)
+    for number in range(400):
+        note_own_urls(_store(server).get_vault("urls", "tenant") if number % 50 == 0 else vault, "", f"https://a.example/{number}/{token}")
+    stored = [name for name in server.hashes[key] if name.startswith("u:")]
+    assert 200 < len(stored) <= 256 + 8 and sum(map(len, stored)) <= 66 * 1024
+    assert server.ttl(key) > 0
+    loaded = _store(server).get_vault("urls", "tenant")
+    assert loaded.own_urls.holds(f"https://a.example/399/{token}")
+    assert not loaded.own_urls.holds(f"https://a.example/1/{token}")
+    assert_restores(loaded, token, ALICE)
+
+
+def test_urls_that_cannot_be_stored_do_not_fail_the_request(server, monkeypatch, caplog):
+    vault = _store(server).get_vault("urls-down", "tenant")
+    token = vault.get_or_create_token(ALICE, "EMAIL")
+    monkeypatch.setattr(vault, "_client", None)
+    note_own_urls(vault, "", f"https://a.example/{token}")
+    assert "not stored" in caplog.text and token not in caplog.text
+    assert vault.rehydrate(f"https://a.example/{token}") == f"https://a.example/{ALICE}"
