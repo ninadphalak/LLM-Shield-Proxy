@@ -155,18 +155,25 @@ def _role_problems(role: Dict[Any, Any], *, shown: int) -> List[str]:
     return problems
 
 
+def _needs_hmac_secret(role: Dict[Any, Any]) -> bool:
+    """The role's own masking mode is HMAC, and the role does not hold the secret that mode needs."""
+    mode = role.get("enforced_masking_mode") or role.get("ENFORCED_MASKING_MODE") or role.get("SHIELD_DEFAULT_MASKING_MODE")
+    return str(mode).upper() == "HMAC" and not role.get("SHIELD_WATERMARK_SECRET")
+
+
 def _found(problems: List[str]) -> str:
     more = len(problems) - _MAX_SHOWN_ENTRIES
     return "; ".join(problems[:_MAX_SHOWN_ENTRIES]) + (f"; and {more} more" if more > 0 else "")
 
 
-def read_policies(path: str, *, fail_closed: bool) -> PolicyFile:
+def read_policies(path: str, *, fail_closed: bool, hmac_secret: bool = True) -> PolicyFile:
     """The policies in the file at `path`.
 
     A key whose role is not defined, or that has none, is left out of the map, so it is an unmapped key. That is
     an error where an unmapped key is served (`default_role`, or `fail_closed` off), because
     the key would get other permissions than its role's. Where an unmapped key is refused, it
-    is a warning. An undefined `default_role` follows the same rule.
+    is a warning. An undefined `default_role` follows the same rule. `hmac_secret` says whether
+    SHIELD_WATERMARK_SECRET is set for every role: without it a role in HMAC mode is an error.
     """
     try:
         with open(path, "rb") as f:
@@ -192,6 +199,8 @@ def read_policies(path: str, *, fail_closed: bool) -> PolicyFile:
             raise PolicyFileError(f"entry {position} under 'roles' is not a mapping of settings")
         if role:
             problems = _role_problems(role, shown=_MAX_SHOWN_ENTRIES - len(wrong))
+            if not hmac_secret and _needs_hmac_secret(role):
+                problems.append("its masking mode is HMAC, which needs SHIELD_WATERMARK_SECRET to be set")
             wrong += [f"entry {position} under 'roles': {problem}" for problem in problems]
     if wrong:
         raise PolicyFileError(_found(wrong))
