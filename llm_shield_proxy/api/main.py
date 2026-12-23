@@ -41,6 +41,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_empty_at_startup
@@ -787,11 +788,11 @@ def apply_security_headers(response: Response, request_id: Optional[str] = None)
 async def security_and_tracing_middleware(request: Request, call_next: Any) -> Response:
     """Attach request IDs and enterprise security headers."""
     if app_state.is_draining:
-        return JSONResponse(
+        return _with_cors(request, JSONResponse(
             status_code=429,
             content={"error": {"message": "Service Unavailable: Pod Draining", "type": "server_error"}},
             headers={"Retry-After": "5"}
-        )
+        ))
 
     with app_state.active_requests_lock:
         app_state.active_requests += 1
@@ -805,7 +806,7 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
         with request_scan_budget():
             response: Response = await call_next(request)
-        return apply_security_headers(response, request_id)
+        return _with_cors(request, apply_security_headers(response, request_id))
     finally:
         # Lock prevents TOCTOU race on `active_requests` during drain.
         with app_state.active_requests_lock:
@@ -828,6 +829,17 @@ def _route_paths(routes: Any) -> Iterator[str]:
 def _fixed_paths() -> frozenset:
     """The app's route paths without a parameter (`/health`): written as sent in log lines."""
     return frozenset(path for path in _route_paths(app.routes) if "{" not in path)
+
+
+@functools.lru_cache(maxsize=1)
+def _own_pages() -> frozenset:
+    """The app's fixed paths outside its two client APIs: metrics, health, docs, audit key, webhook."""
+    return frozenset(p for p in _fixed_paths() if p != "/v1/mcp" and not p.startswith("/v1/guard/"))
+
+
+def _with_cors(request: Request, response: Response) -> Response:
+    """CORS headers for the routes a client calls with a key, never for the proxy's own pages."""
+    return apply_cors_headers(request, response, _own_pages())
 
 
 # The ASGI server's access line names the request target as sent; it is written scanned.
@@ -877,7 +889,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         content={"error": {"message": "Internal Server Error", "type": "server_error"}},
     )
     # Don't echo placeholder request ID.
-    return apply_security_headers(response, request_id if request_id != "n/a" else None)
+    return _with_cors(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
 try:
@@ -922,8 +934,6 @@ _UPSTREAM_ERROR_MAX_MESSAGE_CHARS = 512
 # this prefix can appear in it, and a 64 KiB HTML error page never reaches the detectors.
 _UPSTREAM_ERROR_MAX_SCRUB_CHARS = 2048
 _CREDENTIAL_HEADERS = KEY_HEADERS
-# A browser client may send its key in any of the key headers.
-_CORS_ALLOW_HEADERS = ", ".join(("Authorization", "Content-Type", *KEY_HEADERS[1:], "x-session-id"))
 
 
 def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
@@ -1878,26 +1888,7 @@ async def _proxy_catch_all_internal(
 
     # CORS Preflight
     if request.method == "OPTIONS":
-        origin = request.headers.get("origin", "")
-        allowed_origins = {o.strip() for o in settings.CORS_ALLOWED_ORIGINS.split(",") if o.strip()}
-        if "*" in allowed_origins:
-            allow_origin = "*"
-        elif origin and origin in allowed_origins:
-            allow_origin = origin
-        else:
-            # Strict-by-default: invalid origins get `null`.
-            allow_origin = "null"
-
-        return Response(
-            status_code=204,
-            headers={
-                "Access-Control-Allow-Origin": allow_origin,
-                "Vary": "Origin",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS, PUT, DELETE",
-                "Access-Control-Allow-Headers": _CORS_ALLOW_HEADERS,
-                "Access-Control-Max-Age": "86400",
-            },
-        )
+        return preflight_response(request)
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
@@ -3219,8 +3210,13 @@ _DROPPED_REPLY_HEADERS = _FRAMING_HEADERS | file_upload.PROVIDER_UPLOAD_URL_HEAD
 
 
 def _without_framing_headers(upstream_headers: Any) -> Dict[str, str]:
-    """The provider's response headers minus its wire encoding and any upload address."""
-    return {name: value for name, value in upstream_headers.items() if name.lower() not in _DROPPED_REPLY_HEADERS}
+    """The provider's response headers minus its wire encoding, any upload address and its CORS
+    answer (`access-control-*`): which pages may read a reply is the proxy's to say, set or not."""
+    return {
+        name: value
+        for name, value in upstream_headers.items()
+        if name.lower() not in _DROPPED_REPLY_HEADERS and not name.lower().startswith("access-control-")
+    }
 
 
 def _append_watermark(res: Dict[str, Any], watermark_text: str) -> None:
