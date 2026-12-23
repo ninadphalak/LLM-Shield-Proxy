@@ -316,6 +316,30 @@ _PHONE_EXTENSION = r" ?(?:[xX]|[eE][xX][tT]\.?|[eE]xtension) ?\d{1,6}"
 # Tier 1 Pre-Compiled Regex Patterns, as in 1.8.0. A format added since is a pattern of its
 # own in _TIER1_ADDED_FORMATS below, next to these rather than a new branch inside one of
 # them (see TIER1_PATTERNS).
+class _Linear:
+    """A pattern that reads each part of the text once.
+
+    `regex` also takes a part of the text in which no match can start. Such a match has no
+    group 1 and is dropped.
+    Acts as the compiled pattern for the calls the engine makes.
+    """
+
+    __slots__ = ("regex", "pattern", "flags")
+
+    def __init__(self, regex: re.Pattern[str]) -> None:
+        self.regex, self.pattern, self.flags = regex, regex.pattern, regex.flags
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return (match for match in self.regex.finditer(text) if match.group(1) is not None)
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        return next(self.finditer(text), None)
+
+    def match(self, text: str, pos: int = 0) -> Optional[re.Match[str]]:
+        match = self.regex.match(text, pos)
+        return match if match is not None and match.group(1) is not None else None
+
+
 _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     (
         # The repetition limits stop a denial of service.
@@ -376,14 +400,13 @@ _TIER1_BASE_PATTERNS: List[Tuple[str, Any]] = [
     ),
     (
         "SSH_PRIVATE_KEY",
-        re.compile(r"-----BEGIN.*?PRIVATE KEY-----", re.DOTALL),
+        _Linear(re.compile(r"-----BEGIN(?:.*?(PRIVATE KEY-----)|.*)", re.DOTALL)),
     ),
     (
         "JWT_TOKEN",
-        re.compile(
-            _ASCII_LEFT_BOUNDARY
-            + r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]*"
-            + _ASCII_RIGHT_BOUNDARY
+        # The last part takes every character that the right boundary forbids.
+        _Linear(
+            re.compile(_ASCII_LEFT_BOUNDARY + r"ey[A-Za-z0-9-_=]++(?:\.[A-Za-z0-9-_=]++(\.)[A-Za-z0-9-_.+/=]*+)?")
         ),
     ),
     ("MRN", re.compile(_ASCII_LEFT_BOUNDARY + r"\d{3}-\d{2}-\d{2}[A-Za-z0-9]" + _ASCII_RIGHT_BOUNDARY)),
@@ -574,7 +597,7 @@ def _escape_aware(pattern: Any) -> Any:
     built-in pattern: a compiled pattern compares equal to one compiled from the same text, so
     the copies a reload of the custom patterns makes (tier1_patterns) add none.
     """
-    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked)):
+    if not isinstance(pattern, (re.Pattern, _Anchored, _Checked, _Linear)):
         return pattern
     twin = _ESCAPE_AWARE_TWINS.get(pattern)
     if twin is None:
@@ -584,6 +607,9 @@ def _escape_aware(pattern: Any) -> Any:
         elif isinstance(pattern, _Anchored):
             full = _escape_aware(pattern.full)
             twin = pattern if full is pattern.full else _Anchored(full, pattern.needs, pattern.anchor, pattern.back)
+        elif isinstance(pattern, _Linear):
+            regex = _escape_aware(pattern.regex)
+            twin = pattern if regex is pattern.regex else _Linear(regex)
         else:
             source = pattern.pattern
             for old, new in _ESCAPE_AWARE_REWRITES:
@@ -611,6 +637,9 @@ def _on_an_escape(pattern: Any) -> Any:
                 form, pattern.needs, _checked_past_the_escape(pattern.check), pattern.gate
             )
         return _ON_AN_ESCAPE_FORMS[pattern]
+    if isinstance(pattern, _Linear):
+        form = _on_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _ON_AN_ESCAPE_FORMS:
@@ -662,6 +691,9 @@ def _after_an_escape(pattern: Any) -> Any:
     pattern that _escape_aware leaves as it is, a custom (RE2) pattern included. Cached as
     _escape_aware is.
     """
+    if isinstance(pattern, _Linear):
+        form = _after_an_escape(pattern.regex)
+        return None if form is None else _Linear(form)
     if not isinstance(pattern, re.Pattern):
         return None
     if pattern not in _AFTER_AN_ESCAPE_FORMS:
@@ -1916,7 +1948,8 @@ _BYTES_KEYS: frozenset[str] = frozenset(
 )
 
 # A query pair of a URL, for the signed parameters a reference scan leaves alone.
-_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*)=([^&#]*)")
+# A name with no "=" is taken too, without a value, so that it is read once.
+_URL_QUERY_PAIR = re.compile(r"[?&]([^=&#]*+)(?:=([^&#]*+))?")
 
 # A canonical UUID (8-4-4-4-12 hex digits). When its first three groups are all digits, the
 # card pattern reads them as a card number written 8-4-4, and some of those also pass the
@@ -4338,20 +4371,24 @@ class PIIEngine:
             signed = [
                 pair.span(2)
                 for pair in _URL_QUERY_PAIR.finditer(working)
-                if unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
+                if pair.group(2) is not None and unquote(pair.group(1)).lower() in SIGNED_URL_PARAMETERS
             ]
+            # The values are in order and apart: only the last that starts before the span ends can meet it.
+            starts = [start for start, _end in signed]
             spans = [
                 span
                 for span in spans
                 if span[2] not in URL_CREDENTIAL_ENTITIES
-                and not any(start < span[1] and span[0] < end for start, end in signed)
+                and not ((before := bisect.bisect_left(starts, span[1])) and signed[before - 1][1] > span[0])
             ]
         result = value
         if spans:
             mint = _token_minter(vault, restorable)
-            result = working
+            pieces, rest = [], len(working)
             for start, end, entity_type, matched_text in reversed(spans):
-                result = result[:start] + mint(matched_text, entity_type) + result[end:]
+                pieces += [working[end:rest], mint(matched_text, entity_type)]
+                rest = start
+            result = working[:rest] + "".join(reversed(pieces))
         if memo is not None:
             memo[(value, restorable, url)] = result
         return result
