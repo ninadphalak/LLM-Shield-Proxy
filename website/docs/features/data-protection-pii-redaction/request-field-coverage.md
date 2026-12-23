@@ -242,6 +242,12 @@ digits pass that check too. Timestamps do not. To send such an id unchanged, lis
 `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. That has no effect inside an Anthropic `tool_use` input or
 in the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider-routes).
 
+Some fields hold JSON as text, such as the `arguments` of a tool call or a tool result. A number in such
+a text is found as in any text, for example by the name of its field (`{"customer_id": 5550132}`). The
+text stays valid JSON: a made-up number is written as a number, and any other stand-in as a JSON string
+(`{"customer_id": "[PHONE_1]"}`). When a tag in a tool call of the model is restored, the value is a JSON
+string there too.
+
 In a request body, a number is left as sent only at the places the request format of the route defines. The
 format comes from the path the client called, never from the body. The places of one format apply on that
 format's routes only: a setting of another provider in a chat body is data. On a route that is not in this

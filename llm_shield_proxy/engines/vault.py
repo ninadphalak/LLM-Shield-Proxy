@@ -288,7 +288,12 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
         for i, c in separators:
             candidate = candidate[:i] + c + candidate[i:]
         if number:
-            unusable = _looks_like_card(drawn) or _SSN_SHAPE.fullmatch(candidate) is not None
+            # No zero at the start that the original does not have: 0123456 is no JSON number.
+            unusable = (
+                _looks_like_card(drawn)
+                or _SSN_SHAPE.fullmatch(candidate) is not None
+                or (drawn[0] == "0" and original[0] != "0")
+            )
         else:
             unusable = drawn.isdigit() or (drawn.isalpha() and not original.isalpha())
         if candidate != original and not unusable:
@@ -1068,6 +1073,12 @@ class Vault:
                     break
                 if host is False and not self.own_urls.holds(address):
                     original = self._in_a_url(token)
+                    if original != token and any(map(str.isspace, token)):
+                        # A made-up name with a space ended the URL there. The marker does it too.
+                        if more and match_end == length:
+                            stop = pos
+                            break
+                        original += "" if text[match_end : match_end + 1].strip() == "" else " "
 
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)
