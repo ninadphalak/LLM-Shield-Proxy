@@ -159,7 +159,7 @@ def test_a_sound_policies_file_is_in_force_from_the_first_request(app_dir, stub)
         assert [_chat(port, k) for k in (KEY_ONE, KEY_TWO, "other-key")] == [413, 200, 403]
     finally:
         output = _stop(proc)
-    assert not _lines_naming(output, "Policies file"), output[-3000:]
+    assert not _lines_naming(output, "Policies file", str(app_dir / "policies.yaml")), output[-3000:]
 
 
 @pytest.mark.parametrize("path", ["policies.yaml", ""])

@@ -34,7 +34,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import unquote
 
 import orjson
@@ -61,9 +61,14 @@ from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_qu
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
-from llm_shield_proxy.engines.vault import VaultEntryLimitExceeded, counting_new_values, vault_entry_limit_message
+from llm_shield_proxy.engines.vault import (
+    VaultEntryLimitExceeded,
+    counting_new_values,
+    counting_replaced_values,
+    vault_entry_limit_message,
+)
 from llm_shield_proxy.observability.audit import AuditLogger
-from llm_shield_proxy.security.circuit_breaker import request_digests
+from llm_shield_proxy.security.circuit_breaker import request_step
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +203,9 @@ class ScannedRequest:
     findings: List[Any] = field(default_factory=list)
     # Values replaced in the body (0 for the FAIL_OPEN fallback, which cannot count).
     entities: int = 0
+    # The provider routes: values replaced in this request's body, by type, for its audit
+    # record. A value an earlier request of the session stored counts too.
+    replaced_values: Dict[str, int] = field(default_factory=dict)
     # The guard route: values this call stored as new in the session, by type, as the
     # store answered (distinct values of the call for vaults that store nothing).
     new_values: Dict[str, int] = field(default_factory=dict)
@@ -205,9 +213,9 @@ class ScannedRequest:
     cipher: Any = None
     # True when the body went out through FAIL_OPEN's text-level fallback pass.
     fail_open_fallback: bool = False
-    # The agent breaker's keyed digests (tool calls, whole body) of a POST object body as
-    # received, made before any value was replaced; None when not asked for or too short.
-    breaker_digests: Optional[Tuple[str, str]] = None
+    # The agent breaker's keyed digest of the agent step a POST object body is, as received,
+    # made before any value was replaced; "" when not asked for or no agent step.
+    breaker_step: str = ""
 
 
 def profile_for(virtual_key_id: str, role: Optional[Dict[str, Any]]) -> CompiledProfile:
@@ -585,13 +593,13 @@ def _scan_catch_all_body(
         if isinstance(payload, dict):
             # The breaker compares requests as received: a value replaced by the same token
             # (SCRUB) or by a random one (STATELESS_CRYPTO) must not merge or split steps.
-            # Only keyed digests leave the entry.
-            digests = request_digests(payload, breaker_key) if breaker_key is not None else None
+            # Only a keyed digest leaves the entry.
+            step = request_step(payload, breaker_key) if breaker_key is not None else ""
             scanned = _scan_post_object(
                 payload, vault, profile, virtual_key_id, request_id, session_id, masking_mode, client_format,
                 body_format,
             )
-            scanned.breaker_digests = digests
+            scanned.breaker_step = step
             return scanned
         # A JSON root that is not an object: scanned like the same body on any other method.
         return _scan_json_value(
@@ -661,6 +669,19 @@ def _scan_ext_proc_body(
 
 # JSON-RPC 2.0 "Invalid params".
 JSONRPC_INVALID_PARAMS = -32602
+
+
+@functools.lru_cache(maxsize=1024)
+def may_name_role(name: str, keys: FrozenSet[str]) -> bool:
+    """Whether an audit record may write this role name: not long, none of `keys` in it, and
+    nothing the header rules find."""
+    if len(name) > 128 or name.startswith("sk-") or any(key in name for key in keys):
+        return False
+    try:
+        with request_scan_budget(separate=True):
+            return not identifier_entities(name)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def tool_name_for_audit(name: Any) -> Tuple[Optional[str], List[str]]:
@@ -880,20 +901,22 @@ def scan_request_sync(
                 )
                 findings.extend(header_findings)
             if route == ROUTE_CATCH_ALL and raw_body is not None:
-                scanned = _scan_catch_all_body(
-                    method,
-                    raw_body,
-                    vault,
-                    profile,
-                    virtual_key_id,
-                    request_id,
-                    session_id,
-                    masking_mode,
-                    client_format,
-                    breaker_key,
-                    # The path as the client sent it, never a word of the body.
-                    request_format(path),
-                )
+                with counting_replaced_values() as replaced_values:
+                    scanned = _scan_catch_all_body(
+                        method,
+                        raw_body,
+                        vault,
+                        profile,
+                        virtual_key_id,
+                        request_id,
+                        session_id,
+                        masking_mode,
+                        client_format,
+                        breaker_key,
+                        # The path as the client sent it, never a word of the body.
+                        request_format(path),
+                    )
+                scanned.replaced_values = replaced_values
             else:
                 scanned = ScannedRequest(route=route, method=method)
         except RequestRefused as refusal:
