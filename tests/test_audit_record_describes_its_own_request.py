@@ -98,6 +98,16 @@ def _ask(text: Any, path: str = "/v1/chat/completions", key: str = MAPPED, sessi
     return response
 
 
+def _said(reply: httpx.Response, stream: bool) -> str:
+    """The reply's text. A stream may hold back the start of a stand-in, so its pieces are joined."""
+    if not stream:
+        body = reply.json()
+        return body["content"][0]["text"] if "content" in body else body["choices"][0]["message"]["content"]
+    events = [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: {")]
+    deltas = [event["delta"] if "delta" in event else event["choices"][0]["delta"] for event in events]
+    return "".join(delta.get("text") or delta.get("content") or "" for delta in deltas)
+
+
 @pytest.fixture(params=["memory", "redis"])
 def store(request, monkeypatch):
     from llm_shield_proxy.api import main
@@ -119,7 +129,7 @@ def test_a_later_request_without_personal_data_counts_zero(httpx_mock, audit_fil
     session, before = uuid.uuid4().hex, _counted()
     for text in (f"mail {ANA}", "just text", "more text", "the last text"):
         reply = _ask(text, path, session=session, stream=stream, X_Shield_Masking_Mode=mode)
-        assert mode == "SCRUB" or text.split()[-1] in reply.text
+        assert mode == "SCRUB" or _said(reply, stream) == text
     records = _records(audit_file)
     assert [r["total_entities_redacted"] for r in records] == [1, 0, 0, 0]
     assert [r["entity_breakdown"] for r in records] == [{"EMAIL": 1}, {}, {}, {}]
