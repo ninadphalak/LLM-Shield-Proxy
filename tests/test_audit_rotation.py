@@ -3,6 +3,7 @@ and what each command says when a file was removed, cut, reordered or mixed."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -27,6 +28,7 @@ STATE = ("_durability", "_durable_sink", "_last_hash", "_sequence", "_chain_id",
 def _in_tmp_with_audit_state(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(demo, "_quiet_logging", lambda *a, **k: None)
+    monkeypatch.setattr(AuditLogger, "_access_refused", audit._AccessRefusedLimit())
     for name in STATE:
         monkeypatch.setattr(AuditLogger, name, getattr(AuditLogger, name))
     for name in ("_AUDIT_SIGNING_KEY", "_AUDIT_PUBLIC_KEY_FINGERPRINT"):
@@ -131,6 +133,27 @@ def test_two_rotations_verify_together_and_one_by_one(capsys):
     assert _checkpoint_verify("all.json", second, first) == 0
     assert json.loads(Path("all.json").read_text())["total_chains"] == 1
     assert "match the checkpoint" in _said(capsys)
+
+
+def test_rotation_across_a_refused_key_and_a_policy_change():
+    _start("a.jsonl")
+    asyncio.run(AuditLogger.log_access_refused("/v1/mcp", "unknown_key", 401, "k-1", "r-1"))
+    os.replace("a.jsonl", "a-1.jsonl")
+    AuditLogger.log_policy_changed("1" * 64, "2" * 64)
+    os.replace("a.jsonl", "a-2.jsonl")
+    asyncio.run(AuditLogger.log_access_refused("/v1/mcp", "unknown_key", 401, "k-2", "r-2"))
+    _start("a.jsonl", "new")
+
+    files = ["a-1.jsonl", "a-2.jsonl", "a.jsonl"]
+    assert [record["event"] for name in files for record in _records(name)] == [
+        "PROXY_STARTUP", "ACCESS_REFUSED", "POLICY_CHANGED", "ACCESS_REFUSED", "PROXY_RESUME",
+    ]  # fmt: skip
+    assert _verify(*files, keys=("audit", "new")) == 0
+    assert _checkpoint("cp1.json", files[0]) == 0
+    assert _verify(files[1], extra=_from("cp1.json")) == 0
+    assert _checkpoint("cp2.json", files[1], extra=("--previous-checkpoint", "cp1.json")) == 0
+    assert _verify(files[2], keys=("audit", "new"), extra=_from("cp2.json")) == 0
+    assert _verify(files[0], files[2], keys=("audit", "new")) == 1
 
 
 def test_copytruncate_keeps_the_chain():
