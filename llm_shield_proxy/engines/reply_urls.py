@@ -54,6 +54,7 @@ _BEFORE_HOST = re.compile(r"(?:[a-z0-9+.\-]*:)?(?:\\?/){2}(?:[\w.~%!$&*+,;=:\-]*
 # What prose, Markdown and JSON write right after a URL.
 _AFTER_URL = ".,;:!?)]}*_~`'\"|<>\\"
 _AFTER_HOST = re.compile(rf"(?::[0-9]{{0,5}})?(?:(\\?/|[?#])|[{re.escape(_AFTER_URL)}]*\Z)")
+_MAX_AFTER_HOST = 64  # enough for a port and closing punctuation
 # More than the start of any URL that is not recognised yet: a quote, a scheme and "://".
 _CONTEXT = 48
 # Stands for the middle of a long URL. It is in no URL that is remembered.
@@ -96,15 +97,21 @@ def _opening(before: str, closing: Optional[str]) -> str:
     return "" if closing is None else before if closing == '\\"' else before[-1:]
 
 
-def address_is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
+def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], value: str) -> Optional[bool]:
+    """`_is_host` for the stand-in of `value` at `place` in the URL at `url`. The cost is bounded."""
+    if place[0] - url[0] > MAX_OWN_URL:
+        return False
+    after = text[place[1] : min(url[1], place[1] + _MAX_AFTER_HOST)]
+    return _is_host(text[url[0] : place[0]], text[slice(*place)], after, value)
+
+
+def _is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
     """Whether `token`, the stand-in of `value`, is an IP address and the whole host of the URL
     `before + token + after`. None when that is so if the URL ends here."""
-    if len(before) + len(after) > MAX_OWN_URL:
-        return False
     link_text, _, target = before.rpartition("](")
     if link_text:  # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule
         first, _, rest = link_text.partition(token)
-        if address_is_host(first, token, rest, value) is False:
+        if _is_host(first, token, rest[:_MAX_AFTER_HOST], value) is False:
             return False
     host = _BEFORE_HOST.fullmatch(target)
     try:
@@ -112,13 +119,16 @@ def address_is_host(before: str, token: str, after: str, value: str) -> Optional
             return False
     except ValueError:
         return False
+    full = len(after) == _MAX_AFTER_HOST  # more can follow than was read
     after = _OPEN_ESCAPE.sub("", after)
     if host[1]:
         if after[:1] != "]":
             return False if after.strip("\\") else None
         after = after[1:]
     end = _AFTER_HOST.match(after)
-    return bool(end) and (True if end[1] else None)
+    if not end or (not end[1] and full):
+        return False
+    return True if end[1] else None
 
 
 class ReplyUrls:

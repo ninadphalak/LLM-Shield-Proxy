@@ -303,6 +303,9 @@ def test_an_ip_address_that_is_the_whole_host_is_restored(vault, value):
     for reply in NOT_HOSTS:
         text = reply.replace("{}", host)
         assert value not in vault.rehydrate(text) and vault.rehydrate(text) == _streamed(vault, list(text)), reply
+    for text in (f"http://{host}/{'p' * 5_000} ", f"http://{host}{')' * 100} ", f"http://{host}{')' * 100}.site.example "):
+        assert vault.rehydrate(text) == _streamed(vault, list(text)), text
+        assert (address in vault.rehydrate(text)) == ("ppp" in text)
     text = vault.rehydrate(f"http://{host}/{mail} http://{mail}/")
     assert text.startswith(f"http://{address}/") and EMAIL not in text
 

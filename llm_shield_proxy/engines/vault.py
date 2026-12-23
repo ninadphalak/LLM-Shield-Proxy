@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.reply_urls import OwnUrls, ReplyUrls, address_is_host
+from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 logger = logging.getLogger(__name__)
@@ -1061,8 +1061,8 @@ class Vault:
             token = text[pos:match_end]
             original = tokens[token]
             if not in_urls and (url := urls.around(pos)):
-                address = text[slice(*url)]
-                host = address_is_host(text[url[0] : pos], token, text[match_end : url[1]], original)
+                address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
+                host = address_is_host(text, url, (pos, match_end), original)
                 if more and url[1] == length and (host is None or self.own_urls.may_hold(address)):
                     stop = pos
                     break
