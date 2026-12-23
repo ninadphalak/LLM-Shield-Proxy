@@ -8,28 +8,82 @@
 
 **Replace the personal data and secrets it detects before a request reaches your LLM provider.**
 
-LLM-Shield-Proxy is a self-hosted, Apache 2.0 proxy for OpenAI-compatible APIs. It replaces the card
-numbers, emails, phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a
-request leaves your network. It then puts the real values back into the reply, streamed or not,
-before your application sees it. Your app changes only its `base_url` and the key it sends.
-Detection is not complete: read [Know the limits](#know-the-limits) before you rely on it.
+LLM-Shield-Proxy is a self-hosted, Apache 2.0 HTTP proxy. It replaces the card numbers, emails,
+phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a request leaves
+your network. It then puts the real values back into the reply, streamed or not, before your
+application sees it. Your app keeps the OpenAI or Anthropic SDK and changes only the base URL and
+the key it sends. Detection is not complete: read [Know the limits](#know-the-limits) before you
+rely on it.
 
-| | |
-|---|---|
-| **Footprint** | About 75-100 MiB of memory idle ([deployment guide](website/docs/deployment.md)); no ML model or GPU needed by default |
-| **Detection** | [16 built-in types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md) found by pattern, including keys and tokens, passwords, dates of birth and postal addresses; entropy-based secret detection; optional name detection; your own rules |
-| **Streaming** | Restores values even when the provider splits a stand-in across stream events |
-| **Failure mode** | Fails closed by default: if a request cannot be masked, it is not sent |
-| **Data path** | Detection runs in your process. Out of the box the proxy calls only the provider; other outbound calls stay off until you configure them |
-| **Works with** | OpenAI, Gemini, DeepSeek, Groq, Ollama and any OpenAI-compatible endpoint; built into [LiteLLM](https://docs.litellm.ai/docs/proxy/guardrails/llm_shield_proxy) as a guardrail. [Tested recipes](website/docs/use-with-your-tools.md) for LiteLLM, Open WebUI, Claude Code, Continue and the SDKs |
+## Quick start
 
----
+Start the proxy with your provider's key, then point the SDK at it.
 
-## Quickstart (60 seconds, Docker, no API key)
+**OpenAI**
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e OPENAI_API_KEY \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")
+reply = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
+)
+print(reply.choices[0].message.content)
+```
+
+**Anthropic** (remove the first container with `docker rm -f shield` before you start this one)
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e UPSTREAM_BASE_URL=https://api.anthropic.com \
+  -e ANTHROPIC_API_KEY \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+```python
+from anthropic import Anthropic
+
+client = Anthropic(api_key="sk-my-client-key", base_url="http://localhost:8000")
+reply = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
+)
+print("".join(block.text for block in reply.content if block.type == "text"))
+```
+
+This is the supported path. On every pull request, CI runs these commands with both SDKs and the
+image built from that commit. A stand-in plays the provider, so CI can check what it received.
+[What is tested, and how](website/docs/what-is-tested.md) lists every other path.
+
+- `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
+- The provider key stays on the proxy, so clients never hold it.
+- For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and
+  `UPSTREAM_API_KEY`. All settings are in [`.env.example`](.env.example) and the
+  [deployment guide](website/docs/deployment.md).
+- **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
+  the customer is told a made-up address that looks real. List your own contact details in
+  `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data, set
+  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, the end user can get back any value that stands in
+  the system prompt. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
+- If a request cannot be masked, it is not sent (`SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default).
+- To confirm it is working, the log shows the type and count of what was replaced, never the value:
+  `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
+
+## Try it with no API key
 
 This starts the proxy and sends it prompts full of synthetic emails, SSNs, card numbers and API
 keys. The checker plays the model provider, so it sees exactly what would have left your network.
-Nothing calls a real model.
+Remove the container of an earlier run first.
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
@@ -42,17 +96,8 @@ docker exec shield pii-leak-benchmark selfcheck --wait 60 \
   --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
 ```
 
-Expected output:
-
-```
-  CLEAN
-
-  No fixture value reached the upstream; required restore checks passed.
-```
-
-Clean up with `docker rm -f shield`.
-
-No Docker? The same check with pip (Python 3.11 or later):
+It should print `CLEAN`. Remove the container with `docker rm -f shield`. The same check with pip
+(Python 3.11 or later):
 
 ```bash
 pip install llm-shield-proxy
@@ -65,40 +110,9 @@ pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v
 Stop it with `kill %1`. Or run `llm-shield-proxy demo`, which prints what your app sent, what the
 provider received, what your app got back, and the time the proxy added.
 
-## Put it in front of your provider
-
-```bash
-docker run -d --name shield -p 127.0.0.1:8000:8000 \
-  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
-  -e OPENAI_API_KEY \
-  ghcr.io/ninadphalak/llm-shield-proxy:latest
-```
-
-```python
-from openai import OpenAI
-
-client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")  # the only change
-reply = client.chat.completions.create(
-    model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Email the refund to sarah@example.com"}],
-)
-```
-
-- `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
-- The provider key stays on the proxy, so clients never hold it.
-- For another provider, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`. All settings are in
-  [`.env.example`](.env.example) and the [deployment guide](website/docs/deployment.md).
-- **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
-  the customer is told a made-up address that looks real. List your own contact details in
-  `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data, set
-  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, the end user can get back any value that stands in
-  the system prompt. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
-- To confirm it is working, the log shows the type and count of what was replaced, never the value:
-  `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
-
-To build the image from this checkout instead, `docker-compose.yml` sets both keys. Put your
-OpenAI key in `OPENAI_API_KEY` first; without it, `docker compose` stops and names the missing
-variable. The example script sends the client key `demo-key`:
+**From this checkout.** `docker-compose.yml` builds the image and sets both keys. Put your OpenAI key in
+`OPENAI_API_KEY` first; without it, `docker compose` stops and names the missing variable. The
+example script sends the client key `demo-key`:
 
 ```bash
 export OPENAI_API_KEY=sk-your-openai-key
@@ -110,29 +124,27 @@ python examples/demo.py
 
 Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 
-**Already running LiteLLM 1.106.0 or later?** Add `guardrail: llm_shield_proxy` with
-`mode: [pre_call, post_call]`. LiteLLM keeps its routing and the Shield masks and restores. See
-[Running behind LiteLLM](website/docs/features/litellm-integration.md). An older LiteLLM does not
-stop on that config. It logs one error line, `Skipping guardrail 'llm-shield': invalid
-configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail: llm_shield_proxy`,
-starts, and every request reaches the provider unredacted. Check that this line is absent from the startup log.
+## Other ways to run it
 
-## Run Claude Code or Codex through it
+| Path | How it is tested |
+| :--- | :--- |
+| [LiteLLM guardrail](website/docs/features/litellm-integration.md) (LiteLLM 1.106.0 or later) | Tested with the real client in CI |
+| [Open WebUI](website/docs/guides/open-webui.md), with one compose file | Tested with the real client in CI |
+| [Claude Code and Codex](website/docs/coding-agents.md), with `llm-shield-proxy agent claude` or `agent codex` | Tested with a stand-in for the other side |
+| [MCP gateway](website/docs/guides/mcp-tool-governance.md), a subset of MCP | Tested with a stand-in for the other side |
+| [Helm chart](website/docs/deployment.md) for Kubernetes | Not yet run against the real thing |
+| [Terraform for AWS](deploy/terraform/aws-ecs/README.md) | Not yet run against the real thing |
+| [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Not yet run against the real thing |
 
-One command starts the proxy on `127.0.0.1`, opens the agent through it in the same terminal, and
-stops the proxy when the agent exits:
+[What is tested, and how](website/docs/what-is-tested.md) explains the three labels and names the CI
+job behind each one. [Use it with the tools you have](website/docs/use-with-your-tools.md) has short
+recipes for LiteLLM, Open WebUI, Claude Code, Continue and the SDKs.
 
-```bash
-export ANTHROPIC_API_KEY=your-anthropic-key
-llm-shield-proxy agent claude
-
-export OPENAI_API_KEY=your-openai-key
-llm-shield-proxy agent codex exec "fix the failing test"
-```
-
-The agent gets a client key made for the run, never your provider key. Arguments after the
-agent's name go to the agent. [Coding agents](https://llmshieldproxy.com/docs/coding-agents) says
-what the command sets and what works.
+**LiteLLM:** add `guardrail: llm_shield_proxy` with `mode: [pre_call, post_call]`. A LiteLLM older
+than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
+invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
+llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that this line is
+absent from the startup log.
 
 ## Architecture
 
@@ -140,7 +152,7 @@ what the command sets and what works.
 flowchart LR
     subgraph Net["Your network"]
         App["Your app, agent or RAG service<br/>(OpenAI SDK, LangChain, ...)"]
-        GW["Optional: your AI gateway<br/>(LiteLLM, Kong, Envoy)"]
+        GW["Optional: your AI gateway<br/>(such as LiteLLM)"]
         subgraph Shield["LLM-Shield-Proxy"]
             Detect["1. Detect<br/>patterns, checksums,<br/>entropy, optional NER"]
             Mask["2. Replace with<br/>stand-ins"]
@@ -209,21 +221,9 @@ Every product result above was run once by this project's maintainer, on one wor
 becomes `replicated` only after three different people each submit a run of the same gateway and
 configuration.
 
-What the benchmark found along the way:
-
-- The first version of the test used three invalid values: an email at `.invalid`, the well-known
-  invalid SSN `123-45-6789`, and a card number that fails the Luhn checksum. LLM-Shield-Proxy
-  matched their shapes without checking validity, which gave it an unfair advantage over detectors
-  that validate values. A LiteLLM and Presidio run exposed this. The affected result was not
-  published. The three values were replaced with valid, reserved test values and all six
-  configurations were run again. See the [fixture threat model](website/docs/conformance/fixture-threat-model.md).
-- It found two streaming bugs in LLM-Shield-Proxy. The proxy created an OpenTelemetry span for every
-  SSE event even when export was off, and it sent each event's blank terminator as a separate
-  write. Both are fixed and covered by
-  [`tests/test_streaming_write_efficiency.py`](tests/test_streaming_write_efficiency.py). The
-  [run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md) explains what changed.
-- New stream-shape tests exposed two streamed-response redaction cases in the proxy. Release
-  [1.7.1](https://github.com/ninadphalak/LLM-Shield-Proxy/releases/tag/v1.7.1) fixed them.
+The [fixture threat model](website/docs/conformance/fixture-threat-model.md) says how the test values
+were chosen, and the [run record](benchmarks/results/http-profile-llm-shield-proxy-working-tree.md)
+says what the benchmark found in this proxy.
 
 **Known limitation:** the test uses three fixed data formats. A small program written specifically
 for those formats can pass without being a general PII detector. The values change on every run,
@@ -232,20 +232,16 @@ but the formats do not. Testing more formats caused two false failures in six tr
 
 ## How it relates to other tools
 
-LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire. It is
-built to sit behind the gateway you already run. LiteLLM 1.106.0 and later call it as a built-in
-guardrail (see above). Moving over from Presidio? See
-[migration from Presidio](website/docs/migration-from-presidio.md). Coming from LLM Guard, which is
+LLM-Shield-Proxy does one thing: reversible masking of personal data and secrets on the wire.
+Moving over from Presidio? See [migration from Presidio](website/docs/migration-from-presidio.md). Coming from LLM Guard, which is
 archived? See [coming from LLM Guard](website/docs/coming-from-llm-guard.md). The table above shows how
 LiteLLM and Portkey handled the benchmark's test values in one unreplicated run each.
 
 ## Running it in production
 
-- **Kubernetes:** [Helm chart](deploy/helm/llm-shield-proxy) and [deployment guide](website/docs/deployment.md).
+- **Docker and Kubernetes:** [deployment guide](website/docs/deployment.md).
 - **More than one worker or replica:** set `REDIS_URL` so every instance shares the session vault.
   Without it, a reply handled by another instance keeps its stand-ins.
-- **Failure mode:** `SHIELD_FAILURE_MODE=FAIL_CLOSED` is the default. Behind LiteLLM, a request is
-  blocked if the Shield is unreachable.
 - **Observability:** Prometheus metrics at `/metrics`, health at `/healthz`. See the
   [operations guide](website/docs/operations.md).
 - **Security and compliance:** [security model](website/docs/security.md) ·

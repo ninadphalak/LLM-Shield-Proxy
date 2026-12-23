@@ -173,7 +173,7 @@ Tested with openai 3.76.1 and anthropic 2.25.0 (Python) on 2026-12-23
 
 ### Cursor
 
-Not yet run against the real tool, and not recommended. Cursor builds the prompt on its own
+Not yet run against the real thing, and not recommended. Cursor builds the prompt on its own
 servers and sends the model request from there, also when you use your own API key
 ([Cursor's data use page](https://cursor.com/data-use)). So:
 
@@ -182,6 +182,7 @@ servers and sends the model request from there, also when you use your own API k
 
 If only the model provider must not see the values, open Cursor's settings, **Models**, turn on
 **Override OpenAI Base URL**, and give the proxy's public address with `/v1` and a client key.
+Claude Code in Cursor's terminal sends its requests from your machine, so the recipe above works there.
 
 ## Settings per agent
 

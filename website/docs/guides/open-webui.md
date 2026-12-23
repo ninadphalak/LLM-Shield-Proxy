@@ -18,6 +18,7 @@ You need Docker. Download [this compose file](https://github.com/ninadphalak/LLM
 curl -O https://raw.githubusercontent.com/ninadphalak/LLM-Shield-Proxy/main/examples/integrations/openwebui/docker-compose.yml
 export OPENAI_API_KEY=your-openai-key
 export SHIELD_CLIENT_KEY="sk-shield-$(openssl rand -hex 24)"
+docker compose pull
 docker compose up -d
 ```
 
