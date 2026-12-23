@@ -100,7 +100,7 @@ def test_a_default_install_without_the_extra_starts_and_says_so_in_the_summary(
     records = [r for r in caplog.records if "ext_proc" in r.getMessage() or "Envoy" in r.getMessage()]
     # One line; with propagate forced on, a handler left by a server may report it twice.
     assert {(r.levelno, r.getMessage()) for r in records} == {(logging.INFO, records[0].getMessage())}
-    assert "\n  Envoy listener: off (its optional libraries are not installed)\n" in records[0].getMessage()
+    assert "\n  Envoy listener: off (an Envoy that uses it needs llm-shield-proxy[ext-proc])\n" in records[0].getMessage()
 
 
 @pytest.mark.parametrize("explicit", ["ENABLE_EXT_PROC", "EXT_PROC_SOCK_PATH"])

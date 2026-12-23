@@ -387,8 +387,7 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
     if problem:
         server_log.warning("%s", problem)
-    warning = role_names_not_detected(settings, pii_engine)
-    if warning:
+    for warning in role_switches_without_effect(settings, pii_engine):
         server_log.warning("%s", warning)
     report_unknown_setting_names(settings, server_log)
 
@@ -404,20 +403,29 @@ def _role_name(settings: Any, name: Any) -> str:
     return written_role_name(name, "") or f"number {list(settings._policy_roles).index(name) + 1} in the file"
 
 
-def role_names_not_detected(settings: Any, engine: Any) -> str:
-    """The warning for roles that ask for name detection when the proxy has none, or "".
+def role_switches_without_effect(settings: Any, engine: Any) -> List[str]:
+    """One warning for each switch that a role turns on and that does nothing, because the proxy lacks what it needs."""
 
-    A role can only turn it off: the model and the name service are set for the whole proxy."""
-    asking = [n for n, role in settings._policy_roles.items() if role and role.get("ENABLE_TIER3_ONNX_NER")]
-    if engine.name_redaction_active or not asking:
-        return ""
-    shown = ", ".join(_role_name(settings, name) for name in asking[:_MOST_ROLES_LISTED])
-    more = f" and {len(asking) - _MOST_ROLES_LISTED} more" if len(asking) > _MOST_ROLES_LISTED else ""
-    return (
-        f"People's names are not detected for role {shown}{more}: ENABLE_TIER3_ONNX_NER: true has no effect in a "
-        "role, which can only turn name detection off. To detect names, set ENABLE_TIER3_ONNX_NER=true with "
-        "ONNX_MODEL_PATH, or NER_PLUGIN_URL, in the proxy's own settings."
-    )
+    def turned_on_in(switch: str, unless: str = "") -> str:
+        names = [n for n, role in settings._policy_roles.items() if role and role.get(switch) and not role.get(unless)]
+        shown = ", ".join(_role_name(settings, name) for name in names[:_MOST_ROLES_LISTED])
+        return shown + (f" and {len(names) - _MOST_ROLES_LISTED} more" if len(names) > _MOST_ROLES_LISTED else "")
+
+    lines = []
+    # A role can only turn name detection off: the model and the name service are the whole proxy's.
+    if not engine.name_redaction_active and (roles := turned_on_in("ENABLE_TIER3_ONNX_NER")):
+        lines.append(
+            f"People's names are not detected for role {roles}: ENABLE_TIER3_ONNX_NER: true has no effect in a "
+            "role, which can only turn name detection off. To detect names, set ENABLE_TIER3_ONNX_NER=true with "
+            "ONNX_MODEL_PATH, or NER_PLUGIN_URL, in the proxy's own settings."
+        )
+    # A token is made at start only when the proxy's own setting turns the tripwire on.
+    if not settings.CANARY_TOKEN and (roles := turned_on_in("ENABLE_CANARY_TRIPWIRE", unless="CANARY_TOKEN")):
+        lines.append(
+            f"The canary tripwire is off for role {roles}: ENABLE_CANARY_TRIPWIRE: true has no effect in a role "
+            "while there is no canary token. To turn it on, set CANARY_TOKEN, in the proxy's own settings or in the role."
+        )
+    return lines
 
 
 def query_forward_refusal(settings: Any) -> str:
@@ -675,7 +683,7 @@ def _envoy_listener_state(settings: Any) -> str:
 
     return {
         "running": f"running at {settings.EXT_PROC_SOCK_PATH}",
-        "not_installed": "off (its optional libraries are not installed)",
+        "not_installed": "off (an Envoy that uses it needs llm-shield-proxy[ext-proc])",
         "not_started": "off (it could not start, see the warning above)",
     }.get(ext_proc_state(), "off")
 

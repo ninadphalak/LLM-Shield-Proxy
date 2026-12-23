@@ -170,6 +170,25 @@ def test_a_role_that_asks_for_names_without_a_model_gets_one_warning(app_dir, st
     assert "ENABLE_TIER3_ONNX_NER: true has no effect in a role" in line and "NER_PLUGIN_URL" in line
 
 
+CANARY_ROLE = "roles: {a: {ENABLE_CANARY_TRIPWIRE: true}}\ndefault_role: a\n"
+
+
+def test_a_role_that_turns_the_tripwire_on_without_a_token_gets_one_warning(app_dir, stub):  # noqa: F811
+    """Nothing was added to the prompt and nothing was checked, and no line said so."""
+    (app_dir / "policies.yaml").write_text(CANARY_ROLE, encoding="utf-8")
+    output = _start_and_stop(app_dir, stub)
+    (line,) = _lines_naming(output, "canary")
+    assert line.startswith("WARNING:") and "is off for role a: ENABLE_CANARY_TRIPWIRE: true has no effect" in line
+    assert "set CANARY_TOKEN, in the proxy's own settings or in the role" in line
+
+
+def test_no_tripwire_warning_where_there_is_a_token(app_dir, stub):  # noqa: F811
+    (app_dir / "policies.yaml").write_text(CANARY_ROLE, encoding="utf-8")
+    assert "tripwire is off" not in _start_and_stop(app_dir, stub, CANARY_TOKEN="made-up-canary-token")
+    (app_dir / "policies.yaml").write_text(CANARY_ROLE.replace("true}", "true, CANARY_TOKEN: made-up}"), encoding="utf-8")
+    assert "tripwire is off" not in _start_and_stop(app_dir, stub)
+
+
 @pytest.mark.parametrize(
     "role, extra",
     [
