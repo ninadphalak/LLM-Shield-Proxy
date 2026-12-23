@@ -36,7 +36,8 @@ The following core security features can be overridden on a per-role basis:
      [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep).
 
 7. **`SYSTEM_PROMPT_VALUES`** (`one_way` or `restore`)
-   - Whether this role's replies get the values of the system prompt back. See
+   - Whether this role's replies get the values of the system prompt back. With `restore`, the end
+     user can get back any value that stands in the system prompt. See
      [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 
 8. **`SCAN_CACHE_ENABLED`** (boolean)

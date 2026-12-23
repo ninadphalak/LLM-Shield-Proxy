@@ -322,6 +322,21 @@ def test_a_wrong_name_or_word_in_a_role_stops_the_start(line, reason, policies):
     assert reason in _refusal()
 
 
+def test_the_shipped_default_is_one_way(monkeypatch):
+    monkeypatch.delenv("SYSTEM_PROMPT_VALUES", raising=False)
+    assert Settings(_env_file=None).SYSTEM_PROMPT_VALUES == "one_way"
+
+
+@WHOLE_AND_STREAMED
+def test_each_listed_spelling_of_a_phone_number_is_kept_and_another_is_not(stream, httpx_mock, monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", f"{PHONE},(415) 555-2671")
+    form = FORMATS["anthropic"]
+
+    for spelling, kept in ((PHONE, True), ("(415) 555-2671", True), ("415.555.2671", False)):
+        seen = ask(httpx_mock, form, stream, body={**form.body, "system": f"Call {spelling} today."})
+        assert (spelling in seen.prompt, spelling in seen.text) == (kept, kept), spelling
+
+
 def test_a_wrong_word_in_the_environment_is_refused(monkeypatch):
     monkeypatch.setenv("SYSTEM_PROMPT_VALUES", "true")
     with pytest.raises(ValidationError, match="SYSTEM_PROMPT_VALUES"):

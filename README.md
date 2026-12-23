@@ -91,7 +91,8 @@ reply = client.chat.completions.create(
 - **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
   the customer is told a made-up address that looks real. List your own contact details in
   `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data, set
-  `SYSTEM_PROMPT_VALUES=restore`. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
+  `SYSTEM_PROMPT_VALUES=restore`. With `restore`, the end user can get back any value that stands in
+  the system prompt. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - To confirm it is working, the log shows the type and count of what was replaced, never the value:
   `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
 

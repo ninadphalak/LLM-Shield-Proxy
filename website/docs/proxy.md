@@ -250,14 +250,18 @@ For another provider, set `UPSTREAM_BASE_URL` and that provider's key:
 ### If your system prompt holds contact details
 
 A value in your **system prompt** does not come back. A support bot whose prompt says "write to
-help@acme.com" tells the customer a made-up address or phone number that looks real. If your prompt
-holds contact details, choose one:
+help@acme.com" tells the customer a made-up address or phone number that looks real. A made-up
+e-mail address uses a reserved domain such as `example.com`, so mail to it reaches nobody. A made-up
+phone number can be a real one. If your prompt holds contact details, choose one:
 
 - List your own contact details, so they are never replaced:
-  `REDACTION_ALLOW_VALUES=help@acme.com,415-555-2671`. This is the simple answer. The provider then sees them.
+  `REDACTION_ALLOW_VALUES="help@acme.com,415-555-2671,(415) 555-2671"`. This is the simple answer.
+  Write each value exactly as the prompt does: a phone number in another spelling is another value,
+  so list every spelling the prompt uses. The provider then sees these values.
 - Set `SYSTEM_PROMPT_VALUES=restore` when the prompt holds only your company's own data. The
   provider sees stand-ins and the reply has the real values. Do not use it when the prompt holds other
-  people's data, such as documents found by a search: whoever reads the reply can get it.
+  people's data, such as documents found by a search: the end user can get back any value that
+  stands in the system prompt.
 
 More: [Values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 
