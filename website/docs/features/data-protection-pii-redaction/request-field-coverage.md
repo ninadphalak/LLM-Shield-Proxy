@@ -190,6 +190,11 @@ In a request body, a number is left as sent only in the places below. A place is
 of the body. A field with the same name in a message, a tool call's input, a tool result or `metadata` is
 data, and its numbers are checked. The same places count inside an `extra_body` object.
 
+This is one list for all supported request formats together, and it applies on every provider route, because
+OpenAI-compatible gateways accept other providers' settings on the same route. A number at one of these places
+is sent as it is whichever route the request uses. A provider's name below says which format defines a place,
+not where the place applies.
+
 - **Settings.** A number directly under `seed`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`,
   `budget_tokens`, `n`, `top_k`, `top_logprobs`, `logprobs`, `dimensions` or `created`, in one of these objects:
   - the body itself, `reasoning`, `thinking`, `options` (Ollama), `parameters` (Vertex predict, TGI);

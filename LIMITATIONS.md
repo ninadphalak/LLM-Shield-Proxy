@@ -44,7 +44,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `functions` definitions; below a bound, `default`, `const`, `enum` or example of a response schema or
   another tool schema; under a numeric setting (`seed`, `top_k`) of the body or of a settings object. The
   [exact places](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#numbers-that-are-sent-as-they-are)
-  are listed. In the body's own `tools` that includes data, such as the `value` of a file search filter and
+  are listed. The list holds the places of all supported request formats together and applies on every
+  provider route, because OpenAI-compatible gateways accept other providers' settings on the same route. So a
+  number at a listed place is sent as it is whichever route the request uses. In the body's own `tools` that includes data, such as the `value` of a file search filter and
   the numbers in Anthropic `input_examples`. A key you list in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys` is not checked, and
   `/v1/mcp` does not check numbers at all.
 - In a JSON-RPC body on a provider route, a plain `id` and the `method` name are sent as written, whatever they
