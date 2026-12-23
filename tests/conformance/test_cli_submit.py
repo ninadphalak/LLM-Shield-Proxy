@@ -381,3 +381,10 @@ def test_a_report_with_no_public_run_says_it_will_not_become_a_row(tmp_path, cap
     printed = capsys.readouterr().out
     assert "git.example.com" not in printed
     assert "will not become a row" in printed
+
+
+def test_closed_stdin_posts_nothing_without_a_traceback(tmp_path, monkeypatch, outside, capsys):
+    monkeypatch.setattr("sys.stdin", None)
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY]) == 2
+    assert not outside and not outside.opened
+    assert "Nothing was sent" in capsys.readouterr().err

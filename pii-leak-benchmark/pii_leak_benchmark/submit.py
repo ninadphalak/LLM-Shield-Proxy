@@ -386,7 +386,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "when you submit the form.")
         question = 'Type "yes" to open the form: '
     if not args.yes:
-        if not sys.stdin.isatty():
+        if sys.stdin is None or not sys.stdin.isatty():  # None: stdin is closed
             print("Nothing was sent: there is no terminal to ask in. Read the text above, then run "
                   "the command again with --yes.", file=sys.stderr)
             return 2
