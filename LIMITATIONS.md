@@ -85,8 +85,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 
   In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
-  counts under a word of the lists (a `Mobile` column of visits, a `customer_id` column); and some
-  numbers separated by single spaces, which together have the shape of a card.
+  counts under a word of the lists (a `Mobile` column of visits, a `customer_id` column); a number
+  right after `M:`, `T:`, `P:` or `F:`, which are read as labels in a signature (`T: 1700000000`);
+  and some numbers separated by single spaces, which together have the shape of a card.
 
   A card with other digits before or after it is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
   Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
