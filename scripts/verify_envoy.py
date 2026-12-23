@@ -6,8 +6,9 @@
 
 Runs a stub provider, the proxy image and Envoy as containers. Envoy uses the project's own
 examples/integrations/envoy/envoy.yaml, with the stub in place of the provider. All values are
-made up. Prints one line per case and exits 1 when a case is not as it must be. Needs Docker
-and nothing outside the standard library; removes what it started.
+made up, and still none is printed, also when a case fails: the lines say what was found, not what it
+was. Prints one line per case and exits 1 when a case is not as it must be. Needs Docker and nothing
+outside the standard library; removes what it started.
 """
 
 import argparse
@@ -160,7 +161,7 @@ class Setup:
         )
         self.stub_port, self.envoy_port = self.port("stub", 9100), self.port("envoy", 8080)
         self.wait_for(self.stub_port, "/_seen")
-        self.wait_for(self.envoy_port, "/_seen")  # through Envoy, once it listens
+        self.wait_for(self.envoy_port, "/_seen", any_status=True)  # Envoy listens; the cases judge its answers
 
     def start_proxy(self, *command):
         docker("rm", "-f", self.names["proxy"], check=False)
@@ -184,12 +185,15 @@ class Setup:
     def port(self, name, inside):
         return int(docker("port", self.names[name], str(inside)).splitlines()[0].rpartition(":")[2])
 
-    def wait_for(self, port, path):
+    def wait_for(self, port, path, any_status=False):
+        """Called before any test value is sent, or for a new proxy, so its logs hold none."""
         for _ in range(120):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5):  # nosec B310
                     return
-            except OSError:
+            except OSError as error:
+                if any_status and isinstance(error, urllib.error.HTTPError):
+                    return
                 time.sleep(0.5)
         raise SystemExit(f"no answer on {path}\n{docker('logs', self.names['proxy'], check=False)}")
 
@@ -253,7 +257,7 @@ class Setup:
         sent = [value for value in values if value in json.dumps(requests)]
         try:
             back = reply_text(reply.decode(), stream)
-        except ValueError:
+        except (ValueError, LookupError, TypeError):  # an error body has no text
             back = None
         restored = "restored" if back == text else "reply is cut or not valid" if back is None else "NOT restored"
         facts = f"{'VALUES SENT' if sent else 'replaced' if requests else 'nothing sent'}, {restored}"
@@ -278,8 +282,10 @@ class Setup:
         requests = self.seen()
         path, headers, _ = requests[0] if requests else ("", [], "")
         customer = [value for name, value in headers if name.lower() == "x-customer"]
-        good = status == 200 and len(requests) == 1 and EMAIL not in path and len(customer) == 1 and EMAIL not in customer[0]
-        self.report("value in the URL and in a header", status, "replaced" if good else f"provider got {path} {customer}", good)
+        in_path, in_header = EMAIL in path, any(EMAIL in value for value in customer)
+        good = status == 200 and len(requests) == 1 and len(customer) == 1 and not in_path and not in_header
+        found = f"{len(requests)} requests, value in the URL: {in_path}, in the header: {in_header}, {len(customer)} such headers"
+        self.report("value in the URL and in a header", status, "replaced" if good else found, good)
 
 
 def chat(text, stream=None, model="stub"):
@@ -337,6 +343,9 @@ def main():
         setup.refused("listener not reachable", setup.send(chat(TEXT)))
         setup.start_proxy(BROKEN)
         setup.refused("listener fails on a request", setup.send(chat(TEXT)))
+    except Exception as error:  # noqa: BLE001
+        setup.failed += 1  # the type only: a message or a traceback can quote a request or a reply
+        print(f"FAIL  the check stopped: {type(error).__name__}", flush=True)
     finally:
         setup.stop()
     return 1 if setup.failed else 0
