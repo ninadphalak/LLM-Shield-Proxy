@@ -121,7 +121,8 @@ cache does not match.
 
 Each recipe starts from the proxy of the section above, on `http://127.0.0.1:8000`. In a tested
 one the real tool sent an e-mail address, the provider got a made-up one, and the tool showed the
-real one. The `tool-recipes` workflow repeats this every week with the newest release of each tool.
+real one. The `tool-recipes` workflow repeats this every week with the newest release of each tool,
+except Aider, which stays at the version named below.
 
 ### Claude Code
 
@@ -173,7 +174,8 @@ Tested with the Cline CLI 3.0.77 on 2026-12-23
 
 ### Aider
 
-`UPSTREAM_BASE_URL` is `https://api.openai.com`.
+`UPSTREAM_BASE_URL` is `https://api.openai.com`. Aider 0.86.2 needs Python 3.10, 3.11 or 3.12; with a
+newer Python its installation can fail.
 
 ```bash
 export OPENAI_API_BASE=http://127.0.0.1:8000/v1

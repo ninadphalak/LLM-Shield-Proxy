@@ -10,7 +10,8 @@ description: One short recipe per tool for LLM-Shield-Proxy, with a status that 
 Each recipe takes about five minutes. The status words are those of
 [What is tested, and how](what-is-tested.md). For the tools that CI runs, the real tool sends a
 made-up e-mail address through the proxy, a stand-in provider receives a different one, and the
-tool shows the first one again. That runs every week with the newest release of the tool.
+tool shows the first one again. That runs every week with the newest release of the tool,
+except Aider, which stays at a fixed version.
 
 | Tool | How it connects | Status |
 | --- | --- | --- |

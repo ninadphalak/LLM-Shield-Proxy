@@ -2,8 +2,8 @@ name: Tool recipes
 
 # The recipes that website/docs/use-with-your-tools.md lists, run with
 # the real tools against the proxy in this checkout and a stub provider. The newest release of
-# each tool is installed on purpose: a change on their side is what this looks for. No real
-# provider is called, no key is needed and none is given.
+# each tool is installed on purpose: a change on their side is what this looks for. Aider is the
+# exception, see its install line. No real provider is called, no key is needed and none is given.
 # LiteLLM has its own workflow, litellm-contract.yml.
 
 on:
@@ -59,7 +59,10 @@ jobs:
           pip install -e . openai anthropic pytest pytest-asyncio pytest-httpx pytest-mock
           npm install --global @anthropic-ai/claude-code @continuedev/cli cline
           # Aider pins old versions of packages the proxy uses, so it gets an environment of its own.
-          pipx install aider-chat
+          # pipx uses the runner's own Python unless told otherwise. Aider needs Python 3.10 to 3.12; on
+          # a newer one pip picks a very old Aider that does not build. The version is the one that
+          # website/docs/coding-agents.md names: change both together.
+          pipx install --python "$(which python)" aider-chat==0.86.2
           claude --version
           cn --version
           cline --version
