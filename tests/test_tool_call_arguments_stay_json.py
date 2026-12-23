@@ -107,6 +107,7 @@ def test_generated_arguments_always_parse(synthetic):
     "text, sent",
     [
         ('{"phone": -5550132}', '{"phone": "-[PHONE_1]"}'),
+        ('{"card": 4111111111111111.5}', '{"card": "[CREDIT_CARD_1]"}'),
         ('{"phone": "5550132"}', '{"phone": "[PHONE_1]"}'),
         ('{"note": "phone: 5550132, ok"}', '{"note": "phone: [PHONE_1], ok"}'),
         ('{"note": "say \\"phone\\", 5550132"}', '{"note": "say \\"phone\\", [PHONE_1]"}'),
@@ -116,6 +117,11 @@ def test_generated_arguments_always_parse(synthetic):
 )
 def test_only_a_number_of_a_json_text_is_quoted(text, sent):
     assert pii_engine.redact_text(text, Vault(synthetic=False)) == sent
+
+
+def test_a_made_up_number_is_written_as_a_number():
+    sent = json.loads(pii_engine.redact_text('{"customer_id": 5550132}', Vault(synthetic=True)))["customer_id"]
+    assert isinstance(sent, int) and sent != 5550132
 
 
 def test_a_made_up_number_starts_with_no_zero_the_value_does_not_have():
