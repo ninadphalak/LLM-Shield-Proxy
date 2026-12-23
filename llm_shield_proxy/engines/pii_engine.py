@@ -38,7 +38,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, syntax_hashes
+from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import keep_json
 from llm_shield_proxy.engines.known_values import KnownValues, with_known
@@ -2764,6 +2764,8 @@ def _labeled_national_phones(text: str) -> List[_Span]:
     ]
 
 
+# In the scan cache: a number or a hash that is sent as written.
+_LEFT = "LEFT_AS_WRITTEN"
 _NUMBER_TYPES = frozenset({"PHONE", "SSN", "CREDIT_CARD"})
 
 
@@ -3902,6 +3904,7 @@ class PIIEngine:
         tier1_only: bool = False,
         formats_of_1_8: bool = False,
         operator_choices: bool = True,
+        left: Optional[List[_Span]] = None,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -3932,6 +3935,7 @@ class PIIEngine:
                 They apply to text values and replies only: never with `tier1_only` or
                 `formats_of_1_8` (identifiers, encoded-data decisions, the query credential check).
                 The reference fields apply them themselves (_reference_spans).
+            left: gets the numbers and hashes of request text that are sent as written on purpose.
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -4243,8 +4247,11 @@ class PIIEngine:
         # Request text only: a reply scan reads a held window of a stream, too short for the
         # key-word check, so replies are read as in 1.8.0, streamed or not.
         if metered and not formats_of_1_8:
+            found = raw_spans
             raw_spans = _without_hashes_and_ids(text, raw_spans)
             raw_spans = _without_lookalikes(text, raw_spans)
+            if left is not None and raw_spans is not found:
+                left += set(found).difference(raw_spans)
             if any(name == "PHONE" for name, _pattern in tier1_patterns):
                 raw_spans += _labeled_national_phones(text)
         if not formats_of_1_8:
@@ -4318,7 +4325,9 @@ class PIIEngine:
         working_text = normalize_and_desmuggle(text)
 
         if metered:
-            spans = self._request_text_spans(working_text, active_profile)
+            sent_as_written = sent_values.current() if settings.ENABLE_RESPONSE_PII_REDACTION else None
+            left: Optional[List[_Span]] = None if sent_as_written is None else []
+            spans = self._request_text_spans(working_text, active_profile, left)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
         known = _known_values(vault) if metered else None
@@ -4326,6 +4335,8 @@ class PIIEngine:
             for _start, _end, entity_type, matched_text in spans:
                 known.add(matched_text, entity_type)
             spans = with_known(working_text, spans, known.find(working_text))
+        if metered and sent_as_written is not None and left:
+            sent_as_written.add(left, spans)
         spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
@@ -4341,7 +4352,7 @@ class PIIEngine:
         elif metered:
             sent = _request_text(working_text, spans, tokens, vault, restorable)
         else:
-            sent = _with_tokens(working_text, spans, tokens)
+            sent = _with_tokens(working_text, *keep_json(working_text, spans, tokens))
         budget = _scan_budget.get()
         if known is not None and budget is not None:
             if not budget.texts:
@@ -4361,6 +4372,8 @@ class PIIEngine:
         if isinstance(vault, Vault) and known.state is not None:
             vault.save_known(known.values, known.state)
         later = known.since(budget.known_before)
+        if (sent_as_written := sent_values.current()) is not None:
+            sent_as_written.discard(later.values)
         rebuilt: Dict[int, str] = {}
         for text in texts if later.values else ():
             spans = with_known(text.working, text.spans, later.find(text.working))
@@ -4384,7 +4397,7 @@ class PIIEngine:
         return holder[0]
 
     def _request_text_spans(
-        self, text: str, active_profile: Optional[CompiledProfile]
+        self, text: str, active_profile: Optional[CompiledProfile], left: Optional[List[_Span]] = None
     ) -> List[Tuple[int, int, str, str]]:
         """`detect_spans` of request text, through the session's scan cache when one is open.
 
@@ -4393,18 +4406,19 @@ class PIIEngine:
         the request. A hit charges the scan budget and replays the REDACTION_ALLOW_VALUES
         counts as the scan would, so a request refused without the cache is refused with it.
         The matched text is read from `text`, which the key covers. A scan is stored only
-        when it ran in full and every span's text is `text[start:end]`.
+        when it ran in full and every span's text is `text[start:end]`. What `left` gets is
+        stored with it, under the type _LEFT.
         """
         scope = scan_cache.current()
         # The value of a field named like a password or a phone is read with its label, and an answer
         # with its question, which the key of a cached scan does not hold.
         if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or text in _ANSWERS.get():
-            return self.detect_spans(text, active_profile)
+            return self.detect_spans(text, active_profile, left=left)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
-            return self.detect_spans(text, active_profile)
+            return self.detect_spans(text, active_profile, left=left)
         if not scope.unchanged():
             scan_cache.skipped("reload")
-            return self.detect_spans(text, active_profile)
+            return self.detect_spans(text, active_profile, left=left)
         key = scope.key(text)
         budget = _scan_budget.get() or _ScanBudget()
         hit = scope.cache.get(key)
@@ -4412,10 +4426,13 @@ class PIIEngine:
             budget.charge(len(text))
             offsets, allowed = hit
             budget.allowed.update(dict(allowed))
-            return [(start, end, entity_type, text[start:end]) for start, end, entity_type in offsets]
+            spans = [(start, end, entity_type, text[start:end]) for start, end, entity_type in offsets]
+            if left is not None:
+                left += [span for span in spans if span[2] == _LEFT]
+            return [span for span in spans if span[2] != _LEFT]
         before = budget.allowed.copy()
         scope.incomplete = False
-        spans = self.detect_spans(text, active_profile)
+        spans = self.detect_spans(text, active_profile, left=left)
         if scope.incomplete:
             scan_cache.skipped("incomplete")
             return spans
@@ -4426,7 +4443,8 @@ class PIIEngine:
             scan_cache.skipped("mismatch")
             return spans
         allowed = budget.allowed - before
-        scope.cache.put(key, tuple(span[:3] for span in spans), tuple(sorted(allowed.items())))
+        kept = [span[:3] for span in spans] + [(start, end, _LEFT) for start, end, _type, _matched in left or ()]
+        scope.cache.put(key, tuple(kept), tuple(sorted(allowed.items())))
         return spans
 
     def redact_payload(

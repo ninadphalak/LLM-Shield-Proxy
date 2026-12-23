@@ -20,6 +20,7 @@ from typing import AbstractSet, Any, AsyncGenerator, AsyncIterator, Callable, Di
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import sent_values
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.json_text import JsonReader, keep_reply_json, number_start
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
@@ -273,6 +274,11 @@ _CARD_SPAN_TAIL = " -˗‐‑‒–—―⁃−ー"
 
 
 def _is_own_token(matched_text: str, known: Any) -> bool:
+    """Whether the reply scan leaves this text: a stand-in of the session, or a number or hash that
+    this request sent as written."""
+    sent = sent_values.current()
+    if sent is not None and matched_text in sent:
+        return True
     if matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known:
         return True
     # The phone rule takes the bracket before a number with it: "Ana (415-555-0132)".
