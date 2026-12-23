@@ -317,6 +317,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--print-url", action="store_true", help="Print the prefilled link and exit")
     parser.add_argument("--open-browser", action="store_true", help="Skip `gh` and open a browser")
     args = parser.parse_args(argv)
+    # A piped Windows console may not be able to show a letter in a name; escape it, do not crash.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
     for option, typed in (("--name", args.name), ("--tool-version", args.tool_version)):
         found = private_detail(typed, typed=True) if typed else None

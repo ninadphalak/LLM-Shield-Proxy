@@ -7,6 +7,7 @@ publish the model alias a run happened to route through as the product that was 
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from urllib.parse import parse_qs, unquote_plus, urlsplit
@@ -388,3 +389,16 @@ def test_closed_stdin_posts_nothing_without_a_traceback(tmp_path, monkeypatch, o
     assert submit.main([_save(tmp_path, _operator_run()), "--name", GATEWAY]) == 2
     assert not outside and not outside.opened
     assert "Nothing was sent" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["--yes", "--dry-run", "--print-url"])
+def test_a_name_the_output_encoding_cannot_show_does_not_crash(tmp_path, monkeypatch, outside, mode):
+    raw = io.BytesIO()
+    piped = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", piped)
+    name = "\u0141\u00f3d\u017a gateway"
+    assert submit.main([_save(tmp_path, _operator_run()), "--name", name, mode]) == 0
+    piped.flush()
+    assert b"gateway" in raw.getvalue()
+    if mode == "--yes":
+        assert outside[0][1] == f"Result: {name}"  # posted as typed; only the display is escaped
