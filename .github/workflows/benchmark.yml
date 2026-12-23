@@ -142,7 +142,7 @@ jobs:
           # from the proxy, but they live under `tests/`, so pytest loads
           # `tests/conftest.py`, which imports the application at module scope. Without
           # the proxy installed that is a collection error, not a test failure:
-          # `ModuleNotFoundError: No module named 'orjson'` before a single check runs.
+          # `ModuleNotFoundError: No module named 'fastapi'` before a single check runs.
           #
           # Installing the proxy here rather than loosening that import on purpose. A
           # conftest that tolerates a missing application would turn a real import

@@ -12,6 +12,7 @@ import json
 import random
 import re
 import secrets
+import time
 from typing import Any, List
 
 import httpx
@@ -502,6 +503,33 @@ def test_blanks_before_a_url_in_an_attribute_do_not_end_it(httpx_mock, mode, siz
     text, _tag = _chat(httpx_mock, mode, "\n".join(tags) + '\n"hi" https://site.example and {}', size)
     assert text.count(EMAIL) == len(tags) + 1
     assert not re.search(r"\? " + re.escape(EMAIL), text)
+
+
+@pytest.mark.parametrize("value", [EMAIL, "10.0.0.5"])
+@pytest.mark.parametrize("size", [0, 8, 5_000])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_url_with_many_link_signs_is_read(httpx_mock, monkeypatch, mode, size, value):
+    monkeypatch.setitem(globals(), "EMAIL", value)
+    for padding in ("](" * 1_000, "//](" * 500):
+        text, _tag = _chat(httpx_mock, mode, f"[a](https://site.example/{padding}{{}})\n\nok, {{}}", size)
+        assert text.startswith(f"[a](https://site.example/{padding}[") and text.endswith(f"\n\nok, {value}")  # the blank line ends every open address
+        text, _tag = _chat(httpx_mock, mode, f"//{padding}//{{}}/x ok", size)
+        assert text.endswith("/x ok")
+
+
+@pytest.mark.parametrize("vault", [Vault(synthetic=False), StatelessCryptoVault("key", None)], ids=["vault", "stateless"])
+@pytest.mark.parametrize("piece", ["](", '"', "<", "//", "@", "//](", "[P]", "//[P]](", ' ="'])
+def test_a_megabyte_of_one_piece_is_read_in_linear_time(monkeypatch, vault, piece):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    crypto_vault.zeroize_crypto_material()
+    token = vault.get_or_create_token("10.0.0.5", "IP_ADDRESS")
+    vault.own_urls.note("", f"https://own.example/{token}")
+    piece = piece.replace("[P]", token)
+    text = f"https://site.example/{token}" + piece * (1_000_000 // len(piece)) + f"//{token} {token}"
+    started = time.perf_counter()
+    vault.rehydrate(text)
+    vault.own_urls.note("", text)
+    assert time.perf_counter() - started < 10  # well under a second, but for a text full of stand-ins
 
 
 FORMATS = ["chat", "chat tool", "completions", "messages", "responses", "gemini", "ollama"]

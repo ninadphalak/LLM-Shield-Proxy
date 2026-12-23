@@ -158,10 +158,11 @@ class _Place(NamedTuple):
     value: Optional[Tuple[int, int, int]]  # of a loaded one: where its address starts and ends, and its end
 
 
-def _links(text: str, json_text: bool) -> Tuple[List[_Place], List[_Place], str]:
+def _links(text: str, json_text: bool, enough: Optional[int] = None) -> Tuple[List[_Place], List[_Place], str]:
     """The addresses of Markdown links in `text` with their titles, those that are not finished at
     its end, and the signs that are still open there. No text before "](" is read: which "[" it
-    belongs to does not matter for the address."""
+    belongs to does not matter for the address. With `enough`, no more than so many of the ones that
+    end together are returned, the first ones."""
     definition, unfinished_definition, signs, blanks = _LINK_IN_JSON if json_text else _LINK_IN_TEXT
     found: List[_Place] = []
     unfinished: List[_Place] = []
@@ -178,6 +179,14 @@ def _links(text: str, json_text: bool) -> Tuple[List[_Place], List[_Place], str]
         if end == len(text):
             unfinished.append(found[-1])
 
+    def close_all(end: int) -> None:
+        last = None if enough is None else len(found) + enough
+        for link in filter(None, opened):
+            # One in "<" and ">" can end later, and a mailto: link does not count.
+            if last is None or len(found) < last or text[link[1] : link[1] + 1] == "<":
+                close(*link, end, "](")
+                last = last + 1 if last is not None and not found[-1].value else last
+
     for sign in signs.finditer(text) if "](" in text else ():
         if sign[0] == "](":
             address = blanks.match(text, sign.end()).end()  # type: ignore[union-attr]
@@ -193,11 +202,9 @@ def _links(text: str, json_text: bool) -> Tuple[List[_Place], List[_Place], str]
             if opened and (link := opened.pop()):
                 close(*link, sign.start(), "](")
         elif sign[0] == '"' or sign[0].startswith("\\n" if json_text else "\n"):  # the end of the string or the paragraph
-            for link in filter(None, opened):
-                close(*link, sign.start(), "](")
+            close_all(sign.start())
             opened.clear()
-    for link in filter(None, opened):
-        close(*link, len(text), "](")
+    close_all(len(text))
     if "]:" in text:
         for part in definition.finditer(text):
             close(part.start(), part.start("address"), part.end("address"), part.end(), "]:")
@@ -332,20 +339,30 @@ def address_is_host(text: str, url: Tuple[int, int], place: Tuple[int, int], val
 def _is_host(before: str, token: str, after: str, value: str) -> Optional[bool]:
     """Whether `token`, the stand-in of `value`, is an IP address and the whole host of the URL
     `before + token + after`. None when that is so if the URL ends here."""
-    link_text, _, target = before.rpartition("](")
-    if link_text:  # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule
-        first, _, rest = link_text.partition(token)
-        if _is_host(first, token, rest[:_MAX_AFTER_HOST], value) is False:
-            return False
-    host = _BEFORE_HOST.fullmatch(target)
     try:
-        if not host or (ipaddress.ip_address(value).version == 6) != bool(host[1]):
-            return False
+        bracket = ipaddress.ip_address(value).version == 6
     except ValueError:
+        return False
+    link_text, _, target = before.rpartition("](")
+    answer = _host_ends(target, after, bracket)
+    # "[http://10.0.0.5/](http://10.0.0.5/)": the text is read by the same rule. A loop: a reply can
+    # hold any number of "](".
+    while link_text and answer is not False:
+        first, _, rest = link_text.partition(token)
+        link_text, _, target = first.rpartition("](")
+        if _host_ends(target, rest[:_MAX_AFTER_HOST], bracket) is False:
+            return False
+    return answer
+
+
+def _host_ends(before: str, after: str, bracket: bool) -> Optional[bool]:
+    """`_is_host` for one URL, where `bracket` says whether its host stands in "[" and "]"."""
+    host = _BEFORE_HOST.fullmatch(before)
+    if not host or bracket != bool(host[1]):
         return False
     full = len(after) == _MAX_AFTER_HOST  # more can follow than was read
     after = _OPEN_ESCAPE.sub("", after)
-    if host[1]:
+    if bracket:
         if after[:1] != "]":
             return False if after.strip("\\") else None
         after = after[1:]
@@ -366,7 +383,8 @@ class ReplyUrls:
         self._json_text = json_text
         self._url: Optional[_Url] = _Url("", 0, 0)
         places = _attributes(text, json_text)[0] if "<" in text else []
-        links = _links(text, json_text)[0] if "<" in text or "](" in text or "]:" in text else []
+        # Three that end together are enough: `around` asks whether a place is in more than one.
+        links = _links(text, json_text, 3)[0] if "<" in text or "](" in text or "]:" in text else []
         # A value that comes first in the address of a Markdown link names no server the provider
         # chose: the value is the caller's, and what follows it is a part of a relative address.
         self._first = {link.value[0] for link in links if link.value and link.quote != "<"}
@@ -380,9 +398,10 @@ class ReplyUrls:
         and its first character counts, except in the address of a Markdown link."""
         while self._values and self._values[-1][0] <= place:
             self._open_values.append(self._values.pop())
-        # By address, with the last end of each: two are enough to know whether there is one or more.
+        # By address, with the last end of each. Three are enough: one can start at `place`, and two are
+        # more than one.
         open_values = {v[:2]: v[2] for v in sorted(self._open_values, key=lambda v: v[2]) if v[2] > place}
-        self._open_values = [(*address, end) for address, end in open_values.items()][-2:]
+        self._open_values = [(*address, end) for address, end in open_values.items()][-3:]
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
         if inside:

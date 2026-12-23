@@ -5,13 +5,13 @@ GENERATED FILE -- do not edit by hand. Run ``scripts/build_confusables.py``.
 PROVENANCE. Derived mechanically from the Unicode Security Mechanisms confusables
 table (UTS #39), retrieved from
 
-    https://www.unicode.org/Public/security/latest/confusables.txt
+    https://www.unicode.org/Public/17.0.0/security/confusables.txt
 
     Version:  17.0.0
     Dated:    2025-07-22 05:49:37 GMT
     sha256:   091c7f82fc39ef208faf8f94d29c244de99254675e09de163160c810d13ef22a
 
-Three filters produce the 427 rows below, out of 4462 single-codepoint
+Three filters produce the 425 rows below, out of 4462 single-codepoint
 rows in the source: single codepoint on both sides, FOLLOWED TRANSITIVELY to a
 fixpoint; non-ASCII source with an ASCII-alphanumeric target; and drop everything
 ``unicodedata`` already handles -- NFKD (fullwidth forms, mathematical alphanumerics,
@@ -50,7 +50,7 @@ match text that really did contain a non-ASCII look-alike.
 
 from __future__ import annotations
 
-SOURCE_URL = "https://www.unicode.org/Public/security/latest/confusables.txt"
+SOURCE_URL = "https://www.unicode.org/Public/17.0.0/security/confusables.txt"
 SOURCE_VERSION = "17.0.0"
 SOURCE_SHA256 = "091c7f82fc39ef208faf8f94d29c244de99254675e09de163160c810d13ef22a"
 
@@ -253,7 +253,6 @@ CONFUSABLE_TO_ASCII: dict[str, str] = {
     "\U000118A3": "l",  # WARANG CITI CAPITAL LETTER YU
     "\U000118B2": "l",  # WARANG CITI CAPITAL LETTER TTE
     "\U00011DDA": "l",  # UNNAMED
-    "\U00011DE1": "l",  # UNNAMED
     "\U00016EAA": "l",  # UNNAMED
     "\U00016F16": "l",  # MIAO LETTER LA
     "\U00016F28": "l",  # MIAO LETTER GHA
@@ -315,7 +314,6 @@ CONFUSABLE_TO_ASCII: dict[str, str] = {
     "\U000118B5": "o",  # WARANG CITI CAPITAL LETTER AT
     "\U000118C8": "o",  # WARANG CITI SMALL LETTER E
     "\U000118D7": "o",  # WARANG CITI SMALL LETTER BU
-    "\U00011DE0": "o",  # UNNAMED
     "\U000000FE": "p",  # LATIN SMALL LETTER THORN
     "\U000001BF": "p",  # LATIN LETTER WYNN
     "\U000003A1": "p",  # GREEK CAPITAL LETTER RHO
@@ -516,7 +514,6 @@ CONFUSABLE_TO_DIGIT: dict[str, str] = {
     "\U000118A3": "1",  # WARANG CITI CAPITAL LETTER YU
     "\U000118B2": "1",  # WARANG CITI CAPITAL LETTER TTE
     "\U00011DDA": "1",  # UNNAMED
-    "\U00011DE1": "1",  # UNNAMED
     "\U00016EAA": "1",  # UNNAMED
     "\U00016F16": "1",  # MIAO LETTER LA
     "\U00016F28": "1",  # MIAO LETTER GHA
@@ -562,5 +559,4 @@ CONFUSABLE_TO_DIGIT: dict[str, str] = {
     "\U000118B5": "0",  # WARANG CITI CAPITAL LETTER AT
     "\U000118C8": "0",  # WARANG CITI SMALL LETTER E
     "\U000118D7": "0",  # WARANG CITI SMALL LETTER BU
-    "\U00011DE0": "0",  # UNNAMED
 }

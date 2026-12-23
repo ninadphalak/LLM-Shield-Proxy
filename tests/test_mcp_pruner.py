@@ -2,9 +2,9 @@ import asyncio
 from typing import AsyncGenerator
 from unittest.mock import AsyncMock, patch
 
-import orjson
 import pytest
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.middleware.mcp_pruner import MCPDiscoveryPrunerMiddleware
 
 
@@ -31,7 +31,7 @@ class MockResponse:
 
     async def aiter_bytes(self):
         # Yield the json in chunks to simulate stream
-        raw = orjson.dumps(self.json_data)
+        raw = jsonio.dumps(self.json_data)
         yield raw[:10]
         yield raw[10:]
 
@@ -108,7 +108,7 @@ async def test_notifications_list_changed():
     app = MockApp()
     pruner = MCPDiscoveryPrunerMiddleware(app, redis_mock, MockPolicyResolver())
 
-    req_body = orjson.dumps({
+    req_body = jsonio.dumps({
         "jsonrpc": "2.0",
         "method": "notifications/tools/list_changed",
         # Notice intentionally omitted 'id'
@@ -143,7 +143,7 @@ async def test_tools_list_rbac_pruning_and_ttl():
     app = MockApp()
     pruner = MCPDiscoveryPrunerMiddleware(app, redis_mock, MockPolicyResolver())
 
-    req_body = orjson.dumps({
+    req_body = jsonio.dumps({
         "jsonrpc": "2.0",
         "method": "tools/list",
         "id": 999
@@ -182,7 +182,7 @@ async def test_tools_list_rbac_pruning_and_ttl():
     full_body = b"".join(m.get("body", b"") for m in body_msgs)
 
     assert start_msg["status"] == 200
-    resp_json = orjson.loads(full_body)
+    resp_json = jsonio.loads(full_body)
 
     assert resp_json["id"] == 999
     assert len(resp_json["result"]["tools"]) == 1
@@ -198,7 +198,7 @@ async def test_tools_list_rbac_pruning_and_ttl():
     assert "mcp:tools:tenant-123:" in args[0]
 
     # Payload cached must match what was sent downstream
-    assert orjson.loads(args[1]) == resp_json
+    assert jsonio.loads(args[1]) == resp_json
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_upstream_failure_fail_closed():
     app = MockApp()
     pruner = MCPDiscoveryPrunerMiddleware(app, redis_mock, MockPolicyResolver())
 
-    req_body = orjson.dumps({
+    req_body = jsonio.dumps({
         "jsonrpc": "2.0",
         "method": "tools/list",
         "id": 1
@@ -246,6 +246,6 @@ async def test_upstream_failure_fail_closed():
     assert len(sender.messages) == 2
     assert sender.messages[0]["status"] == 502
 
-    error_resp = orjson.loads(sender.messages[1]["body"])
+    error_resp = jsonio.loads(sender.messages[1]["body"])
     assert error_resp["status"] == 502
     assert error_resp["title"] == "MCP Upstream Unavailable"

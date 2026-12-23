@@ -205,8 +205,9 @@ Other providers were not tested.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an
   Azure AI Foundry host (`*.services.ai.azure.com`). A client key is read from
-  `Authorization`, `x-api-key`, `x-goog-api-key` or `api-key`, on the provider routes and on
-  `/v1/guard/*`. A browser's CORS preflight may name any of them. See `UPSTREAM_KEY_HEADER`.
+  `X-Shield-Virtual-Key` when it has a value, and otherwise from `Authorization`, `x-api-key`,
+  `x-goog-api-key` or `api-key`, on the provider routes and on `/v1/guard/*`. A browser's CORS
+  preflight may name the last four. See `UPSTREAM_KEY_HEADER`.
 - **google-genai with its default settings.** Point `base_url` at the proxy. The default
   `api_version` (`v1`) and `api_version="v1beta"` both work: on a Gemini upstream, a Gemini API
   call (`:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`,
@@ -243,6 +244,9 @@ Other providers were not tested.
 - **Values in the system prompt are replaced one way.** The provider gets the stand-in, and if
   the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
   system prompt is treated as the application's own text, not the user's.
+  `SYSTEM_PROMPT_VALUES=restore` gives your value back. With it, the end user can get back any
+  value that stands in the system prompt. See
+  [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With the default `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
 - **Thinking text the model wrote is checked again when the agent sends it back.** A value the
   model wrote in its own thinking, such as an e-mail address it made up, reaches the agent

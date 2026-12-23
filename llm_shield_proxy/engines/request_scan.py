@@ -8,8 +8,8 @@ The entry dispatches to the existing scanners, unchanged in what they find and s
 
 - request headers: `engines/header_scan.scan_request_headers`;
 - a JSON object body: `pii_engine.redact_payload` (the request walk), or for a
-  `"jsonrpc": "2.0"` body on the provider routes the stateless AST path
-  (`DynamicSchemaRewriter` and `StatelessASTVisitor`), chosen exactly as before;
+  JSON-RPC 2.0 message (_is_json_rpc_message) on the provider routes the stateless AST path
+  (`DynamicSchemaRewriter` and `StatelessASTVisitor`);
 - a JSON body of another type (list, string, number): `pii_engine.redact_json_value`;
 - a text body under FAIL_OPEN: `pii_engine.redact_text`;
 - MCP params: every string, and every key the way body keys are scanned;
@@ -37,9 +37,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import unquote
 
-import orjson
-
 from llm_shield_proxy.api import session_vaults
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.document_scan import DocumentRefused
 from llm_shield_proxy.engines.header_scan import (
@@ -58,7 +57,7 @@ from llm_shield_proxy.engines.pii_engine import (
     scan_limit_setting,
 )
 from llm_shield_proxy.engines.query_scan import QueryPair, query_string, scan_query
-from llm_shield_proxy.engines.request_walk import request_format
+from llm_shield_proxy.engines.request_walk import every_field_scope, request_format
 from llm_shield_proxy.engines.scan_cache import session_scope
 from llm_shield_proxy.engines.url_scan import UrlRefused, UrlResult, scan_url
 from llm_shield_proxy.engines.vault import (
@@ -68,7 +67,7 @@ from llm_shield_proxy.engines.vault import (
     vault_entry_limit_message,
 )
 from llm_shield_proxy.observability.audit import AuditLogger
-from llm_shield_proxy.security.circuit_breaker import request_digests
+from llm_shield_proxy.security.circuit_breaker import request_step
 
 logger = logging.getLogger(__name__)
 
@@ -213,9 +212,9 @@ class ScannedRequest:
     cipher: Any = None
     # True when the body went out through FAIL_OPEN's text-level fallback pass.
     fail_open_fallback: bool = False
-    # The agent breaker's keyed digests (tool calls, whole body) of a POST object body as
-    # received, made before any value was replaced; None when not asked for or too short.
-    breaker_digests: Optional[Tuple[str, str]] = None
+    # The agent breaker's keyed digest of the agent step a POST object body is, as received,
+    # made before any value was replaced; "" when not asked for or no agent step.
+    breaker_step: str = ""
 
 
 def profile_for(virtual_key_id: str, role: Optional[Dict[str, Any]]) -> CompiledProfile:
@@ -325,9 +324,9 @@ def _fail_open_text(payload: Any, vault: Any) -> Optional[bytes]:
     """
     try:
         with request_scan_budget(separate=True):
-            text = orjson.dumps(payload).decode("utf-8")
+            text = jsonio.dumps(payload).decode("utf-8")
             redacted = pii_engine.redact_text(text, vault)
-        orjson.loads(redacted)
+        jsonio.loads(redacted)
         return redacted.encode("utf-8")
     except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
@@ -371,6 +370,21 @@ def _vault_count(vault: Any) -> int:
     return sum(getattr(vault, "type_counters", {}).values())
 
 
+def _is_json_rpc_message(payload: Dict[str, Any]) -> bool:
+    """A JSON-RPC 2.0 request, notification or response, and nothing else: a `method`, a `result` or an
+    `error`, and only the protocol's members. The proxy itself reads `model` and `stream`, so those two
+    may stand beside them. Only `params`, `result` and `error` may hold an object or a list."""
+    return (
+        payload.get("jsonrpc") == "2.0"
+        and (isinstance(payload.get("method"), str) or "result" in payload or "error" in payload)
+        and all(
+            key in ("params", "result", "error")
+            or (key in ("jsonrpc", "id", "method", "model", "stream") and not isinstance(value, (dict, list)))
+            for key, value in payload.items()
+        )
+    )
+
+
 def _scan_post_object(
     payload: Dict[str, Any],
     vault: Any,
@@ -387,11 +401,12 @@ def _scan_post_object(
 
     scanned = ScannedRequest(route=ROUTE_CATCH_ALL, method="POST", body_kind="json-object")
     is_streaming = bool(payload.get("stream", False))
-    # The client picks the stateless branch with `"jsonrpc": "2.0"`. It is restorable by
+    # A JSON-RPC message takes the stateless branch, which does not know the request shapes. Any
+    # other body gets the request walk, whatever members it has. The branch is restorable by
     # design: a SCRUB or HMAC mode must never hand values back, so those requests take the
     # normal one-way path. Its SSE rehydrator has no response PII scan, so a streamed
     # request with ENABLE_RESPONSE_PII_REDACTION on takes the normal path as well.
-    is_json_rpc = payload.get("jsonrpc") == "2.0"
+    is_json_rpc = _is_json_rpc_message(payload)
     if is_json_rpc and (
         masking_mode in (MaskingMode.SCRUB, MaskingMode.HMAC)
         or (is_streaming and settings.ENABLE_RESPONSE_PII_REDACTION)
@@ -405,7 +420,12 @@ def _scan_post_object(
             before = _vault_count(vault)
             try:
                 # The walk only: the FAIL_OPEN fallback below never uses the scan cache.
-                with session_scope(virtual_key_id, session_id, profile, masking_mode):
+                # The stateless branch reads every field whatever ENABLE_DEEP_PAYLOAD_REDACTION says, so
+                # a body with the version member is read in full here too.
+                with (
+                    session_scope(virtual_key_id, session_id, profile, masking_mode),
+                    every_field_scope(payload.get("jsonrpc") == "2.0"),
+                ):
                     scanned.body = pii_engine.redact_payload(payload, vault, profile, request_format=body_format)
             except UnmappedBlobError as blob_error:
                 raise _unmapped_blob_refusal(
@@ -440,7 +460,7 @@ def _scan_post_object(
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         # FAIL_OPEN keeps traffic flowing, but never with the raw body: one text-level pass
         # over the canonical JSON, or nothing is sent.
-        scanned.body = orjson.loads(_fail_open_fallback(payload, vault, virtual_key_id, request_id, client_format))
+        scanned.body = jsonio.loads(_fail_open_fallback(payload, vault, virtual_key_id, request_id, client_format))
         scanned.body_kind = "json-object"
         scanned.entities = 0
         scanned.cipher = None
@@ -469,14 +489,14 @@ def _scan_json_rpc(payload: Dict[str, Any], virtual_key_id: str, session_id: Opt
     mutator = StatelessASTVisitor(cipher)
     try:
         rewritten = DynamicSchemaRewriter.rewrite(payload)
-        redacted_bytes, entities = mutator._mutate_counted_sync(orjson.dumps(rewritten))
+        redacted_bytes, entities = mutator._mutate_counted_sync(jsonio.dumps(rewritten))
     except ASTDepthExceededException:
         raise RequestRefused(
             400,
             {"type": "about:blank", "title": "Bad Request", "status": 400, "detail": "JSON Payload nested too deeply"},
             headers={"Content-Type": "application/problem+json"},
         ) from None
-    return orjson.loads(redacted_bytes), entities, cipher
+    return jsonio.loads(redacted_bytes), entities, cipher
 
 
 def _redact_any_json(
@@ -535,11 +555,11 @@ def _scan_json_value(
             raise _dlp_failure() from None
         logger.error("PII Engine failure (FAIL_OPEN): %s", type(error).__name__)
         scanned.content = _fail_open_fallback(body, vault, virtual_key_id, request_id, client_format)
-        scanned.body = orjson.loads(scanned.content)
+        scanned.body = jsonio.loads(scanned.content)
         scanned.fail_open_fallback = True
         return scanned
     scanned.body = redacted
-    scanned.content = orjson.dumps(redacted)
+    scanned.content = jsonio.dumps(redacted)
     scanned.entities = _vault_count(vault) - before
     return scanned
 
@@ -587,19 +607,19 @@ def _scan_catch_all_body(
 ) -> ScannedRequest:
     if method == "POST":
         try:
-            payload = orjson.loads(raw_body) if raw_body else {}
-        except orjson.JSONDecodeError:
+            payload = jsonio.loads(raw_body) if raw_body else {}
+        except jsonio.JSONDecodeError:
             raise _refused(400, "Invalid JSON body", "invalid_request_error") from None
         if isinstance(payload, dict):
             # The breaker compares requests as received: a value replaced by the same token
             # (SCRUB) or by a random one (STATELESS_CRYPTO) must not merge or split steps.
-            # Only keyed digests leave the entry.
-            digests = request_digests(payload, breaker_key) if breaker_key is not None else None
+            # Only a keyed digest leaves the entry.
+            step = request_step(payload, breaker_key) if breaker_key is not None else ""
             scanned = _scan_post_object(
                 payload, vault, profile, virtual_key_id, request_id, session_id, masking_mode, client_format,
                 body_format,
             )
-            scanned.breaker_digests = digests
+            scanned.breaker_step = step
             return scanned
         # A JSON root that is not an object: scanned like the same body on any other method.
         return _scan_json_value(
@@ -610,8 +630,8 @@ def _scan_catch_all_body(
         # Nothing to scan (GET, DELETE, HEAD, most others): forwarded as received.
         return ScannedRequest(route=ROUTE_CATCH_ALL, method=method, body_kind="empty", content=raw_body)
     try:
-        body = orjson.loads(raw_body)
-    except orjson.JSONDecodeError:
+        body = jsonio.loads(raw_body)
+    except jsonio.JSONDecodeError:
         return _scan_text_body(raw_body, method, vault, virtual_key_id, request_id, client_format)
     return _scan_json_value(
         body, method, vault, profile, virtual_key_id, request_id, client_format, session_id, masking_mode, body_format

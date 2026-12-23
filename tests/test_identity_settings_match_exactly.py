@@ -96,7 +96,8 @@ def role(tmp_path, monkeypatch, jwks_fetches):
     request_policy_ctx.set({})
 
 
-def _call(key=_ISSUER_KEY, htm="POST", htu=URL, **overrides):
+def signed_headers(key=_ISSUER_KEY, htm="POST", htu=URL, **overrides):
+    """A signed token in Authorization and its proof in DPoP."""
     now = int(time.time())
     claims = {
         "iss": ISSUER,
@@ -113,9 +114,11 @@ def _call(key=_ISSUER_KEY, htm="POST", htu=URL, **overrides):
         algorithm="RS256",
         headers={"jwk": _DPOP_JWK},
     )
-    return client.post(
-        PATH, headers={"Authorization": f"Bearer {token}", "DPoP": proof}, json={"texts": ["hello"]}
-    )
+    return {"Authorization": f"Bearer {token}", "DPoP": proof}
+
+
+def _call(**overrides):
+    return client.post(PATH, headers=signed_headers(**overrides), json={"texts": ["hello"]})
 
 
 # --- issuers and audiences -------------------------------------------------------------

@@ -5,9 +5,9 @@ import logging
 import tracemalloc
 from collections.abc import AsyncGenerator
 
-import orjson
 import pytest
 
+from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.audit import audit_logger
@@ -73,7 +73,7 @@ async def test_stream_digest_receipt_log_and_signature(capture_audit_logs, monke
     key_str = getattr(settings, "SHIELD_ENCRYPTION_KEY", None)
     key = key_str.encode("utf-8")
 
-    payload_bytes = orjson.dumps(receipt, option=orjson.OPT_SORT_KEYS)
+    payload_bytes = jsonio.dumps(receipt, sort_keys=True)
     expected_sig = hmac.new(key, payload_bytes, hashlib.sha256).hexdigest()
 
     assert hmac.compare_digest(signature, expected_sig)
