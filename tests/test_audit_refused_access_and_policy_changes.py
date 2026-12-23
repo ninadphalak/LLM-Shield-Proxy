@@ -215,6 +215,28 @@ def test_an_allowed_tool_call_is_recorded_without_its_arguments(records, httpx_m
     assert "private" not in text and KEY not in text
 
 
+def test_a_known_tool_name_is_checked_once(records, httpx_mock, monkeypatch):
+    from llm_shield_proxy.api import mcp_router
+    from llm_shield_proxy.engines import request_scan
+
+    httpx_mock.add_response(url=SERVER, json={"result": {}}, is_reusable=True)
+    real, checked, failing = request_scan.tool_name_for_audit, [], [True]
+
+    def check(name: Any) -> Any:
+        checked.append(name)
+        return (None, []) if failing[0] else real(name)
+
+    monkeypatch.setattr(request_scan, "tool_name_for_audit", check)
+    mcp_router._checked_tool_names.clear()
+    for _ in range(4):
+        client.post("/v1/mcp", headers={"Authorization": f"Bearer {KEY}"}, json=_call())
+        failing[0] = False
+    # A check that failed is not kept; the next one is.
+    assert [r["details"]["tool_name"] for r in records.of("mcp_tool_allowed")] == [None, "search", "search", "search"]
+    assert checked == ["search", "search"]
+    assert mcp_router._checked_tool_names.maxsize == 1024
+
+
 @pytest.mark.parametrize("mode", ["required", "durable"], indirect=True)
 def test_a_record_that_cannot_be_written_refuses_the_request(records, httpx_mock, monkeypatch):
     """As for every record of a durable mode: HTTP 500, and nothing is sent."""

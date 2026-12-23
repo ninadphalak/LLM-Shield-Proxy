@@ -45,6 +45,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 import orjson
+from cachetools import LRUCache
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive
@@ -537,13 +538,22 @@ def _client_gone_response() -> Response:
     return Response(status_code=499)
 
 
+# What `tool_name_for_audit` said of the tool names last used, so that a call to a known tool
+# does not run the detectors again: at most 1,024 names of at most 256 characters. The header
+# rules it uses do not depend on the role. Used on the event loop only.
+_checked_tool_names: LRUCache[str, Tuple[Optional[str], List[str]]] = LRUCache(maxsize=1024)
+
+
 async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: Any, request_id: Optional[str]) -> None:
     """The record of a tool call that passed every check, before it is sent: when a durable mode
     cannot write it, the call is not sent. It names the tool as the record of a forbidden one does."""
-    audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
-    named, name_types = await asyncio.get_running_loop().run_in_executor(
-        None, contextvars.copy_context().run, audit_name
-    )
+    checked = _checked_tool_names.get(tool_name)
+    if checked is None:
+        audit_name = functools.partial(request_scan.tool_name_for_audit, tool_name)
+        checked = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, audit_name)
+        if any(checked):  # neither: too long, or a detector failed
+            _checked_tool_names[tool_name] = checked
+    named, name_types = checked
     details: Dict[str, Any] = {
         "tool_name": named,
         "method": "tools/call",
