@@ -231,8 +231,8 @@ Update the Shield on its own. LiteLLM's `config.yaml` does not change: keep
   default). In `STRUCTURAL_TAG` mode each of those calls stores its own placeholder for the
   value, and each counts it. `SYNTHETIC` does the same when every stand-in for the value is
   already taken by other values in the session. With `SCRUB`, `HMAC` or `STATELESS_CRYPTO`
-  nothing is stored, so each call counts its own distinct values. (On the provider routes the
-  count is the session's running total.) A refused redact writes no record. A redact that
+  nothing is stored, so each call counts its own distinct values. (On the provider routes a
+  value counts in every request that has it replaced.) A refused redact writes no record. A redact that
   stores values and then fails (`500` `redaction_error`, `413` at
   `VAULT_MAX_ENTRIES_PER_SESSION`, or the `500` `audit_error` described next) writes no record
   either, but the values it stored stay in the session, so a retry records them as 0. With

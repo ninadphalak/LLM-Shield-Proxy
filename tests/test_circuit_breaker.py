@@ -15,8 +15,9 @@ def clear_cache():
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_trips_on_consecutive_duplicates():
-    """Simulate 3 consecutive identical tool-call requests and assert HTTP 429."""
+async def test_circuit_breaker_trips_on_consecutive_duplicates(httpx_mock):
+    """Two answered tool-call requests, then the same one again: HTTP 429."""
+    httpx_mock.add_response(json={"choices": []}, is_reusable=True)
 
     session_id = "test-session-123"
 
@@ -41,11 +42,11 @@ async def test_circuit_breaker_trips_on_consecutive_duplicates():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         # Request 1: OK
         response1 = await ac.post("/v1/chat/completions", json=payload, headers=headers)
-        assert response1.status_code != 429
+        assert response1.status_code == 200
 
         # Request 2: OK
         response2 = await ac.post("/v1/chat/completions", json=payload, headers=headers)
-        assert response2.status_code != 429
+        assert response2.status_code == 200
 
         # Request 3: Should trip
         response3 = await ac.post("/v1/chat/completions", json=payload, headers=headers)

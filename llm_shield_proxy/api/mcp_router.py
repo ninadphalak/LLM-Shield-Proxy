@@ -40,6 +40,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -72,6 +73,9 @@ from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
 from llm_shield_proxy.security.tool_rbac import (
     BasePolicyResolver,
+    InMemoryPolicyResolver,
+    RedisPolicyResolver,
+    _holds_a_policy_key,
     build_policy_resolver,
     role_or_denial,
     role_tool_sets,
@@ -169,38 +173,83 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
     return _get_mcp_policy_resolver_for_app(request.app)
 
 
-def _warn_for_empty_allowlist(policy: Dict[str, Any], mode: str, *, phase: str) -> None:
-    """Make an empty MCP allowlist visible without conflating its two supported semantics."""
+def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int, str]]:
+    """The level and text of the line for a policy whose allowed_tools is empty or cannot be read; None if neither."""
     allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
     if allowed is None or read_string_list(policy.get("blocked_tools", []), "blocked_tools") is None:
-        logger.warning(
-            "The MCP route is enabled and a tool list of the %s policy cannot be read. "
-            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings.",
-            phase,
+        return logging.WARNING, (
+            "The MCP route is enabled and a tool list of the %s cannot be read. "
+            "Every MCP call under this policy is refused until allowed_tools and blocked_tools are lists of strings."
         )
-        return
     if allowed:
-        return
+        return None
 
     if mode == "BLOCKLIST_ONLY":
-        logger.critical(
-            "SECURITY RISK: the MCP route is enabled and the %s policy has no allowed_tools entries. "
+        return logging.CRITICAL, (
+            "SECURITY RISK: the MCP route is enabled and the %s has no allowed_tools entries. "
             "MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY permits every tool not explicitly named in "
-            "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional.",
-            phase,
+            "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional."
         )
-        return
-
-    logger.warning(
-        "The MCP route is enabled and the %s policy has no allowed_tools entries. "
-        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request will be denied "
-        "until an allowlist is configured.",
-        phase,
+    return logging.WARNING, (
+        "The MCP route is enabled and the %s has no allowed_tools entries. "
+        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
+        "will be denied until an allowlist is configured."
     )
 
 
+def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
+    """One line for each kind of problem in the tool rules of `roles`, with the number of roles that have it."""
+    from llm_shield_proxy.core.config import request_policy_ctx, settings
+
+    def _warning(role: Dict[str, Any]) -> Optional[Tuple[int, str]]:
+        token = request_policy_ctx.set(role)  # a role can set MCP_EMPTY_ALLOWLIST_MODE
+        try:
+            return _allowlist_warning(role, settings.MCP_EMPTY_ALLOWLIST_MODE)
+        finally:
+            request_policy_ctx.reset(token)
+
+    for warning, count in Counter(map(_warning, roles)).items():
+        if warning:
+            logger.log(*warning, f"policy of {count} of {len(roles)} roles in use in the policies file")
+    if "default_role" not in settings._flattened_policies and settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
+        unmapped = _warning({})
+        if unmapped:
+            logger.log(*unmapped, "policy of a key without a role")
+
+
+async def _warn_for_keys_without_a_redis_policy(resolver: RedisPolicyResolver) -> None:
+    """When Redis holds tool policies, say how many configured keys get tools from the policies file instead.
+
+    Deleting a key's policy in Redis does not take its tools away when its role in the file lists some.
+    """
+    from llm_shield_proxy.core.config import settings
+
+    keys, roles = settings.valid_virtual_keys_set, settings._flattened_policies
+    try:
+        with_policy = await resolver.keys_with_a_policy(keys)
+    except Exception:
+        logger.debug("The MCP tool policies in Redis could not be counted at startup.")
+        return
+    if not with_policy:
+        return  # Redis is there for sessions only
+    count = 0
+    for key in keys - with_policy:
+        # The lookup of enforce_key_policy.
+        role = next((roles[name] for name in (key, get_virtual_key_id(key), "default_role") if name in roles), None)
+        allowed, _ = role_tool_sets(role or {})
+        count += bool(allowed) and FAIL_CLOSED_SENTINEL not in allowed
+    if count:
+        logger.warning(
+            "MCP tool policies: %d of %d configured keys have no policy in Redis (shield:rbac:<key>), and their role "
+            "has allowed_tools. These keys get their role's tools from the policies file.",
+            count,
+            len(keys),
+        )
+
+
 async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
-    """Resolve one startup policy and loudly report an empty MCP allowlist."""
+    """Report empty MCP allowlists: those of the roles in the policies file, or that of one startup policy."""
+    from llm_shield_proxy.api.main import _policies_active  # imported here: api.main imports this module
     from llm_shield_proxy.core.config import settings
 
     provider = app.dependency_overrides.get(get_mcp_policy_resolver)
@@ -221,7 +270,22 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
         )
         return
 
-    _warn_for_empty_allowlist(policy, settings.MCP_EMPTY_ALLOWLIST_MODE, phase="startup resolver")
+    if provider is None and _policies_active():
+        # Two keys with one role share one object.
+        roles = [role or {} for role in {id(role): role for role in settings._flattened_policies.values()}.values()]
+        if isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver)):
+            _warn_for_the_policies_file(roles)
+            if isinstance(resolver, RedisPolicyResolver):
+                await _warn_for_keys_without_a_redis_policy(resolver)
+            return
+        if any(_holds_a_policy_key({**role, "role_name": None}) for role in roles):
+            logger.warning(
+                "The MCP tool rules in the policies file are not applied: %s answers for every key.",
+                "OPA_URL" if settings.OPA_URL else "Vault (ENABLE_VAULT_SECRETS)",
+            )
+    warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)
+    if warning:
+        logger.log(*warning, "startup resolver policy")
 
 
 def _extract_virtual_key(
@@ -852,6 +916,7 @@ async def mcp_gateway(
     silently dropped from the response; if a batch yields no responses at all, an empty
     204 is returned rather than an empty JSON array (also per spec).
     """
+    from llm_shield_proxy.api.main import written_role_name
     from llm_shield_proxy.core.config import settings
 
     # Authenticate BEFORE reading or parsing the body, so an unauthenticated caller can
@@ -915,6 +980,10 @@ async def mcp_gateway(
 
     upstream_url = _resolve_upstream_url(x_shield_upstream_url, authenticated=authenticated)
     allowed, blocked, egress_policy = await _resolve_role(policy_resolver, virtual_key)
+    # Records name the role as the other routes do, unless the resolver's policy names its own.
+    own_name = egress_policy.get("role_name")
+    role_name = written_role_name(own_name, audit_id) if own_name else request.state.applied_role_name
+    egress_policy = {**egress_policy, "role_name": role_name}
 
     # SSRF / DNS-Rebinding Gate: a target the client named (X-Shield-Upstream-URL) is the
     # actual destination of the outbound request below -- it must clear the same egress
