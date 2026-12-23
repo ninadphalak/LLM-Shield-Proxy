@@ -124,6 +124,19 @@ def test_a_refused_request_leaves_one_record(records, path, route, body, key, st
     assert not key or key not in "\n".join(records.lines)
 
 
+@pytest.mark.parametrize("path, body", [(path, body) for path, _, body in ROUTES], ids=["provider", "guard", "mcp"])
+@pytest.mark.parametrize("header, value", [("Authorization", f"bearer {WRONG}"), ("Authorization", f"BEARER  {WRONG} "),
+                                           ("x-api-key", WRONG), ("Authorization", WRONG),
+                                           ("X-Shield-Virtual-Key", WRONG)])
+def test_the_fingerprint_is_of_the_key_the_route_read(records, path, body, header, value):
+    """A key has one fingerprint, however it is sent. `no_key` means that the route read none."""
+    read = value.lower().startswith("bearer") or (header == "X-Shield-Virtual-Key") == (path == "/v1/mcp")
+    assert client.post(path, headers={header: value}, json=body).status_code == 401
+    (record,) = records.of("ACCESS_REFUSED")
+    expected = (get_virtual_key_id(WRONG), "unknown_key") if read else ("anonymous", "no_key")
+    assert (record["virtual_key_id"], record["reason"]) == expected
+
+
 def test_the_path_and_the_address_of_a_refused_request_are_not_recorded(records):
     client.post("/v1/files/ana.lopez@example.com", headers={"Authorization": f"Bearer {WRONG}"}, json=CHAT)
     assert len(records.of("ACCESS_REFUSED")) == 1

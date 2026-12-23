@@ -1641,7 +1641,10 @@ async def _record_refused(
     request: Request, sent_key: Optional[str], status_code: int, virtual_key_id: str = "anonymous"
 ) -> None:
     """The ACCESS_REFUSED record. `sent_key` is the text sent as the key ("" for none), or None
-    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on."""
+    when `virtual_key_id` already is its fingerprint. Only the fingerprint is passed on: that of
+    the key itself, without the `Bearer` scheme in any case, so it matches the key's own."""
+    if sent_key and sent_key[:7].lower() == "bearer ":
+        sent_key = sent_key[7:].strip()
     reason = "key_without_role" if sent_key is None else "unknown_key" if sent_key else "no_key"
     await AuditLogger.log_access_refused(
         getattr(request.scope.get("route"), "path", "n/a"),  # the template, never the caller's path
