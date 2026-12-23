@@ -402,3 +402,19 @@ def test_a_name_the_output_encoding_cannot_show_does_not_crash(tmp_path, monkeyp
     assert b"gateway" in raw.getvalue()
     if mode == "--yes":
         assert outside[0][1] == f"Result: {name}"  # posted as typed; only the display is escaped
+
+
+@pytest.mark.parametrize(
+    "recorded, shown",
+    [
+        ("1.2.3+build.abc", "1.2.3+build.abc"),
+        ("1.80.0.1", "1.80.0.1"),
+        ("ghcr.io/berriai/litellm:v1.80.0", "v1.80.0"),
+    ],
+)
+def test_a_version_that_reads_like_an_address_is_kept(tmp_path, outside, recorded, shown):
+    path = _save(tmp_path, _operator_run(target_version=recorded))
+    assert submit.main([path, "--name", GATEWAY, "--yes"]) == 0
+    section = outside[0][2].split("### Version and configuration", 1)[1].split("###", 1)[0]
+    assert section.strip() == shown
+    assert submit.main([path, "--name", GATEWAY, "--tool-version", recorded, "--yes"]) == 0

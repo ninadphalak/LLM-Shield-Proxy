@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -83,12 +84,30 @@ _KEY = re.compile(
 )
 
 
-def private_detail(text: str, *, typed: bool = False) -> Optional[str]:
+# A version such as `1.80.0.1` or `1.2.3+build.abc`, which reads like an address or a host name.
+_VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:[-+][0-9a-z]+(?:[.-][0-9a-z]+)*)*", re.IGNORECASE)
+# `registry.host/path/image:tag`. Only the tag is the version.
+_IMAGE = re.compile(r"[\w-]+(?:\.[\w-]+)+(?::\d+)?/(?:[\w.-]+/)*[\w.-]+:(\w[\w.-]*)")
+
+
+def _is_version(text: str) -> bool:
+    if not _VERSION.fullmatch(text):
+        return False
+    try:
+        return not ipaddress.ip_address(text).is_private  # `10.1.2.3` stays an address
+    except ValueError:
+        return True
+
+
+def private_detail(text: str, *, typed: bool = False, version: bool = False) -> Optional[str]:
     """Say what a text holds that must not be published, or None.
 
     `typed` is for a value the user gave on the command line. A dotted product name is then taken
     as meant; a URL, an internal address, a file path and a key are refused all the same.
+    `version` is for a version field, where a dotted version number is not taken for an address.
     """
+    if version and _is_version(text):
+        return None
     checks = [
         ("a URL", _URL),
         ("a network address", _IP),
@@ -102,12 +121,13 @@ def private_detail(text: str, *, typed: bool = False) -> Optional[str]:
     return next((label for label, pattern in checks if pattern.search(text)), None)
 
 
-def _clean(node: Any) -> Any:
+def _clean(node: Any, *, version: bool = False) -> Any:
     if isinstance(node, dict):
-        return {key: _clean(value) for key, value in node.items()}
+        return {key: _clean(value, version=key in ("target_version", "version"))
+                for key, value in node.items()}
     if isinstance(node, list):
         return [_clean(value) for value in node]
-    if isinstance(node, str) and not _TIMESTAMP.fullmatch(node) and private_detail(node):
+    if isinstance(node, str) and not _TIMESTAMP.fullmatch(node) and private_detail(node, version=version):
         return ""
     return node
 
@@ -120,18 +140,22 @@ def publishable(
     `name` and `version` are what the user typed, and replace what the report holds.
     """
     notes = []
+    report = copy.deepcopy(report)
+    for node, key in ((report, "target_version"), (report.get("implementation"), "version")):
+        if isinstance(node, dict) and (image := _IMAGE.fullmatch(str(node.get(key)))):
+            node[key] = image.group(1)
     recorded_name = fields.target_name(report)
     recorded_version = fields.target_version(report)
     for label, option, recorded, typed in (
         ("name", "--name", recorded_name, name),
         ("version", "--tool-version", recorded_version, version),
     ):
-        found = private_detail(recorded)
+        found = private_detail(recorded, version=label == "version")
         if found and typed is None:
             notes.append(f"The gateway {label} in the report is {found}, so it was left out. "
                          f"Give the {label} with {option}.")
 
-    cleaned = _clean(copy.deepcopy(report))
+    cleaned = _clean(report)
     link = _run_url(report)
     for key in ("attestation", "provenance"):
         source = cleaned.get(key)
@@ -155,7 +179,7 @@ def publishable(
         )
     if version is not None:
         cleaned["target_version"] = " ".join(version.split())
-    elif private_detail(recorded_version):
+    elif private_detail(recorded_version, version=True):
         # Emptied, and the second place a version can stand must not be read instead.
         cleaned["target_version"] = ""
         cleaned["implementation"]["version"] = ""
@@ -322,7 +346,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
 
     for option, typed in (("--name", args.name), ("--tool-version", args.tool_version)):
-        found = private_detail(typed, typed=True) if typed else None
+        found = (private_detail(typed, typed=True, version=option == "--tool-version")
+                 if typed else None)
         if found:
             print(
                 f"{option} holds {found}. This text becomes public, so it was refused and nothing "
