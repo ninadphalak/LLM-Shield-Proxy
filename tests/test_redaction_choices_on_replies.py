@@ -180,7 +180,14 @@ def test_a_wrong_value_in_one_setting_is_reported_once_and_leaves_the_other_in_f
     import logging
 
     monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "")
-    heads = roles({"odd": {"REDACTION_ALLOW_VALUES": {"x": ALLOWED}, "REDACTION_DISABLED_TYPES": ["PHONE", "SECRET_KEY"]}})
+    off = {"REDACTION_DISABLED_TYPES": ["PHONE", "SECRET_KEY"]}
+    heads = roles({"odd": off})
+    in_force = settings._flattened_policies
+    odd = {"REDACTION_ALLOW_VALUES": {"x": ALLOWED}, **off}
+    roles({"odd": odd})
+    assert settings._flattened_policies is in_force and "REDACTION_ALLOW_VALUES is not valid" in caplog.text
+    # Past the check of the file, which refuses the value, its reader still reports it.
+    settings._flattened_policies = dict.fromkeys(in_force, odd)
     monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
     messages = [{"role": "user", "content": f"Mail {ALLOWED} or call {PHONE}, part {n}."} for n in range(5)]
     with caplog.at_level(logging.WARNING, logger="llm_shield_proxy.engines.redaction_choices"):

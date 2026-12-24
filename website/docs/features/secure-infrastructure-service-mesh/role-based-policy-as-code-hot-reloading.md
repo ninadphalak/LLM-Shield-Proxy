@@ -32,7 +32,7 @@ flowchart LR
 | `POLICIES_RELOAD_INTERVAL_SECONDS` | The polling interval to check `policies.yaml`, `config.yaml` and `.env` for changes (default 5s). | [View in deployment.md](/docs/deployment#changing-the-files-while-the-proxy-runs) |
 
 ## Implementation Details & Edge Cases
-* **Validation Safety:** If a malformed YAML file is pushed (for example invalid syntax, or a role with a misspelled setting name), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
+* **Validation Safety:** If a malformed YAML file is pushed (for example invalid syntax, or a role with a misspelled setting name or a value that the setting does not take), the proxy rejects it, logs an error, and **continues using the last known good policy**. This prevents an accidental Denial of Service (DoS). At start-up there is no earlier policy to keep, so the proxy does not start. See [start-up checks](/docs/policies#start-up-checks).
 * **Propagation Delay:** Reload time includes the polling interval plus the time it takes Kubernetes to propagate ConfigMap updates to the mounted pod volume (which can take up to a minute). Mount the ConfigMap as a folder: Kubernetes never updates a file mounted with `subPath`.
 
 ## FAQ
@@ -44,4 +44,4 @@ A: No. TLS certificates and compiled regex patterns currently require a graceful
 This feature allows rapid iteration and incident response for RBAC and tool governance policies without dropping active proxy connections or requiring full deployment rollouts.
 
 ## Related Tests
-Tests: [`tests/test_policy_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_policy_engine.py), `tests/test_policy_file_at_start_up.py` and `tests/test_tool_rules_in_the_policies_file.py`.
+Tests: [`tests/test_policy_engine.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_policy_engine.py), `tests/test_policy_file_at_start_up.py`, `tests/test_role_values_are_checked.py` and `tests/test_tool_rules_in_the_policies_file.py`.
