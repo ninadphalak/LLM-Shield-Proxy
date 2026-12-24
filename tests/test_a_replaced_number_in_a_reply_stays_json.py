@@ -253,7 +253,7 @@ def test_the_caller_s_number_in_brackets_is_restored(size):
         assert redact_model_originated_text(answer, vault) == answer
     else:
         assert _streamed(answer, vault, lambda: size) == text
-    assert redact_model_originated_text("Cy (212-555-0111) called.", vault) == "Cy [PHONE_REDACTED]) called."
+    assert redact_model_originated_text("Cy (212-555-0111) called.", vault) == "Cy ([PHONE_REDACTED]) called."
 
 
 HASH = "9f2c4be17d03a85e6c1b7f40d9e8325a61cb07f4"
