@@ -37,7 +37,7 @@ graph LR
 ## FAQ
 
 **Q: Is `/v1/mcp` a complete MCP Server implementation?**
-A: No. It acts as a specialized proxy route that supports a documented JSON-RPC subset for tool execution. It does not implement MCP capability negotiation, sessions, or every defined MCP method.
+A: No. It acts as a specialized proxy route that supports a documented JSON-RPC subset for tool execution. A standard MCP client can connect to it. It keeps no session, opens no event stream to the client, and does not serve every MCP method. See [what a client can use](/docs/guides/mcp-tool-governance#what-a-client-can-use).
 
 **Q: Where can I see the audit logs for this feature?**
 A: Access decisions emit audit metadata. Delivery depends on your configured audit transport.

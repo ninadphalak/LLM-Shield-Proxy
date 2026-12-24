@@ -330,9 +330,32 @@ The proxy dynamically filters `tools/list` responses based on the caller's allow
 
 ## 4. Client Configuration Recipes
 
-Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy.
+Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy. Do the same for an MCP server on a private address: a server named in the header must have a public one.
+
+### What a client can use
+
+A client that follows the MCP specification up to revision 2025-11-25 connects, lists the tools its role allows, and calls them. The MCP server may answer with JSON or with an event stream.
+
+This was run with the clients of the official MCP Python SDK, versions 1.29.0 and 2.4.1, against servers built with the same SDK, with JSON and event-stream replies, with and without sessions. Claude Desktop, Cursor and `mcp-remote` themselves were not run.
+
+| Message | With an MCP server | Without one |
+| :--- | :--- | :--- |
+| `initialize` | Sent on. The reply is scanned like a tool result, `instructions` and the server's name included. | The proxy answers with the `tools` capability. |
+| `notifications/initialized` | Sent on, HTTP 202. HTTP 400 when the server does not take it. | HTTP 202. |
+| `ping` | Sent on. | An empty result. |
+| `tools/list`, `tools/call`, `resources/read` | As described above. | Error `-32000`. |
+| Another method | Error `-32601`. | Error `-32601`. |
+
+- The new messages pass the key check, the address checks and the scan like the others. A fail-closed policy refuses them: `initialize` and `ping` get `-32003`, and `notifications/initialized` gets HTTP 400.
+- The client is told only what the route serves: `tools`, and `resources` when the role has `allowed_resources`. `resources/list` is not served, so the client must know the URI.
+- The MCP server is not told that the client supports roots, sampling, elicitation or tasks, because the proxy cannot carry them. `websiteUrl` and `icons` in the client's description are not sent.
+- The client always gets one JSON reply. From an event stream the proxy reads up to the answer and drops what comes before it, so progress messages do not arrive. A server that still asks the client something during a call gets no answer, and the call ends at the time limit. The time limit and `MAX_UPSTREAM_RESPONSE_BYTES` hold for an event stream as for a JSON reply.
+- `Mcp-Session-Id` is passed on in both directions and is not scanned. The proxy keeps no session and does not tie an id to a key. When the MCP server no longer knows the session (HTTP 404), the client gets HTTP 404 and connects again. In a JSON-RPC batch, only that call gets an error, with HTTP 200. `GET` and `DELETE` get HTTP 405.
+- The caller's own `Authorization` header is not sent to the MCP server. The MCP specification forbids passing a client's token on. A server that wants a token of each user cannot be used through this route.
 
 ### 4.1 Claude Desktop
+
+Not run with the real client. The handshake is tested with the official SDK.
 
 Using [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
 ```json
@@ -355,6 +378,8 @@ Using [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
 ```
 
 ### 4.2 Cursor
+
+Not run with the real client. The handshake is tested with the official SDK.
 
 ```json
 {
@@ -411,7 +436,7 @@ async def call_shielded_tool(tool_name: str, arguments: dict) -> dict:
 | The call would pass the limit on replaced values. | `BLAST_RADIUS_EXCEEDED` |
 | The key is not known, or has no role. | `ACCESS_REFUSED`, at most 60 a minute per process and 5 per key |
 
-An allowed `tools/list` or `resources/read` has no record. A record never holds the arguments or the result of a call. `mcp_tool_allowed` has the tool's name, the role, the request id and the key's fingerprint. A tool name longer than 256 characters is not written: `tool_name` is `null`, and `tool_name_fingerprint` and `tool_name_length` say which tool it was.
+An allowed call of any other method, such as `tools/list` or `initialize`, has no record. A record never holds the arguments or the result of a call. `mcp_tool_allowed` has the tool's name, the role, the request id and the key's fingerprint. A tool name longer than 256 characters is not written: `tool_name` is `null`, and `tool_name_fingerprint` and `tool_name_length` say which tool it was.
 
 **Example Signed Audit Record:**
 ```jsonc
