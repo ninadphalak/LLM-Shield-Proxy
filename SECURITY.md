@@ -33,8 +33,8 @@ email list.
 | :--- | :--- | :--- |
 | `llm-shield-proxy` | 1.12.x | Yes |
 | `llm-shield-proxy` | < 1.12 | No |
-| `pii-leak-benchmark` | 0.8.x | Yes |
-| `pii-leak-benchmark` | < 0.8 | No |
+| `pii-leak-benchmark` | 0.9.x | Yes |
+| `pii-leak-benchmark` | < 0.9 | No |
 
 Only the latest minor line of each distribution receives security fixes, and only its latest
 patch release carries them. Fixes are not backported to older minor lines, and there are no
