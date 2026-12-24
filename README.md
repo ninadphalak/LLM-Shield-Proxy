@@ -154,7 +154,8 @@ recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain a
 than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
 invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
 llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that this line is
-absent from the startup log.
+absent from the startup log. The guardrail also does not cover LiteLLM's Gemini-native routes:
+see [which routes it covers](website/docs/features/litellm-integration.md#turn-it-on).
 
 ## Architecture
 
