@@ -55,15 +55,22 @@ def loads(data: Union[bytes, bytearray, memoryview, str]) -> Any:
                 text.encode("utf-8")  # half a surrogate pair is no text
         else:
             text = str(data, "utf-8")  # json.loads would also take UTF-16, UTF-32 and a BOM
-        value = _DECODER.decode(text)
+        if text[:1] in ("{", "["):
+            # `decode` without its two searches for white space around the value.
+            value, end = _DECODER.raw_decode(text)
+            if end != len(text) and text[end:].strip(" \t\n\r"):
+                _DECODER.decode(text)  # raises: something stands after the value
+        else:
+            value = _DECODER.decode(text)
         if "\\ud" in text or "\\uD" in text:
             dumps(value)  # an escaped half of a surrogate pair cannot be written again
     except JSONDecodeError:
         raise
     except (ValueError, TypeError, RecursionError):
         raise JSONDecodeError("Not readable as JSON", "", 0) from None
-    # A text with fewer brackets than MAX_DEPTH, nearly every one, needs no walk.
-    if text.count("[") + text.count("{") > MAX_DEPTH and _too_deep(value):
+    # A text with fewer brackets than MAX_DEPTH, nearly every one, needs no walk. A text with no
+    # more characters than that needs no count.
+    if len(text) > MAX_DEPTH and text.count("[") + text.count("{") > MAX_DEPTH and _too_deep(value):
         raise JSONDecodeError("Nested too deeply", "", 0)
     return value
 
