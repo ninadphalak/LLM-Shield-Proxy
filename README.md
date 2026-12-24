@@ -72,7 +72,7 @@ image built from that commit. A stand-in plays the provider, so CI can check wha
   [deployment guide](website/docs/deployment.md).
 - **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
   the customer is told a made-up address that looks real. List your own contact details in
-  `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data, set
+  `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data and no key or password, set
   `SYSTEM_PROMPT_VALUES=restore`. With `restore`, the end user can get back any value that stands in
   the system prompt. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - If a request cannot be masked, it is not sent (`SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default).
@@ -133,7 +133,7 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 | [Claude Code and Codex](website/docs/coding-agents.md), with `llm-shield-proxy agent claude` or `agent codex` | Tested with a stand-in for the other side |
 | [MCP gateway](website/docs/guides/mcp-tool-governance.md), a subset of MCP | Tested with a stand-in for the other side |
 | [Terraform for AWS](deploy/terraform/aws-ecs/README.md) | Not yet run against the real thing |
-| [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Not yet run against the real thing |
+| [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Tested with the real client in CI |
 
 [What is tested, and how](website/docs/what-is-tested.md) explains the three labels and names the CI
 job behind each one.
