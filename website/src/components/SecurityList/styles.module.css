@@ -1,6 +1,11 @@
+.section {
+  max-width: 36rem;
+  margin-top: 2.5rem;
+}
+
 .form {
-  margin: 1rem 0 1.5rem;
-  max-width: 32rem;
+  margin: 1rem 0;
+  max-width: 36rem;
 }
 
 .row {
@@ -18,4 +23,15 @@
   background: var(--ifm-background-color);
   color: var(--ifm-font-color-base);
   font: inherit;
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: 1px;
+}
+
+.note {
+  margin: 0.75rem 0 0;
+  color: var(--ifm-color-emphasis-800);
+  font-size: 0.9rem;
 }

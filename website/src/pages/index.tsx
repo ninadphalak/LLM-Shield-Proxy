@@ -6,6 +6,7 @@ import useBrokenLinks from '@docusaurus/useBrokenLinks';
 import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
 import CodeBlock from '@theme/CodeBlock';
+import {SubscribeSection} from '@site/src/components/SecurityList';
 
 import styles from './index.module.css';
 
@@ -245,6 +246,9 @@ export default function Home(): ReactNode {
         <HowItWorks />
         <Packages />
         <Faq />
+        <div className={clsx('container', styles.subscribe)}>
+          <SubscribeSection />
+        </div>
       </main>
     </Layout>
   );
