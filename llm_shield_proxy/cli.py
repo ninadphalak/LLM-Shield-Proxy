@@ -700,6 +700,50 @@ def redact_main(argv: Optional[Sequence[str]] = None) -> int:
     return run_redact(argv)
 
 
+def build_check_policies_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llm-shield-proxy check-policies",
+        description=(
+            "Read a policies file as the proxy's start does, and say whether the start would accept it. "
+            "Starts no server and sends nothing. Exit status 0: accepted, 2: not accepted or not found."
+        ),
+    )
+    parser.add_argument("file", nargs="?", metavar="FILE", help="The policies file (default: POLICIES_FILE_PATH).")
+    return parser
+
+
+def check_policies_main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_check_policies_parser().parse_args(argv)
+    from llm_shield_proxy.core.config import settings
+    from llm_shield_proxy.core.policy_file import exists
+    from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, settings_file_refusal
+
+    # The settings decide how the file is read (SHIELD_FAILURE_MODE), so a rejected settings file ends it here too.
+    refusal = settings_file_refusal(settings)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_BAD_SETTING
+    if args.file is not None:
+        settings.POLICIES_FILE_PATH = args.file
+    path = settings.POLICIES_FILE_PATH
+    if not exists(path):  # the start accepts this at the default path; a check has nothing to read
+        where = f"at {os.path.abspath(path)}" if path else "named"
+        print(f"No policies file {where}, so nothing was checked. Give its path, or set POLICIES_FILE_PATH.", file=sys.stderr)
+        return EXIT_BAD_SETTING
+
+    refusal, warnings = settings.load_policies_at_start()
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_BAD_SETTING
+    from llm_shield_proxy.engines.document_scan import reader_problem
+
+    print(f"OK: {os.path.abspath(path)}")
+    # The PDF reader is a matter of this installation, not of the file, so it does not fail the check.
+    for line in filter(None, [*warnings, reader_problem()]):
+        print(line)
+    return 0
+
+
 def agent_main(argv: Optional[Sequence[str]] = None) -> int:
     from llm_shield_proxy.coding_agent import agent_main as run_agent
 
@@ -718,6 +762,7 @@ SUBCOMMANDS: Dict[str, Tuple[str, Callable[[Optional[Sequence[str]]], int]]] = {
     "audit-verify": ("verify a WORM audit log", audit_verify_main),
     "audit-checkpoint": ("checkpoint and sign closed audit chains", audit_checkpoint_main),
     "audit-checkpoint-verify": ("verify a signed checkpoint", checkpoint_verify_main),
+    "check-policies": ("check a policies file as the start does", check_policies_main),
     "compliance-report": ("build a compliance evidence pack", compliance_report_main),
     "subscribe": ("sign up for security announcements (asks first)", subscribe_main),
     "adopters": ("how to add yourself to the list of users", adopters_main),
