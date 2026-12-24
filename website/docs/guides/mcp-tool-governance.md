@@ -224,7 +224,7 @@ The role's settings from `policies.yaml` (for example `MAX_PAYLOAD_SIZE_BYTES`, 
     allowed_resources: ["file:///docs/*", "https://kb.internal.corp/*"]
 ```
 
-A URI containing a `..` path segment is always refused. A fail-closed policy (an empty allowlist under `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL`, or a resolver with no policy it may use) refuses every method, `tools/list` and `resources/read` included, without contacting the tool server.
+A URI containing a `..` path segment is always refused. A fail-closed policy (an empty allowlist under `MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL`, or a resolver failure) refuses every method, `tools/list` and `resources/read` included, without contacting the tool server.
 
 If the client disconnects while the tool server is still answering, the gateway stops the call and closes its connection to the tool server, as the provider routes do. A TLS handshake with the tool server that is still in progress is not cut: it ends on its own, within the connect timeout, and the connection is then closed before any part of the call is sent. In a batch, the calls not yet sent are never sent. No audit record is written for this, as none is written for an answered call. Earlier releases waited for the tool server's reply and then sent the rest of the batch. No setting brings that back: the client has gone and cannot read any reply.
 

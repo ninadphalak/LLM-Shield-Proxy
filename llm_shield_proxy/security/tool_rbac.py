@@ -68,7 +68,7 @@ _DENIAL_SECONDS = 5.0  # how long a denial is kept, and the pause between two tr
 
 
 def _source_did_not_answer(e: Exception) -> bool:
-    """No connection, a timeout or a 5xx: nothing was said about the key, so its last policy may still hold."""
+    """No connection, a timeout or a 5xx: nothing was said about the key."""
     if isinstance(e, httpx.HTTPStatusError):
         return e.response.status_code >= 500
     return isinstance(e, httpx.TransportError)
@@ -76,7 +76,11 @@ def _source_did_not_answer(e: Exception) -> bool:
 
 class AbstractCachingPolicyResolver(BasePolicyResolver):
     """Keeps answers in memory. An entry is ``(policy, refresh after, not used after)``, or without
-    the third value for a denial, which never becomes too old to use."""
+    the third value for a denial, which never becomes too old to use.
+
+    By default the two times are the same: an expired policy is not used, the call waits for the
+    source and is denied when the fetch fails. RBAC_MAX_POLICY_AGE_SECONDS above the cache time
+    puts them apart: until the second one the old policy is used while it is fetched again."""
 
     @abstractmethod
     async def _fetch_policy(self, virtual_key: str) -> None:
@@ -102,7 +106,7 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
         return len(entry) < 3 or time.time() <= entry[2]
 
     async def _fetch_failed(self, virtual_key: str, e: Exception, source: str) -> None:
-        """Keep the last policy when the source did not answer and it is not too old. Otherwise deny."""
+        """Deny, unless the source did not answer and the policy in memory may still be used."""
         async with self._cache_lock:
             entry = self._cache.get(virtual_key)
         kept = entry is not None and len(entry) == 3 and self._may_be_used(entry) and _source_did_not_answer(e)
@@ -119,7 +123,7 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
             virtual_key_id=get_virtual_key_id(virtual_key)
         )
         if entry is not None and kept:
-            await self._store(virtual_key, (entry[0], time.time() + _DENIAL_SECONDS, entry[2]))
+            await self._store(virtual_key, (entry[0], max(entry[1], time.time() + _DENIAL_SECONDS), entry[2]))
         else:
             await self._store_denial(virtual_key)
 
@@ -156,7 +160,7 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
         async with lock:
             async with self._cache_lock:
                 before = self._cache.get(virtual_key)
-            if before is not None and self._may_be_used(before):
+            if before is not None and before is not entry:  # another call asked while this one waited
                 return before[0]
 
             try:
