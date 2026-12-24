@@ -1075,8 +1075,10 @@ _ESCAPE_LETTERS = "ntrbf"
 def _label_kind(label: str) -> Optional[str]:
     """PASSWORD or SECRET_KEY for a label that names one, "AUTHORIZATION" for an
     Authorization header, None for any other label."""
+    if len(label) > _LABEL_MAX_CHARS:  # before the regex: a long label is never split into words
+        return None
     words = [word.lower() for word in _LABEL_WORDS.findall(label)]
-    if not words or len(label) > _LABEL_MAX_CHARS:
+    if not words:
         return None
     last = words[-1]
     previous = words[-2] if len(words) > 1 else ""

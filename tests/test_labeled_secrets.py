@@ -471,6 +471,20 @@ def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):
     assert elapsed < 10, elapsed
 
 
+def test_a_label_longer_than_the_limit_is_not_split_into_words(monkeypatch):
+    # The length limit comes before the word regex, so a long run of capitals is never fed to it.
+    from llm_shield_proxy.engines import pii_engine as engine
+
+    class Refuses:
+        def findall(self, label):
+            raise AssertionError(f"the word regex ran on a label of {len(label)} characters")
+
+    monkeypatch.setattr(engine, "_LABEL_WORDS", Refuses())
+    label = "A" * (engine._LABEL_MAX_CHARS + 1) + "password"
+
+    assert engine._label_kind.__wrapped__(label) is None
+
+
 def test_the_same_value_written_again_without_its_label_is_replaced_too():
     # "password: X ... X": the second X has no label, and until 1.13 it reached the provider.
     secret = "Wint" "er2025!"
