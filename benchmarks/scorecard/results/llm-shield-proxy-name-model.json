@@ -3,11 +3,17 @@
  "corpus_sha256": "320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b",
  "corpus_version": "1",
  "environment": {
-  "machine": "AMD64",
-  "platform": "Windows-11",
-  "python": "3.12.3"
+  "host": "a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor",
+  "machine": "x86_64",
+  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
+  "python": "3.12.16"
  },
- "median_ms_per_record": 8.571,
+ "median_ms_of_each_run": [
+  11.389,
+  13.258,
+  10.934
+ ],
+ "median_ms_per_record": 11.389,
  "name": "LLM-Shield-Proxy",
  "packages": {
   "onnxruntime": "1.32.0",

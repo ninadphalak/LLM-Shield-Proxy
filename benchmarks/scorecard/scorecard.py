@@ -442,15 +442,25 @@ def dump_result(result: Dict[str, Any]) -> str:
 
 
 def middle_run(runs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """The run whose time is in the middle, with the times of all of them. Its figures are not touched."""
+    """The run whose time is in the middle, with the times of all of them. Its figures are not touched.
+
+    LLM Guard moves a finding or two between runs, so the runs may differ by `allowed_drift`. The
+    run is chosen by its time alone, never by its figures.
+    """
     if len(runs) < 3 or len(runs) % 2 == 0:
         raise SystemExit("Give an odd number of runs, three or more.")
     first = runs[0]
     for run in runs[1:]:
         if any(run[key] != first[key] for key in ("tool", "version", "packages", "environment", "corpus_sha256")):
             raise SystemExit("These runs are not of the same tool, versions and machine.")
-        if run["findings"] != first["findings"]:
-            raise SystemExit("These runs found different values, so one of them cannot stand for the others.")
+        for old, new in zip(first["variants"], run["variants"]):
+            sizes = _denominators(old["metrics"])
+            for key, before in old["summary"].items():
+                after = new["summary"][key]
+                if before != after and (
+                    before is None or after is None or abs(after - before) > allowed_drift(sizes[key]) + 1e-9
+                ):
+                    raise SystemExit(f"These runs differ too much for one to stand for the others: {key}.")
     ordered = sorted(runs, key=lambda run: run["median_ms_per_record"])
     return {**ordered[len(ordered) // 2], "median_ms_of_each_run": [run["median_ms_per_record"] for run in runs]}
 

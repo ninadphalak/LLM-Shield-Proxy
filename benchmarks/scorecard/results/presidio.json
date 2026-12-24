@@ -3,11 +3,17 @@
  "corpus_sha256": "320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b",
  "corpus_version": "1",
  "environment": {
+  "host": "a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor",
   "machine": "x86_64",
-  "platform": "Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39",
-  "python": "3.13.18"
+  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
+  "python": "3.12.16"
  },
- "median_ms_per_record": 5.377,
+ "median_ms_of_each_run": [
+  7.189,
+  8.027,
+  6.803
+ ],
+ "median_ms_per_record": 7.189,
  "name": "Microsoft Presidio Analyzer",
  "packages": {
   "en_core_web_lg": "3.8.0",

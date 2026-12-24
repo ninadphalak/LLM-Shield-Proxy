@@ -139,12 +139,9 @@ def test_one_flipped_value_is_within_the_drift_allowed_for_a_model_based_tool():
     assert scorecard.allowed_drift(2311) == 0.01
 
 
-def _timed_run(ms: float, host=None, findings=None) -> dict:
+def _timed_run(ms: float, host=None, caught=65) -> dict:
     environment = {"python": "3.12.0", **({"host": host} if host else {})}
-    return {
-        "tool": "presidio", "name": "Presidio", "version": "1", "packages": {}, "corpus_sha256": "x",
-        "environment": environment, "median_ms_per_record": ms, "findings": findings or {},
-    }
+    return {**_result_with(caught), "packages": {}, "environment": environment, "median_ms_per_record": ms}
 
 
 def test_the_middle_run_is_kept_whole_with_the_times_of_all():
@@ -152,8 +149,10 @@ def test_the_middle_run_is_kept_whole_with_the_times_of_all():
     assert scorecard.middle_run(runs) == {**runs[2], "median_ms_of_each_run": [9.0, 5.0, 6.0]}
     with pytest.raises(SystemExit):
         scorecard.middle_run(runs[:2])
+    # A value that flips between runs is allowed. A run that caught clearly less is not.
+    assert scorecard.middle_run([*runs[:2], _timed_run(7.0, "a laptop", caught=64)])["median_ms_per_record"] == 7.0
     with pytest.raises(SystemExit):
-        scorecard.middle_run([*runs[:2], _timed_run(7.0, "a laptop", {"r": [[0, 1, "EMAIL", 1.0]]})])
+        scorecard.middle_run([*runs[:2], _timed_run(7.0, "a laptop", caught=60)])
     with pytest.raises(SystemExit):
         scorecard.middle_run([*runs[:2], _timed_run(7.0, "a server")])
 
