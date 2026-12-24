@@ -1,12 +1,14 @@
 name: LiteLLM contract
 
 # LiteLLM's code against the Shield in this checkout (installed with `pip install -e .`, never
-# from PyPI). Two kinds of test run here:
+# from PyPI). Three kinds of test run here:
 # - test_built_in_guardrail_contract.py builds LiteLLM's own built-in `llm_shield_proxy`
 #   guardrail (LiteLLM 1.106.0 and later) from config.builtin.yaml and sends its guard calls
 #   to this checkout's /v1/guard/* routes. It builds the guardrail that
 #   `guardrail: llm_shield_proxy` creates and runs its hooks, one case through LiteLLM's
 #   proxy dispatch (ProxyLogging).
+# - test_running_litellm_proxy.py starts the Shield and `litellm --config` with
+#   config.builtin.yaml and sends chats over HTTP, with a stub as the model provider.
 # - the other files run our two example wirings (examples/integrations/litellm/) against the
 #   installed LiteLLM's types. On 2026-10-06 LiteLLM had changed the type of one response
 #   field and the shim's streaming replies were silently truncated; nothing else in CI could
@@ -24,6 +26,7 @@ on:
     paths:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
+      - "tests/recipe_harness.py"
       - "llm_shield_proxy/api/guard_router.py"
       - "llm_shield_proxy/core/**"
       - "llm_shield_proxy/engines/vault.py"
@@ -33,6 +36,7 @@ on:
     paths:
       - "examples/integrations/litellm/**"
       - "tests/integrations/litellm/**"
+      - "tests/recipe_harness.py"
       - "llm_shield_proxy/api/guard_router.py"
       - "llm_shield_proxy/core/**"
       - "llm_shield_proxy/engines/vault.py"

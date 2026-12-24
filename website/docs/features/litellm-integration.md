@@ -162,6 +162,9 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 Only the first row means data is reaching the provider. In the others the request is
 redacted or blocked, or the reply is not fully restored.
 
+Tested with LiteLLM 1.115.0 on 2026-12-23: a running LiteLLM proxy with this configuration,
+streamed and not streamed. The `litellm-contract` workflow repeats it every week.
+
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).
 Running it? [Say where](../adopters.md), in one line. Anonymous is fine.

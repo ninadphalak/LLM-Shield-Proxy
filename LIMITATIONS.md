@@ -564,6 +564,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - `POST /v1/mcp` is a JSON-RPC gateway for selected methods. It is not currently a complete MCP
   Streamable HTTP implementation: initialization, capabilities, sessions, GET/SSE, and other
   methods are outside the route.
+- So a standard MCP client cannot connect to `/v1/mcp` yet. An MCP server that answers as an event stream,
+  requires `Mcp-Session-Id` or refuses `Accept: */*` cannot be used behind it; the official MCP Python SDK
+  server, version 1.29.0, is one.
 - Empty MCP allowlists deny every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY`
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
