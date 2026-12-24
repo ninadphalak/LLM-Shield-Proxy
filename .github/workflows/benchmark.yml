@@ -12,7 +12,7 @@ on:
     # A published results-wall row is one line of JSON in a data file, and nothing in this
     # workflow can be affected by it: this reproduces frozen evidence and recomputes
     # published rates. Every submission opens a pull request, so without this the whole
-    # reproduction matrix, on four platforms, runs to add a table row.
+    # reproduction matrix runs to add a table row.
     #
     # NOT applied to ci.yml, deliberately. That one runs `test_public_docs_style.py`,
     # which is the only automated check on the CONTENT of a submitted row: the em dash and
@@ -22,6 +22,10 @@ on:
       - 'website/src/data/submitted-rows.json'
   release:
     types: [published]
+  # Once a night, so the macOS legs of the reproduction matrix run even on a day with no
+  # push to main. Pull requests do not run them.
+  schedule:
+    - cron: '47 2 * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -241,13 +245,17 @@ jobs:
     # machine; three operating systems and two interpreters say the measurement does not
     # depend on the host, which is what an independent reproducer needs to know before
     # treating a mismatch on their machine as a finding.
+    #
+    # macOS runs on pushes to main, nightly and on manual runs. Pull requests run Linux and
+    # Windows only, because GitHub's hosted macOS runners are short and a job that never
+    # gets one is cancelled, which marks an otherwise green run red.
     name: Reproduce Fragmentation Result (${{ matrix.os }}, py${{ matrix.python }})
     if: github.event_name != 'release' || ((startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'benchmark-v')) && !contains(github.event.release.tag_name, 'evidence'))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         python: ["3.11", "3.12"]
     steps:
       - name: Checkout code
