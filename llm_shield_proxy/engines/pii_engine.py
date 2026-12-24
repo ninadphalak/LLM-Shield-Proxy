@@ -44,7 +44,7 @@ from llm_shield_proxy.engines.json_text import keep_json
 from llm_shield_proxy.engines.known_values import KnownValues, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
-from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
 
@@ -2509,10 +2509,6 @@ class _WordsAbout:
 _PLAIN_NUMBER = re.compile(r"\(?([0-9]+(?:[ .][0-9]+)*)(?: ?[xX] ?[0-9]+)?")
 _US_PHONE_DIGITS = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
 _TRUNK_PHONE_DIGITS = re.compile(r"0[1-9][0-9]{8,10}")
-# Country codes (ITU-T E.164), for a number in groups with no "+".
-_COUNTRY_CODE = re.compile(
-    r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
-)
 # The bounds of 32-bit integers.
 _INTEGER_LIMITS = frozenset({"2147483647", "2147483648", "4294967295", "4294967296"})
 # A time in milliseconds since 1970, from 2017 to 2033.
@@ -2528,7 +2524,7 @@ _MOBILE_WITH_COUNTRY_CODE = re.compile(
 )
 # A phone in groups that is long enough for the card shape: "0049 151 12345678", "86 138 1234 5678".
 _LONG_PHONE_IN_GROUPS = re.compile(
-    r"00(?:" + _COUNTRY_CODE.pattern + r")(?:[ -][0-9]{1,9}){1,5}|86 1[3-9][0-9] [0-9]{4} [0-9]{4}|49 1[5-7][0-9] [0-9]{8}"
+    r"00(?:" + COUNTRY_CODE.pattern + r")(?:[ -][0-9]{1,9}){1,5}|86 1[3-9][0-9] [0-9]{4} [0-9]{4}|49 1[5-7][0-9] [0-9]{8}"
 )
 # Groups a phone is written in where the digits alone do not tell: "210 123 4567", "333 1234567",
 # and the start of "138 1234 5678" and "852 9123 4567", of which the pattern takes two groups.
@@ -2584,10 +2580,10 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
     if _PHONE_GROUPS.fullmatch(number) is not None:
         return status
     if digits[0] != "0" and len(digits) == 7 and _THIRD_GROUP.match(text, end) is not None:
-        return _COUNTRY_CODE.fullmatch(groups[0]) is None and not "130" <= groups[0] <= "199"
+        return COUNTRY_CODE.fullmatch(groups[0]) is None and not "130" <= groups[0] <= "199"
     if digits[0] == "0":
         return len(groups[0]) == 1 and _TRUNK_PHONE_DIGITS.fullmatch(digits) is None
-    return len(digits) != len(groups[0]) + 10 or _COUNTRY_CODE.fullmatch(groups[0]) is None
+    return len(digits) != len(groups[0]) + 10 or COUNTRY_CODE.fullmatch(groups[0]) is None
 
 
 # The phone shape within one line and one cell: the pattern also takes a tab or a line break

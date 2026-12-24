@@ -324,8 +324,8 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
     return None
 
 
-# Country codes (ITU-T E.164). The detector has the same list; it imports this module.
-_COUNTRY_CODE = re.compile(
+# Country codes (ITU-T E.164).
+COUNTRY_CODE = re.compile(
     r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
 )
 _PHONE_CHARACTERS = re.compile(r"[-0-9 +()./\u02d7\u2010-\u2015\u2043\u2212\u30fc]{7,64}")
@@ -356,10 +356,10 @@ def _phone_form(original: str) -> Optional[Tuple[str, int]]:
     if len(digits) < 7 or not _PHONE_CHARACTERS.fullmatch(form):
         return None
     start = 0 if form[0] == "+" else 2 if digits.startswith("00") else None
-    code = _COUNTRY_CODE.match(digits, start) if start is not None else None
+    code = COUNTRY_CODE.match(digits, start) if start is not None else None
     if code is None and digits[0] != "0" and "+" not in form:
         # "1-415-555-0132", "91 98765 43210"
-        code = _COUNTRY_CODE.match(form)
+        code = COUNTRY_CODE.match(form)
         if code and not (len(digits) == code.end() + 10 and (_US_PHONE.fullmatch(digits) or form[code.end()] in " -")):
             code = None
     if (
