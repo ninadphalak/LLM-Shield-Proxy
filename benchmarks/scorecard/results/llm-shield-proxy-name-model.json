@@ -9,11 +9,13 @@
   "python": "3.12.16"
  },
  "median_ms_of_each_run": [
-  11.389,
-  13.258,
-  10.934
+  5.982,
+  6.477,
+  6.663,
+  5.838,
+  6.141
  ],
- "median_ms_per_record": 11.389,
+ "median_ms_per_record": 6.141,
  "name": "LLM-Shield-Proxy",
  "packages": {
   "onnxruntime": "1.32.0",

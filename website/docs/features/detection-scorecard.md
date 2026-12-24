@@ -40,7 +40,7 @@ The test set has 1,159 short texts written to look like prompts, logs and config
 
 | Data type | Labeled | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | ---: | :---: | :---: | :---: | :---: | :---: |
-| AWS access key ID | 68 | 100.0% | 100.0% | 10.3% | 10.3% | 95.6% |
+| AWS access key ID | 68 | 100.0% | 100.0% | 10.3% | 10.3% | 97.1% |
 | GitHub token | 68 | 100.0% | 100.0% | 25.0% | 25.0% | 100.0% |
 | Slack token | 68 | 100.0% | 100.0% | 20.6% | 20.6% | 100.0% |
 | JSON Web Token | 68 | 100.0% | 100.0% | 8.8% | 8.8% | 100.0% |
@@ -65,19 +65,19 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | IBAN | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (68/68) | 100.0% (150/150) |
 | IP address | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) | 98.6% (68/69) |
 | UK National Insurance number | 100.0% (68/68) | 100.0% (68/68) | none found | none found | none found |
-| Any secret | 100.0% (464/464) | 100.0% (464/464) | none found | none found | 97.3% (400/411) |
+| Any secret | 100.0% (464/464) | 100.0% (464/464) | none found | none found | 97.2% (387/398) |
 | Other | none found | none found | 79.5% (264/332) | 71.1% (27/38) | 93.1% (1025/1101) |
 
 ## Totals
 
 | | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.1% |
+| Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.2% |
 | Precision, all findings | 98.6% | 96.3% | 91.3% | 96.6% | 95.1% |
 | Clean texts with a finding | 6 of 129 | 11 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.172 ms | 11.389 ms | 7.189 ms | 7.189 ms | 172.75 ms |
+| Median time per text | 0.128 ms | 6.141 ms | 5.051 ms | 5.051 ms | 125.736 ms |
 
-Times are in-process and are not end-to-end latency. All rows were timed on the same machine, one tool at a time: a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor. Each is the middle one of 3 runs. Your machine will give other times. Do not compare times from different machines.
+Times are in-process and are not end-to-end latency. All rows were timed on the same machine, one tool at a time: a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor. Each is the middle one of 5 runs. Your machine will give other times. Do not compare times from different machines.
 
 ## What was run
 

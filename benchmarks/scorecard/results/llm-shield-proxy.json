@@ -9,11 +9,13 @@
   "python": "3.12.16"
  },
  "median_ms_of_each_run": [
-  0.176,
-  0.172,
-  0.171
+  0.131,
+  0.141,
+  0.127,
+  0.124,
+  0.128
  ],
- "median_ms_per_record": 0.172,
+ "median_ms_per_record": 0.128,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,

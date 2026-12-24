@@ -9,11 +9,13 @@
   "python": "3.12.16"
  },
  "median_ms_of_each_run": [
-  7.189,
-  8.027,
-  6.803
+  5.043,
+  5.655,
+  5.039,
+  5.097,
+  5.051
  ],
- "median_ms_per_record": 7.189,
+ "median_ms_per_record": 5.051,
  "name": "Microsoft Presidio Analyzer",
  "packages": {
   "en_core_web_lg": "3.8.0",
