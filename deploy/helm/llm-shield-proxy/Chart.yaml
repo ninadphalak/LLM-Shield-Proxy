@@ -8,3 +8,13 @@ keywords: [llm, pii, dlp, proxy, gateway]
 home: https://github.com/ninadphalak/LLM-Shield-Proxy
 sources:
   - https://github.com/ninadphalak/LLM-Shield-Proxy
+annotations:
+  artifacthub.io/category: security
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: documentation
+      url: https://llmshieldproxy.com/docs/proxy
+    - name: known limits
+      url: https://llmshieldproxy.com/docs/limitations
+    - name: support
+      url: https://github.com/ninadphalak/LLM-Shield-Proxy/issues

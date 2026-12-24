@@ -189,6 +189,24 @@ _ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 _US_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
 
 
+# First names in Faker's list that are also a month, a season, a place or a common English word
+# written with a capital. They are never a stand-in: a reply restores every whole word equal to
+# one, so "14 April 2026" got the name of a person. "Don" is the start of "Don't", and "Jose" the
+# end of "San Jose".
+_ORDINARY_WORD_NAMES = frozenset(
+    (
+        "April May June August Dawn Autumn Summer Misty "
+        "Alexandria Austin Brittany Chad Charlotte Chelsea Cheyenne Dakota Dalton Devon Douglas Franklin "
+        "Jackson Jordan Kent Logan Madison Preston Regina Savannah Shannon Sierra Sydney Troy Tyler "
+        "Victoria Virginia Wayne Ana Antonio Barbara Francisco Jose Juan Louis Luis Monica Paul "
+        "Alexa Amber Angel Bill Bob Brandy Brooke Carol Chase Christian Crystal Daisy Dale Dean Destiny "
+        "Diamond Don Drew Earl Ebony Faith Frank Gene Glen Grace Grant Guy Harry Heather Holly Hunter "
+        "Jack Jade Jay Jean Jesus Joy Lance Mark Mason Max Melody Mercedes Penny Ray Robin Rose "
+        "Sally Sandy Sherry Sue Tanner Victor"
+    ).split()
+)
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
     if entity_type == "DATE_OF_BIRTH":
@@ -197,7 +215,9 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     if entity_type == "POSTAL_ADDRESS":
         return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
-        return fake.first_name()
+        while (name := fake.first_name()) in _ORDINARY_WORD_NAMES:
+            pass  # the next draw of the same seed, so the value keeps one stand-in
+        return name
     if "EMAIL" in entity_type:
         return fake.email()
     if "SSN" in entity_type:
