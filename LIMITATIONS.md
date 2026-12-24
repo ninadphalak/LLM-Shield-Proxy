@@ -182,6 +182,32 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
+  replaced, unless they read as code. They read as code, and are left alone, when the last word is a
+  password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
+  behind it after one of the words listed below (`this.password2`). With no digit in them they also
+  read as code when the first word is a single letter or a word used only in code (`self`, `this`,
+  `cls`, `super`, `process`, `os`, `sys`, `env`, `environ`, `config`, `conf`, `cfg`, `settings`,
+  `opts`, `args`, `kwargs`, `params`, `props`, `req`, `resp`, `res`, `ctx`); when the last is a word
+  such as `value` or `name`; when spaces stand around the `=` (`password = blue.summer`) or in the
+  arguments of a call; and after a key or token label. When the first word is an ordinary noun that
+  code uses too (`account`, `app`, `client`, `configuration`, `context`, `credentials`, `creds`,
+  `data`, `event`, `form`, `input`, `local`, `module`, `options`, `request`, `response`, `secrets`,
+  `session`, `state`, `user`, `values`, `var`, `vault`), they read as code only if the last word has
+  an underscore or a capital after its first letter (`user.password_hash`, `user.passwordHash`):
+  `password: account.summer` is replaced. So a password such as `summer.token`, `config.summer` or
+  `account.blueSummer`, written without quotes, is NOT found. Without quotes, a value that starts
+  with a name and `(` or `[` (`Blue(77`) reads as a call and is not found either. The rule for more text after a colon holds here too: the password in
+  `password: Summer.Sun25 for the test server` is NOT found. Two more are NOT found: with spaces
+  around the `=`, one whose last word is a password or key word and a number
+  (`password = Blue.Pass77`), and after a colon, one that starts with a capital letter and has
+  `pass`, `pw`, `secret`, `token`, `key` or `auth` anywhere in it (`Password: Monkey.Sun77`, for the
+  `key` in `Monkey`). In quotes all of these are replaced.
+  Some code is replaced as if it were a password: a dotted name with a digit in it whose password
+  word is not the last word, or ends in a version such as `_v2` (`password=form.password1.data`,
+  `secret=self.secret_v2`), and one of the nouns above with a plain last
+  word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
+  after a password label; after a key or token label no value can be kept.
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
