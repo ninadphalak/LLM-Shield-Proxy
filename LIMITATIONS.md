@@ -302,6 +302,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
   number back, but the detector may not read that stand-in as a phone number when a client sends it.
   A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
+- A synthetic stand-in for an IBAN shows the provider the country and which characters are letters.
+  Its check digits are valid, but a bank code or a check digit inside the national part is not. It is
+  written without spaces, and a model that writes it in groups of four changes it, so it is not
+  restored. An amount or a date after an IBAN with only a space between (`... 500 EUR`) is read as part
+  of it: the provider does not see that number, and the reply gets it back with the IBAN.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
