@@ -950,6 +950,28 @@ async def _resolve_role(policy_resolver: BasePolicyResolver, virtual_key: str) -
     return allowed, blocked, policy
 
 
+async def _unknown_caller(request: Request, x_shield_virtual_key: Optional[str], authorization: Optional[str]) -> Response:
+    from llm_shield_proxy.api.main import _record_refused
+
+    presented = _extract_virtual_key(x_shield_virtual_key, authorization)
+    await _record_refused(request, "" if presented == "anonymous" else presented, 401)
+    return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
+
+
+@mcp_router.api_route("/v1/mcp/", methods=["GET", "DELETE", "PUT", "PATCH", "HEAD"], include_in_schema=False)
+@mcp_router.api_route("/v1/mcp", methods=["GET", "DELETE", "PUT", "PATCH", "HEAD"], include_in_schema=False)
+async def mcp_post_only(
+    request: Request,
+    x_shield_virtual_key: Optional[str] = Header(None, alias="X-Shield-Virtual-Key"),
+    authorization: Optional[str] = Header(None),
+) -> Response:
+    """405, as the MCP specification asks of a server without event streams (GET) or sessions (DELETE)."""
+    if _authenticate_caller(x_shield_virtual_key, authorization)[0] is None:
+        return await _unknown_caller(request, x_shield_virtual_key, authorization)
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@mcp_router.post("/v1/mcp/", include_in_schema=False)
 @mcp_router.post("/v1/mcp")
 async def mcp_gateway(
     request: Request,
@@ -972,11 +994,7 @@ async def mcp_gateway(
     # make the worker do no body buffering, parsing, policy lookup or upstream work.
     virtual_key, authenticated = _authenticate_caller(x_shield_virtual_key, authorization)
     if virtual_key is None:
-        from llm_shield_proxy.api.main import _record_refused
-
-        presented = _extract_virtual_key(x_shield_virtual_key, authorization)
-        await _record_refused(request, "" if presented == "anonymous" else presented, 401)
-        return _jsonrpc_error_response(None, JSONRPC_UNAUTHORIZED, "Unauthorized: invalid or missing virtual key", status_code=401)
+        return await _unknown_caller(request, x_shield_virtual_key, authorization)
 
     # Also before the body is read, as on the provider routes.
     refused = await _enforce_key_policy(request, virtual_key, authenticated)
