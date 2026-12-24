@@ -478,7 +478,8 @@ def render_page(results: List[Dict[str, Any]]) -> str:
         "often it flags harmless text. To see whether a whole gateway kept known test values away from "
         "its provider and gave them back to the client, see the [results wall](../conformance/who-has-run-it.mdx), "
         "which pii-leak-benchmark fills. Any gateway can be measured on this same test set over HTTP "
-        "with `pii-leak-benchmark detection`, and a result submitted to the wall shows the figure on "
+        "with `pii-leak-benchmark detection` (version 0.9.0 or later), and a result submitted to the wall "
+        "shows the figure on "
         "its card."
     )
     w("")

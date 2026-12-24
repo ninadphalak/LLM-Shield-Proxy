@@ -77,27 +77,79 @@ export function securityListFormAction(value) {
   return url;
 }
 
+const FRONT_MATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/;
+
+function frontMatter({source}) {
+  return FRONT_MATTER.exec(source)?.[1] ?? '';
+}
+
+/** One plain value of the front matter without its quotes, or undefined when it is not there. */
+function field(article, name) {
+  const value = new RegExp(`^${name}:(.*)$`, 'm').exec(frontMatter(article))?.[1];
+  return value?.trim().replace(/^(["'])(.*)\1$/, '$2');
+}
+
+function isDraft(article) {
+  return field(article, 'draft') === 'true';
+}
+
+/** True for a day that exists, written as YYYY-MM-DD. */
+function isDay(text) {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : NaN;
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
+}
+
 /**
- * Read the source of every article under `dir`: flat files and `<slug>/index.md(x)` alike. The
- * blog plugin takes `.md` and `.mdx` files at any depth and leaves out names that start with an
- * underscore, so this does the same.
+ * Read every article under `dir` as `{file, source}`: flat files and `<name>/index.md(x)` alike.
+ * `file` is the path below `dir`, with forward slashes. The blog plugin takes `.md` and `.mdx`
+ * files at any depth and leaves out names that start with an underscore, so this does the same.
  */
-export function readArticles(dir) {
-  return readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
+export function readArticles(dir, parent = '') {
+  return readdirSync(join(dir, parent), {withFileTypes: true}).flatMap((entry) => {
     if (entry.name.startsWith('_')) return [];
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return readArticles(path);
-    return /\.mdx?$/.test(entry.name) ? [readFileSync(path, 'utf8')] : [];
+    const file = parent ? `${parent}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) return readArticles(dir, file);
+    return /\.mdx?$/.test(entry.name) ? [{file, source: readFileSync(join(dir, file), 'utf8')}] : [];
   });
 }
 
 /**
- * True when at least one article source has no `draft: true` in its front matter. A production
- * build leaves drafts out, so with drafts only the page at /articles is an empty list.
+ * The day an article is published, as YYYY-MM-DD. It is the start of the file name, or of the
+ * folder name for `<date>-<name>/index.md`. A `date:` in the front matter must say the same day.
+ * Anything unclear stops the build, because a guess could publish an article early.
  */
-export function hasPublishedArticle(sources) {
-  return sources.some((source) => {
-    const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? '';
-    return !/^draft:\s*true\s*$/m.test(frontMatter);
-  });
+export function articleDate(article) {
+  const {file} = article;
+  const day = /(?:^|\/)(\d{4}-\d{2}-\d{2})-[^/]+(?:\/index)?\.mdx?$/.exec(file)?.[1] ?? '';
+  if (!isDay(day)) {
+    throw new Error(`The name of the article ${file} must start with its date, as in 2027-01-05-my-article.md.`);
+  }
+  const written = field(article, 'date');
+  if (written !== undefined && written !== day) {
+    throw new Error(`The article ${file} has "date: ${written}" but its name says ${day}. Write the same date in both.`);
+  }
+  return day;
+}
+
+/** The last part of an article's address: its `slug`, or its name without the date. */
+export function articleSlug(article) {
+  const name = article.file.replace(/(?:\/index)?\.mdx?$/, '').replace(/^(?:.*\/)?\d{4}-\d{2}-\d{2}-/, '');
+  return (field(article, 'slug') || name).replace(/^\//, '');
+}
+
+/**
+ * The day a build publishes for: `value` when it is set, for a preview, and otherwise today in UTC.
+ */
+export function publishingDay(value, now = new Date()) {
+  const day = (value ?? '').trim() || now.toISOString().slice(0, 10);
+  if (!isDay(day)) {
+    throw new Error(`ARTICLES_AS_OF must be a date such as 2027-01-05, got ${JSON.stringify(day)}.`);
+  }
+  return day;
+}
+
+/** The articles a production build for `day` leaves out: drafts, and those with a later date. */
+export function hiddenArticles(articles, day) {
+  // The date is read first, so that a draft with an unclear date is an error now and not later.
+  return articles.filter((article) => articleDate(article) > day || isDraft(article));
 }

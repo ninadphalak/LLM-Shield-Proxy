@@ -204,7 +204,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
 
-      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0
+      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
         with:
           target-base-url: http://127.0.0.1:4000/v1
           start-command: ./scripts/start-test-gateway.sh
@@ -302,11 +302,11 @@ of the detection test set through your gateway after the check, one request each
 a table to the step summary: how many of the 1,145 labeled values never reached the provider,
 per data type, and how many of the 129 clean texts the gateway changed anyway. Submit the run
 as usual and your card on the [results wall](./who-has-run-it.mdx) shows the figure. It is not
-one of the scored checks and never changes the verdict or the exit code. This needs a harness
-release later than 0.8.0, or `source: ./pii-leak-benchmark` from a current checkout.
+one of the scored checks and never changes the verdict or the exit code. This needs
+pii-leak-benchmark 0.9.0 or later, which the Action pinned below installs.
 
 ```yaml
-      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0
+      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
         with:
           target-base-url: http://127.0.0.1:4000/v1
           start-command: ./scripts/start-test-gateway.sh
@@ -430,7 +430,7 @@ runner builds both versions; the old one needs no permanent deployment.
     ref: ${{ github.event.pull_request.base.sha }}
     path: baseline
 # Build both versions here in separate environments or container images.
-- uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0
+- uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
   with:
     target-base-url: http://127.0.0.1:4000/v1
     start-command: cd candidate && ./scripts/start-test-gateway.sh --port 4000
@@ -462,7 +462,7 @@ steps:
     run: |
       id=$(gh run list --workflow pii-leak-check.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
       gh run download "$id" --name pii-leak-benchmark --dir baseline || echo "no baseline yet"
-  - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0
+  - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
     with:
       target-base-url: http://127.0.0.1:4000/v1
       start-command: ./scripts/start-test-gateway.sh
@@ -528,7 +528,7 @@ fresh `--out` directory each time.
 To pin the Git source instead of the PyPI package:
 
 ```bash
-pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0#subdirectory=pii-leak-benchmark"
+pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0#subdirectory=pii-leak-benchmark"
 ```
 
 </details>

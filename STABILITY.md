@@ -41,7 +41,7 @@ Tiers are only as good as the pipeline behind them, so here is what
 
 | Job | Provisions | Verifies |
 |---|---|---|
-| `test-and-lint` (Python 3.11, 3.12) | a **Redis 7** service container | the full suite, including `RedisVaultStore` and the MCP pruner against the real server, HTTP/2 negotiation and multiplexing against a real ALPN server, and OTel span export through a real `BatchSpanProcessor` |
+| `test-and-lint` (Python 3.11, 3.12, 3.14, 3.15) | a **Redis 7** service container | the full suite, including `RedisVaultStore` and the MCP pruner against the real server, HTTP/2 negotiation and multiplexing against a real ALPN server, and OTel span export through a real `BatchSpanProcessor` |
 | `container-tests` | Docker on `ubuntu-latest` | the production image builds, starts, serves `/healthz` and `/readyz`, runs as uid 10001, drains in-flight requests on a real SIGTERM and exits 0; and the built wheel installs into a clean venv |
 | `tier3-onnx` | a checksum-pinned, cached quantized **DistilBERT multilingual NER** ONNX export | real `onnxruntime` inference through `ONNX_MODEL_PATH` and a real tokenizer, asserted with cases the regex fallback provably cannot produce |
 | `envoy-listener` | **Envoy 1.36** in Docker | the `ext_proc` listener behind a real Envoy with the sample configuration and a stub provider: no real value reaches the provider, whole and streamed replies are restored, large, compressed and binary replies arrive intact, and nothing is forwarded when the listener fails, stops or cannot be reached |

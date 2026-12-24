@@ -26,6 +26,18 @@ npm run build
 
 This command generates static content into the `build` directory and can be served using any static contents hosting service.
 
+## Articles
+
+An article is a file in `blog/` whose name starts with its date, such as `2027-01-05-my-article.md`. It is published
+on that date (UTC). A production build leaves out later articles, and the `deploy-docs.yml` workflow builds and deploys
+the site once a day. If a run fails, the live site stays as it is and the next run publishes the article.
+
+- To hold an article back, add `draft: true` to its front matter. It then stays hidden on every date.
+- To move it, rename the file. If the front matter has a `date:`, change it too.
+- To see the site as it will be on a day, run `ARTICLES_AS_OF=2027-01-05 npm run build`. `npm run start` shows every article.
+
+A file that waits for its date can already be read in this public repository.
+
 ## Deployment
 
 Using SSH:

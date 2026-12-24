@@ -9,10 +9,22 @@ on:
       # The adopters page on the site is built from this file.
       - 'ADOPTERS.md'
       - '.github/workflows/deploy-docs.yml'
+  schedule:
+    # Once a day, so that an article in website/blog appears on the date in its file name. The build
+    # leaves out later ones: see `hiddenArticles` in website/scripts/site-fields.mjs. If a run fails or
+    # GitHub skips it, the live site stays as it is and the next run publishes the article.
+    - cron: '23 5 * * *'
   workflow_dispatch:
+
+concurrency:
+  # One deploy at a time, so that an older build never lands after a newer one.
+  group: deploy-docs
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
+    # A fork has no deploy token, so its scheduled run would only fail.
+    if: github.event_name != 'schedule' || github.repository == 'ninadphalak/LLM-Shield-Proxy'
     runs-on: ubuntu-latest
     permissions:
       contents: read

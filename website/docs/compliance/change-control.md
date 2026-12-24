@@ -35,7 +35,7 @@ For a pull request into `main`:
 
 | Check | Workflow file | What it does |
 | :--- | :--- | :--- |
-| Tests | `ci.yml` | The proxy's test suite on Python 3.11, 3.12 and 3.15, with a real Redis server. The pattern, URL check, vault and detector tests also run on Python 3.11.0. |
+| Tests | `ci.yml` | The proxy's test suite on Python 3.11, 3.12, 3.14 and 3.15, with a real Redis server. The pattern, URL check, vault and detector tests also run on Python 3.11.0. |
 | Lint and static checks | `ci.yml` | Ruff, Pyright and the Bandit security scanner. |
 | Container and package tests | `ci.yml` | Builds the image and the wheel and runs them. |
 | Supply chain dry run | `ci.yml` | Builds, signs and lists the contents of an image and the Helm chart in a local registry. Publishes nothing. |

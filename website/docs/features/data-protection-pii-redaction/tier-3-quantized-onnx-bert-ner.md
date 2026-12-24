@@ -8,7 +8,7 @@ The **Tier 3 Quantized ONNX BERT-NER** is the contextual layer of the redaction 
 Prefer Presidio, spaCy or a model of your own? See [Bring Your Own Name Model](bring-your-own-name-model.md): set `NER_PLUGIN_URL` to a name-detection service you run, and no ONNX file is needed.
 
 ## How It Works
-Tier 3 executes model inference locally within the proxy using ONNX Runtime, ensuring no data leaves the environment.
+Tier 3 executes model inference locally within the proxy using ONNX Runtime, so no text leaves the environment for name detection.
 
 1. **Quantization:** Operators can deploy quantized models to drastically reduce memory footprint and inference latency, though accuracy metrics (F1/recall) should be thoroughly tested.
 2. **ONNX Runtime Execution:** Inference is delegated to the highly optimized ONNX Runtime engine.
@@ -49,7 +49,23 @@ export ONNX_MODEL_PATH=~/llm-shield-ner/model.onnx   # tokenizer.json stays besi
 llm-shield-proxy
 ```
 
-On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Stop if either check fails. The container image does not include the `ner` extra; CI tests these steps with pip on Python 3.12.
+On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Stop if either check fails. The container image does not include the `ner` extra. It runs Python 3.14, so you can add the extra in an image built `FROM` it; `onnxruntime` has no package for Python 3.15 yet. CI tests these steps with pip on Python 3.12.
+
+These download steps do not run inside the container: its user cannot write to `/app`, and the image has no `curl`. Download the two files on your own machine, then mount the folder read-only:
+
+```bash
+docker run -p 127.0.0.1:8000:8000 --env-file .env \
+  -v ~/llm-shield-ner:/models:ro \
+  -e ENABLE_TIER3_ONNX_NER=true \
+  -e ONNX_MODEL_PATH=/models/model.onnx \
+  <your image with the ner extra>
+```
+
+## Usage reporting in ONNX Runtime
+
+The proxy switches off the usage reporting of the ONNX Runtime that the local name model uses. ONNX Runtime 1.32 looks up a Microsoft telemetry host when it is imported, unless `ORT_DISABLE_TELEMETRY` is set. The proxy sets it to `1` before the import. No setting turns the reporting on: if the variable asks for it, the proxy logs a WARNING and keeps it off.
+
+Version 1.12.0 and earlier do not set the variable. There, set `ORT_DISABLE_TELEMETRY=1` yourself.
 
 On the [detection scorecard](../detection-scorecard.md), this model finds every labeled name and raises the share of all values caught from 88.8% to 97.9%. About one name finding in five is wrong, mostly capitalised team and system names such as `Payroll`, and each text takes far longer than with the default patterns (the scorecard gives the time it measured). Measure it on your own traffic before you rely on it.
 

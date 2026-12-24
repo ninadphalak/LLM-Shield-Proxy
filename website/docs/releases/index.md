@@ -5,21 +5,23 @@ sidebar_label: All releases
 description: Release notes for each LLM-Shield-Proxy release from 1.8.0 on, with migration notes for releases that change behaviour.
 ---
 
+import {SubscribeSection} from '@site/src/components/SecurityList';
+
 # Release notes
 
-Each proxy release from 1.8.0 on has a page here. It says who must act, what changed, the
+Each proxy release from 1.8.0 on has a page here. It says who must act, what changed,
 what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
-- [1.13.0](1.13.0.md) (not released yet): minor release that changes behaviour. Security fixes in policy loading,
+- [1.13.0](1.13.0.md): minor release that changes behaviour. Security fixes in policy loading,
   `/v1/mcp`, request scanning, air-gapped mode, replies and logs; some configurations no
   longer start; the MCP tool rules of the policies file apply; a replaced value inside a reply's URL
   shows a placeholder; a wrong `X-Shield-Virtual-Key` is refused on every route; passwords and keys
   after a label are replaced (`DETECT_LABELED_SECRETS`); dates of birth and US postal addresses are
   replaced; the Envoy `ext_proc` listener protects requests; tool calls are translated on the OpenAI-to-Claude path; Bedrock requests can be signed with an AWS role
   (`BEDROCK_AUTH=sigv4`); your own name service (`NER_PLUGIN_URL`); PDF and Word documents
-  (`DOCUMENT_SCAN`, off by default); Helm and Terraform kits; the container runs Python 3.15.
+  (`DOCUMENT_SCAN`, off by default); Helm and Terraform kits.
 - [1.12.0](1.12.0.md): minor release that changes behaviour. Ids, type tags, model names and media
   fields are scanned (`REFERENCE_FIELD_SCAN`); a reply that is not streamed is restored in every
   field; the password of a URL is replaced (`DETECT_PASSWORDS`); Gemini file uploads are refused; a
@@ -56,3 +58,5 @@ To move from an older version to the newest, see [Upgrading](../upgrading.md).
 Earlier releases are listed on
 [GitHub Releases](https://github.com/ninadphalak/LLM-Shield-Proxy/releases). To hear about new
 releases, see [Security announcements](../security-announcements.md).
+
+<SubscribeSection />
