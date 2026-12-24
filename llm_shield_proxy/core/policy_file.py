@@ -7,7 +7,9 @@ carries text of the file: an entry is named by its position, because a role name
 written in the wrong place. A setting is named only when it is one of the names below.
 
 A role holds settings and the keys in ROLE_KEYS, each written exactly as its reader looks it up.
-The names are checked here. Of the values, only those that must be one of a fixed set of words are.
+The names are checked here, and the value of every setting: it is read as the global setting reads
+it from config.yaml, so "60" in quotes becomes the number 60. The keys that have no global setting are
+checked by their readers. Nothing expands ${NAME} in this file, so such a text is an error.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
-from typing import Any, Dict, List, Literal, NamedTuple, Tuple, get_args, get_origin
+import re
+from typing import Annotated, Any, Dict, List, Literal, NamedTuple, Tuple, get_args, get_origin
 
 _MAX_SHOWN_ENTRIES = 5
 
@@ -133,6 +136,75 @@ def _wrong_word(name: str, value: Any) -> str:
     return f"{name} must be exactly one of: {shown}{quotes}"
 
 
+# The role keys that are a global setting under another name.
+_GLOBAL_NAMES = {
+    "agent_identity_enforcer": "AGENT_IDENTITY_ENFORCER",
+    "allowed_audiences": "ALLOWED_AUDIENCES",
+    "allowed_issuers": "ALLOWED_ISSUERS",
+    "upstream_api_key": "UPSTREAM_API_KEY",
+}
+# The readers of these take one text, a list, or nothing from a role, which is more than the type of the
+# global setting says. A list can hold a number or a date: YAML makes them of an unquoted 4155552671.
+_LISTS = frozenset(
+    {
+        "ALLOWED_AUDIENCES",
+        "QUERY_FORWARD_ALLOW",
+        "REDACTION_ALLOW_VALUES",
+        "REDACTION_DISABLED_TYPES",
+        "allowed_audiences",
+        "allowed_issuers",
+    }
+)
+# A note, and the values that stay as they are in a request, where ${NAME} can be such a value.
+_ANY_TEXT = frozenset({"description", "REDACTION_ALLOW_VALUES"})
+_REFERENCE = re.compile(r"\$\{[A-Za-z_][^{}]*\}")
+_LIMIT_ERRORS = frozenset({"greater_than", "greater_than_equal", "less_than", "less_than_equal"})  # name the limit only
+
+
+@functools.lru_cache(maxsize=None)  # called with known names only
+def _type(name: str) -> Any:
+    """The type of the global setting with its limits, or None for a key that only a role holds."""
+    from pydantic import TypeAdapter
+
+    from llm_shield_proxy.core.config import Settings
+
+    field = Settings.model_fields.get(_GLOBAL_NAMES.get(name, name))
+    return None if field is None else TypeAdapter(Annotated[field.annotation, field])
+
+
+def _has_reference(name: str, value: Any) -> bool:
+    texts = value if isinstance(value, list) else [value]
+    return name not in _ANY_TEXT and any(isinstance(text, str) and _REFERENCE.search(text) for text in texts)
+
+
+def _read_value(name: str, value: Any) -> Tuple[Any, str]:
+    """The value as the global setting reads it, and what is wrong with it. Never says what the value is."""
+    from pydantic import ValidationError
+
+    from llm_shield_proxy.core.startup_checks import validation_message
+
+    if _has_reference(name, value):
+        return value, f"{name} holds a ${{NAME}} reference, and nothing is expanded in this file: write the value itself"
+    if _words(name):
+        return value, _wrong_word(name, value)
+    if name in _LISTS:
+        good = value is None or isinstance(value, (str, list))
+        return value, "" if good else f"{name} is not valid: it must be a text or a list of texts"
+    kind = _type(name)
+    if kind is None:
+        return value, ""
+    try:
+        return kind.validate_python(value), ""
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_url=False)[0]
+    if value is None:
+        return value, f"{name} has no value: write one, or remove the line to use the global setting"
+    message = error["msg"] if error["type"] in _LIMIT_ERRORS else validation_message(error)
+    if error["type"] == "string_type" and not isinstance(value, (list, dict)):
+        message += " (put it in quotes)"
+    return value, f"{name} is not valid: {message}"
+
+
 def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
     import difflib
 
@@ -147,12 +219,17 @@ def _unknown_name(position: int, written: Any, *, suggest: bool) -> str:
 
 
 def _role_problems(role: Dict[Any, Any], *, shown: int) -> List[str]:
-    """What is wrong in a role. Only the first `shown` problems get the search for a close name."""
+    """What is wrong in a role. Only the first `shown` problems get the search for a close name.
+
+    A value that the global setting reads as another one, such as "60" in quotes, is replaced by it.
+    """
     problems: List[str] = []
     for position, (written, value) in enumerate(role.items(), 1):
         if written not in _names():
             problems.append(_unknown_name(position, written, suggest=len(problems) < shown))
-        elif problem := _wrong_word(written, value):
+            continue
+        role[written], problem = _read_value(written, value)
+        if problem:
             problems.append(problem)
     return problems
 

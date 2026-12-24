@@ -3,8 +3,8 @@
 * A name is written exactly as its reader looks it up. Any other name stops the start, one in another
   case too; on a reload the policy in force stays. The message gives the exact name.
 * A value that must be one of a fixed set of words is one of them, exactly. Any other stops the start in
-  the same way. The words are those of the setting's own type. No other value is checked, and a
-  value that loads is kept as written.
+  the same way. The words are those of the setting's own type. Every other setting's value is checked in
+  test_role_values_are_checked.py.
 * Past the check, these settings still take the closed option for a word they do not know:
   MCP_EMPTY_ALLOWLIST_MODE, DOCUMENT_SCAN, REQUEST_HEADER_PII_POLICY, REQUEST_PATH_PII_POLICY
   and REQUEST_HEADER_FORWARD.
@@ -168,9 +168,7 @@ def test_a_close_name_is_looked_for_in_the_shown_problems_only(policies, monkeyp
     "line, value",
     [
         ("REDACTION_ALLOW_VALUES: [help@acme.test, 4155552671]", ["help@acme.test", 4155552671]),
-        ("ALLOW_CLIENT_UPSTREAM_OVERRIDE: 'false'", "false"),
-        ("ANTHROPIC_API_VERSION: 2023-06-01", datetime.date(2023, 6, 1)),
-        ("allowed_issuers: {bad: 1}", {"bad": 1}),
+        ("allowed_tools: {bad: 1}", {"bad": 1}),  # its reader refuses every call
     ],
 )
 def test_a_value_is_kept_as_written(policies, line, value):  # noqa: F811
@@ -186,8 +184,8 @@ def test_all_wrong_roles_are_named_up_to_five(policies):  # noqa: F811
 
 # --- Values that must be one of a fixed set of words -------------------------------------------
 
-# Every other name a role can hold: its value is used as written. A new setting that is not word-valued is
-# added here. One whose words are its `Literal` type is checked without a line anywhere.
+# Every other name a role can hold. A new setting that is not word-valued is added here; its type is checked
+# all the same. One whose words are its `Literal` type is checked without a line anywhere.
 NOT_CHECKED = {
     # Words, but not to be had from the code: the list of the command's --log-level option. Read at start only.
     "LOG_LEVEL",
@@ -265,7 +263,13 @@ def _loads(path: Path, name: str, value: object) -> bool:
 # _names() holds every name a role can hold, so one that is added there only cannot be missed.
 @pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *_names()}))
 def test_every_name_is_checked_for_its_words_or_listed_as_not_checked(tmp_path, name):
-    checked = name != "ALLOWED_ISSUERS" and not _loads(tmp_path / "policies.yaml", name, "no-word-of-any-setting")
+    path = tmp_path / "policies.yaml"
+    path.write_text(yaml.safe_dump({"roles": {"r": {name: "no-word-of-any-setting"}}}), encoding="utf-8")
+    try:
+        read_policies(str(path), fail_closed=True)
+        checked = False
+    except PolicyFileError as error:
+        checked = f"{name} must be exactly one of: " in str(error)
     assert checked is not (name in NOT_CHECKED), "check its words (policy_file._words) or add it to NOT_CHECKED"
 
 

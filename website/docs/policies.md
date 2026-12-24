@@ -84,8 +84,20 @@ Put `"off"` in quotes for `DOCUMENT_SCAN` and `REFERENCE_FIELD_SCAN`, because YA
 A role whose own masking mode is `HMAC` needs `SHIELD_WATERMARK_SECRET`, in the proxy's settings or in the
 role. Without it the start stops, and on a reload the policy in force stays.
 
-No other value is checked. It is used as written. Write true and false settings without quotes, because
-`"false"` in quotes counts as on. The start does not stop for an unknown word in `egress_mode`, which then acts
+Every other setting is read as the proxy's own setting of that name reads it from `config.yaml`. A number or a
+switch can stand in quotes: `RATE_LIMIT_RPM: "60"` is the number 60, and `"false"` turns a switch off. A value of
+another kind stops the start, such as `10MB` for `MAX_PAYLOAD_SIZE_BYTES` (write the number of bytes), a number
+outside the range of the setting, or nothing after the colon where a number, a switch or a text belongs. Put a
+text that looks like a number or a date in quotes: `ANTHROPIC_API_VERSION: "2023-06-01"`.
+`REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, `QUERY_FORWARD_ALLOW`, `ALLOWED_AUDIENCES`,
+`allowed_audiences` and `allowed_issuers` take one text or a list, or nothing.
+
+The proxy does not expand variables in this file. A value that holds `${NAME}`, such as
+`upstream_api_key: "${TEAM_KEY}"`, stops the start: write the value itself, or let the tool that deploys the
+file fill it in. Only `description` and `REDACTION_ALLOW_VALUES` can hold such a text.
+
+The other keys in lower case have no setting of the same kind, and their form is not checked at the start. The
+start does not stop for an unknown word in `egress_mode`, which then acts
 as `ALLOWLIST_ONLY` (with nothing after the colon it acts as `DEFAULT_BLOCK`, the default), or in
 `allowed_masking_modes`, where it allows nothing.
 
@@ -161,7 +173,7 @@ start stops when:
   nothing under it is fine);
 - a role holds an unknown name, or a setting name in the wrong case (see
   [names in a role](#names-in-a-role));
-- a setting in a role that takes one of a fixed set of words holds anything else (see
+- a setting in a role holds a value that the setting does not take, or a value in a role holds `${NAME}` (see
   [values in a role](#values-in-a-role));
 - `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
   one (nothing in it, or only comments).
