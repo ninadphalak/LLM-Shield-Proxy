@@ -1,31 +1,46 @@
-# Open WebUI, LangChain, and LlamaIndex Recipe
+# LangChain and LlamaIndex through the proxy
 
-The repository provides [smoke clients and integration examples](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/examples/integrations) for common frameworks.
+Start the proxy as in the [quick start](proxy.md). Then give the model class the proxy's address and
+one of its client keys. For Open WebUI see [its own page](guides/open-webui.md).
 
-## Routing Configuration
+## LangChain
 
-Configure your framework to use the proxy's OpenAI-compatible endpoint:
-- Docker network: `http://llm-shield:8000/v1`
-- Local host: `http://localhost:8000/v1`
+```python
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
 
-### Open WebUI
-Set the `OPENAI_API_BASE_URL` environment variable to the proxy address. Set the provider API key to a client credential accepted by the proxy: one listed in the
-proxy's `VALID_VIRTUAL_KEYS`. The proxy holds the real provider key. The
-[example compose file](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/examples/integrations/openwebui)
-uses `OVERRIDE_CLIENT_AUTH=true` instead, which is for local evaluation only.
+def send_mail(address: str) -> str:
+    """Send a mail to an address."""
+    return f"Sent to {address}"
 
-*Note: Open WebUI uses `/v1/models`. If your upstream LLM provider does not support this endpoint, you must configure a hardcoded model allowlist in Open WebUI.*
+model = ChatOpenAI(model="gpt-4o-mini", base_url="http://127.0.0.1:8000/v1", api_key="sk-my-client-key")
+agent = create_agent(model, [send_mail])
+answer = agent.invoke({"messages": [{"role": "user", "content": "Send a mail to sarah@example.com"}]})
+print(answer["messages"][-1].text)
+```
 
-### LangChain
-When instantiating `ChatOpenAI`, set the `base_url` parameter to the proxy address.
+For Anthropic, use `ChatAnthropic(base_url="http://127.0.0.1:8000", ...)` from `langchain_anthropic`,
+without `/v1`, and a proxy with `UPSTREAM_BASE_URL=https://api.anthropic.com`.
 
-### LlamaIndex
-When using the OpenAI adapter, set the `api_base` parameter to the proxy address.
+Tested with langchain 1.7.1, langchain-openai 1.8.11 (Chat Completions and Responses) and
+langchain-anthropic 1.9.3 on 2026-12-23
 
-## Validation Checklist
-Changing the base URL is just the first step. You must verify framework-specific behavior:
-- Chat streaming (SSE)
-- Tool/Function calling
-- Structured outputs (JSON mode)
-- Retry and error handling mechanisms
-- Non-chat routes (RAG, audio, image endpoints require separate evaluation)
+## LlamaIndex
+
+```python
+from llama_index.llms.openai import OpenAI
+
+model = OpenAI(model="gpt-4o-mini", api_base="http://127.0.0.1:8000/v1", api_key="sk-my-client-key")
+print(model.complete("Repeat this address: sarah@example.com"))
+```
+
+Embeddings and other models you set in `Settings` have an address of their own. Point each one at
+the proxy, or its text goes past it.
+
+Tested with llama-index-core 0.14.26 and llama-index-llms-openai 0.9.1 on 2026-12-23
+
+## What was run
+
+An agent with two tools, streamed and not: it called the first tool, then the second, then answered.
+The tools got the real addresses, the answer held the real address, and the provider got neither,
+also not in a tool's result.

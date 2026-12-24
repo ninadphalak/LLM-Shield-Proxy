@@ -802,7 +802,7 @@ def _fixed_paths() -> frozenset:
 @functools.lru_cache(maxsize=1)
 def _own_pages() -> frozenset:
     """The app's fixed paths outside its two client APIs: metrics, health, docs, audit key, webhook."""
-    return frozenset(p for p in _fixed_paths() if p != "/v1/mcp" and not p.startswith("/v1/guard/"))
+    return frozenset(p for p in _fixed_paths() if p.rstrip("/") != "/v1/mcp" and not p.startswith("/v1/guard/"))
 
 
 def _with_cors(request: Request, response: Response) -> Response:
@@ -1207,6 +1207,35 @@ def _check_client_path(path: str) -> None:
             raise UnsafeUpstreamPath(path)
     if any(ch in unquote(path) for ch in "?#"):
         raise UnsafeUpstreamPath(path)
+
+
+# The proxy's own route families. The catch-all serves no path under one of them, whether the
+# family's routes are mounted (/v1/k8s is off by default) or not.
+_OWN_V1_FAMILIES = frozenset({"mcp", "guard", "k8s"})
+_OWN_ROOTS = frozenset({"health", "healthz", "livez", "readyz", "metrics", "docs", "redoc", "openapi.json"})
+_NO_ROUTE_MESSAGE = (
+    "The proxy has no route at this path and method. Paths under its own routes (/v1/mcp, /v1/guard, /v1/k8s, "
+    "/api/v1/audit, health, metrics and docs pages) are not sent to the provider."
+)
+
+
+def _is_own_path(path: str) -> bool:
+    """Whether a catch-all path lies under one of the proxy's own route families.
+
+    Read as loosely as a client can miswrite it: any letter case, doubled slashes, `;` parameters,
+    more percent-encoding, and for /v1/... any prefix, such as the /v1 of a base URL (/v1/v1/mcp).
+    """
+    from urllib.parse import unquote
+
+    for _ in range(4):
+        path = unquote(path)
+    names = [segment.partition(";")[0].strip() for segment in path.lower().split("/")]
+    names = [name for name in names if name]
+    return (
+        any(first == "v1" and second in _OWN_V1_FAMILIES for first, second in zip(names, names[1:]))
+        or names[:3] == ["api", "v1", "audit"]
+        or (bool(names) and names[0] in _OWN_ROOTS)
+    )
 
 
 def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
@@ -1888,6 +1917,11 @@ async def _proxy_catch_all_internal(
     # CORS Preflight
     if request.method == "OPTIONS":
         return preflight_response(request)
+
+    if _is_own_path(path):
+        return JSONResponse(
+            status_code=404, content={"error": {"message": _NO_ROUTE_MESSAGE, "type": "not_found_error"}}
+        )
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.

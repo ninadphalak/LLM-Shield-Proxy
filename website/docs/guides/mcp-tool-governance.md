@@ -2,7 +2,7 @@
 
 [⬅️ Back to Policy-as-Code](/docs/policies) · [Feature Catalog](/docs/features-overview)
 
-Autonomous agents (such as Claude Desktop, Cursor, LangChain, and CrewAI) execute tool calls via the Model Context Protocol (MCP). This translates into JSON-RPC 2.0 requests that carry potentially sensitive arguments-such as customer records, SSNs, or API keys-to internal tool servers. LLM-Shield-Proxy must govern this traffic and determine which agent is allowed to execute specific tools.
+Autonomous agents execute tool calls via the Model Context Protocol (MCP). This translates into JSON-RPC 2.0 requests that carry potentially sensitive arguments-such as customer records, SSNs, or API keys-to internal tool servers. LLM-Shield-Proxy must govern this traffic and determine which agent is allowed to execute specific tools.
 
 LLM-Shield-Proxy handles this traffic at a dedicated gateway: `POST /v1/mcp` ([`llm_shield_proxy/api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py)). Before forwarding any request upstream, it applies four checks:
 
@@ -11,7 +11,20 @@ LLM-Shield-Proxy handles this traffic at a dedicated gateway: `POST /v1/mcp` ([`
 3. **AST-Aware PII/Secret Redaction:** A recursive traversal of the entire JSON-RPC payload sanitizes arguments outbound and tool results inbound.
 4. **Catalog Policy Filtering:** The `tools/list` response is filtered to only include tools permitted by the policy.
 
-This guide outlines the wire protocol, the policy schema, and client configurations for Claude Desktop, Cursor, and Python frameworks.
+This guide outlines the wire protocol, the policy schema, and how to call the route from Python.
+
+### What works today, and what does not
+
+The route is not a full MCP server, and a standard MCP client cannot connect to it.
+
+- **Works:** a caller that sends `tools/call`, `tools/list` or `resources/read` as a JSON-RPC 2.0 `POST`,
+  with an MCP server that accepts a request with `Accept: */*`, answers with a JSON body and asks for no
+  session id.
+- **Does not work yet:** the handshake of a standard MCP client, such as Claude Desktop, Cursor or a client
+  built with an MCP SDK. `initialize` is answered with `Method not found`.
+- **Does not work yet:** an MCP server that answers as an event stream, or that requires `Mcp-Session-Id`.
+  The route does not read the stream and does not pass the header on. The official MCP Python SDK server,
+  version 1.29.0, refuses the requests of this route, also with JSON replies turned on.
 
 ---
 
@@ -21,7 +34,7 @@ This guide outlines the wire protocol, the policy schema, and client configurati
 
 ```mermaid
 sequenceDiagram
-    participant Agent as AI Agent (Claude / Cursor)
+    participant Agent as AI Agent
     participant Shield as LLM-Shield-Proxy (/v1/mcp)
     participant RBAC as Policy Resolver
     participant Tool as Internal Tool Server
@@ -108,7 +121,6 @@ roles:
       - export_database
       - shell_exec
     SHIELD_DEFAULT_MASKING_MODE: STRUCTURAL_TAG
-    ENABLE_TIER3_ONNX_NER: true
     RATE_LIMIT_RPM: 120
 
   data_analyst:
@@ -129,7 +141,6 @@ roles:
       - shell_exec
       - drop_database_table
     SHIELD_DEFAULT_MASKING_MODE: SCRUB
-    ENABLE_CANARY_TRIPWIRE: true
     RATE_LIMIT_RPM: 60
     egress_mode: ALLOWLIST_ONLY
     allowed_domains: ["*.internal.corp", "api.github.com"]
@@ -328,49 +339,17 @@ The proxy dynamically filters `tools/list` responses based on the caller's allow
 
 ---
 
-## 4. Client Configuration Recipes
+## 4. Calling the Route
 
-Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy.
+### 4.1 Claude Desktop and Cursor: not working yet
 
-### 4.1 Claude Desktop
+Claude Desktop and Cursor start with the MCP handshake, which this route does not answer. Do not point them,
+or `mcp-remote`, at `/v1/mcp`. See [what works today](#what-works-today-and-what-does-not).
 
-Using [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
-```json
-{
-  "mcpServers": {
-    "shielded-tools": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://shield.internal.corp:8443/v1/mcp",
-        "--header",
-        "X-Shield-Virtual-Key: vk-prod-support-001",
-        "--header",
-        "X-Shield-Upstream-URL: https://tools.internal.corp/mcp"
-      ]
-    }
-  }
-}
-```
+### 4.2 Python Agents
 
-### 4.2 Cursor
-
-```json
-{
-  "mcpServers": {
-    "shielded-tools": {
-      "url": "https://shield.internal.corp:8443/v1/mcp",
-      "headers": {
-        "X-Shield-Virtual-Key": "vk-prod-analytics-007",
-        "X-Shield-Upstream-URL": "https://tools.internal.corp/mcp"
-      }
-    }
-  }
-}
-```
-
-### 4.3 Python Agents (LangChain / CrewAI)
+Send the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave
+`X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy.
 
 ```python
 import httpx
