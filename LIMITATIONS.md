@@ -182,7 +182,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`password = blue.summer`) or in the arguments of a call, and after a key or token label. So a
   password such as `summer.token` or `user.summer`, written without quotes, is NOT found. Without
   quotes, a value that starts with a name and `(` or `[` (`Blue(77`) reads as a call and is not
-  found either. In quotes all of these are replaced.
+  found either. The rule for more text after a colon holds here too: the password in
+  `password: Summer.Sun25 for the test server` is NOT found. In quotes all of these are replaced.
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
