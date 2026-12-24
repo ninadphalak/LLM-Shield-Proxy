@@ -814,7 +814,8 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
                 app_state.shutdown_event.set()
 
 
-# Outermost layer: the access-log filter reads the request's scanned target from its state.
+# Outermost layer: the access-log filter reads the request's scanned target from its state, and what
+# the request sent as written is kept until its reply, streamed or not, has been sent.
 app.add_middleware(url_scan.LogStateMiddleware)
 
 
