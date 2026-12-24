@@ -331,9 +331,10 @@ COUNTRY_CODE = re.compile(
 _PHONE_CHARACTERS = re.compile(r"[-0-9 +()./\u02d7\u2010-\u2015\u2043\u2212\u30fc]{7,64}")
 _PHONE_EXTENSION = re.compile(r" ?(?:x|ext\.?|extension) ?[0-9]{1,6}\Z", re.IGNORECASE)
 _US_PHONE = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
-# What a drawn number may be: a US number with no service, toll-free or 555 code, a US number
+# What a drawn number may be: a US number with no service, toll-free or 555 code and no area code
+# that reads as an HTTP status ("404 5550132" is an ordinary number to the detector), a US number
 # without its area code, and any other number.
-_US_DRAW = re.compile(r"[2-9](?!([0-9])\1)[0-8][0-9](?!555)[2-9](?!11)[0-9]{6}")
+_US_DRAW = re.compile(r"(?!20|4[012]|50)[2-9](?!([0-9])\1)[0-8][0-9](?!555)[2-9](?!11)[0-9]{6}")
 _US_LOCAL_DRAW = re.compile(r"(?!555)[2-9](?!11)[0-9]{6}")
 _OTHER_DRAW = re.compile(r"[1-9][0-9]*")
 _SERVICE_NUMBER = re.compile(r"(?<![0-9])(?:[2-9]11|112|999|555)(?![0-9])")
@@ -358,9 +359,12 @@ def _phone_form(original: str) -> Optional[Tuple[str, int]]:
     start = 0 if form[0] == "+" else 2 if digits.startswith("00") else None
     code = COUNTRY_CODE.match(digits, start) if start is not None else None
     if code is None and digits[0] != "0" and "+" not in form:
-        # "1-415-555-0132", "91 98765 43210"
+        # "1-415-555-0132", "91 98765 43210", "49 151 50211750"
         code = COUNTRY_CODE.match(form)
-        if code and not (len(digits) == code.end() + 10 and (_US_PHONE.fullmatch(digits) or form[code.end()] in " -")):
+        if code and not (
+            (_US_PHONE.fullmatch(digits) and len(digits) == 11)
+            or (form[code.end()] in " -" and len(digits) - code.end() in (10, 11))
+        ):
             code = None
     if (
         code
@@ -373,35 +377,71 @@ def _phone_form(original: str) -> Optional[Tuple[str, int]]:
     return None
 
 
+# The country codes by length, for the draw of another one.
+_COUNTRY_CODES = {
+    length: tuple(str(n) for n in range(10 ** (length - 1), 10**length) if COUNTRY_CODE.fullmatch(str(n))) for length in (1, 2, 3)
+}
+# How a number of 11 digits in one run may start. With no "+" or groups, the detector reads only
+# a US number or a mobile number of a few countries as a phone.
+_RUN_OF_ELEVEN = ("1", "336", "346")
+_TRUNK_IN_BRACKETS = re.compile(r"\+?[0-9]+[ -]?\(0\)")
+_UK_MOBILE_GROUPS = re.compile(r"0[0-9]{4} [0-9]{6}")
+
+
+def _phone_prefix(form: str, digits: str, code: int, rng: random.Random) -> str:
+    """The first digits of a stand-in, drawn from how the number is written and not from its digits.
+
+    Only zeros of the notation stay: "00" before a country code, the trunk 0 of a national number
+    and "(0)". The country code is another real one of the same length.
+    """
+    if code:
+        if len(digits) == 11 and form.isdigit():
+            return rng.choice(_RUN_OF_ELEVEN)
+        zeros = "00" if form[0] != "+" and digits.startswith("00") else ""
+        prefix = zeros + rng.choice(_COUNTRY_CODES[code - len(zeros)])
+        return prefix + "0" if _TRUNK_IN_BRACKETS.match(form) else prefix
+    if _UK_MOBILE_GROUPS.fullmatch(form):
+        return "07"  # five and six digits: the detector knows this form only with 07, so all get it
+    return "0" if digits[0] == "0" else ""
+
+
+def _kept_prefix(digits: str, code: int) -> str:
+    """The first digits of the caller's number that stay with PHONE_STAND_IN_KEEPS_PREFIX: the
+    country code and, outside the US and Canada, the 0 before the number and one national digit."""
+    national = digits[code:]
+    if (len(national) == 10 and digits[:code].lstrip("0") in ("", "1") and national[0] in "23456789") or (
+        len(national) == 7 and not code and national[0] != "0"
+    ):
+        return digits[:code]
+    kept = code + 1 if national[0] == "0" else code
+    return digits[: kept + 1] if kept and digits[kept] != "0" else digits[:kept]
+
+
 def _same_phone(original: str, seed: int) -> Optional[str]:
     """Another phone number written as `original` is, or None when that is not a phone number.
 
-    "(415) 555-0132" gets "(xxx) xxx-xxxx". The country code, the 0 before a national number and,
-    outside the US and Canada, the digit after them stay: they tell a mobile from a landline in
-    most countries, so the stand-in is still a number that can exist and that the detector finds.
+    "(415) 555-0132" gets "(xxx) xxx-xxxx". Every digit is drawn (see `_phone_prefix`), unless
+    PHONE_STAND_IN_KEEPS_PREFIX is on. Then the country code, the 0 before a national number and,
+    outside the US and Canada, the digit after them stay.
     """
     written = _phone_form(original)
     if written is None:
         return None
-    form, kept = written
+    form, code = written
     digits = re.sub(r"[^0-9]", "", form)
-    national = len(digits) - kept
-    if national == 10 and digits[:kept].lstrip("0") in ("", "1") and digits[kept] in "23456789":
-        allowed = _US_DRAW
-    elif national == 7 and not kept and digits[0] != "0":
-        allowed = _US_LOCAL_DRAW
-    else:
-        allowed = _OTHER_DRAW
-        if digits[kept] == "0":
-            kept += 1
-        if kept and digits[kept] != "0":
-            kept += 1
-    size = len(digits) - kept
     rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
     for _ in range(64):
+        prefix = _kept_prefix(digits, code) if settings.PHONE_STAND_IN_KEEPS_PREFIX else _phone_prefix(form, digits, code, rng)
+        size = len(digits) - len(prefix)
+        if size == 10 and prefix.lstrip("0") in ("", "1", "7") and prefix != "0":
+            allowed = _US_DRAW
+        elif size == 7 and not prefix:
+            allowed = _US_LOCAL_DRAW
+        else:
+            allowed = _OTHER_DRAW
         drawn = f"{rng.randrange(10**size):0{size}d}"
         if allowed.fullmatch(drawn):
-            drawn = digits[:kept] + drawn
+            drawn = prefix + drawn
             left = iter(drawn)
             candidate = re.sub(r"[0-9]", lambda _: next(left), form)
             if candidate != form and not (
@@ -513,8 +553,9 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
         drawn_digits = re.sub(r"\D", "", drawn)
         value_digits = re.sub(r"\D", "", value)
         if entity_type == "PHONE" and (written := _phone_form(original)):
-            # Both have the country code, which gives nothing away.
-            value_digits, drawn_digits = value_digits[written[1] :], drawn_digits[written[1] :]
+            # Both have the "00" of the notation, or the country code that a setting keeps.
+            same = written[1] if settings.PHONE_STAND_IN_KEEPS_PREFIX else 2 if written[1] and value_digits[:2] == "00" else 0
+            value_digits, drawn_digits = value_digits[same:], drawn_digits[same:]
         return any(value_digits[i : i + 4] in drawn_digits for i in range(len(value_digits) - 3))
     return False
 

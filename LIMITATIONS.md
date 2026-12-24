@@ -256,6 +256,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   letter of another script both are restored: `для Markа`, `คุณMarkครับ`. So a word that mixes Latin and
   another script and starts or ends with a stand-in name (`Markетинг`) gets the real name in that place.
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
+- A synthetic stand-in for a phone number is written like the number, so the provider sees that form:
+  the number of digits in each group, the brackets and a `+`, which can tell the country. A country
+  code of one digit is drawn from the only two there are, `1` and `7`. A mobile number with its
+  country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
+  number back, but the detector may not read that stand-in as a phone number when a client sends it.
+  A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client

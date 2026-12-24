@@ -20,13 +20,13 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.pii_engine import pii_engine
-from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
 client = TestClient(app)
 
-# The number, and what its stand-in must look like.
+# The number, and what its stand-in must look like with PHONE_STAND_IN_KEEPS_PREFIX=true.
 NUMBERS = [
     ("(415) 555-0132", r"\([2-9]\d\d\) [2-9]\d\d-\d{4}"),
     ("415-555-0132", r"[2-9]\d\d-[2-9]\d\d-\d{4}"),
@@ -53,6 +53,13 @@ NUMBERS = [
 def synthetic(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", True)
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", False)
+    monkeypatch.setattr(settings, "PHONE_STAND_IN_KEEPS_PREFIX", False)
+
+
+@pytest.fixture(params=[False, True], ids=["all digits drawn", "prefix kept"])
+def keeps(request, monkeypatch):
+    monkeypatch.setattr(settings, "PHONE_STAND_IN_KEEPS_PREFIX", request.param)
+    return request.param
 
 
 def _post(messages, httpx_mock, session: str, stream: bool = False):
@@ -82,13 +89,70 @@ def _post(messages, httpx_mock, session: str, stream: bool = False):
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
 @pytest.mark.parametrize("number,form", NUMBERS, ids=[n for n, _ in NUMBERS])
-def test_the_stand_in_has_the_form_of_the_number_and_comes_back(number, form, stream, httpx_mock):
+def test_the_stand_in_has_the_form_of_the_number_and_comes_back(number, form, stream, keeps, httpx_mock):
     text = f"Please call me at {number} tomorrow."
-    (sent,), got = _post(text, httpx_mock, f"phone-form-{stream}", stream)
+    (sent,), got = _post(text, httpx_mock, f"phone-form-{stream}-{keeps}", stream)
 
     stand_in = re.fullmatch(r"Please call me at (.+) tomorrow\.", sent)
-    assert stand_in and re.fullmatch(form, stand_in[1]) and stand_in[1] != number, sent
+    assert stand_in and _form(stand_in[1]) == _form(number) and stand_in[1] != number, sent
+    assert not keeps or re.fullmatch(form, stand_in[1]), sent
     assert got == text
+
+
+def _form(number: str) -> str:
+    return re.sub(r"[0-9]", "9", number)
+
+
+def _start(number: str):
+    """The country code and the first national digit that is no trunk 0. All the codes of NUMBERS
+    are written as the first group."""
+    code = re.match(r"\+(1(?=4155550132)|[0-9]+)|1(?=-)", number)
+    rest = re.sub(r"[^0-9]", "", number[code.end() :] if code else number)
+    return re.sub(r"[^0-9]", "", code[0]) if code else "", rest.lstrip("0")[0]
+
+
+@pytest.mark.parametrize("number", [n for n, _ in NUMBERS])
+def test_no_digit_of_the_number_stays_by_default(number, httpx_mock):
+    """Over many sessions the provider sees other country codes and other first digits, and the
+    detector finds each stand-in as one phone number."""
+    codes, firsts = set(), set()
+    code, first = _start(number)
+    length = len(code)
+    for index in range(60):
+        stand_in = Vault(session_id=f"drawn-{index}", synthetic=True).get_or_create_token(number, "PHONE")
+        assert _form(stand_in) == _form(number)
+        text = f"Please call me at {stand_in} tomorrow."
+        assert [(t, text[a:b]) for a, b, t in _spans(text)] == [("PHONE", stand_in)]
+        drawn = re.sub(r"[^0-9]", "", stand_in)
+        assert not length or COUNTRY_CODE.fullmatch(drawn[:length]), stand_in
+        codes.add(drawn[:length])
+        firsts.add(drawn[length:].lstrip("0")[0])
+    if length:
+        # There are only two codes of one digit, 1 and 7.
+        assert codes == {"1", "7"} if length == 1 else len(codes) > 10
+    if number.startswith("07"):
+        assert firsts == {"7"}  # every number of five and six digits gets 07, see the next test
+    else:
+        assert len(firsts) > 4 and firsts - {first}
+
+
+def test_two_numbers_written_alike_get_stand_ins_from_the_same_draw():
+    """The stand-in depends on how a number is written and on the secret seed, not on its digits."""
+    for one, other in (("+49 30 445137", "+33 81 902264"), ("07700 900123", "01632 960987"), ("+14155550132", "+74951234567"),
+                       ("+44 (0)20 7946 0958", "+39 (0)55 1234 5678"), ("020 7946 0958", "093 1111 2222")):
+        for seed in range(50):
+            drawn = vault_module._same_phone(one, seed)
+            assert drawn and drawn == vault_module._same_phone(other, seed)
+
+
+@pytest.mark.parametrize("number", ["+1 415-555-0132", "+49 30 445137", "+33 1 42 68 53 07", "+44 20 7946 0958"])
+def test_the_provider_sees_another_country_in_some_sessions(number, httpx_mock):
+    seen = set()
+    for index in range(20):
+        (sent,), got = _post(f"Call me at {number}.", httpx_mock, f"phone-country-{index}")
+        assert got == f"Call me at {number}."
+        seen.add(re.search(r"\+([0-9]+)", sent)[1])
+    assert len(seen) > 1
 
 
 @pytest.mark.parametrize("number", ["415-555-2671x204", "(415) 555-2671 ext. 204", "+44 20 7946 0958 ext 12"])
@@ -147,26 +211,27 @@ def test_the_same_key_and_number_give_the_same_stand_in_and_every_number_its_own
     assert len(set(stand_ins)) == len(numbers) and not set(stand_ins) & set(numbers)
 
 
-def test_a_country_code_after_two_zeros_stays_and_no_number_ends_in_a_tag():
-    """The code alone gives nothing away, so it does not make a stand-in unusable."""
+def test_two_zeros_before_a_country_code_stay_and_no_number_ends_in_a_tag(keeps):
+    """The zeros and a kept code are not a part of the number that makes a stand-in unusable."""
     vault = Vault(session_id="zeros", synthetic=True)
     for index in range(1000):
         for form in (f"0049 151 {index:08d}", f"00353 87 123 {index:04d}", f"+353 (0)87 123 {index:04d}"):
             stand_in = vault.get_or_create_token(form, "PHONE")
-            assert re.sub(r"\d", "9", stand_in) == re.sub(r"\d", "9", form) and stand_in[:4] == form[:4] and stand_in != form
+            assert re.sub(r"\d", "9", stand_in) == re.sub(r"\d", "9", form) and stand_in != form
+            assert stand_in[:4] == form[:4] if keeps else stand_in.startswith("00") == form.startswith("00")
 
 
-def test_no_stand_in_is_an_emergency_or_service_number():
+def test_no_stand_in_is_an_emergency_or_service_number(keeps):
     rng = random.Random(5)
     vault = Vault(session_id="reserved", synthetic=True)
-    for form in ("(###) ###-####", "+1 ### ### ####", "###-####", "+49 ### ######", "0## ### ####"):
+    for form in ("(###) ###-####", "+1 ### ### ####", "###-####", "+49 ### ######", "0## ### ####", "49 15# ########"):
         for _ in range(1000):
             number = "".join(str(rng.randrange(2, 9)) if c == "#" else c for c in form)
             stand_in = vault.get_or_create_token(number, "PHONE")
             assert not re.search(r"(?<!\d)(?:[2-9]11|112|999|555)(?!\d)", stand_in), (number, stand_in)
 
 
-def test_a_phone_type_of_another_detector_gets_a_plain_number():
+def test_a_phone_type_of_another_detector_gets_a_plain_number(keeps):
     vault = Vault(session_id="custom", synthetic=True)
     for index in range(500):
         stand_in = vault.get_or_create_token(f"desk {index}", "DESK_PHONE")
