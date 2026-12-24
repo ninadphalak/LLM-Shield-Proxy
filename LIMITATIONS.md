@@ -506,7 +506,8 @@ reports may add narrower constraints; none should imply a broader assurance than
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a reply is read with the wider number and hash rules of
   earlier versions. An ordinary number (`Order 857436502`) or a hash that this request sent unchanged is
   left when the reply repeats it as written, whatever the reply says about it (`His SSN is 857436502`).
-  It is replaced by a marker when the reply writes it in another way, or beside another number, and
+  It is replaced by a marker when the reply writes it in another way (invisible characters
+  in it do not count), or beside another number, and
   when the request did not hold it in a text: a value only an earlier turn held, a bare number in a
   parsed tool input (Messages `tool_use.input`), a JSON-RPC body, or a value past the first 2,000 values
   or 65,536 characters of them in one request. `REDACT_LOOKALIKES=true` with `SYNTAX_HASHES=redact`
