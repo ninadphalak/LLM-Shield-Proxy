@@ -175,6 +175,13 @@ async def get_mcp_policy_resolver(request: Request) -> BasePolicyResolver:
     return _get_mcp_policy_resolver_for_app(request.app)
 
 
+_EVERY_TOOL_REFUSED = (
+    "The MCP route is enabled and the %s has no allowed_tools entries. "
+    "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
+    "will be denied until an allowlist is configured."
+)
+
+
 def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int, str]]:
     """The level and text of the line for a policy whose allowed_tools is empty or cannot be read; None if neither."""
     allowed = read_string_list(policy.get("allowed_tools", []), "allowed_tools")
@@ -192,15 +199,27 @@ def _allowlist_warning(policy: Dict[str, Any], mode: str) -> Optional[Tuple[int,
             "MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY permits every tool not explicitly named in "
             "blocked_tools. Use DENY_ALL or configure an allowlist unless this permissive policy is intentional."
         )
-    return logging.WARNING, (
-        "The MCP route is enabled and the %s has no allowed_tools entries. "
-        "MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL is fail-closed, so every tools/call request under this policy "
-        "will be denied until an allowlist is configured."
+    return logging.WARNING, _EVERY_TOOL_REFUSED
+
+
+_REFUSED_NOTE = "and no tool rules; a call that names its own server is refused"
+
+
+def _is_unused_default(warning: Tuple[int, str], roles: List[Dict[str, Any]]) -> bool:
+    """The line says that every tool is refused, and nothing here sets MCP up: no server and no tool rules.
+
+    The start-up summary says it instead (_REFUSED_NOTE)."""
+    return (
+        warning[1] == _EVERY_TOOL_REFUSED
+        and not os.environ.get("UPSTREAM_MCP_BASE_URL")
+        and not any(_holds_a_policy_key({**role, "role_name": None}) for role in roles)
     )
 
 
-def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
-    """One line for each kind of problem in the tool rules of `roles`, with the number of roles that have it."""
+def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> bool:
+    """One line for each kind of problem in the tool rules of `roles`, with the number of roles that have it.
+
+    True when every tool is refused for every key and no line said so."""
     from llm_shield_proxy.core.config import request_policy_ctx, settings
 
     def _warning(role: Dict[str, Any]) -> Optional[Tuple[int, str]]:
@@ -210,13 +229,17 @@ def _warn_for_the_policies_file(roles: List[Dict[str, Any]]) -> None:
         finally:
             request_policy_ctx.reset(token)
 
+    unsaid = []
     for warning, count in Counter(map(_warning, roles)).items():
-        if warning:
+        unsaid.append(bool(warning) and _is_unused_default(warning, roles))
+        if warning and not unsaid[-1]:
             logger.log(*warning, f"policy of {count} of {len(roles)} roles in use in the policies file")
     if "default_role" not in settings._flattened_policies and settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED":
         unmapped = _warning({})
-        if unmapped:
+        unsaid.append(bool(unmapped) and _is_unused_default(unmapped, roles))
+        if unmapped and not unsaid[-1]:
             logger.log(*unmapped, "policy of a key without a role")
+    return bool(unsaid) and all(unsaid)
 
 
 async def _warn_for_keys_without_a_redis_policy(resolver: RedisPolicyResolver) -> None:
@@ -249,8 +272,10 @@ async def _warn_for_keys_without_a_redis_policy(resolver: RedisPolicyResolver) -
         )
 
 
-async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
-    """Report empty MCP allowlists: those of the roles in the policies file, or that of one startup policy."""
+async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> str:
+    """Report empty MCP allowlists: those of the roles in the policies file, or that of one startup policy.
+
+    Returns what the start-up summary's MCP line adds when every tool is refused and MCP is not set up, else ""."""
     from llm_shield_proxy.api.main import _policies_active  # imported here: api.main imports this module
     from llm_shield_proxy.core.config import settings
 
@@ -270,24 +295,30 @@ async def warn_if_mcp_policy_is_empty_at_startup(app: Any) -> None:
             "Verify the deployed resolver's empty-policy and failure behavior before routing tool calls.",
             type(exc).__name__,
         )
-        return
+        return ""
 
+    from_redis = isinstance(resolver, RedisPolicyResolver)
+    note = _REFUSED_NOTE + (", unless Redis holds a tool policy for the key" if from_redis else "")
     if provider is None and _policies_active():
         # Two keys with one role share one object.
         roles = [role or {} for role in {id(role): role for role in settings._flattened_policies.values()}.values()]
         if isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver)):
-            _warn_for_the_policies_file(roles)
+            all_refused = _warn_for_the_policies_file(roles)
             if isinstance(resolver, RedisPolicyResolver):
                 await _warn_for_keys_without_a_redis_policy(resolver)
-            return
+            return note if all_refused else ""
         if any(_holds_a_policy_key({**role, "role_name": None}) for role in roles):
             logger.warning(
                 "The MCP tool rules in the policies file are not applied: %s answers for every key.",
                 "OPA_URL" if settings.OPA_URL else "Vault (ENABLE_VAULT_SECRETS)",
             )
     warning = _allowlist_warning(policy, settings.MCP_EMPTY_ALLOWLIST_MODE)
+    built_in = provider is None and isinstance(resolver, (InMemoryPolicyResolver, RedisPolicyResolver))
+    if warning and built_in and _is_unused_default(warning, []):
+        return note
     if warning:
         logger.log(*warning, "startup resolver policy")
+    return ""
 
 
 def _extract_virtual_key(

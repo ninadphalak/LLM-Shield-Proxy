@@ -63,7 +63,7 @@ def test_summary_says_where_it_listens_and_forwards_and_what_it_protects(tmp_pat
     output = _start_up_output(
         tmp_path, VALID_VIRTUAL_KEYS=CLIENT_KEYS, UPSTREAM_BASE_URL=stub.url, UPSTREAM_API_KEY="up-" + MARKER
     )
-    assert _value(output, "Listening on:")[0].startswith("http://127.0.0.1:")
+    assert _value(output, "Listen address:")[0].startswith("http://127.0.0.1:")
     assert _value(output, "Forwarding to:") == [stub.url]
     assert _value(output, "Client keys accepted:") == ["2"]
     assert _value(output, "Provider key set:") == ["yes"]

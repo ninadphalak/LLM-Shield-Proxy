@@ -59,6 +59,7 @@ from llm_shield_proxy.core.startup_checks import (
     StartupRefusalReporter,
     check_before_serving,
     on_egress_gateway,
+    startup_summary,
 )
 from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -375,7 +376,7 @@ def _load_ext_proc() -> Any:
     (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
     Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
     start: the state is then reported on /healthz, /readyz and the
-    llm_shield_ext_proc_listener metric, and logged once: at INFO, or at WARNING when the
+    llm_shield_ext_proc_listener metric, and in the start-up summary, with a WARNING when the
     default socket directory exists. That directory is not a setting: up to 1.8.0 it also
     stopped the start, and a directory left by an earlier run refused a plain pip install.
     It is named in the warning.
@@ -394,18 +395,11 @@ def _load_ext_proc() -> Any:
         _set_ext_proc_state("not_installed")
         if not _host_prepared_for_ext_proc():
             # Nothing asks for the listener, and most installs serve HTTP only (LiteLLM's
-            # guardrail calls /v1/guard/*), so this is one INFO line, not a warning.
-            # /healthz, /readyz and the metric still report not_installed.
-            logging.getLogger("uvicorn.error").info(
-                "Envoy ext_proc listener off: its optional library %s is not installed. Only an "
-                "Envoy in front of this proxy uses it; the HTTP routes, /v1/guard/* included, work "
-                "without it. To use it, pip install 'llm-shield-proxy[ext-proc]'; to drop this "
-                "line, set ENABLE_EXT_PROC=false.",
-                missing,
-            )
+            # guardrail calls /v1/guard/*), so it is a line of the start-up summary, not a
+            # warning. /healthz, /readyz and the metric still report not_installed.
             return None
         logger.warning(
-            "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
+            "Envoy ext_proc listener off: ENABLE_EXT_PROC is on by default but its "
             "gRPC library %s is not installed. The HTTP proxy is unaffected. %s The socket "
             "directory %s exists (an earlier run or a container may have made it); if Envoy uses "
             "it, set ENABLE_EXT_PROC=true to make this a startup error.",
@@ -542,22 +536,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     AuditLogger.log_startup_event()
 
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    # Derive ONNX status from the loaded engine rather than the config path.
-    ner_coverage = pii_engine.describe_ner_coverage()
-    if not ner_coverage["tier3_enabled"]:
-        tier3_status = "Disabled"
-    elif ner_coverage["name_redaction_active"]:
-        sources = []
-        if ner_coverage["model_loaded"]:
-            sources.append(f"ONNX model loaded from {settings.ONNX_MODEL_PATH}")
-        if ner_coverage["plugin"]:
-            sources.append(f"name service at {ner_coverage['plugin']['url']}")
-        tier3_status = f"Active ({'; '.join(sources)})"
-    else:
-        tier3_status = "OFF - no model loaded, names are NOT redacted"
-
     warn_if_no_client_can_authenticate()
 
     if settings.TELEMETRY_ENDPOINT_URL and not settings.TELEMETRY_ENABLED:
@@ -606,7 +584,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     app.state.http_client = build_upstream_client()
-    await warn_if_mcp_policy_is_empty_at_startup(app)
+    mcp_note = await warn_if_mcp_policy_is_empty_at_startup(app)
 
     shutdown_ev = app_state.shutdown_event
 
@@ -674,21 +652,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _watch_for_shutdown_signals(asyncio.get_running_loop())
 
-    # Printed last, after every check that can refuse the start (the encryption key, Vault, the
-    # ext_proc listener), so a refused start ends with the refusal and not with "Active". Flushed
-    # because stdout is buffered when it is a file or a pipe, and would come out after the
-    # server's own lines.
-    print(
-        f"--- LLM-Shield Proxy Startup Diagnostics ---\n"
-        f"  PII Engine (Tier 1, 2): Active\n"
-        f"  Tier 3 NER (name redaction): {tier3_status}\n"
-        f"  FIPS 140-3 Self-Test: {'Enforced (Passed)' if settings.FIPS_STRICT_MODE else 'Permissive'}\n"
-        f"  Vault Provider: {'Enabled' if settings.ENABLE_VAULT_SECRETS else 'Disabled'}\n"
-        f"  Rate Limiter: {'Redis' if settings.REDIS_URL else 'In-Memory'}\n"
-        f"  Failure Mode: {settings.SHIELD_FAILURE_MODE}\n"
-        f"--------------------------------------------",
-        flush=True,
-    )
+    # Logged last, after every check that can refuse the start (the encryption key, Vault, the
+    # ext_proc listener), so a refused start ends with the refusal. Through the server's logger:
+    # the app's own have no handler.
+    logging.getLogger("uvicorn.error").info("%s", startup_summary(settings, pii_engine, mcp_note))
 
     yield
 
