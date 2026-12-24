@@ -529,3 +529,46 @@ def test_the_check_finds_what_one_plain_pattern_finds():
         result, start = vault.check_images(text)
         assert result == expected + text[done:], seed
         assert len(result) - start == (len(text) - open_at if open_at >= 0 else 0), seed
+
+
+def _always_checked(self, restored: str, is_final: bool) -> str:
+    """`_hold_unfinished_image` with every text given to the image check."""
+    text, start = self.vault.check_images(self._mark + self._image + restored)
+    if is_final:
+        start = len(text)
+    elif len(text) - start > LIMIT:
+        start = text.find("![", len(text) - LIMIT)
+        start = len(text) if start < 0 else start
+    sent = len(self._mark)
+    self._image = text[max(start, sent) :]
+    if start:
+        self._mark = "!" if not self._image and text.endswith("!") else ""
+    return text[sent:start]
+
+
+def test_text_without_an_exclamation_mark_skips_only_a_check_that_finds_nothing(monkeypatch):
+    parts = [
+        "![", "!", "[", "](", ")", "](https://x.example/?q=", "[P_1]", "Gary", " ", "\n", "plain words", "Hello!",
+        "![a](https://x.example/?q=[P_1])", "![a](https://x.example/logo.png)", "!\n[a](https://x.example/?q=[P_1])",
+    ]
+    rng = random.Random(11)
+    blocked = skipped = 0
+    checked = streaming.SSERehydrationBuffer._hold_unfinished_image
+    for number in range(3000):
+        # Every third text has no "!" at all, every third one no "![" in one piece.
+        use = [part for part in parts if number % 3 == 0 or ("![" if number % 3 == 1 else "!") not in part]
+        text = "".join(rng.choice(use) for _ in range(rng.randint(1, 12)))
+        size = rng.choice([1, 2, 5, 400])
+        pieces = [text[at : at + size] for at in range(0, len(text), size)]
+        monkeypatch.setattr(streaming.SSERehydrationBuffer, "_hold_unfinished_image", _always_checked)
+        expected = _pieces(_vault(), pieces)
+        monkeypatch.setattr(streaming.SSERehydrationBuffer, "_hold_unfinished_image", checked)
+        assert _pieces(_vault(), pieces) == expected, pieces
+        blocked += BLOCKED in "".join(expected)
+        skipped += "!" not in text
+    assert blocked > 100 and skipped > 900
+
+
+def test_a_mark_sent_before_is_still_joined_to_the_next_text():
+    pieces = ["Look!", "[a](https://x.example/?q=", "[P_1]", ") end"]
+    assert "".join(_pieces(_vault(), pieces)) == f"Look![a]({BLOCKED}) end"
