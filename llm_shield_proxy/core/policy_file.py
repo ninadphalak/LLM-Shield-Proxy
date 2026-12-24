@@ -55,6 +55,8 @@ class PolicyFile(NamedTuple):
     empty: bool  # nothing in the file: no policy, as with no file
     warnings: List[str]
     role_names: Dict[Any, Any]  # the same keys to (role, its name under `roles`)
+    roles: Dict[Any, Any]  # every role by its name, also one that no key has
+    default_role: Any  # its name, or None
 
 
 def _yaml_problem(exc: Exception) -> str:
@@ -189,7 +191,7 @@ def read_policies(path: str, *, fail_closed: bool, hmac_secret: bool = True) -> 
 
     digest = hashlib.sha256(content).hexdigest()
     if data is None:
-        return PolicyFile({}, digest, True, [], {})
+        return PolicyFile({}, digest, True, [], {}, {}, None)
     if not isinstance(data, dict):
         raise PolicyFileError("its top level is not a mapping with 'roles' and 'virtual_keys'")
     roles, virtual_keys = _section(data, "roles"), _section(data, "virtual_keys")
@@ -234,7 +236,9 @@ def read_policies(path: str, *, fail_closed: bool, hmac_secret: bool = True) -> 
         warnings.append(
             f"it gives no key a role and sets no default_role, so per-key policy is not in force and {effect}."
         )
-    return PolicyFile(policies, digest, False, warnings, role_names)
+    return PolicyFile(
+        policies, digest, False, warnings, role_names, roles, default_role if "default_role" in policies else None
+    )
 
 
 def exists(path: str) -> bool:

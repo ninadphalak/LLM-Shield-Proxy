@@ -153,6 +153,13 @@ class AsyncVaultSecretProvider:
                 except ImportError:
                     pass
 
+    def describe_secrets(self) -> str:
+        """How many secrets were read, or why none was, for the start-up summary. No name, no value."""
+        for name in ("VAULT_ADDR", "VAULT_SECRET_PATH"):  # fetch_secrets() asks nothing without both
+            if not getattr(settings, name):
+                return f"none ({name} is not set)"
+        return f"{len(self._cached_secrets)} read" if self._cached_secrets else "none (the secret at VAULT_SECRET_PATH is empty)"
+
     def start_background_refresh(self) -> None:
         """Start the background refresh loop if not already running."""
         if self._refresh_task is None or self._refresh_task.done():
