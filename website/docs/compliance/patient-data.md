@@ -36,6 +36,10 @@ guardrails:
 An older LiteLLM starts with this config and sends every request unredacted. Check the startup
 log as [Running behind LiteLLM](/docs/features/litellm-integration) describes.
 
+The guardrail does not cover every LiteLLM route. On releases up to the time of writing,
+Gemini-native `generateContent` and `streamGenerateContent` requests reach the provider as
+written. See [which routes it covers](/docs/features/litellm-integration#turn-it-on).
+
 ## 2. Turn on name detection
 
 Patient names are not found by default. Without a name model, a name in a prompt reaches the
