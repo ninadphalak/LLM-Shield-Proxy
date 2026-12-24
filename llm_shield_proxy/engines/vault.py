@@ -23,12 +23,13 @@ import logging
 import os
 import random
 import re
+import sys
 import threading
 import time
 import unicodedata
 from collections import OrderedDict
 from itertools import islice
-from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
 from urllib.parse import unquote, unquote_plus
 
 from faker import Faker
@@ -39,22 +40,22 @@ from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls,
 from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
-logger = logging.getLogger(__name__)
-
-try:
+if TYPE_CHECKING:
     import redis
     import redis.asyncio as aioredis
-    from redis.exceptions import ResponseError, WatchError
 
-    # Redis answered with an error, and WATCH saw the key change: as tuples, so the
-    # names exist (and match nothing) without redis.
-    _RESPONSE_ERRORS: Tuple[Type[BaseException], ...] = (ResponseError,)
-    _WATCH_ERRORS: Tuple[Type[BaseException], ...] = (WatchError,)
-except ImportError:
-    aioredis = None  # type: ignore
-    redis = None  # type: ignore
-    _RESPONSE_ERRORS = ()
-    _WATCH_ERRORS = ()
+logger = logging.getLogger(__name__)
+
+
+def redis_errors(name: str) -> Tuple[Type[BaseException], ...]:
+    """The class `name` of redis.exceptions as a tuple for `except`, read when an error is matched.
+
+    redis takes about 10 MB of memory, so only `RedisVaultStore` imports it. Until then the
+    tuple is empty, and no error can be one of redis's.
+    """
+    error = getattr(sys.modules.get("redis.exceptions"), name, None)
+    return (error,) if error is not None else ()
+
 
 _faker_ctx: contextvars.ContextVar[Faker] = contextvars.ContextVar("faker_ctx")
 
@@ -189,6 +190,24 @@ _ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 _US_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
 
 
+# First names in Faker's list that are also a month, a season, a place or a common English word
+# written with a capital. They are never a stand-in: a reply restores every whole word equal to
+# one, so "14 April 2026" got the name of a person. "Don" is the start of "Don't", and "Jose" the
+# end of "San Jose".
+_ORDINARY_WORD_NAMES = frozenset(
+    (
+        "April May June August Dawn Autumn Summer Misty "
+        "Alexandria Austin Brittany Chad Charlotte Chelsea Cheyenne Dakota Dalton Devon Douglas Franklin "
+        "Jackson Jordan Kent Logan Madison Preston Regina Savannah Shannon Sierra Sydney Troy Tyler "
+        "Victoria Virginia Wayne Ana Antonio Barbara Francisco Jose Juan Louis Luis Monica Paul "
+        "Alexa Amber Angel Bill Bob Brandy Brooke Carol Chase Christian Crystal Daisy Dale Dean Destiny "
+        "Diamond Don Drew Earl Ebony Faith Frank Gene Glen Grace Grant Guy Harry Heather Holly Hunter "
+        "Jack Jade Jay Jean Jesus Joy Lance Mark Mason Max Melody Mercedes Penny Ray Robin Rose "
+        "Sally Sandy Sherry Sue Tanner Victor"
+    ).split()
+)
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
     if entity_type == "DATE_OF_BIRTH":
@@ -197,7 +216,9 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     if entity_type == "POSTAL_ADDRESS":
         return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
-        return fake.first_name()
+        while (name := fake.first_name()) in _ORDINARY_WORD_NAMES:
+            pass  # the next draw of the same seed, so the value keeps one stand-in
+        return name
     if "EMAIL" in entity_type:
         return fake.email()
     if "SSN" in entity_type:
@@ -1736,6 +1757,11 @@ class RedisVaultStore:
     """
 
     def __init__(self, redis_url: str) -> None:
+        # Here and not in the clients, so that no request waits for it.
+        try:
+            import redis.asyncio  # noqa: F401
+        except ImportError as exc:
+            raise ImportError("Redis is required when REDIS_URL is set. Run `pip install redis`.") from exc
         self.redis_url: str = redis_url
         self.ttl: int = settings.SESSION_TTL_SECONDS
         self._sync_client: Optional[redis.Redis] = None
@@ -1745,8 +1771,8 @@ class RedisVaultStore:
     def sync_client(self) -> redis.Redis:
         """Lazy-loaded synchronous Redis client (used by token minting, off the event loop)."""
         if self._sync_client is None:
-            if not redis:
-                raise ImportError("redis package required for RedisVaultStore. Run `pip install redis`.")
+            import redis
+
             self._sync_client = redis.from_url(
                 self.redis_url,
                 decode_responses=True,
@@ -1759,8 +1785,8 @@ class RedisVaultStore:
     def async_client(self) -> aioredis.Redis:
         """Lazy-loaded asynchronous Redis client with connection pooling."""
         if self._async_client is None:
-            if not aioredis:
-                raise ImportError("redis.asyncio required for async Redis vault. Run `pip install redis`.")
+            import redis.asyncio as aioredis
+
             self._async_client = aioredis.from_url(
                 self.redis_url,
                 decode_responses=True,
@@ -1797,7 +1823,7 @@ class RedisVaultStore:
                 pipe.expire(legacy_key, self.ttl)
                 fields, legacy_raw, _, _ = pipe.execute()
             return fields, legacy_raw
-        except _RESPONSE_ERRORS:
+        except redis_errors("ResponseError"):
             # Redis answered with an error. When one of the keys holds a type the vault
             # cannot read, read around it; any other error is the store's and is raised.
             drop, skip = _unreadable_types(self.sync_client.type(key), self.sync_client.type(legacy_key))
@@ -1823,7 +1849,7 @@ class RedisVaultStore:
                     pipe.multi()
                     pipe.delete(key)
                     pipe.execute()
-            except _WATCH_ERRORS:
+            except redis_errors("WatchError"):
                 pass  # changed meanwhile: it is read as it is now
 
     async def _read_async(self, key: str, legacy_key: str) -> Tuple[Any, Any]:
@@ -1837,7 +1863,7 @@ class RedisVaultStore:
                 pipe.expire(legacy_key, self.ttl)
                 fields, legacy_raw, _, _ = await pipe.execute()
             return fields, legacy_raw
-        except _RESPONSE_ERRORS:
+        except redis_errors("ResponseError"):
             drop, skip = _unreadable_types(await client.type(key), await client.type(legacy_key))
             if not (drop or skip):
                 raise
@@ -1860,7 +1886,7 @@ class RedisVaultStore:
                     pipe.multi()
                     pipe.delete(key)
                     await pipe.execute()
-            except _WATCH_ERRORS:
+            except redis_errors("WatchError"):
                 pass
 
     def _repair(self, key: str, repairs: Dict[str, int]) -> None:
@@ -1877,7 +1903,7 @@ class RedisVaultStore:
                     pipe.expire(key, self.ttl)
                     pipe.execute()
                     logger.warning("Session vault counters were not whole numbers; set again from the stored entries")
-            except _WATCH_ERRORS:
+            except redis_errors("WatchError"):
                 # Changed meanwhile; the next load of the session checks again.
                 pass
 
@@ -1895,7 +1921,7 @@ class RedisVaultStore:
                     pipe.expire(key, self.ttl)
                     await pipe.execute()
                     logger.warning("Session vault counters were not whole numbers; set again from the stored entries")
-            except _WATCH_ERRORS:
+            except redis_errors("WatchError"):
                 pass
 
     def get_vault(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
@@ -1973,8 +1999,6 @@ class RedisVaultStore:
 def create_vault_store() -> VaultStore | RedisVaultStore:
     """Factory creating configured vault store."""
     if settings.REDIS_URL:
-        if not redis:
-            raise ImportError("Redis is required when REDIS_URL is set. Run `pip install redis`.")
         return RedisVaultStore(settings.REDIS_URL)
     return VaultStore()
 

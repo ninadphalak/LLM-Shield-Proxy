@@ -90,7 +90,7 @@ def test_demo_prints_the_three_blocks_the_time_and_the_next_step(tmp_path):
     received = out.split("The provider received:")[1].split("Your app got back:")[0]
     assert not any(value in received for value in SAMPLE_VALUES)
     # The app's start-up block and audit records stay out of the command's output.
-    assert "Startup Diagnostics" not in out and "PII_REDACTION_EVENT" not in out + result.stderr
+    assert "Start-up summary" not in out + result.stderr and "PII_REDACTION_EVENT" not in out + result.stderr
 
 
 def test_demo_says_names_pass_instead_of_pretending(tmp_path):
