@@ -49,7 +49,7 @@ export ONNX_MODEL_PATH=~/llm-shield-ner/model.onnx   # tokenizer.json stays besi
 llm-shield-proxy
 ```
 
-On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Stop if either check fails. The container image does not include the `ner` extra; CI tests these steps with pip on Python 3.12.
+On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Stop if either check fails. The container image does not include the `ner` extra. It runs Python 3.14, so you can add the extra in an image built `FROM` it; `onnxruntime` has no package for Python 3.15 yet. CI tests these steps with pip on Python 3.12.
 
 On the [detection scorecard](../detection-scorecard.md), this model finds every labeled name and raises the share of all values caught from 88.8% to 97.9%. About one name finding in five is wrong, mostly capitalised team and system names such as `Payroll`, and each text takes far longer than with the default patterns (the scorecard gives the time it measured). Measure it on your own traffic before you rely on it.
 
