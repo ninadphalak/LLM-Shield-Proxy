@@ -4,7 +4,7 @@
 
 This page walks through how LLM-Shield-Proxy screens outbound destinations on its `POST /v1/mcp` route, one property at a time, with the test that holds each property. It is written for people building or reviewing an MCP server, gateway or agent runtime that fetches URLs on the model's behalf. The code is small enough to read in one sitting: [`security/egress_guard.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/security/egress_guard.py) (about 770 lines) and the egress parts of [`api/mcp_router.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/api/mcp_router.py).
 
-**Scope.** The route is a JSON-RPC gateway for `tools/call`, `tools/list` and `resources/read` inside a controlled network boundary. It does not implement the Streamable HTTP lifecycle (no `initialize`, no sessions, no GET stream), so `Host` and `Origin` validation belong to whatever listens in front of it, not to this code. See [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md) for the maturity tier.
+**Scope.** The route is a JSON-RPC gateway for `tools/call`, `tools/list`, `resources/read` and the messages a client connects with, inside a controlled network boundary. It does not check the `Host` and `Origin` headers, so `Host` and `Origin` validation belong to whatever listens in front of it, not to this code. See [STABILITY.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md) for the maturity tier.
 
 ## The problem in one paragraph
 
