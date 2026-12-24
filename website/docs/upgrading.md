@@ -72,8 +72,6 @@ Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade)
 
 ## 1.13.0
 
-1.13.0 is not released yet.
-
 - **Some numbers that 1.12.0 replaced are now sent as written by default**: an SSN without dashes, a Turkish ID, PESEL or BSN with no label, an 8-digit phone number, an international number in one run with no `+`, and numbers after a label the proxy does not know, such as `TCKN:`, `AHV` or `KvK-nummer`. `REDACT_LOOKALIKES=true` replaces them as before. See [points to check](releases/1.13.0.md#points-to-check-after-the-upgrade).
 - Upgrade in every case: this release has security fixes in policy loading, `/v1/mcp`, request scanning, air-gapped mode, replies and logs. Upgrade also if you run the Envoy `ext_proc` listener, use mTLS with a CA bundle, or send OpenAI-format requests with tools to a Claude host.
 - These configurations no longer start: a policies file that cannot be used; a `POLICIES_FILE_PATH` other than the default with no file or an empty one; a key with an undefined role where unlisted keys are served (`default_role` or `FAIL_OPEN`); a role that turns `DOCUMENT_SCAN` on without the `documents` extra; an audit signing key that is not a key; `ENABLE_TIER3_ONNX_NER=true` with a model that cannot be loaded, which includes the stock container image, because it has no `ner` extra; a custom pattern with `:` in its name when `REDIS_URL` is set; a role with a setting name that is misspelled or in the wrong case, or with a word its setting does not take; `HMAC` masking without `SHIELD_WATERMARK_SECRET`; a `SHIELD_DEFAULT_MASKING_MODE` that is not a mode, or is empty. With several workers, a refused start now exits with status 2 in more cases. The release page has the fix for each.

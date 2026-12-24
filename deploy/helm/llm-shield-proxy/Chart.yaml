@@ -2,8 +2,8 @@ apiVersion: v2
 name: llm-shield-proxy
 description: A Helm chart for Enterprise LLM-Shield Proxy
 type: application
-version: 1.1.0
-appVersion: "1.12.0"
+version: 1.13.0
+appVersion: "1.13.0"
 keywords: [llm, pii, dlp, proxy, gateway]
 home: https://github.com/ninadphalak/LLM-Shield-Proxy
 sources:
