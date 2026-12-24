@@ -986,7 +986,8 @@ class Settings(BaseSettings):
             "digit is drawn, the country code too. True keeps the country code and, outside the "
             "US and Canada, the 0 before a national number and one national digit, so the provider "
             "sees the country and often whether it is a mobile number; in a few countries that "
-            "digit is the whole area code (+33 1, +81 3, +61 2, +353 1)."
+            "digit is the whole area code (+33 1, +81 3, +61 2, +353 1). Settable per role in "
+            "policies.yaml; no request header sets it."
         ),
     )
     ENABLE_TIER2_ENTROPY: bool = Field(

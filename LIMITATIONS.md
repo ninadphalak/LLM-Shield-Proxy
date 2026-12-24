@@ -258,7 +258,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
 - A synthetic stand-in for a phone number is written like the number, so the provider sees that form:
   the number of digits in each group, the brackets and a `+`, which can tell the country. A country
-  code of one digit is drawn from the only two there are, `1` and `7`. A mobile number with its
+  code of one digit after a `+` or before a separator is drawn from the only two there are, `1` and
+  `7`. A US number in one run with its `1` and no `+` (`14155550132`) gets a stand-in that starts with
+  `1`, `336` or `346`. An international number with eight digits in its last group, and some with seven
+  (`+49 151 50211750`, `+353 87 1234567`), is found as two values, each with its own stand-in, so the
+  two together are not written like the number. A mobile number with its
   country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
   number back, but the detector may not read that stand-in as a phone number when a client sends it.
   A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
