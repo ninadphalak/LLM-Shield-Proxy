@@ -14,7 +14,7 @@ services:
     # No `ports:` on purpose. Presidio takes a minute or so to load its spaCy model.
 
   llm-shield-proxy:
-    # Built from this checkout: NER_PLUGIN_URL is newer than the published images.
+    # Built from this checkout. Published images have NER_PLUGIN_URL from 1.13.0.
     build:
       context: ../../..
       dockerfile: Dockerfile
