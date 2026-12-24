@@ -88,6 +88,7 @@ class _VaultAndProvider(http.server.BaseHTTPRequestHandler):
 def tls_server(tmp_path_factory):
     cert, key = _write_certificate(tmp_path_factory.mktemp("tls"))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _VaultAndProvider)
     server.daemon_threads = True
