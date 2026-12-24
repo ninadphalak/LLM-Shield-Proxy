@@ -182,6 +182,32 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
+  replaced, unless they read as code. They read as code, and are left alone, when the last word is a
+  password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
+  behind it after one of the words listed below (`this.password2`). With no digit in them they also
+  read as code when the first word is a single letter or a word used only in code (`self`, `this`,
+  `cls`, `super`, `process`, `os`, `sys`, `env`, `environ`, `config`, `conf`, `cfg`, `settings`,
+  `opts`, `args`, `kwargs`, `params`, `props`, `req`, `resp`, `res`, `ctx`); when the last is a word
+  such as `value` or `name`; when spaces stand around the `=` (`password = blue.summer`) or in the
+  arguments of a call; and after a key or token label. When the first word is an ordinary noun that
+  code uses too (`account`, `app`, `client`, `configuration`, `context`, `credentials`, `creds`,
+  `data`, `event`, `form`, `input`, `local`, `module`, `options`, `request`, `response`, `secrets`,
+  `session`, `state`, `user`, `values`, `var`, `vault`), they read as code only if the last word has
+  an underscore or a capital after its first letter (`user.password_hash`, `user.passwordHash`):
+  `password: account.summer` is replaced. So a password such as `summer.token`, `config.summer` or
+  `account.blueSummer`, written without quotes, is NOT found. Without quotes, a value that starts
+  with a name and `(` or `[` (`Blue(77`) reads as a call and is not found either. The rule for more text after a colon holds here too: the password in
+  `password: Summer.Sun25 for the test server` is NOT found. Two more are NOT found: with spaces
+  around the `=`, one whose last word is a password or key word and a number
+  (`password = Blue.Pass77`), and after a colon, one that starts with a capital letter and has
+  `pass`, `pw`, `secret`, `token`, `key` or `auth` anywhere in it (`Password: Monkey.Sun77`, for the
+  `key` in `Monkey`). In quotes all of these are replaced.
+  Some code is replaced as if it were a password: a dotted name with a digit in it whose password
+  word is not the last word, or ends in a version such as `_v2` (`password=form.password1.data`,
+  `secret=self.secret_v2`), and one of the nouns above with a plain last
+  word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
+  after a password label; after a key or token label no value can be kept.
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
@@ -215,7 +241,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   an OpenAI tool call, a known number is replaced like any other, and the text stays valid JSON. In the
   same text a password, key, date or address of 8 characters or more is replaced also when it
   is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
-  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
+  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time. The text
+  inside an attached base64 file is not such other text: a password with no label there is sent,
+  also when a label elsewhere in the same request gives it away.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
@@ -253,9 +281,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   word. A stand-in that holds a digit, an `@` or a `_` (a card, a phone number, an e-mail address, a
   key) stays when an ASCII letter, a digit `0` to `9` or `_` touches it. A stand-in that is a plain
   word (a name) stays also beside a Latin letter with an accent or a digit of any script. Beside a
-  letter of another script both are restored: `для Markа`, `คุณMarkครับ`. So a word that mixes Latin and
-  another script and starts or ends with a stand-in name (`Markетинг`) gets the real name in that place.
+  letter of another script both are restored: `для Peterа`, `คุณPeterครับ`. So a word that mixes Latin and
+  another script and starts or ends with a stand-in name (`Peterетинг`) gets the real name in that place.
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
+- A synthetic stand-in for a phone number is written like the number, so the provider sees that form:
+  the number of digits in each group, the brackets and a `+`, which can tell the country. A country
+  code of one digit after a `+` or before a separator is drawn from the only two there are, `1` and
+  `7`. A US number in one run with its `1` and no `+` (`14155550132`) gets a stand-in that starts with
+  `1`, `336` or `346`. An international number with eight digits in its last group, and some with seven
+  (`+49 151 50211750`, `+353 87 1234567`), is found as two values, each with its own stand-in, so the
+  two together are not written like the number. A mobile number with its
+  country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
+  number back, but the detector may not read that stand-in as a phone number when a client sends it.
+  A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
@@ -312,6 +350,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Rehydration covers registered substitutions that survive in the inspected response path.
   Paraphrased, truncated, normalized, encoded, or omitted values may not match.
+- A real model does rewrite stand-ins, and in `SYNTHETIC` mode the reader can then see a realistic
+  value that is not the real one; see
+  [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
 - A text value in which something is found is forwarded in its normalized form (Unicode NFKC):
   a full-width comma or a circled digit elsewhere in it reaches the provider as `,` or `1`.
   Zero-width and other invisible characters are removed from the text values that are scanned as
@@ -503,6 +544,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
   cut across two such lines stays cut, and a value cut across two loses at most its second part.
   `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a reply is read with the wider number and hash rules of
+  earlier versions. An ordinary number (`Order 857436502`) or a hash that this request sent unchanged is
+  left when the reply repeats it as written, whatever the reply says about it (`His SSN is 857436502`).
+  It is replaced by a marker when the reply writes it in another way (invisible characters
+  in it do not count), or beside another number, and
+  when the request did not hold it in a text: a value only an earlier turn held, a bare number in a
+  parsed tool input (Messages `tool_use.input`), a JSON-RPC body, or a value past the first 2,000 values
+  or 65,536 characters of them in one request. `REDACT_LOOKALIKES=true` with `SYNTAX_HASHES=redact`
+  replaces these values in the request too, and then the reply restores them, in a session also later.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a marker in the place of a JSON number is written as a JSON
+  string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
+  sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in
+  a provider's error text, that is JSON, a marker in the place of a number is a JSON string with every setting.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
   such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
   that repeats the whole answer in every event has it scanned whole each time, which costs time that
@@ -550,12 +604,16 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 ## MCP and Envoy support are scoped
 
-- `POST /v1/mcp` is a JSON-RPC gateway for selected methods. It is not currently a complete MCP
-  Streamable HTTP implementation: initialization, capabilities, sessions, GET/SSE, and other
-  methods are outside the route.
-- So a standard MCP client cannot connect to `/v1/mcp` yet. An MCP server that answers as an event stream,
-  requires `Mcp-Session-Id` or refuses `Accept: */*` cannot be used behind it; the official MCP Python SDK
-  server, version 1.29.0, is one.
+- `POST /v1/mcp` serves `initialize`, `ping`, `tools/list`, `tools/call`, `resources/read` and
+  `notifications/initialized`. Prompts, `resources/list`, completions and other methods are not
+  served. The protocol revision 2026-07-28, which has no `initialize`, is not served either: a
+  client that knows only that revision cannot connect.
+- The client always gets one JSON reply. When the MCP server answers with an event stream, its
+  progress and log messages are dropped. A server that asks the client something during a call
+  (sampling, elicitation, roots) gets no answer, and that call ends at the time limit. `GET` and
+  `DELETE` on `/v1/mcp` get HTTP 405.
+- `/v1/mcp` does not send the caller's own `Authorization` header to the MCP server, so a server
+  that wants a token of each user cannot be used through it.
 - Empty MCP allowlists deny every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY`
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,

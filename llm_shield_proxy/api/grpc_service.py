@@ -1,6 +1,7 @@
 """Envoy ext_proc gRPC service for configured LLM payload transformation over UDS."""
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -34,7 +35,7 @@ from llm_shield_proxy.api.ext_proc_pb import (
 )
 from llm_shield_proxy.api.upstream_io import client_api_format
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines import request_scan
+from llm_shield_proxy.engines import request_scan, sent_values
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX, StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, scan_budget_error_message
 from llm_shield_proxy.engines.vault import Vault
@@ -209,7 +210,11 @@ class ExtProcService(ExternalProcessorBase):
         pass
 
     async def process(self, stream: "grpclib.server.Stream[ProcessingRequest, ProcessingResponse]") -> None:
-        """Bidirectional async generator handling the Envoy stream."""
+        """Bidirectional async generator handling the Envoy stream, one request with its reply."""
+        with sent_values.request_values():
+            await self._process(stream)
+
+    async def _process(self, stream: "grpclib.server.Stream[ProcessingRequest, ProcessingResponse]") -> None:
 
         # Using StatelessCryptoVault by default for high-throughput UDS deployments.
         # ext_proc carries no principal, so the vault gets a random per-stream context:
@@ -266,6 +271,7 @@ class ExtProcService(ExternalProcessorBase):
                     try:
                         redacted_body, streams = await asyncio.get_running_loop().run_in_executor(
                             thread_pool,
+                            contextvars.copy_context().run,
                             self._process_request_body,
                             body,
                             vault,  # type: ignore
@@ -321,7 +327,7 @@ class ExtProcService(ExternalProcessorBase):
                             break
                         if is_final:
                             restored = await asyncio.get_running_loop().run_in_executor(
-                                thread_pool, _restore_whole_reply, b"".join(pieces), vault
+                                thread_pool, contextvars.copy_context().run, _restore_whole_reply, b"".join(pieces), vault
                             )
                             if restored is None:
                                 message = "The upstream reply expands past the gateway's rehydration limit."

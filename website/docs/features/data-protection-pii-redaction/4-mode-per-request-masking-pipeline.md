@@ -9,8 +9,8 @@ The **4-Mode Per-Request Masking Pipeline** allows an authorized request to sele
 The proxy reads the `X-Shield-Masking-Mode` header and stores the allowed setting in a `ContextVar` for the duration of the request.
 
 The available modes are:
-1. **`SYNTHETIC` (Default):** Replaces detected entities with deterministic, format-aware substitutes (e.g., synthetic SSNs or names). This retains syntax for downstream validation, though task quality remains workload-dependent.
-   A hash or a number keeps its shape. A value found as `SECRET_KEY` that is 7 to 64 hex digits in one letter case (a commit hash, digest or trace id) gets other hex digits of the same length and letter case; a value of hex letters only gets hex letters only. A number found as `PHONE`, `LONG_DIGIT_RUN` or `MRN` with 7 digits or more, at most 64 characters, and only `.`, `-`, `_`, `/`, `:` or spaces between them (a build or order number, a timestamp) gets other digits with each separator in place. A number written as a phone number, with `+` or brackets, or grouped as `555-0132` or `415-555-0132`, keeps the phone stand-in. A phone number in another national format, such as `020 7946 0958`, gets other digits in the same groups. Every other type gets a stand-in of its type, as before: names, e-mail addresses, SSNs, card numbers, IP addresses, passwords, keys with a known prefix, and every custom type, whatever its name. A public IP address gets a public stand-in, IPv4 for IPv4 and IPv6 for IPv6, so the MCP egress check does not refuse a call for an address the caller did not send.
+1. **`SYNTHETIC` (Default):** Replaces detected entities with deterministic, format-aware substitutes (e.g., synthetic SSNs, or names when a [name model or service](bring-your-own-name-model.md) is configured). This retains syntax for downstream validation, though task quality remains workload-dependent.
+   A hash or a number keeps its shape. A value found as `SECRET_KEY` that is 7 to 64 hex digits in one letter case (a commit hash, digest or trace id) gets other hex digits of the same length and letter case; a value of hex letters only gets hex letters only. A number found as `PHONE`, `LONG_DIGIT_RUN` or `MRN` with 7 digits or more, at most 64 characters, and only `.`, `-`, `_`, `/`, `:` or spaces between them (a build or order number, a timestamp) gets other digits with each separator in place. A phone number that is found as one value gets another phone number written the same way, with the same groups, separators and brackets: `(415) 555-0132` can become `(628) 214-7730`. An international number with eight digits in its last group, and some with seven (`+49 151 50211750`, `+353 87 1234567`), is found as two values and gets two stand-ins, which are not written like it. Every digit is drawn, the country code too: `+49 30 445137` can become `+57 56 448162`. Only a `0` that belongs to the way of writing stays: `00` before a country code and the `0` at the start of a national number, which say nothing about the person. A UK style number of five and six digits always starts with `07`, whatever its own digits are. The stand-in leaves out an extension (`x204`), and the reply gets the number back with it. With `PHONE_STAND_IN_KEEPS_PREFIX=true` part of the number stays, and the provider sees it. For the US and Canada that is only the country code, if it is written. Elsewhere it is the country code, the `0` before a national number and one national digit, so a mobile number stays a mobile number in most countries. In a few places that one digit is the whole area code (`+33 1`, `+81 3`, `+61 2`, `+353 1`), so the region is visible. Every other type gets a stand-in of its type, as before: names, e-mail addresses, SSNs, card numbers, IP addresses, passwords, keys with a known prefix, and every custom type, whatever its name. A public IP address gets a public stand-in, IPv4 for IPv4 and IPv6 for IPv6, so the MCP egress check does not refuse a call for an address the caller did not send.
 2. **`STRUCTURAL_TAG`:** Replaces entities with explicit, bracketed placeholders (e.g., `[EMAIL_1]`). This is ideal for legacy compliance pipelines or explicit regex auditing.
 3. **`SCRUB`:** Replaces a detected value with `***` and does not create a rehydration mapping. It acts as a one-way redaction. 
 4. **`STATELESS_CRYPTO`:** Secures data in-transit using AES-256-GCM envelope encryption directly within the payload, bypassing the need for Redis storage.
@@ -24,6 +24,33 @@ flowchart TD
     B -->|SCRUB| E[John -> ***]
     B -->|STATELESS_CRYPTO| F[John -> enc_9f...]
 ```
+
+The names in the diagram are replaced only when a [name model or a name service](bring-your-own-name-model.md)
+is configured.
+
+## What a real model does with stand-ins
+
+A model can rewrite a stand-in. It may write a number in another format, or a date in words. The
+proxy looks for the stand-in as it sent it, so a rewritten one usually cannot be turned back into
+your value.
+
+- In `SYNTHETIC` mode (the default) the reader then sees a realistic value that is not the real one.
+- In `STRUCTURAL_TAG` mode the reader sees the tag, or the model asks for the value.
+
+So:
+
+- Prefer `STRUCTURAL_TAG` for chat, summaries, e-mail and translation.
+- Prefer `SYNTHETIC` for agents whose tool calls must carry the values. A model keeps a realistic
+  value intact in tool arguments more often than a tag.
+
+Set the mode with `SHIELD_DEFAULT_MASKING_MODE`, or for one request with the
+`X-Shield-Masking-Mode` header.
+
+We tried this once with one real model, on ordinary tasks with invented data. In `SYNTHETIC` mode a
+reply sometimes held a wrong value that looked real, because the model had rewritten the stand-in:
+another format, a part of it, or a new value built from it. In `STRUCTURAL_TAG` mode a rewritten tag
+still reads as a tag, so a wrong value does not pass for a real one. Another model or other tasks can
+behave differently, so test with your own.
 
 ## Configuration Flags
 

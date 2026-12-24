@@ -59,7 +59,6 @@ mock upstream.
 ## MCP scope
 
 `POST /v1/mcp` currently handles selected JSON-RPC 2.0 methods: `tools/list`, `tools/call`, and
-`resources/read`. It is not a complete implementation of MCP Streamable HTTP: it does not
-implement MCP initialization, capability negotiation, sessions, the GET/SSE channel, or every
-MCP method. The example calls this scoped gateway directly and does not claim drop-in support
-for arbitrary MCP SDKs.
+`resources/read`, and the messages a client connects with. It is not a complete implementation
+of MCP Streamable HTTP: it keeps no session, has no GET/SSE channel, and does not serve every
+MCP method. The example calls this scoped gateway directly, without the handshake.

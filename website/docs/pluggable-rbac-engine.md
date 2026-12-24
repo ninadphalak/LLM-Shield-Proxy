@@ -20,8 +20,8 @@ class BasePolicyResolver(ABC):
 
 - **Policies file (default):** Uses the caller's role in [`policies.yaml`](/docs/policies). The file is enough: no Python code is needed. A saved change applies to tool rules at the next reload check.
 - **Redis:** Reads the key's own policy from `shield:rbac:<key>`. A key without one gets its role in the policies file.
-- **OPA:** Requests a decision from an Open Policy Agent (OPA) endpoint, maintaining a local stale-while-revalidate cache.
-- **Vault:** Reads policies from HashiCorp Vault, maintaining a local stale-while-revalidate cache.
+- **OPA:** Requests a decision from an Open Policy Agent (OPA) endpoint, and keeps it in memory for `RBAC_CACHE_TTL_SECONDS`.
+- **Vault:** Reads policies from HashiCorp Vault, and keeps them in memory for `RBAC_CACHE_TTL_SECONDS`.
 - **Custom:** You can implement and inject your own `BasePolicyResolver`.
 
 ## Which Source Answers
