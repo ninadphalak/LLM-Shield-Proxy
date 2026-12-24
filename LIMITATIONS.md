@@ -250,6 +250,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   value of a JSON field named `dob` that is not itself inside text is NOT found, nor are other dates
   about a person (admission, discharge, death). A labelled date that is not a date of birth
   (`Born on: 2019-01-01` for a project) is replaced.
+- A date of birth typed as an answer to a question is sent. The question before an answer is read
+  for numbers only. When an assistant message asks "What is your date of birth?" and the user's
+  message holds only the date (`03/12/1980`), the date reaches the provider. It is replaced when the
+  label stands in the same message (`DOB: 03/12/1980`), or when the same date was replaced elsewhere
+  in the request or earlier in the session.
 - A postal address (type `POSTAL_ADDRESS`) is found in the US shape: house number, capitalised
   street name, street type, then a unit and a US city, state and ZIP code when they follow, and a
   PO box. Other countries' orders, a street with no house number, a misspelt street type, and a
@@ -661,7 +666,7 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Deleting an unanchored suffix cannot be detected from the shortened file alone. Immutable
   retention, external checkpoints, completeness monitoring, and independent key custody are
   separate controls.
-- The legacy `proof_of_non_egress` audit event signs a digest of response-stream bytes observed by
+- The `stream_digest_receipt` audit event signs a digest of response-stream bytes observed by
   the application. It is not an ingress receipt, packet capture, response header, or proof of all
   network behavior.
 
