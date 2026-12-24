@@ -32,4 +32,4 @@ All three wirings, what each costs, and the streaming settings that have to move
 ## MCP Integration Boundary
 The `POST /v1/mcp` endpoint supports a strict subset of JSON-RPC methods (`tools/list`, `tools/call`, `resources/read`) required for tool governance.
 
-**Important:** It does *not* implement the full MCP Streamable HTTP transport specification (e.g., capability negotiation, full session management). Do not attempt to point a generic, full-featured MCP SDK client at this endpoint, as initialization handshakes will fail. Use the provided JSON-RPC example client for evaluating tool governance.
+**Important:** It does *not* implement the full MCP Streamable HTTP transport specification (e.g., capability negotiation, full session management). Do not attempt to point a generic, full-featured MCP SDK client at this endpoint, as initialization handshakes will fail. An MCP server behind it must answer with JSON; [what works today](guides/mcp-tool-governance.md#what-works-today-and-what-does-not). Use the provided JSON-RPC example client for evaluating tool governance.
