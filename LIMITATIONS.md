@@ -192,7 +192,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   password such as `summer.token` or `user.summer`, written without quotes, is NOT found. Without
   quotes, a value that starts with a name and `(` or `[` (`Blue(77`) reads as a call and is not
   found either. The rule for more text after a colon holds here too: the password in
-  `password: Summer.Sun25 for the test server` is NOT found. In quotes all of these are replaced.
+  `password: Summer.Sun25 for the test server` is NOT found. Two more are NOT found: with spaces
+  around the `=`, one whose last word is a password or key word and a number
+  (`password = Blue.Pass77`), and after a colon, one that starts with a capital letter and has
+  `pass`, `pw`, `secret`, `token`, `key` or `auth` anywhere in it (`Password: Monkey.Sun77`, for the
+  `key` in `Monkey`). In quotes all of these are replaced.
+  Some code is replaced as if it were a password: a dotted name with a digit in it whose password
+  word is not the last word, or ends in a version such as `_v2` (`password=form.password1.data`,
+  `secret=self.secret_v2`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name after a
+  password label; after a key or token label no value can be kept.
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
