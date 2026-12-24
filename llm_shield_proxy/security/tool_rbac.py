@@ -1,12 +1,13 @@
+from __future__ import annotations
+
 import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, AsyncGenerator, Collection, Dict, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Collection, Dict, Mapping, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
-import redis.asyncio as redis
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
@@ -14,6 +15,9 @@ from llm_shield_proxy.core.policy_file import _names as names_a_role_can_hold
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 from llm_shield_proxy.security.role_lists import read_string_list
+
+if TYPE_CHECKING:
+    import redis.asyncio as redis
 
 
 class ToolAccessForbiddenException(Exception):
