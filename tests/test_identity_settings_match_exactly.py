@@ -85,7 +85,7 @@ def role(tmp_path, monkeypatch, jwks_fetches):
         settings.reload_policies(force=True)
 
     def in_force(**values) -> None:
-        """The same role, put in force past the check of the policies file, which refuses an unknown mode."""
+        """The same role, put in force past the check of the policies file, which refuses a wrong value."""
         load()
         settings._flattened_policies = {"default_role": {**settings._flattened_policies["default_role"], **values}}
 
@@ -144,6 +144,10 @@ def test_only_an_equal_issuer_is_accepted(role, jwks_fetches, issuer, as_list):
 @pytest.mark.parametrize("configured", [None, "", [], [None, 7], {ISSUER: True}, 7])
 def test_an_issuer_setting_without_a_usable_issuer_refuses_every_token(role, jwks_fetches, configured):
     role(allowed_issuers=configured)
+    if isinstance(configured, (dict, int)):  # the file is refused, so the reader is tested past that check
+        assert "default_role" not in settings._flattened_policies
+        role.in_force(allowed_issuers=configured)
+    assert "default_role" in settings._flattened_policies
     assert _call().status_code == 401
     assert jwks_fetches == []
 
