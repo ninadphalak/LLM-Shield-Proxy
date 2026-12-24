@@ -91,7 +91,7 @@ Up to 1.13.0, `"false"` in quotes counted as on. So a switch with an off word in
 and the position of the role. Write `false` without quotes and the warning is gone. A value of
 another kind stops the start, such as `10MB` for `MAX_PAYLOAD_SIZE_BYTES` (write the number of bytes), a number
 outside the range of the setting, or nothing after the colon. A setting that can be empty in the proxy's own
-settings, such as `FALLBACK_BASE_URL` or `UPSTREAM_API_KEY`, still loads with nothing after the colon. Put a
+settings, such as `FALLBACK_BASE_URL` or `upstream_api_key`, still loads with nothing after the colon. Put a
 text that looks like a number or a date in quotes: `ANTHROPIC_API_VERSION: "2023-06-01"`.
 `REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, `QUERY_FORWARD_ALLOW`, `ALLOWED_AUDIENCES`,
 `allowed_audiences` and `allowed_issuers` take one text or a list, or nothing.

@@ -23,7 +23,14 @@ from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.core.policy_file import _LISTS, PolicyFileError, _role_problems, _words, read_policies
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.security.rate_limit import rate_limiter
-from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refusal, _start_warnings, policies  # noqa: F401
+from tests.test_policy_file_at_start_up import (  # noqa: F401
+    KEY_ONE,
+    KEY_TWO,
+    _errors,
+    _refusal,
+    _start_warnings,
+    policies,
+)
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 MARKER = "team-alpha-" + "7f3k9q2m"
