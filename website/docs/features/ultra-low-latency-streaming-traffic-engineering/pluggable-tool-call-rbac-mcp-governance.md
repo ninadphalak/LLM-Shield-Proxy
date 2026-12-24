@@ -32,12 +32,12 @@ graph LR
 
 ## Implementation Details & Edge Cases
 * **Empty-Policy Default:** If a tenant has no policy defined, the default behavior is `DENY_ALL` (all tool calls are blocked). If you deploy in `BLOCKLIST_ONLY` mode, the proxy will emit a critical warning at startup because an empty policy will implicitly allow everything.
-* **Startup Probe:** The application tests the policy resolver at startup using a sentinel request to verify connectivity and configuration. When the policies file supplies the tool rules, the start-up lines count the roles in use whose `allowed_tools` is empty or whose tool lists cannot be read.
+* **Startup Probe:** The application tests the policy resolver at startup using a sentinel request to verify connectivity and configuration. When the policies file supplies the tool rules, the start-up lines count the roles in use whose `allowed_tools` is empty or whose tool lists cannot be read. An empty policy under `DENY_ALL` is reported only when `UPSTREAM_MCP_BASE_URL` is set or a role has a tool rule.
 
 ## FAQ
 
 **Q: Is `/v1/mcp` a complete MCP Server implementation?**
-A: No. It acts as a specialized proxy route that supports a documented JSON-RPC subset for tool execution. It does not implement MCP capability negotiation, sessions, or every defined MCP method.
+A: No. It acts as a specialized proxy route that supports a documented JSON-RPC subset for tool execution. A standard MCP client can connect to it. It keeps no session, opens no event stream to the client, and does not serve every MCP method. See [what a client can use](/docs/guides/mcp-tool-governance#what-a-client-can-use).
 
 **Q: Where can I see the audit logs for this feature?**
 A: Access decisions emit audit metadata. Delivery depends on your configured audit transport.

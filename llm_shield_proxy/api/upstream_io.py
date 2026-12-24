@@ -173,6 +173,41 @@ async def read_capped(response: httpx.Response, limit: int) -> Tuple[bytes, bool
     return b"".join(pieces), False
 
 
+async def read_event(response: httpx.Response, limit: int, is_answer: Callable[[bytes], bool]) -> bytes:
+    """The data of the first server-sent event that `is_answer` takes; the events before it are dropped.
+
+    Reading stops there, because a server may keep its stream open. `limit` (0: none) holds for
+    all bytes read. The caller closes the response.
+    """
+    total = 0
+    after_cr = False
+    line: List[bytes] = []
+    data: List[bytes] = []
+    async for piece in response.aiter_bytes():  # no chunk size: that would wait for a full chunk
+        total += len(piece)
+        if limit and limit > 0 and total > limit:
+            raise UpstreamReplyTooLarge()
+        if after_cr and piece.startswith(b"\n"):  # the second half of a CR LF
+            piece = piece[1:]
+        after_cr = piece.endswith(b"\r")
+        for part in piece.splitlines(keepends=True):  # bytes: at CR, LF and CR LF only
+            line.append(part)
+            if not part.endswith((b"\r", b"\n")):
+                continue
+            whole = b"".join(line).rstrip(b"\r\n")
+            line.clear()
+            if whole:
+                name, _, value = whole.partition(b":")
+                if name == b"data":
+                    data.append(value.removeprefix(b" "))
+            elif data:
+                event = b"\n".join(data)
+                data.clear()
+                if is_answer(event):
+                    return event
+    raise httpx.RemoteProtocolError("the event stream ended without the answer")
+
+
 @asynccontextmanager
 async def _attempt_deadline(request: httpx.Request) -> AsyncIterator[Callable[[], None]]:
     """The total limit for one attempt (`attempt_limit`), counted from when the request
@@ -304,6 +339,7 @@ async def send_bounded(
     request: httpx.Request,
     error_body_limit: int,
     client_receive: Optional[Receive] = None,
+    is_answer: Optional[Callable[[bytes], bool]] = None,
 ) -> Tuple[httpx.Response, bytes]:
     """Sends a non-streamed request and reads its reply with a total time and size limit.
 
@@ -313,14 +349,17 @@ async def send_bounded(
     or more) is cut at `error_body_limit`, because only its start is relayed. The drain
     and, with `client_receive`, a client that disconnects stop the exchange (see
     `_run_guarded`). The connection to the provider is closed before this returns.
+    With `is_answer`, a successful reply that is an event stream is read up to the event it
+    takes, under the same limits, and the body returned is that event's data (`read_event`).
     """
-    return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit), client_receive, request)
+    return await _run_guarded(lambda: _send_bounded(client, request, error_body_limit, is_answer), client_receive, request)
 
 
 async def _send_bounded(
     client: httpx.AsyncClient,
     request: httpx.Request,
     error_body_limit: int,
+    is_answer: Optional[Callable[[bytes], bool]] = None,
 ) -> Tuple[httpx.Response, bytes]:
     limit = settings.MAX_UPSTREAM_RESPONSE_BYTES
     response: Optional[httpx.Response] = None
@@ -333,6 +372,9 @@ async def _send_bounded(
             if response.status_code >= 400:
                 body, _ = await read_capped(response, error_body_limit)
                 return response, body
+            media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if is_answer is not None and media_type == "text/event-stream":
+                return response, await read_event(response, limit, is_answer)
             if limit and limit > 0:
                 body, more = await read_capped(response, limit)
                 if more:
