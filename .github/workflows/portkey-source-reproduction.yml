@@ -20,6 +20,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the older run of that pull request. Every other run
+# gets its own group, so a run on main is never cancelled or replaced.
+concurrency:
+  group: portkey-source-reproduction-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   reproduce:
     runs-on: ubuntu-latest
