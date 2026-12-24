@@ -91,3 +91,19 @@ Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade)
 - The Helm chart now sets `EXPECTED_REPLICAS`, so several replicas without `REDIS_URL` log a warning.
 
 Full notes: [1.13.0, who should upgrade and upgrade](releases/1.13.0.md#upgrade).
+
+## 1.14.0
+
+1.14.0 is not released yet.
+
+- **If you use roles in a policies file, check the file before you upgrade.** A wrong value in a role now stops the start, and a switch written as `"false"`, `"off"`, `"no"` or `"0"` in quotes is now off, where it counted as on. The `llm-shield-proxy` command has no subcommand for this check. Install 1.14.0 in a separate environment and read the file with it:
+
+```bash
+python -m venv policy-check
+policy-check/bin/pip install llm-shield-proxy==1.14.0
+policy-check/bin/python -c "from llm_shield_proxy.core.policy_file import read_policies; print(read_policies('policies.yaml', fail_closed=True).warnings)"
+```
+
+A `PolicyFileError` names what stops the start. A printed list holds the warnings. The release page says how to read both, and what to change on Windows or with `FAIL_OPEN`.
+
+Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-policies-file-before-the-upgrade).
