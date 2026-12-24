@@ -165,14 +165,23 @@ def test_a_number_with_an_extension_gets_a_stand_in_without_one(number, httpx_mo
     assert got == text
 
 
-def test_a_number_in_brackets_gets_a_stand_in_without_half_a_pair(httpx_mock):
-    """The detector takes one of the two brackets around these numbers. A model that writes the
-    number elsewhere leaves the bracket out, so the stand-in must not hold it."""
-    for text in ("Maria (+1 415-555-0132) called.", "Maria (212-555-0187) called."):
-        (sent,), got = _post(text, httpx_mock, "phone-bracket")
-        assert got == text
-        stand_ins = [t for t, v in _vault("phone-bracket").token_to_original.items() if v in text]
-        assert stand_ins and all(t.count("(") == t.count(")") for t in stand_ins), sent
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream, one character per event"])
+@pytest.mark.parametrize("number", [n for n, _ in NUMBERS])
+def test_a_number_in_brackets_keeps_them_and_comes_back(number, stream, keeps, httpx_mock):
+    text = f"Please call me ({number}) tomorrow, or phone {number}."
+    (sent,), got = _post(text, httpx_mock, f"phone-brackets-{stream}-{keeps}", stream)
+
+    assert _form(sent) == _form(text) and number not in sent, sent
+    stand_ins = re.fullmatch(r"Please call me \((.+)\) tomorrow, or phone (.+)\.", sent)
+    assert stand_ins and stand_ins[1] == stand_ins[2]
+    assert got == text
+
+
+def test_half_a_pair_of_brackets_is_left_out_of_the_stand_in():
+    """Outside text the detector can take one of the two brackets around a number. A model that
+    writes the number elsewhere leaves the bracket out, so the stand-in must not hold it."""
+    for number, whole in (("(212-555-0187", "212-555-0187"), ("212-555-0187)", "212-555-0187"), ("+49 (30) 445137)", "+49 (30) 445137")):
+        assert _form(Vault(session_id="half", synthetic=True).get_or_create_token(number, "PHONE")) == _form(whole)
 
 
 def _spans(text: str):

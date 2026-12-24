@@ -387,8 +387,45 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(f"{problem} {SHARED_STATE_WARN_HINT}")
     if problem:
         server_log.warning("%s", problem)
+    for warning in role_switches_without_effect(settings, pii_engine):
+        server_log.warning("%s", warning)
     report_unknown_setting_names(settings, server_log)
-    server_log.info("%s", startup_summary(settings, pii_engine))
+
+
+# Most role names in one line.
+_MOST_ROLES_LISTED = 5
+
+
+def _role_name(settings: Any, name: Any) -> str:
+    """A role's name for a start-up line, or its place in the file when the name can hold a key."""
+    from llm_shield_proxy.api.main import written_role_name
+
+    return written_role_name(name, "") or f"number {list(settings._policy_roles).index(name) + 1} in the file"
+
+
+def role_switches_without_effect(settings: Any, engine: Any) -> List[str]:
+    """One warning for each switch that a role turns on and that does nothing, because the proxy lacks what it needs."""
+
+    def turned_on_in(switch: str, unless: str = "") -> str:
+        names = [n for n, role in settings._policy_roles.items() if role and role.get(switch) and not role.get(unless)]
+        shown = ", ".join(_role_name(settings, name) for name in names[:_MOST_ROLES_LISTED])
+        return shown + (f" and {len(names) - _MOST_ROLES_LISTED} more" if len(names) > _MOST_ROLES_LISTED else "")
+
+    lines = []
+    # A role can only turn name detection off: the model and the name service are the whole proxy's.
+    if not engine.name_redaction_active and (roles := turned_on_in("ENABLE_TIER3_ONNX_NER")):
+        lines.append(
+            f"People's names are not detected for role {roles}: ENABLE_TIER3_ONNX_NER: true has no effect in a "
+            "role, which can only turn name detection off. To detect names, set ENABLE_TIER3_ONNX_NER=true with "
+            "ONNX_MODEL_PATH, or NER_PLUGIN_URL, in the proxy's own settings."
+        )
+    # A token is made at start only when the proxy's own setting turns the tripwire on.
+    if not settings.CANARY_TOKEN and (roles := turned_on_in("ENABLE_CANARY_TRIPWIRE", unless="CANARY_TOKEN")):
+        lines.append(
+            f"The canary tripwire is off for role {roles}: ENABLE_CANARY_TRIPWIRE: true has no effect in a role "
+            "while there is no canary token. To turn it on, set CANARY_TOKEN, in the proxy's own settings or in the role."
+        )
+    return lines
 
 
 def query_forward_refusal(settings: Any) -> str:
@@ -475,24 +512,22 @@ _MOST_NAMES_LISTED = 8
 
 
 def report_unknown_setting_names(settings: Any, log: Any) -> None:
-    """Report the names in a settings file that are not settings. Never the value.
+    """Report the names in a settings file or the environment that are not settings. Never the value.
 
     A name close to a setting (a likely misspelling) gets one warning with the suggestion.
-    The other names of a file, often a shared .env with other programs' names, get one INFO
+    Any other name in the environment is not mentioned. The other names of a file, often a shared .env with other programs' names, get one INFO
     line per file. Never stops start-up: if the scan fails, nothing is logged.
     """
     try:
-        from llm_shield_proxy.core.config import unknown_setting_names
+        from llm_shield_proxy.core.config import misspelt_environment_names, unknown_setting_names
 
+        misspelt = "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?"
+        for name, close in misspelt_environment_names():
+            log.warning(misspelt, "The environment", name, close)
         others: dict[str, list[str]] = {}
         for path, name, close in unknown_setting_names(settings.settings_files_read):
             if close:
-                log.warning(
-                    "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?",
-                    path,
-                    name,
-                    close,
-                )
+                log.warning(misspelt, path, name, close)
             else:
                 others.setdefault(path, []).append(name)
         for path, names in others.items():
@@ -599,19 +634,27 @@ def _provider_key_state(settings: Any) -> str:
         parsed = urlparse(settings.UPSTREAM_BASE_URL or "")
         if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
             return "not needed (Bedrock requests are signed with the proxy's AWS credentials, BEDROCK_AUTH=sigv4)"
-    if settings.ENABLE_VAULT_SECRETS:
-        return "from Vault (loaded after this summary)"
-    from llm_shield_proxy.api.main import PROVIDER_KEY_MAP
+    from llm_shield_proxy.api.main import resolve_upstream_key
 
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
-    specific = PROVIDER_KEY_MAP.get(host)
-    return "yes" if (specific and getattr(settings, specific, None)) or settings.UPSTREAM_API_KEY else NO_PROVIDER_KEY
+    return "yes" if resolve_upstream_key(host) else NO_PROVIDER_KEY
 
 
 # Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
 # provider key. The provider routes may not need one either: a role can carry its own key,
 # and BYOK passthrough forwards the client's key. A proxy-mode operator still reads "no" first.
 NO_PROVIDER_KEY = "no (/v1/guard/* needs none)"
+
+
+def _keys_without_a_role(settings: Any) -> str:
+    """The client keys that are known and still refused: the policies file gives them no role."""
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    roles = settings._flattened_policies
+    if not settings._policies_loaded or settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED" or "default_role" in roles:
+        return ""
+    refused = sum(key not in roles and get_virtual_key_id(key) not in roles for key in settings.valid_virtual_keys_set)
+    return f" ({refused} without a role in the policies file: refused with HTTP 403)" if refused else ""
 
 
 def _open_admission(settings: Any) -> str:
@@ -630,7 +673,7 @@ def _session_store_state(settings: Any) -> str:
     on one line only.
     """
     if settings.REDIS_URL:
-        return "Redis, shared by the processes that use it"
+        return "Redis, shared by the processes that use it (connection not checked at start)"
     replicas = int(settings.EXPECTED_REPLICAS or 1)
     if replicas > 1:
         return f"this process only, though EXPECTED_REPLICAS is {replicas}"
@@ -646,8 +689,43 @@ def _document_scan_state(settings: Any) -> str:
     return f"read; with personal data {found}; unreadable ones {unreadable}"
 
 
-def startup_summary(settings: Any, engine: Any) -> str:
-    """One block saying where the proxy listens and forwards and what it protects. No value."""
+def _envoy_listener_state(settings: Any) -> str:
+    from llm_shield_proxy.api.main import ext_proc_state
+
+    return {
+        "running": f"running at {settings.EXT_PROC_SOCK_PATH}",
+        "not_installed": "off (an Envoy that uses it needs llm-shield-proxy[ext-proc])",
+        "not_started": "off (it could not start, see the warning above)",
+    }.get(ext_proc_state(), "off")
+
+
+def _names_state(settings: Any, engine: Any) -> str:
+    if engine.name_redaction_active:
+        return "yes"
+    if settings.ENABLE_TIER3_ONNX_NER:
+        return "no (ENABLE_TIER3_ONNX_NER is on, but neither ONNX_MODEL_PATH nor NER_PLUGIN_URL is set)"
+    return "no (the name model is off)"
+
+
+def _policies_state(settings: Any) -> str:
+    """The policies file in force: its path, how much it holds and its default role. Never a key."""
+    import os
+
+    if not settings._policies_loaded:
+        return "none"
+    roles, keys, default = settings._policy_roles, len(settings._policy_role_names), settings._policy_default_role
+    default_role = "no default role" if default is None else f"default role: {_role_name(settings, default)}"
+    counts = f"{len(roles)} role{'s' * (len(roles) != 1)}, {keys} key{'s' * (keys != 1)} with a role"
+    return f"{os.path.abspath(settings._policies_path)} ({counts}, {default_role})"
+
+
+def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
+    """One block saying where the proxy listens and forwards and what it protects. No value.
+
+    A line may only say what is known at this moment: the server binds the address after it, and
+    Redis, the name service and the MCP server are first called for a request."""
+    import os
+
     names_on = bool(engine.name_redaction_active)
     tiers = ["1 (patterns)"]
     if engine.enable_tier2 and settings.ENABLE_TIER2_ENTROPY:
@@ -658,18 +736,19 @@ def startup_summary(settings: Any, engine: Any) -> str:
     files = settings.settings_files_read
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
-        lines.append(f"  Listening on: {LISTEN_ADDRESS}")
+        lines.append(f"  Listen address: {LISTEN_ADDRESS}")
     lines.append(f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}")
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
         if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):
             lines.append("  Failover: off (FALLBACK_BASE_URL is not on the egress gateway)")
     lines += [
-        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
+        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_keys_without_a_role(settings)}{_open_admission(settings)}",
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
-        f"  Names detected: {'yes' if names_on else 'no (the name model is off)'}",
-        *([f"  Name service: {url_for_log(plugin.url)}"] if plugin is not None else []),
+        f"  Names detected: {_names_state(settings, engine)}",
+        *([f"  Name model: {settings.ONNX_MODEL_PATH}"] if names_on and getattr(engine, "_onnx_session", None) else []),
+        *([f"  Name service: {url_for_log(plugin.url)} (first called for a request)"] if plugin is not None else []),
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
     ]
     from llm_shield_proxy.engines.redaction_choices import setting_items
@@ -679,7 +758,18 @@ def startup_summary(settings: Any, engine: Any) -> str:
         lines.append(f"  Types off: {', '.join(types_off)}")
     lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
     lines.append(f"  Session store: {_session_store_state(settings)}")
-    lines.append(f"  Settings files read: {', '.join(files) if files else 'none'}")
+    lines.append(f"  Failure mode: {settings.SHIELD_FAILURE_MODE}")
+    lines.append(f"  FIPS 140-3 self-test: {'passed' if settings.FIPS_STRICT_MODE else 'not enforced (FIPS_STRICT_MODE=false)'}")
+    if settings.ENABLE_VAULT_SECRETS:
+        from llm_shield_proxy.security.vault_client import vault_provider
+
+        lines.append(f"  Secrets from HashiCorp Vault: {vault_provider.describe_secrets()}")
+    lines.append(f"  Envoy listener: {_envoy_listener_state(settings)}")
+    mcp_server = os.environ.get("UPSTREAM_MCP_BASE_URL")
+    lines.append(f"  MCP: {f'upstream {url_for_log(mcp_server)}' if mcp_server else f'no upstream set {mcp_note}'.rstrip()}")
+    lines.append(f"  Policies file: {_policies_state(settings)}")
+    none = "none besides the policies file" if settings._policies_loaded else "none"
+    lines.append(f"  Settings files read: {', '.join(files) or none}")
     return "\n".join(lines)
 
 

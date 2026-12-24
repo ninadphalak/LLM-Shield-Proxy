@@ -126,7 +126,8 @@ function Hero(): ReactNode {
         </Heading>
         <p className="hero__subtitle">
           LLM-Shield-Proxy hides emails, card numbers, IDs and secrets before a request reaches
-          the model provider, and puts the real values back in the streamed reply.
+          the model provider, and puts the real values back in the streamed reply. Names of people are
+          hidden only with a name model or a name service.
         </p>
         <div className={styles.buttons}>
           <Link className="button button--primary button--lg" to="#try-it">

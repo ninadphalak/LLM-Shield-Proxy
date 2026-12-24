@@ -18,7 +18,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Optional, Set, cast
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -182,6 +183,11 @@ def credential_query_names(configured: Any) -> list[str]:
     ]
 
 
+# The words SHIELD_DEFAULT_MASKING_MODE takes, in any case: those of engines/masking.py MaskingMode,
+# which reads the live settings and so cannot be imported here.
+MASKING_MODES: tuple[str, ...] = ("SYNTHETIC", "STRUCTURAL_TAG", "SCRUB", "STATELESS_CRYPTO", "HMAC")
+
+
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
     return frozenset(k.strip() for k in (value or "").split(",") if k.strip())
 
@@ -280,6 +286,15 @@ NAMES_FOR_OTHER_PROGRAMS = frozenset({"SHIELD_VIRTUAL_KEY", "K8S_SIDECAR_IMAGE"}
 # Closest-name cutoff for "did you mean" (difflib ratio, 0 to 1).
 _SUGGESTION_CUTOFF = 0.85
 
+# In the environment a name near one of these settings is more likely another program's (LOGLEVEL).
+_COMMON_SETTING_NAMES = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL"})
+# Names there that are not misspellings: the MCP route reads the first itself, the next two are
+# other tools', and so is any name with the prefix of a provider's SDK or of the platform.
+_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | {"UPSTREAM_MCP_BASE_URL", "VAULT_ROLE", "TELEMETRY_DISABLED"}
+_PREFIXES_OF_OTHER_PROGRAMS = (
+    "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "AZURE_", "AWS_", "HF_", "OTEL_", "KUBERNETES_", "DOCKER_", "PYTHON",
+)
+
 
 def _names_in_file(path: str) -> list[str]:
     """Every setting name a .env file or config.yaml holds, as written. No value is kept."""
@@ -297,7 +312,7 @@ def _names_in_file(path: str) -> list[str]:
 def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
     """(file, name, closest setting or "") for each name in `paths` that is not a setting.
 
-    Only files are read, never the process environment. Names compare in upper case, as
+    Only files are read; see misspelt_environment_names() for the environment. Names compare in upper case, as
     pydantic-settings does. Never raises: a file that cannot be read names nothing.
     """
     import difflib
@@ -315,6 +330,24 @@ def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
                 continue
             close = difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
             found.append((str(path), name, close[0] if close else ""))
+    return found
+
+
+def misspelt_environment_names() -> list[tuple[str, str]]:
+    """(name, closest setting) for each environment variable that is nearly a setting's name.
+
+    Every other name is another program's and is not reported. No value is kept.
+    """
+    import difflib
+
+    fields = {name.upper() for name in Settings.model_fields}
+    near = sorted(fields - _COMMON_SETTING_NAMES)
+    found: list[tuple[str, str]] = []
+    for name in sorted(name for name, value in os.environ.items() if value):
+        known = name.upper() in fields | _KNOWN_ENVIRONMENT_NAMES
+        if not known and not name.upper().startswith(_PREFIXES_OF_OTHER_PROGRAMS):
+            close = difflib.get_close_matches(name.upper(), near, n=1, cutoff=_SUGGESTION_CUTOFF)
+            found += [(name, close[0])] if close else []
     return found
 
 
@@ -970,7 +1003,8 @@ class Settings(BaseSettings):
         ),
     )
     SHIELD_DEFAULT_MASKING_MODE: str = Field(
-        default="SYNTHETIC", description="Default masking mode (SYNTHETIC, STRUCTURAL_TAG, SCRUB, STATELESS_CRYPTO)"
+        default="SYNTHETIC",
+        description="Default masking mode (SYNTHETIC, STRUCTURAL_TAG, SCRUB, STATELESS_CRYPTO, HMAC), in any case",
     )
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
@@ -1404,7 +1438,19 @@ class Settings(BaseSettings):
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
     POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check the policies file, config.yaml and .env")
     OPA_URL: Optional[str] = Field(default=None, description="Enterprise OPA server URL for RBAC")
-    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="TTL for stale-while-revalidate RBAC cache")
+    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="How long a tool policy from OPA or Vault is used before it is asked for again")
+    RBAC_FETCH_TIMEOUT_SECONDS: float = Field(
+        default=0.5, gt=0, le=60, description="How long the proxy waits for OPA or Vault to answer with a key's tool policy."
+    )
+    RBAC_MAX_POLICY_AGE_SECONDS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "0 fails closed: a policy older than RBAC_CACHE_TTL_SECONDS is used only after OPA or Vault gave it again. "
+            "A higher value keeps the last policy up to this age while they do not answer, so tools taken away "
+            "during an outage stay usable that long. A value below RBAC_CACHE_TTL_SECONDS counts as 0."
+        ),
+    )
     MCP_EMPTY_ALLOWLIST_MODE: Literal["DENY_ALL", "BLOCKLIST_ONLY"] = Field(
         default="DENY_ALL",
         description=(
@@ -1417,6 +1463,8 @@ class Settings(BaseSettings):
     _valid_virtual_keys_set: frozenset[str] = frozenset()
     _flattened_policies: Any = {}
     _policy_role_names: Any = {}  # key to (role, name), of the same file; for audit records
+    _policy_roles: Any = {}  # every role of that file by its name; for the start-up lines
+    _policy_default_role: Any = None  # its name
     _policies_loaded: bool = False  # a policies file is in force, even with an empty map
     _policies_mtime: float = 0.0
     _policies_path: str = ""  # Track last-seen path to invalidate the change cache on path change
@@ -1443,6 +1491,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("SHIELD_DEFAULT_MASKING_MODE")
+    @classmethod
+    def masking_mode_exists(cls, value: str) -> str:
+        # Reported as a Literal setting is: with the words, never the value.
+        if value.upper() not in MASKING_MODES:
+            words = ", ".join(f"'{mode}'" for mode in MASKING_MODES[:-1])
+            raise PydanticCustomError("literal_error", f"Input should be {words} or '{MASKING_MODES[-1]}'")  # type: ignore[arg-type]
+        return value
 
     @model_validator(mode="after")
     def compute_valid_virtual_keys_set(self) -> "Settings":
@@ -1904,6 +1961,7 @@ class Settings(BaseSettings):
         else:
             self._flattened_policies = types.MappingProxyType(loaded.policies)
             self._policy_role_names = loaded.role_names
+            self._policy_roles, self._policy_default_role = loaded.roles, loaded.default_role
             self._policies_loaded = True
             warnings = [f"{shown}: {warning}" for warning in loaded.warnings]
             logger.info("Successfully hot-reloaded policies.yaml")

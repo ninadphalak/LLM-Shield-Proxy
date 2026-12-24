@@ -12,8 +12,9 @@ The following core security features can be overridden on a per-role basis:
 
 1. **`ENABLE_CANARY_TRIPWIRE`** (boolean)
    - Injects a unique cryptographic marker into the system prompt. If this marker appears in the LLM output, it provides a heuristic signal for prompt extraction.
-   - In a role, `true` also needs a token: set `CANARY_TOKEN`, in the role or in the proxy's settings.
-     With no token it does nothing.
+   - In a role, `true` also needs a token: set `CANARY_TOKEN`, in the role or in the proxy's settings,
+     unless the proxy's own `ENABLE_CANARY_TRIPWIRE` is on. With no token it does nothing, and the start
+     logs a warning.
 
 2. **`ENABLE_BLAST_RADIUS_LIMITS`** (boolean)
    - Monitors the total count of sensitive entities (e.g., SSNs, credit cards) detected in a single session. Reaching the threshold severs the connection.
@@ -26,7 +27,8 @@ The following core security features can be overridden on a per-role basis:
      does not turn it on. Names are detected only when the proxy itself has a
      [local model](features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md) or a
      [name service](features/data-protection-pii-redaction/bring-your-own-name-model.md)
-     (`NER_PLUGIN_URL`).
+     (`NER_PLUGIN_URL`), set up in the proxy's settings for every role. The start logs a warning when a
+     role has `true` and the proxy detects no names.
 
 5. **`payload_skip_keys`** (list of strings)
    - JSON keys this role's traffic carries that redaction must not walk or rewrite.

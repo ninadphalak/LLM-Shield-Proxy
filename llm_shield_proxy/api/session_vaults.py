@@ -12,7 +12,7 @@ vault loads:
   The raw body is never forwarded.
 
 With Redis, each new value is also claimed in the store while the request is redacted.
-A store error there (`STORE_ERRORS`) is answered with `store_failure_response`, HTTP
+A store error there (`store_errors`) is answered with `store_failure_response`, HTTP
 503, in both failure modes: part of the body may already carry tokens no vault can
 restore, and nothing raw may leave.
 
@@ -28,7 +28,7 @@ from typing import Any, Dict, Optional, Tuple, Type
 from starlette.responses import JSONResponse
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.vault import Vault, _session_entry_cap
+from llm_shield_proxy.engines.vault import Vault, _session_entry_cap, redis_errors
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +37,12 @@ STORE_UNAVAILABLE_MESSAGE = (
     "send the request without X-Session-ID."
 )
 
-try:
-    from redis.exceptions import RedisError as _RedisError
 
-    # Errors the session store raises. Never log one with its message: redis-py puts the
-    # command in it, and a claim's command carries the value being claimed.
-    STORE_ERRORS: Tuple[Type[BaseException], ...] = (_RedisError,)
-except ImportError:  # pragma: no cover  # redis is only needed with REDIS_URL
-    STORE_ERRORS = ()
+def store_errors() -> Tuple[Type[BaseException], ...]:
+    """Errors the session store raises, for `except` and `isinstance`; empty while there is no
+    Redis store. Never log one with its message: redis-py puts the command in it, and a
+    claim's command carries the value being claimed."""
+    return redis_errors("RedisError")
 
 
 class SessionStoreUnavailable(Exception):

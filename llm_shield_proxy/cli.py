@@ -750,29 +750,59 @@ distribution so that measuring a gateway never means installing one:
 """
 
 
+def _help_with_default_settings(argv: Sequence[str]) -> int:
+    """The help, when a setting is not valid: with the built-in defaults, away from the settings files."""
+    import tempfile
+
+    from llm_shield_proxy.demo import _pop_settings, _setting_names
+
+    start_dir, removed = os.getcwd(), _pop_settings(_setting_names())
+    try:
+        with tempfile.TemporaryDirectory(prefix="llm-shield-help-") as empty:
+            os.chdir(empty)
+            try:
+                return _dispatch(argv)
+            except ValueError:  # the .env file beside the package
+                print(_OPERATOR_HELP)
+                return 0
+            finally:
+                os.chdir(start_dir)
+    finally:
+        os.environ.update(removed)
+
+
 def main() -> int:
-    """Console entry for `llm-shield-proxy`.
+    """Console entry for `llm-shield-proxy`. A rejected setting is one line, and never stops the help."""
+    argv = sys.argv[1:]
+    try:
+        return _dispatch(argv)
+    except ValueError as exc:
+        # A setting pydantic rejected while the settings loaded: one line per setting,
+        # never the value and never a traceback. (ValidationError is a ValueError.)
+        from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, validation_error_lines
+
+        if getattr(exc, "title", "") != "Settings" or not hasattr(exc, "errors"):
+            raise
+        # After a subcommand only its first argument counts: a later one can be for the agent it runs.
+        if {"-h", "--help"} & set(argv[1:2] if argv and argv[0] in OPERATOR_COMMANDS else argv):
+            return _help_with_default_settings(argv)
+        for line in validation_error_lines(exc):
+            print(line, file=sys.stderr)
+        return EXIT_BAD_SETTING
+
+
+def _dispatch(argv: Sequence[str]) -> int:
+    """Run the subcommand or the server.
 
     Dispatches operator subcommands BEFORE importing the ASGI entry point, because
     `api/cli.py` imports uvicorn and the settings model at module scope. The gateway
     stack is part of the default install again, so that import normally succeeds; the
     fallback below exists for a partial environment, not for a supported one.
     """
-    argv = sys.argv[1:]
     if argv and argv[0] in OPERATOR_COMMANDS:
         return operator_main(argv)
     try:
         from llm_shield_proxy.api.cli import main as serve_main
-    except ValueError as exc:
-        # A setting pydantic rejected while the settings loaded: one line per setting,
-        # never the value and never a traceback. (ValidationError is a ValueError.)
-        from llm_shield_proxy.core.startup_checks import EXIT_BAD_SETTING, validation_error_lines
-
-        if not hasattr(exc, "errors"):
-            raise
-        for line in validation_error_lines(exc):
-            print(line, file=sys.stderr)
-        return EXIT_BAD_SETTING
     except ImportError:
         # Explain rather than emit a traceback; `--help` still answers, which is what
         # a broken environment is most likely to be asked.
