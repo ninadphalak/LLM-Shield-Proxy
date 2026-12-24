@@ -513,7 +513,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   replaces these values in the request too, and then the reply restores them, in a session also later.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a marker in the place of a JSON number is written as a JSON
   string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
-  sentence before it) or inside a JSON string gets the bare marker.
+  sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in
+  a provider's error text, that is JSON, a marker in the place of a number is a JSON string with every setting.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
   such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
   that repeats the whole answer in every event has it scanned whole each time, which costs time that
