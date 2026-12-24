@@ -96,15 +96,13 @@ Full notes: [1.13.0, who should upgrade and upgrade](releases/1.13.0.md#upgrade)
 
 1.14.0 is not released yet.
 
-- **If you use roles in a policies file, check the file before you upgrade.** A wrong value in a role now stops the start, and a switch written as `"false"`, `"off"`, `"no"` or `"0"` in quotes is now off, where it counted as on. The `llm-shield-proxy` command has no subcommand for this check. Install 1.14.0 in a separate environment and read the file with it:
+- **If you use roles in a policies file, check the file before you upgrade.** A wrong value in a role now stops the start, and a switch written as `"false"`, `"off"`, `"no"` or `"0"` in quotes is now off, where it counted as on. The new command `check-policies` checks the file and starts nothing. Run it with 1.14.0, in an environment of its own:
 
 ```bash
-python -m venv policy-check
-policy-check/bin/pip install llm-shield-proxy==1.14.0
-policy-check/bin/python -c "from llm_shield_proxy.core.policy_file import read_policies; print(read_policies('policies.yaml', fail_closed=True).warnings)"
+pipx run --spec llm-shield-proxy==1.14.0 llm-shield-proxy check-policies policies.yaml
 ```
 
-A `PolicyFileError` names what stops the start. A printed list holds the warnings. The release page says how to read both, and what to change on Windows or with `FAIL_OPEN`.
+Exit status 2 and one line say what stops the start. Exit status 0 means the start accepts the file, and the lines after `OK:` are the warnings. The release page says how to do this without pipx.
 
 - New sessions get different IBAN stand-ins: an IBAN of the same country, where it was always a British one. No setting.
 

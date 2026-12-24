@@ -166,6 +166,10 @@ To have names detected, first set up a
 
 ## Start-Up Checks
 
+From 1.14.0, `llm-shield-proxy check-policies policies.yaml` makes the checks of this section without
+starting the proxy, for example in CI. It exits with status 2 when the start would refuse the file.
+See [check-policies](cli.md#check-policies).
+
 The proxy loads the file at `POLICIES_FILE_PATH` (default `policies.yaml` in the working folder)
 before it answers the first request. If the file cannot be used, the proxy does not start. One
 line gives the file's path and the reason, and the `llm-shield-proxy` command exits with status 2.

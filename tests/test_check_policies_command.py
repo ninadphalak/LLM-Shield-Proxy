@@ -6,13 +6,14 @@ line the start itself gives. No output carries a value of the file.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
 import pytest
 import yaml
 
-from tests.test_demo_and_redact_commands import _env, _run
+from tests.test_demo_and_redact_commands import REPO, _env, _run
 from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, SOUND, UNUSABLE, _refusal, policies  # noqa: F401
 from tests.test_role_values_are_checked import MARKER, OFF_WARNING, REFERENCE, _write
 
@@ -62,6 +63,14 @@ def test_a_file_with_a_warning_only_is_ok_and_shows_it(tmp_path):
     _write(path, {"DETECT_DATES_OF_BIRTH": "false"})
     warning = f"Policies file {path}: {OFF_WARNING.format('DETECT_DATES_OF_BIRTH')}"
     assert _check(tmp_path, path) == (0, [f"OK: {path}", warning], [])
+
+
+def test_a_missing_pdf_reader_is_a_line_and_not_a_failure(tmp_path):
+    (tmp_path / "pypdf.py").write_text("raise ImportError\n", encoding="utf-8")
+    path = tmp_path / "team.yaml"
+    _write(path, {"DOCUMENT_SCAN": "redact"})
+    code, (ok, line), err = _check(tmp_path, path, PYTHONPATH=os.pathsep.join([str(tmp_path), str(REPO)]))
+    assert (code, ok, err) == (0, f"OK: {path}", []) and "needs the PDF reader" in line
 
 
 def test_the_failure_mode_and_the_hmac_secret_come_from_the_settings(tmp_path):
