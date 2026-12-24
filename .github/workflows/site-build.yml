@@ -1,0 +1,46 @@
+name: Site build
+
+# Builds the site of a pull request the way deploy-docs.yml does, and deploys nothing. Without
+# this, a change under website/ is first built on main, by the deploy. No secret is used.
+
+on:
+  pull_request:
+    paths:
+      - 'website/**'
+      - '.github/workflows/site-build.yml'
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of that pull request. Every other run
+# gets its own group, so a run on main is never cancelled or replaced.
+concurrency:
+  group: site-build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd website
+          npm ci
+
+      - name: Build Docusaurus
+        run: |
+          cd website
+          npm run build
