@@ -134,7 +134,7 @@ def test_a_default_start_is_one_calm_summary(app_dir, stub):  # noqa: F811
     assert output.count("Start-up summary:") == 1 and "Startup Diagnostics" not in output
     assert "NOT running" not in output and "will be denied" not in output and "Vault" not in output
     assert _value(output, "Envoy listener").startswith(("off", "running at "))
-    assert _value(output, "MCP") == "no upstream set"
+    assert _value(output, "MCP") == "no upstream set and no tool rules; a call that names its own server is refused"
     assert _value(output, "Failure mode") == "FAIL_CLOSED"
     assert _value(output, "FIPS 140-3 self-test") == "passed"
     assert _value(output, "Session store") == "this process only"
@@ -146,6 +146,20 @@ def test_the_summary_names_the_mcp_server_without_its_credential(app_dir, stub):
     output = _start_and_stop(app_dir, stub, UPSTREAM_MCP_BASE_URL=f"http://user:{MARKER}@mcp.test:81/v1")
     assert _value(output, "MCP") == "upstream http://mcp.test:81 (rest of the URL not shown)"
     assert "will be denied until an allowlist is configured" in output and MARKER not in output
+
+
+@pytest.mark.parametrize(
+    "policy, extra",
+    [
+        ("roles: {a: {allowed_tools: [search]}}\ndefault_role: a\n", {}),
+        ("roles: {a: {MCP_EMPTY_ALLOWLIST_MODE: BLOCKLIST_ONLY}, b: {}}\nvirtual_keys: {k: a}\ndefault_role: b\n", {}),
+        ("", {"MCP_EMPTY_ALLOWLIST_MODE": "BLOCKLIST_ONLY"}),
+    ],
+)
+def test_the_mcp_line_does_not_say_refused_where_a_call_can_pass(app_dir, stub, policy, extra):  # noqa: F811
+    if policy:
+        (app_dir / "policies.yaml").write_text(policy, encoding="utf-8")
+    assert _value(_start_and_stop(app_dir, stub, **extra), "MCP") == "no upstream set"
 
 
 def test_the_summary_names_the_policies_file_in_force(app_dir, stub):  # noqa: F811

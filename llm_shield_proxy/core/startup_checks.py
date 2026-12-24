@@ -719,7 +719,7 @@ def _policies_state(settings: Any) -> str:
     return f"{os.path.abspath(settings._policies_path)} ({counts}, {default_role})"
 
 
-def startup_summary(settings: Any, engine: Any) -> str:
+def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value.
 
     A line may only say what is known at this moment: the server binds the address after it, and
@@ -766,7 +766,7 @@ def startup_summary(settings: Any, engine: Any) -> str:
         lines.append(f"  Secrets from HashiCorp Vault: {vault_provider.describe_secrets()}")
     lines.append(f"  Envoy listener: {_envoy_listener_state(settings)}")
     mcp_server = os.environ.get("UPSTREAM_MCP_BASE_URL")
-    lines.append(f"  MCP: {f'upstream {url_for_log(mcp_server)}' if mcp_server else 'no upstream set'}")
+    lines.append(f"  MCP: {f'upstream {url_for_log(mcp_server)}' if mcp_server else f'no upstream set {mcp_note}'.rstrip()}")
     lines.append(f"  Policies file: {_policies_state(settings)}")
     none = "none besides the policies file" if settings._policies_loaded else "none"
     lines.append(f"  Settings files read: {', '.join(files) or none}")

@@ -584,7 +584,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     app.state.http_client = build_upstream_client()
-    await warn_if_mcp_policy_is_empty_at_startup(app)
+    mcp_note = await warn_if_mcp_policy_is_empty_at_startup(app)
 
     shutdown_ev = app_state.shutdown_event
 
@@ -655,7 +655,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Logged last, after every check that can refuse the start (the encryption key, Vault, the
     # ext_proc listener), so a refused start ends with the refusal. Through the server's logger:
     # the app's own have no handler.
-    logging.getLogger("uvicorn.error").info("%s", startup_summary(settings, pii_engine))
+    logging.getLogger("uvicorn.error").info("%s", startup_summary(settings, pii_engine, mcp_note))
 
     yield
 
