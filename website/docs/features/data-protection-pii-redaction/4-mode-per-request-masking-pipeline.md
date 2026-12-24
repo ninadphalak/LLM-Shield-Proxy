@@ -46,17 +46,11 @@ So:
 Set the mode with `SHIELD_DEFAULT_MASKING_MODE`, or for one request with the
 `X-Shield-Masking-Mode` header.
 
-We measured this once, in December 2026: one model (`gemini-3.1-flash-lite`), one run, 12 kinds of
-ordinary tasks with invented data, 168 replies in each mode. A name service that knew the invented
-names was configured.
-
-| Mode | Every value in the reply was exact | A wrong value that looked real |
-| :--- | :--- | :--- |
-| `SYNTHETIC` | 65% | 35% |
-| `STRUCTURAL_TAG` | 83% | 0% |
-
-The figures come from the code of that day. They say nothing about another model or your tasks, so
-test with your own.
+We tried this once with one real model, on ordinary tasks with invented data. In `SYNTHETIC` mode a
+reply sometimes held a wrong value that looked real, because the model had rewritten the stand-in:
+another format, a part of it, or a new value built from it. In `STRUCTURAL_TAG` mode a rewritten tag
+still reads as a tag, so a wrong value does not pass for a real one. Another model or other tasks can
+behave differently, so test with your own.
 
 ## Configuration Flags
 
