@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, unquote_plus
 
 from llm_shield_proxy.core.config import is_credential_query_name, settings
+from llm_shield_proxy.engines import sent_values
 from llm_shield_proxy.engines.header_scan import _card_shaped, _exempt_names, identifier_entities
 from llm_shield_proxy.engines.pii_engine import CompiledProfile
 from llm_shield_proxy.engines.query_scan import _KEY_PREFIXES
@@ -317,7 +318,9 @@ def logged_target(state: Any, target: str, fixed_paths: frozenset = frozenset())
 
 class LogStateMiddleware:
     """Outermost ASGI layer: makes the request's scope state readable by the access-log
-    filter, which uvicorn calls in the request's task when the answer starts."""
+    filter, which uvicorn calls in the request's task when the answer starts. It also opens and
+    empties the values the request sent as written (sent_values): the layers inside it that are
+    HTTP middlewares return before a streamed reply is sent."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -325,6 +328,9 @@ class LogStateMiddleware:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope.get("type") == "http":
             _REQUEST_STATE.set(scope.setdefault("state", {}))
+            with sent_values.request_values():
+                await self.app(scope, receive, send)
+            return
         await self.app(scope, receive, send)
 
 
