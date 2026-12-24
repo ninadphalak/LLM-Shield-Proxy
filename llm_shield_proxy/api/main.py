@@ -60,7 +60,7 @@ from llm_shield_proxy.core.startup_checks import (
     check_before_serving,
     on_egress_gateway,
 )
-from llm_shield_proxy.engines import query_scan, request_scan, sent_values, url_scan
+from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
@@ -805,7 +805,7 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
         # One scan budget for everything this request sends through the detectors,
         # whichever route handles it. Work handed to a thread shares it when the
         # context goes with it (asyncio.to_thread, contextvars.copy_context().run).
-        with request_scan_budget(), sent_values.request_values():
+        with request_scan_budget():
             response: Response = await call_next(request)
         return _with_cors(request, apply_security_headers(response, request_id))
     finally:
@@ -816,7 +816,8 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
                 app_state.shutdown_event.set()
 
 
-# Outermost layer: the access-log filter reads the request's scanned target from its state.
+# Outermost layer: the access-log filter reads the request's scanned target from its state, and what
+# the request sent as written is kept until its reply, streamed or not, has been sent.
 app.add_middleware(url_scan.LogStateMiddleware)
 
 

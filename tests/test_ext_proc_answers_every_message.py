@@ -15,6 +15,8 @@ in the headers no longer matches, so the headers answer removes it.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from typing import List
 
@@ -146,3 +148,31 @@ async def test_a_number_the_request_sent_as_written_stays_in_a_scanned_reply(str
     ])
     text = _body_text(responses[-1], "response_body", reply).decode()
     assert "857436502" in text and "857436503" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["whole", "cancelled"])
+async def test_what_the_request_sent_as_written_is_gone_when_the_stream_ends(ends, monkeypatch):
+    from llm_shield_proxy.core.config import settings
+    from llm_shield_proxy.engines import sent_values
+
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    seen = []
+
+    class Stream(_Stream):
+        async def recv_message(self):
+            if len(self.requests) == 1:  # the request is read, its reply is not
+                seen.append((sent_values.current(), "857436502" in sent_values.current()))
+                if ends == "cancelled":
+                    raise asyncio.CancelledError
+            return await super().recv_message()
+
+    stream = Stream([
+        _headers("request_headers", {":path": "/v1/chat/completions"}),
+        _body("request_body", b'{"messages": [{"role": "user", "content": "Where is order 857436502?"}]}', True),
+        _headers("response_headers", {"content-type": "application/json"}),
+    ])
+    with pytest.raises(asyncio.CancelledError) if ends == "cancelled" else contextlib.nullcontext():
+        await ExtProcService().process(stream)
+    [(kept, was_kept)] = seen
+    assert was_kept and "857436502" not in kept and not kept._values
