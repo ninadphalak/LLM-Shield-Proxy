@@ -205,3 +205,13 @@ the model only has to repeat back, and put the real values into the reply yourse
 You can do that in your own code. [LLM-Shield-Proxy](/docs/proxy), the open-source project behind
 this site, does it in front of an existing application. It does not find everything, and its
 [limits](/docs/limitations) are listed.
+
+**Next step.** Take one made-up prompt that looks like yours and see what a provider would get:
+
+```bash
+pip install llm-shield-proxy
+llm-shield-proxy redact "Refund jane.doe@example.com, card 4111 1111 1111 1111"
+```
+
+The command starts no server and needs no key. It does not replace names of people unless a name
+model is configured.
