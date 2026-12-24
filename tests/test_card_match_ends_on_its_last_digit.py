@@ -213,7 +213,7 @@ def test_an_allowed_card_keeps_nothing_else(httpx_mock, monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", "4111111111111111")
     text = "n 4111111111111111 (415-555-0134, 5555555555554444 (x)"
     sent, got = _echo(httpx_mock, text, "STRUCTURAL_TAG", False)
-    assert sent == "n 4111111111111111 [PHONE_1], [CREDIT_CARD_1] (x)"
+    assert sent == "n 4111111111111111 ([PHONE_1], [CREDIT_CARD_1] (x)"
     assert got == text
 
 

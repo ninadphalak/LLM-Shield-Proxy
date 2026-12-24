@@ -1006,6 +1006,45 @@ def _is_dotted_name(value: str) -> bool:
     return len(parts) > 1 and all(_is_identifier(part) for part in parts)
 
 
+# The first word of a dotted name that reads as code: an object that holds the secret.
+_CODE_OBJECTS = frozenset(
+    {
+        "self", "this", "cls", "super", "process", "os", "sys", "env", "environ", "config", "conf", "cfg",
+        "settings", "opts", "args", "kwargs", "params", "props", "req", "resp", "res", "ctx",
+    }
+)
+# Such a word that people also use in a password ("account.summer"): code only before a field name.
+_CODE_NOUNS = frozenset(
+    {
+        "account", "app", "client", "configuration", "context", "credentials", "creds", "data", "event", "form",
+        "input", "local", "module", "options", "request", "response", "secrets", "session", "state", "user",
+        "values", "var", "vault",
+    }
+)
+# And its last word: what an object calls the value it holds.
+_CODE_FIELDS = frozenset(
+    {"value", "values", "text", "data", "content", "result", "name", "id", "env", "raw", "current", "field"}
+)
+
+
+def _is_code_reference(value: str, kind: str, code: bool) -> bool:
+    """Whether a dotted name reads as code ("settings.DB_PASSWORD", "form.value", "Sequelize.STRING"),
+    not as a password of words joined by a dot. With a digit in it ("Summer.Sun25") only a last word
+    that names a password, a key or a type makes it code. With none, it is code where the label
+    reads as code (`code`, see _labeled_value), after a key label, or when a word of it is code. An
+    ordinary noun first ("user.password_hash") is code only when the last word is spelled as a name
+    in code: with an underscore, or with a capital after its first letter."""
+    first, last = value.split(".")[0].lower(), value.rsplit(".", 1)[1]
+    if last.lower() in _NOT_A_SECRET_VALUE or _label_kind(last) is not None:
+        return True
+    if any(character.isdigit() for character in value):  # "this.password2", "connect(password=pw.password1)"
+        known = code or first in _CODE_OBJECTS or first in _CODE_NOUNS
+        return known and _label_kind(last.rstrip("0123456789")) is not None
+    if code or kind != "PASSWORD" or len(first) == 1 or first in _CODE_OBJECTS or last.lower() in _CODE_FIELDS:
+        return True
+    return first in _CODE_NOUNS and ("_" in last or last[1:] != last[1:].lower())
+
+
 def _is_code_call(value: str) -> bool:
     """"os.getenv(", "env[": a name, dots allowed, then "(" or "["."""
     for index, character in enumerate(value):
@@ -1077,10 +1116,11 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
         return False  # "your_password", "YOUR-API-KEY", "enter-token"
     if quoted:
         return True
-    if _is_code_call(value) or _is_dotted_name(value):
+    dotted = _is_dotted_name(value)
+    if _is_code_call(value) or (dotted and _is_code_reference(value, kind, code)):
         return False  # "os.getenv(", "env[", "settings.DB_PASSWORD", "process.env.TOKEN"
-    if _is_identifier(value):
-        if code:
+    if dotted or _is_identifier(value):
+        if code and not dotted:
             return False  # a variable: "password = user_password", "connect(password=pw)"
         if colon and (not line_ends or (value[0].isupper() and _LABEL_WORD.search(value))):
             return False  # a type or prose: "password: PasswordField", "Password: see below"
@@ -2921,6 +2961,31 @@ def _ending_on_a_digit(span: _Span) -> _Span:
     return start, start + len(card), entity_type, card
 
 
+def _without_a_lone_bracket(span: _Span) -> _Span:
+    """A phone finding in text without a bracket at its edge whose pair is outside the finding: in
+    "(+49 30 445137)" the brackets are around the number. "(415) 555-0132" keeps its own.
+
+    Not done in the pattern, and not outside text, for the reasons in _ending_on_a_digit.
+    """
+    start, end, entity_type, matched = span
+    if entity_type != "PHONE":
+        return span
+    opened, closed = matched.count("("), matched.count(")")
+    if opened > closed and matched[0] == "(":
+        start += 1
+    elif closed > opened and matched[-1] == ")":
+        end -= 1
+    else:
+        return span
+    # The part of a phone past another finding can be the bracket alone.
+    phone = matched[start - span[0] : len(matched) - (span[1] - end)]
+    return (start, end, entity_type, phone) if phone else span
+
+
+def _at_its_edges(span: _Span) -> _Span:
+    return _without_a_lone_bracket(_ending_on_a_digit(span))
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -2977,7 +3042,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
         completed.append((start, end, entity_type, matched_text))
 
     spans = _without_local_addresses(completed)
-    return spans if formats_of_1_8 else [_ending_on_a_digit(span) for span in spans]
+    return spans if formats_of_1_8 else [_at_its_edges(span) for span in spans]
 
 
 def _without_allowed_values(
@@ -4275,8 +4340,8 @@ class PIIEngine:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
         spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
         if choices.allow:
-            # Compared as they now end: the space cut from a card is not something it grew past.
-            raw_spans = [_ending_on_a_digit(span) for span in raw_spans]
+            # Compared as they now are: the space cut from a card is not something it grew past.
+            raw_spans = sorted((_at_its_edges(span) for span in raw_spans), key=lambda span: span[0])
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
         return spans
 
