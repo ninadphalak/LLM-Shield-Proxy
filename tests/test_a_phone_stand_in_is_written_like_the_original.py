@@ -93,7 +93,7 @@ def test_the_stand_in_has_the_form_of_the_number_and_comes_back(number, form, st
 
 
 @pytest.mark.parametrize("other", ["20250522", "88213456", "6123456"], ids=["date", "order number", "second number"])
-@pytest.mark.parametrize("number", ["+65 6123 4567", "+44 20 7946 0958", "+353 87 123 4567"])
+@pytest.mark.parametrize("number", ["+65 6123 4567", "+44 20 7946 0958", "+52 55 1234 5678"])
 def test_a_number_after_a_complete_phone_number_is_a_value_of_its_own(number, other):
     """A reply that names only the phone number still gets it back."""
     vault = Vault(session_id="phone-and-number", synthetic=True)
