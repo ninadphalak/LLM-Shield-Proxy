@@ -9,9 +9,10 @@ description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at L
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. Apart from the `llm-shield-proxy agent` runs named below,
-the agents themselves were not run. Their settings come from their own public documentation, so
-check it for your version.
+proxy with a local stand-in provider. CI runs Claude Code, the Continue and Cline CLIs, Aider and
+the OpenAI and Anthropic SDKs through it: see [Tested recipes](#tested-recipes). Codex CLI 0.178.0
+was run once by hand, with the command below, and is not part of a CI job. The
+editor extensions were not run. Their settings come from their own public documentation, so check it for your version.
 
 ## One command for Claude Code and Codex CLI
 
@@ -90,9 +91,10 @@ Only the model requests go through the proxy. Other connections the agent makes 
 update checks, telemetry and MCP servers, go where they always did. A claude.ai login cannot be
 used: see [What does not work yet](#what-does-not-work-yet).
 
-The command was run with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0 (`codex exec`)
-against a local stand-in provider. Each request reached the stand-in with an e-mail address and
-an AWS key replaced, and the agent showed the reply.
+The command was run once by hand with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0
+(`codex exec`) against a local stand-in provider. Each request reached the stand-in with an e-mail
+address and an AWS key replaced, and the agent showed the reply. In CI a small script takes the
+agent's place.
 
 ## Before you start
 
@@ -116,6 +118,101 @@ random key, so the made-up values that stand in for your data change after a res
 differ between worker processes. A coding agent sends its whole conversation again on every
 turn. With changing stand-ins the provider sees a different prompt each time, and its prompt
 cache does not match.
+
+## Tested recipes
+
+Each recipe starts from the proxy of the section above, on `http://127.0.0.1:8000`. In a tested
+one the real tool sent an e-mail address, the provider got a made-up one, and the tool showed the
+real one. The `tool-recipes` workflow repeats this every week with the newest release of each tool,
+except Aider, which stays at the version named below.
+
+### Claude Code
+
+`UPSTREAM_BASE_URL` is `https://api.anthropic.com`.
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_AUTH_TOKEN=sk-my-agent-key
+claude -p "Repeat this address: sarah@example.com"
+```
+
+Tested with Claude Code 2.1.357 on 2026-12-23
+
+### Continue
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`. Put this in `~/.continue/config.yaml`:
+
+```yaml
+name: shield
+version: 0.0.1
+schema: v1
+models:
+  - name: Through the Shield
+    provider: openai
+    model: gpt-4o-mini
+    apiBase: http://127.0.0.1:8000/v1
+    apiKey: sk-my-agent-key
+    roles: [chat]
+```
+
+Then run `cn -p "Repeat this address: sarah@example.com"`. The editor extension reads the same
+file; it was not run here.
+
+Tested with the Continue CLI 1.5.47 on 2026-12-23
+
+### Cline
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`.
+
+```bash
+cline auth -p openai-compatible -k sk-my-agent-key -m gpt-4o-mini -b http://127.0.0.1:8000/v1
+cline --plan "Repeat this address: sarah@example.com"
+```
+
+The editor extension has the same settings under **API Provider**, **OpenAI Compatible**. It was
+not run here.
+
+Tested with the Cline CLI 3.0.77 on 2026-12-23
+
+### Aider
+
+`UPSTREAM_BASE_URL` is `https://api.openai.com`. Aider 0.86.2 needs Python 3.10, 3.11 or 3.12; with a
+newer Python its installation can fail.
+
+```bash
+export OPENAI_API_BASE=http://127.0.0.1:8000/v1
+export OPENAI_API_KEY=sk-my-agent-key
+aider --model openai/gpt-4o-mini --chat-mode ask --message "Repeat this address: sarah@example.com"
+```
+
+Tested with Aider 0.86.2 on 2026-12-23
+
+### OpenAI and Anthropic SDKs
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="sk-my-agent-key")
+
+from anthropic import Anthropic
+client = Anthropic(base_url="http://127.0.0.1:8000", api_key="sk-my-agent-key")
+```
+
+The OpenAI address ends in `/v1`. The Anthropic one does not.
+
+Tested with openai 3.76.1 and anthropic 2.25.0 (Python) on 2026-12-23
+
+### Cursor
+
+Not yet run against the real thing, and not recommended. Cursor builds the prompt on its own
+servers and sends the model request from there, also when you use your own API key
+([Cursor's data use page](https://cursor.com/data-use)). So:
+
+- Cursor receives the real values before the proxy can replace them.
+- The proxy needs a public HTTPS address. `http://127.0.0.1:8000` does not work.
+
+If only the model provider must not see the values, open Cursor's settings, **Models**, turn on
+**Override OpenAI Base URL**, and give the proxy's public address with `/v1` and a client key.
+Claude Code in Cursor's terminal sends its requests from your machine, so the recipe above works there.
 
 ## Settings per agent
 
@@ -245,9 +342,9 @@ Other providers were not tested.
   the model repeats it, the agent sees the stand-in, not your value. This is on purpose: the
   system prompt is treated as the application's own text, not the user's.
   `SYSTEM_PROMPT_VALUES=restore` gives your value back. With it, the end user can get back any
-  value that stands in the system prompt. See
+  value that stands in the system prompt, a key or password included. See
   [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
-- **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With the default `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
+- **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
 - **Thinking text the model wrote is checked again when the agent sends it back.** A value the
   model wrote in its own thinking, such as an e-mail address it made up, reaches the agent
   unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces

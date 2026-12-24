@@ -12,6 +12,7 @@ below for detail.
 from __future__ import annotations
 
 import asyncio
+import base64
 import bisect
 import contextlib
 import contextvars
@@ -28,6 +29,7 @@ import unicodedata
 from collections import OrderedDict
 from itertools import islice
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple, Type
+from urllib.parse import unquote, unquote_plus
 
 from faker import Faker
 
@@ -187,6 +189,24 @@ _ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 _US_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
 
 
+# First names in Faker's list that are also a month, a season, a place or a common English word
+# written with a capital. They are never a stand-in: a reply restores every whole word equal to
+# one, so "14 April 2026" got the name of a person. "Don" is the start of "Don't", and "Jose" the
+# end of "San Jose".
+_ORDINARY_WORD_NAMES = frozenset(
+    (
+        "April May June August Dawn Autumn Summer Misty "
+        "Alexandria Austin Brittany Chad Charlotte Chelsea Cheyenne Dakota Dalton Devon Douglas Franklin "
+        "Jackson Jordan Kent Logan Madison Preston Regina Savannah Shannon Sierra Sydney Troy Tyler "
+        "Victoria Virginia Wayne Ana Antonio Barbara Francisco Jose Juan Louis Luis Monica Paul "
+        "Alexa Amber Angel Bill Bob Brandy Brooke Carol Chase Christian Crystal Daisy Dale Dean Destiny "
+        "Diamond Don Drew Earl Ebony Faith Frank Gene Glen Grace Grant Guy Harry Heather Holly Hunter "
+        "Jack Jade Jay Jean Jesus Joy Lance Mark Mason Max Melody Mercedes Penny Ray Robin Rose "
+        "Sally Sandy Sherry Sue Tanner Victor"
+    ).split()
+)
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
     if entity_type == "DATE_OF_BIRTH":
@@ -195,7 +215,9 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     if entity_type == "POSTAL_ADDRESS":
         return fake.street_address()
     if "PERSON" in entity_type or "NAME" in entity_type:
-        return fake.first_name()
+        while (name := fake.first_name()) in _ORDINARY_WORD_NAMES:
+            pass  # the next draw of the same seed, so the value keeps one stand-in
+        return name
     if "EMAIL" in entity_type:
         return fake.email()
     if "SSN" in entity_type:
@@ -440,6 +462,30 @@ _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 # No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
 # (python/cpython#106052), and a plain one takes memory for every round.
 _ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
+# What can be base64 or hex of four bytes or more.
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{6,}")
+_HEX = re.compile(r"[0-9A-Fa-f]{8,}")
+# A number so short that a long signature or id holds it by chance, with no letter or digit beside it.
+_SHORT_NUMBER = re.compile(r"(?<![^\W_])[0-9]{4,7}(?![^\W_])")
+
+
+def _decoded(text: str) -> Iterator[str]:
+    """What the base64 and hex runs of `text` say. Where the encoded part of a run starts is not
+    known (the path before it looks alike), so a run is read from each place in a group."""
+    for run in _BASE64.findall(text):
+        run = run.replace("-", "+").replace("_", "/")
+        for start in range(4):
+            part = run[start : len(run) - ((len(run) - start) % 4 == 1)]
+            yield base64.b64decode(part + "=" * (-len(part) % 4)).decode("utf-8", "replace")
+    for run in _HEX.findall(text):
+        for start in range(2):
+            yield bytes.fromhex(run[start : len(run) - (len(run) - start) % 2]).decode("utf-8", "replace")
+
+
+def _parts(value: str) -> Tuple[str, ...]:
+    """`value`, and its start up to a ")" as it stands at the end of a line (four characters or more)."""
+    start, bracket, _ = value.partition(")")
+    return (value, start + "\n") if bracket and len(start) >= 4 else (value,)
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
@@ -589,6 +635,7 @@ class Vault:
         # The first four characters of every value that long, with the lengths of the values that
         # start so. Kept for `_holds_a_value`, which adds the values the vault gained since.
         self._value_lengths: Dict[str, set[int]] = {}
+        self._value_starts: set[str] = set()
         self._values_map: Optional[Dict[str, str]] = None
         self._values_seen: int = 0
         # The caller's URLs, inside which a reply gets its values (see reply_urls).
@@ -1117,36 +1164,59 @@ class Vault:
     def _holds_a_value(self, address: str) -> bool:
         """Whether `address` contains a value of four characters or more, or the stand-in of one.
 
-        The cost depends on the length of the address, not on how many values the vault holds:
-        only a few values are looked for one by one.
+        Both are looked for as written and percent-encoded, and a value in base64 and hex too. The
+        cost depends on the length of the address, not on how many values the vault holds: only a
+        few values are looked for one by one.
+
+        `check_images` ends an address at its first ")", so a value with one in it, such as
+        "(212)555-0147", is also found by its part before that at the end of the address.
+
+        A value of four to seven digits counts only where no letter or digit touches it: a long
+        signature holds such a number by chance. Decoded text does not, so there it counts anywhere.
         """
-        if "REDACTED]" in address:  # the marker of one (see `_in_a_url`)
+        plain = unquote_plus(address)
+        if "REDACTED]" in plain:  # the marker of one (see `_in_a_url`)
             return True
-        address = self.restore_prefix(address, in_urls=True)[0]
+        forms = [self.restore_prefix(form, in_urls=True)[0] for form in {address, plain}]
+        written = "\n".join([*forms, ""])
+        decoded = "\n".join([*_decoded(unquote(address)), ""])
+        address = written + decoded
+        numbers = set(_SHORT_NUMBER.findall(written))
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
-                return any(len(value) >= 4 and value in address for value in values)
+                return any(
+                    len(part) >= 4
+                    and (part in numbers or part in (decoded if _SHORT_NUMBER.fullmatch(part) else address))
+                    for value in values
+                    for part in _parts(value)
+                )
             if values is not self._values_map or len(values) < self._values_seen:
                 self._value_lengths, self._values_map, self._values_seen = {}, values, 0
+                self._value_starts = set()
             if len(values) > self._values_seen:  # a dict keeps its order: the new ones are last
                 for value in islice(values, self._values_seen, None):
                     if len(value) >= 4:
                         self._value_lengths.setdefault(value[:4], set()).add(len(value))
+                    if ")" in value:
+                        for start in _parts(value)[1:]:
+                            self._value_lengths.setdefault(start[:4], set()).add(len(start))
+                            self._value_starts.add(start)
                 self._values_seen = len(values)
             return any(
-                address[at : at + length] in values
+                ((part := address[at : at + length]) in values or part in self._value_starts)
+                and (at >= len(written) or part in numbers or not _SHORT_NUMBER.fullmatch(part))
                 for at in range(len(address) - 3)
                 for length in self._value_lengths.get(address[at : at + 4], ())
             )
 
     def block_image_exfiltration(self, result: str) -> str:
-        """Replaces the address of a Markdown image that could carry a value out."""
+        """Replaces the address of a Markdown image that holds a value."""
         return self.check_images(result)[0]
 
     def check_images(self, text: str) -> Tuple[str, int]:
-        """`text` with the address of each Markdown image that could carry a value out replaced,
-        and where in it an image starts that more text could still finish (its length if none).
+        """`text` with the address of each Markdown image that holds a value replaced, and where in
+        it an image starts that more text could still finish (its length if none).
 
         An image runs from a "![" to the first address on its line that ends in ")". The text is
         read once: an address that does not end so is passed over whole.
@@ -1159,7 +1229,7 @@ class Vault:
             address = found[1]
             if address and not found[2]:
                 continue
-            if address and ("?" in address or "leak" in address.lower() or self._holds_a_value(address)):
+            if address and self._holds_a_value(address):
                 pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
                 done = found.end(1)
             at = image = text.find("![", at)

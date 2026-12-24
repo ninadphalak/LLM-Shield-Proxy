@@ -25,10 +25,10 @@ from llm_shield_proxy.streaming.streaming import (
     CanaryTripped,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
-    _JsonStringVaultView,
     _redact_sibling_strings,
     _SiblingPathTails,
     drain_window,
+    json_escaped_vault,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,7 +142,7 @@ class ResponsesStreamRestorer:
     def __init__(self, vault: Any, max_output_bytes: int, canary: Optional[str], tails: _SiblingPathTails) -> None:
         self._vault = vault
         self.past_url = ""  # see `streaming.restore_past_windows`
-        self._json_vault: Any = _JsonStringVaultView(vault)
+        self._json_vault: Any = json_escaped_vault(vault)
         self._max_output_bytes = max_output_bytes
         self._canary = canary
         self._tails = tails

@@ -9,9 +9,10 @@ production rollout.
 |---|---|---|
 | LiteLLM | [`litellm/`](litellm/) | model aliases, authentication, streaming, tools, retries |
 | Open WebUI | [`openwebui/`](openwebui/) | model discovery, chat streaming, task/RAG/audio endpoints |
+| n8n | [`n8n/`](n8n/) | the credential's Base URL, HTTP Request nodes, other providers' credentials |
 | LangChain | [`langchain_chat.py`](langchain_chat.py) | `ChatOpenAI` messages, tools, structured output, streaming |
 | LlamaIndex | [`llamaindex_chat.py`](llamaindex_chat.py) | OpenAI LLM adapter, callbacks, streaming, retries |
-| Envoy `ext_proc` | [`envoy/envoy.yaml`](envoy/envoy.yaml) | body modes, buffer limits, timeout/failure policy, UDS permissions. Run the proxy with `ENABLE_EXT_PROC=true` set explicitly (from PyPI: `llm-shield-proxy[ext-proc]`) and keep `failure_mode_allow: false` |
+| Envoy `ext_proc` | [`envoy/envoy.yaml`](envoy/envoy.yaml) | body modes, buffer limits, timeout/failure policy, UDS permissions. Run the proxy with `ENABLE_EXT_PROC=true` set explicitly (from PyPI: `llm-shield-proxy[ext-proc]`), run Envoy in group 10001 so that it can open the socket (`ENVOY_GID=10001` with the Envoy image), and keep `failure_mode_allow: false` |
 | MCP JSON-RPC gateway | [`mcp_jsonrpc.py`](mcp_jsonrpc.py) | supported methods, policy resolver, upstream URL policy, response types |
 
 ## LiteLLM: built-in guardrail, in-process guardrail, or in front

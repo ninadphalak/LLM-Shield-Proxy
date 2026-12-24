@@ -20,7 +20,8 @@ Answer: status 200 and JSON, either a list of spans or an object with an ``entit
 * ``start`` and ``end`` are character offsets into ``text`` (Unicode code points, the
   way Python, Presidio and spaCy count them), ``end`` exclusive.
 * The type may be given as ``entity_type`` (Presidio), ``type`` or ``label`` (spaCy).
-  ``PERSON`` and ``PER`` (Hugging Face) both mean a person's name. Other types are ignored.
+  ``PERSON``, ``PER``, ``persName``, ``PRS`` and ``PS`` (the labels of spaCy and Hugging Face
+  models) mean a person's name. Other types are ignored.
 * ``text``, when the service sends it, must equal ``text[start:end]``. A service that counts
   in UTF-16 or bytes gets offsets wrong on non-ASCII text; this check catches it.
 * Any other field (``score``, ``analysis_explanation``, ...) is ignored.
@@ -79,7 +80,9 @@ logger = logging.getLogger(__name__)
 CONTRACT_VERSION = 1
 
 # Entity types the service may name for a person. Everything else is ignored.
-_PERSON_LABELS = frozenset({"PERSON", "PER"})
+# Upper case, as the answer's label is compared. The last three are spaCy's Polish, Swedish and
+# Korean labels.
+_PERSON_LABELS = frozenset({"PERSON", "PER", "PERSNAME", "PRS", "PS"})
 
 # How long a resolved and checked address is used before the name is resolved again.
 PIN_SECONDS = 30.0
