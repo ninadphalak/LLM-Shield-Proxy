@@ -748,7 +748,7 @@ async def _process_single_call(
     has_id = isinstance(item, dict) and "id" in item
     req_id = item.get("id") if isinstance(item, dict) else None
 
-    if not isinstance(item, dict) or item.get("jsonrpc") != "2.0" or "method" not in item:
+    if not isinstance(item, dict) or item.get("jsonrpc") != "2.0" or not isinstance(item.get("method"), str):
         return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Invalid Request: malformed JSON-RPC 2.0 envelope") if has_id else None
 
     method = item.get("method")
@@ -1152,13 +1152,17 @@ async def mcp_gateway(
     if not isinstance(req_data, (dict, list)):
         return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: malformed JSON-RPC 2.0 envelope")
 
-    # The whole request is checked against its scan budget before any call is forwarded:
-    # a batch goes upstream one call at a time, so a budget hit on a later call would
-    # come after earlier calls had already left.
+    if isinstance(req_data, dict) and "method" in req_data and not isinstance(req_data["method"], str):
+        not_text = "Invalid Request: method must be a string"
+        return _jsonrpc_error_response(req_data.get("id"), JSONRPC_INVALID_REQUEST, not_text, status_code=400)
+
     exchange = _Exchange.of(request, in_batch=isinstance(req_data, list))
     if exchange is None:
         return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: bad Mcp-Session-Id", status_code=400)
 
+    # The whole request is checked against its scan budget before any call is forwarded:
+    # a batch goes upstream one call at a time, so a budget hit on a later call would
+    # come after earlier calls had already left.
     scan_keys = settings.MCP_KEY_PII_POLICY != "pass"
     try:
         check_scan_budget(_inbound_scan_chars(req_data, count_keys=scan_keys))

@@ -407,3 +407,13 @@ def test_the_logs_hold_nothing_of_the_exchange(httpx_mock, caplog, capsys):
     logged = caplog.text + captured.out + captured.err
     for value in ("jane.roe", "upstream-team", SESSION, "wrong-session"):
         assert value not in logged
+
+
+@pytest.mark.parametrize("method", [["ping"], {"a": 1}, 5, None, True])
+def test_a_method_that_is_not_a_string_is_refused(httpx_mock, method):
+    refused = _post({"jsonrpc": "2.0", "id": 3, "method": method})
+    assert (refused.status_code, refused.json()["id"], refused.json()["error"]["code"]) == (400, 3, -32600)
+    httpx_mock.add_response(url=UPSTREAM_URL, json={"jsonrpc": "2.0", "id": 9, "result": {}})
+    answers = _post([{"jsonrpc": "2.0", "id": 3, "method": method}, PING]).json()
+    assert answers[0]["error"]["code"] == -32600
+    assert answers[1]["result"] == {}
