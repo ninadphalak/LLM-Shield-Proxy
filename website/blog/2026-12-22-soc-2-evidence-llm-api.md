@@ -173,3 +173,7 @@ behind this site, replaces the personal data it detects and records the type and
 replaced. In its default mode it can drop records under load, so read [how to make them
 durable](/docs/features/enterprise-auditing-compliance/worm-compliant-audit-logging-with-hash-chaining)
 before you offer them as evidence. Using it does not make you SOC 2 compliant.
+
+**Next step.** Start with the test in section 4. To see such a test run before you write your own,
+follow [the leak check with no API key](/docs/proxy#run-a-leak-check-with-no-api-key). It starts
+LLM-Shield-Proxy and reports what reached a stand-in provider.

@@ -1,6 +1,12 @@
+---
+title: LLM Guard alternative for hiding and restoring personal data
+sidebar_label: Coming from LLM Guard
+description: LLM Guard is archived. How its Anonymize and Deanonymize scanners map to LLM-Shield-Proxy, what is not covered, and a check that needs no API key.
+---
+
 # Coming from LLM Guard
 
-LLM Guard's repository was archived in July 2026. Its README now says that the project and its
+LLM Guard's repository was archived on 9 July 2026. Its README now says that the project and its
 associated models on Hugging Face are no longer under active development or maintained. It names no
 successor. The code is still on GitHub and PyPI under the MIT license, so an app that uses it does
 not have to move today.
