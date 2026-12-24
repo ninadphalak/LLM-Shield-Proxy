@@ -74,9 +74,9 @@ mode, set `enforced_masking_mode` (or limit `allowed_masking_modes`) in the role
 2. **Sign it with a fixed key.** By default each proxy process makes a new signing key when it
    starts. Set `AUDIT_SIGNING_KEY_FILE`, and keep the public key where your auditor can get it.
 3. **Ship it to storage that cannot be changed.** The proxy does not upload or delete its audit
-   files. See [immutable retention](/docs/immutable-retention). If you split an audit file when
-   you rotate it, a later part does not verify on its own: `audit-verify` and `audit-checkpoint`
-   reject it. Join the parts of one file in order before you verify them.
+   files. See [immutable retention](/docs/immutable-retention). If you rotate an audit file, give
+   all its parts to `audit-verify`, or give the later part with the checkpoint made before it. Do
+   not join the parts: a joined file does not match its checkpoint.
 4. **Protect the metrics endpoint.** Set `METRICS_BEARER_TOKEN`.
 5. **Turn on rate limits.** They are off by default. Set `ENABLE_RATE_LIMITING=true`. The
    default numbers are `RATE_LIMIT_RPM=6000` and `RATE_LIMIT_BURST=200` for each key. Without
