@@ -1009,27 +1009,40 @@ def _is_dotted_name(value: str) -> bool:
 # The first word of a dotted name that reads as code: an object that holds the secret.
 _CODE_OBJECTS = frozenset(
     {
-        "self", "this", "cls", "super", "process", "os", "sys", "env", "environ", "config", "configuration", "conf",
-        "cfg", "settings", "options", "opts", "args", "kwargs", "params", "props", "state", "request", "req",
-        "response", "resp", "res", "event", "ctx", "context", "app", "user", "account", "credentials", "creds",
-        "secrets", "vault", "var", "local", "data", "module", "values", "form", "input", "client", "session",
+        "self", "this", "cls", "super", "process", "os", "sys", "env", "environ", "config", "conf", "cfg",
+        "settings", "opts", "args", "kwargs", "params", "props", "req", "resp", "res", "ctx",
+    }
+)
+# Such a word that people also use in a password ("account.summer"): code only before a field name.
+_CODE_NOUNS = frozenset(
+    {
+        "account", "app", "client", "configuration", "context", "credentials", "creds", "data", "event", "form",
+        "input", "local", "module", "options", "request", "response", "secrets", "session", "state", "user",
+        "values", "var", "vault",
     }
 )
 # And its last word: what an object calls the value it holds.
-_CODE_FIELDS = frozenset({"value", "values", "text", "data", "content", "result", "name", "id", "env", "raw", "current"})
+_CODE_FIELDS = frozenset(
+    {"value", "values", "text", "data", "content", "result", "name", "id", "env", "raw", "current", "field"}
+)
 
 
 def _is_code_reference(value: str, kind: str, code: bool) -> bool:
     """Whether a dotted name reads as code ("settings.DB_PASSWORD", "form.value", "Sequelize.STRING"),
     not as a password of words joined by a dot. With a digit in it ("Summer.Sun25") only a last word
     that names a password, a key or a type makes it code. With none, it is code where the label
-    reads as code (`code`, see _labeled_value), after a key label, or when a word of it is code."""
+    reads as code (`code`, see _labeled_value), after a key label, or when a word of it is code. An
+    ordinary noun first ("user.password_hash") is code only when the last word is spelled as a name
+    in code: with an underscore, or with a capital after its first letter."""
     first, last = value.split(".")[0].lower(), value.rsplit(".", 1)[1]
     if last.lower() in _NOT_A_SECRET_VALUE or _label_kind(last) is not None:
         return True
     if any(character.isdigit() for character in value):  # "this.password2", "connect(password=pw.password1)"
-        return (code or first in _CODE_OBJECTS) and _label_kind(last.rstrip("0123456789")) is not None
-    return code or kind != "PASSWORD" or len(first) == 1 or first in _CODE_OBJECTS or last.lower() in _CODE_FIELDS
+        known = code or first in _CODE_OBJECTS or first in _CODE_NOUNS
+        return known and _label_kind(last.rstrip("0123456789")) is not None
+    if code or kind != "PASSWORD" or len(first) == 1 or first in _CODE_OBJECTS or last.lower() in _CODE_FIELDS:
+        return True
+    return first in _CODE_NOUNS and ("_" in last or last[1:] != last[1:].lower())
 
 
 def _is_code_call(value: str) -> bool:
