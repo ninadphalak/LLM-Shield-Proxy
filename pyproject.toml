@@ -6,7 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "llm-shield-proxy"
 version = "1.12.0"
 description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
-readme = "README.md"
+# The description is README.md with its relative links made absolute; setup.py does that.
+dynamic = ["readme"]
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
 # two equal. 1.6.8 claimed 3.9: on 3.9 the Settings class failed to import (a `|` union
 # evaluated by pydantic) and on 3.10 every request answered 400, because `asyncio.timeout`

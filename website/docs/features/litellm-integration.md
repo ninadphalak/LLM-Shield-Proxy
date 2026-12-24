@@ -46,8 +46,8 @@ before anything else can reach the port. The Shield needs no provider key on thi
 LiteLLM makes the model call. A Shield that serves only this route prints `Forwarding to:
 https://api.openai.com` and `Provider key set: no` in its start-up summary. Both are expected
 here. Since 1.11.0 the second line reads `Provider key set: no (/v1/guard/* needs none)`, and
-a missing `ext_proc` library is one INFO line, not a warning. It stays a warning when the folder
-`/var/run/llm-shield` exists, and older versions always print it as a warning. That is
+a missing `ext_proc` library is no warning, unless the folder `/var/run/llm-shield` exists. The
+summary then says `Envoy listener: off`. Older versions always print a warning. That is
 expected too.
 
 Check the Shield and the key before LiteLLM is involved. This redacts one text, prints what
@@ -161,6 +161,9 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 
 Only the first row means data is reaching the provider. In the others the request is
 redacted or blocked, or the reply is not fully restored.
+
+Tested with LiteLLM 1.115.0 on 2026-12-23: a running LiteLLM proxy with this configuration,
+streamed and not streamed. The `litellm-contract` workflow repeats it every week.
 
 Did this work first time? If not,
 [tell me what was missing](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=first-run-feedback.yml).

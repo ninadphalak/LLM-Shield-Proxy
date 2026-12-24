@@ -517,7 +517,7 @@ def test_start_up_accepts_a_service_inside_the_network_and_says_so(monkeypatch, 
     summary = startup_summary(settings, engine)
     assert "3 (name service)" in summary
     assert "Names detected: yes" in summary
-    assert "Name service: http://presidio-analyzer:3000" in summary
+    assert "Name service: http://presidio-analyzer:3000 (rest of the URL not shown) (first called for a request)" in summary
 
 
 def test_start_up_warns_when_the_name_does_not_resolve_yet(monkeypatch, dns):
