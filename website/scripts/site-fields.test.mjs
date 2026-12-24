@@ -3,7 +3,17 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {ADOPTERS_END, ADOPTERS_START, hasPublishedArticle, readAdopters, readArticles, securityListFormAction} from './site-fields.mjs';
+import {
+  ADOPTERS_END,
+  ADOPTERS_START,
+  articleDate,
+  articleSlug,
+  hiddenArticles,
+  publishingDay,
+  readAdopters,
+  readArticles,
+  securityListFormAction,
+} from './site-fields.mjs';
 
 const table = (...rows) =>
   [
@@ -79,38 +89,77 @@ test('the security form URL is empty or https, nothing else', () => {
   }
 });
 
-test('drafts do not count as published articles', () => {
-  const draft = '---\ntitle: A\ndraft: true\n---\n\nText.\n';
-  const published = '---\ntitle: B\n---\n\nThis line says draft: true and is only text.\n';
-  assert.equal(hasPublishedArticle([]), false);
-  assert.equal(hasPublishedArticle([draft, draft.replace(/\n/g, '\r\n')]), false);
-  assert.equal(hasPublishedArticle([draft, published]), true);
+const article = (file, ...lines) => ({file, source: `---\n${lines.join('\n')}\n---\n\nText.\n`});
+
+test('an article is hidden until its date, and a draft on every date', () => {
+  const articles = [
+    article('2026-12-22-published.md', 'title: A', 'draft: false'),
+    article('2027-01-05-first.md', 'date: 2027-01-05'),
+    article('2027-01-12-second/index.mdx', 'title: C'),
+    article('2026-12-01-old-draft.md', 'draft: true'),
+    article('2027-01-05-new-draft.md', 'date: 2027-01-05', 'draft: true'),
+  ];
+  const published = (day) => {
+    const hidden = hiddenArticles(articles, day);
+    return articles.filter((one) => !hidden.includes(one)).map(({file}) => file);
+  };
+  const [before, first, second] = articles.map(({file}) => file);
+  assert.deepEqual(published('2026-12-21'), []);
+  assert.deepEqual(published('2027-01-04'), [before]);
+  assert.deepEqual(published('2027-01-05'), [before, first]);
+  assert.deepEqual(published('2027-01-11'), [before, first]);
+  assert.deepEqual(published('2027-01-12'), [before, first, second]);
+  assert.deepEqual(published('2030-01-01'), [before, first, second]);
+});
+
+test('a draft is read from the front matter only', () => {
+  const day = '2027-01-01';
+  const text = {file: '2026-12-01-a.md', source: '---\ntitle: B\n---\n\ndraft: true\n'};
+  const windows = {file: '2026-12-01-a.md', source: '---\r\ntitle: A\r\ndraft: true\r\n---\r\n'};
+  assert.deepEqual(hiddenArticles([text, windows], day), [windows]);
+});
+
+test('an unclear date stops the build', () => {
+  assert.equal(articleDate(article('2027-01-05-a.md', 'date: "2027-01-05"')), '2027-01-05');
+  assert.equal(articleDate(article('2027/2027-01-05-a/index.md', 'title: A')), '2027-01-05');
+  for (const file of ['a.md', '2027-1-5-a.md', '2027-02-30-a.md', '2027/01/05/a.md', '2027-01-05-folder/other.md']) {
+    assert.throws(() => hiddenArticles([article(file, 'draft: true')], '2026-01-01'), /must start with its date/, file);
+  }
+  for (const date of ['2027-01-06', '2027-01-05T09:00', 'tomorrow', '']) {
+    assert.throws(() => articleDate(article('2027-01-05-a.md', `date: ${date}`)), /same date in both/, date);
+  }
+});
+
+test('the day is today in UTC, or the day asked for', () => {
+  assert.equal(publishingDay(undefined, new Date('2027-01-04T23:59:59Z')), '2027-01-04');
+  assert.equal(publishingDay('', new Date('2027-01-05T00:00:00Z')), '2027-01-05');
+  assert.equal(publishingDay('2027-01-12', new Date('2027-01-05T00:00:00Z')), '2027-01-12');
+  for (const bad of ['tomorrow', '2027-13-01', '05-01-2027']) {
+    assert.throws(() => publishingDay(bad), /must be a date/, bad);
+  }
+});
+
+test('the address of an article comes from its slug, or from its name', () => {
+  assert.equal(articleSlug(article('2027-01-05-a.md', 'slug: gdpr-map')), 'gdpr-map');
+  assert.equal(articleSlug(article('2027-01-05-a.md', 'title: A')), 'a');
+  assert.equal(articleSlug(article('2027-01-05-a/index.md', 'title: A')), 'a');
 });
 
 test('articles are found as flat files and as folders', () => {
   const dir = mkdtempSync(join(tmpdir(), 'articles-'));
-  const put = (path, text) => {
+  const put = (path) => {
     mkdirSync(join(dir, path, '..'), {recursive: true});
-    writeFileSync(join(dir, path), text);
+    writeFileSync(join(dir, path), path);
   };
-  const draft = '---\ntitle: A\ndraft: true\n---\n';
-  const published = '---\ntitle: B\n---\n';
   try {
-    put('authors.yml', 'someone: {}');
-    put('_notes.md', published);
-    put('_partials/index.md', published);
+    ['authors.yml', '_notes.md', '_partials/index.md', 'in-a-folder/picture.png'].forEach(put);
     assert.deepEqual(readArticles(dir), []);
-    put('flat.md', draft);
-    put('in-a-folder/index.mdx', draft);
-    put('in-a-folder/picture.png', '');
-    assert.equal(readArticles(dir).length, 2);
-    assert.equal(hasPublishedArticle(readArticles(dir)), false);
-    for (const path of ['one/index.mdx', 'two/index.md', '2026/12/deep.md']) {
-      put(path, published);
-      assert.equal(hasPublishedArticle(readArticles(dir)), true, path);
-      rmSync(join(dir, path));
-    }
-    assert.equal(hasPublishedArticle(readArticles(dir)), false);
+    const found = ['2026/12/deep.md', 'flat.md', 'in-a-folder/index.mdx'];
+    found.forEach(put);
+    assert.deepEqual(
+      readArticles(dir).sort((a, b) => (a.file < b.file ? -1 : 1)),
+      found.map((file) => ({file, source: file})),
+    );
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
