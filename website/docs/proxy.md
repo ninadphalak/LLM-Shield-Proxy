@@ -37,6 +37,8 @@ The proxy needs two keys:
 The two examples use the same container name and port. Remove one with `docker rm -f shield` before you
 start the other.
 
+On Windows PowerShell, write each `docker` command on one line without the `\`.
+
 ### OpenAI
 
 ```bash
@@ -142,6 +144,12 @@ message says which key is wrong:
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
 For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`:
+[Deployment](deployment.md).
+
+### Personal data the model writes itself
+
+The proxy puts back the values your request held. It does not redact personal data that the model
+writes on its own, unless you set `ENABLE_RESPONSE_PII_REDACTION=true`. See
 [Deployment](deployment.md).
 
 ### If your system prompt holds contact details

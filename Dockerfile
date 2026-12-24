@@ -10,7 +10,7 @@ FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe96
 
 WORKDIR /build
 
-COPY requirements.txt pyproject.toml README.md ./
+COPY requirements.txt pyproject.toml setup.py README.md ./
 COPY ./llm_shield_proxy ./llm_shield_proxy
 # The neutral conformance harness is a separate distribution in this repo. Install it
 # from source rather than from the index so an image can be built from a commit that

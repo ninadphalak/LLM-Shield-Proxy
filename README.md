@@ -18,6 +18,8 @@ rely on it.
 ## Quick start
 
 Start the proxy with your provider's key, then point the SDK at it.
+On Windows PowerShell, write each `docker` command on one line without the `\`; the
+[docs quick start](website/docs/proxy.md#without-docker) has PowerShell commands for running without Docker.
 
 **OpenAI**
 
@@ -76,6 +78,8 @@ image built from that commit. A stand-in plays the provider, so CI can check wha
   `SYSTEM_PROMPT_VALUES=restore`. With `restore`, the end user can get back any value that stands in
   the system prompt. [What each one does](website/docs/features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - If a request cannot be masked, it is not sent (`SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default).
+- Personal data that the model itself writes in a reply is not redacted unless you set
+  `ENABLE_RESPONSE_PII_REDACTION=true`.
 - To confirm it is working, the log shows the type and count of what was replaced, never the value:
   `docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'`
 
@@ -122,7 +126,8 @@ pip install openai
 python examples/demo.py
 ```
 
-Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
+Stop it with `docker compose down` while `OPENAI_API_KEY` is still set. After a `git pull`, run
+`docker compose up -d --build`, or compose starts the image it built before.
 
 ## Other ways to run it
 
