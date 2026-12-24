@@ -1426,7 +1426,19 @@ class Settings(BaseSettings):
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
     POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check the policies file, config.yaml and .env")
     OPA_URL: Optional[str] = Field(default=None, description="Enterprise OPA server URL for RBAC")
-    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="TTL for stale-while-revalidate RBAC cache")
+    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="How long a tool policy from OPA or Vault is used before it is asked for again")
+    RBAC_FETCH_TIMEOUT_SECONDS: float = Field(
+        default=0.5, gt=0, le=60, description="How long the proxy waits for OPA or Vault to answer with a key's tool policy."
+    )
+    RBAC_MAX_POLICY_AGE_SECONDS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "0 fails closed: a policy older than RBAC_CACHE_TTL_SECONDS is used only after OPA or Vault gave it again. "
+            "A higher value keeps the last policy up to this age while they do not answer, so tools taken away "
+            "during an outage stay usable that long. A value below RBAC_CACHE_TTL_SECONDS counts as 0."
+        ),
+    )
     MCP_EMPTY_ALLOWLIST_MODE: Literal["DENY_ALL", "BLOCKLIST_ONLY"] = Field(
         default="DENY_ALL",
         description=(
