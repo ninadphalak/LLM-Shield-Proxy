@@ -85,7 +85,10 @@ A role whose own masking mode is `HMAC` needs `SHIELD_WATERMARK_SECRET`, in the 
 role. Without it the start stops, and on a reload the policy in force stays.
 
 Every other setting is read as the proxy's own setting of that name reads it from `config.yaml`. A number or a
-switch can stand in quotes: `RATE_LIMIT_RPM: "60"` is the number 60, and `"false"` turns a switch off. A value of
+switch can stand in quotes: `RATE_LIMIT_RPM: "60"` is the number 60, and `"false"` turns a switch off.
+Up to 1.13.0, `"false"` in quotes counted as on. So a switch with an off word in quotes, such as `"false"`,
+`"off"`, `"no"` or `"0"`, gives one warning at the start and when a changed file is loaded. It names the setting
+and the position of the role. Write `false` without quotes and the warning is gone. A value of
 another kind stops the start, such as `10MB` for `MAX_PAYLOAD_SIZE_BYTES` (write the number of bytes), a number
 outside the range of the setting, or nothing after the colon where a number, a switch or a text belongs. Put a
 text that looks like a number or a date in quotes: `ANTHROPIC_API_VERSION: "2023-06-01"`.

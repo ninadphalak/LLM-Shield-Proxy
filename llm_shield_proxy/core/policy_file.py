@@ -234,6 +234,16 @@ def _role_problems(role: Dict[Any, Any], *, shown: int) -> List[str]:
     return problems
 
 
+def _turned_off_in_quotes(written: Dict[Any, Any], role: Dict[Any, Any]) -> List[str]:
+    """One warning for each switch whose off word stands in quotes: such a text used to count as on."""
+    return [
+        f"{name} holds an off word in quotes, so this line now turns the setting off. Up to 1.13.0 it counted as on. "
+        "The quotes are not needed: write false to keep it off, or true to turn it on."
+        for name, value in written.items()
+        if isinstance(value, str) and role[name] is False
+    ]
+
+
 def _needs_hmac_secret(role: Dict[Any, Any]) -> bool:
     """The role's own masking mode is HMAC, and the role does not hold the secret that mode needs."""
     mode = role.get("enforced_masking_mode") or role.get("ENFORCED_MASKING_MODE") or role.get("SHIELD_DEFAULT_MASKING_MODE")
@@ -273,14 +283,17 @@ def read_policies(path: str, *, fail_closed: bool, hmac_secret: bool = True) -> 
         raise PolicyFileError("its top level is not a mapping with 'roles' and 'virtual_keys'")
     roles, virtual_keys = _section(data, "roles"), _section(data, "virtual_keys")
     wrong: List[str] = []
+    warnings: List[str] = []
     for position, role in enumerate(roles.values(), 1):
         if role and not isinstance(role, dict):
             raise PolicyFileError(f"entry {position} under 'roles' is not a mapping of settings")
         if role:
+            written = dict(role)
             problems = _role_problems(role, shown=_MAX_SHOWN_ENTRIES - len(wrong))
             if not hmac_secret and _needs_hmac_secret(role):
                 problems.append("its masking mode is HMAC, which needs SHIELD_WATERMARK_SECRET to be set")
             wrong += [f"entry {position} under 'roles': {problem}" for problem in problems]
+            warnings += [f"entry {position} under 'roles': {warning}" for warning in _turned_off_in_quotes(written, role)]
     if wrong:
         raise PolicyFileError(_found(wrong))
 
@@ -302,7 +315,6 @@ def read_policies(path: str, *, fail_closed: bool, hmac_secret: bool = True) -> 
         else:
             undefined.append(f"entry {position} under 'virtual_keys' names a role that 'roles' does not define")
 
-    warnings: List[str] = []
     if undefined:
         found = _found(undefined)
         if "default_role" in policies or not fail_closed:

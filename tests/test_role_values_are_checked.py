@@ -10,6 +10,7 @@ No message carries a value of the file.
 from __future__ import annotations
 
 import datetime
+import logging
 import re
 
 import pytest
@@ -22,7 +23,7 @@ from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.core.policy_file import _LISTS, PolicyFileError, _role_problems, _words, read_policies
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
 from llm_shield_proxy.security.rate_limit import rate_limiter
-from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refusal, policies  # noqa: F401
+from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refusal, _start_warnings, policies  # noqa: F401
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 MARKER = "team-alpha-" + "7f3k9q2m"
@@ -69,6 +70,39 @@ def test_a_quoted_value_acts_as_the_same_value_without_quotes(policies, monkeypa
     check_before_serving(settings)
     assert [_chat(httpx_mock, monkeypatch).status_code for _ in answers] == answers
     rate_limiter._in_memory_buckets.clear()
+
+
+OFF_WARNING = (
+    "entry 2 under 'roles': {} holds an off word in quotes, so this line now turns the setting off. Up to 1.13.0 it "
+    "counted as on. The quotes are not needed: write false to keep it off, or true to turn it on."
+)
+
+
+@pytest.mark.parametrize("word", ["false", "False", "off", "no", "0", "n", "f"])
+def test_a_quoted_off_word_gives_one_warning_at_the_start(policies, monkeypatch, httpx_mock, caplog, word):  # noqa: F811
+    _write(policies, {"DETECT_DATES_OF_BIRTH": word, "RATE_LIMIT_RPM": "60", "DETECT_PASSWORDS": "true"})
+    assert _start_warnings(caplog, monkeypatch) == [f"Policies file {policies}: {OFF_WARNING.format('DETECT_DATES_OF_BIRTH')}"]
+    caplog.clear()
+    assert [_chat(httpx_mock, monkeypatch).status_code for _ in range(3)] == [200] * 3
+    assert "DETECT_DATES_OF_BIRTH" not in caplog.text
+
+
+def test_a_quoted_off_word_gives_one_warning_for_each_line_on_a_reload(policies, caplog):  # noqa: F811
+    _write(policies, {"DETECT_DATES_OF_BIRTH": True})
+    check_before_serving(settings)
+    caplog.clear()
+    _write(policies, {"DETECT_DATES_OF_BIRTH": "false", "DETECT_PASSWORDS": "no"})
+    for _ in range(3):
+        settings.reload_policies()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Policies file {policies}: {OFF_WARNING.format(n)}" for n in ("DETECT_DATES_OF_BIRTH", "DETECT_PASSWORDS")]
+    assert settings._flattened_policies[KEY_ONE] == {"DETECT_DATES_OF_BIRTH": False, "DETECT_PASSWORDS": False}
+
+
+@pytest.mark.parametrize("value", [False, 0, True, "true", "on", "1"])
+def test_a_switch_read_as_before_gives_no_warning(policies, monkeypatch, caplog, value):  # noqa: F811
+    _write(policies, {"DETECT_DATES_OF_BIRTH": value, "RATE_LIMIT_BURST": "0", "SHIELD_WATERMARK_SECRET": "no", "blocked_tools": "off"})
+    assert _start_warnings(caplog, monkeypatch) == []
 
 
 # --- A value of another type -----------------------------------------------------------------
