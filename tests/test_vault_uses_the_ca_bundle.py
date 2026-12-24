@@ -1,4 +1,4 @@
-"""The Vault client trusts CA_BUNDLE_FILE, as the client of the provider does.
+"""The Vault client trusts CA_BUNDLE_FILE on top of the default trust. The provider client trusts only the bundle.
 
 A real HTTPS server stands in for Vault and for the provider. Its certificate is signed by
 nobody the machine knows, so a connection works only when the setting reaches the client.
@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
-from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.main import app, build_upstream_client
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.startup_checks import StartupRefusal
 from llm_shield_proxy.security import vault_client
@@ -163,6 +163,33 @@ async def test_a_folder_of_authorities_works(vault, monkeypatch, tmp_path):
     shutil.copy(vault, tmp_path / f"{digest}.0")
     monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(tmp_path))
     assert await _fetch() == PROVIDER_KEY
+
+
+def test_a_bundle_for_the_provider_only_does_not_cut_off_vault(vault, monkeypatch, tmp_path):
+    """SSL_CERT_FILE stands for the default trust, which accepts the certificate of this Vault."""
+    other, _ = _write_certificate(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(vault))
+    monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(other))
+    with TestClient(app):
+        assert vault_client.vault_provider.get_secret("UPSTREAM_API_KEY") == PROVIDER_KEY
+
+
+@pytest.mark.asyncio
+async def test_the_provider_client_trusts_the_bundle_and_nothing_else(vault, monkeypatch, tmp_path):
+    other, _ = _write_certificate(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(other))
+    monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(vault))
+    expected = ssl.create_default_context(cafile=str(vault))
+    async with build_upstream_client() as client:
+        context = client._transport._pool._ssl_context
+        assert context.get_ca_certs() == expected.get_ca_certs() and len(expected.get_ca_certs()) == 1
+        assert (context.verify_mode, context.check_hostname) == (ssl.CERT_REQUIRED, True)
+        assert (await client.get(settings.VAULT_ADDR)).status_code == 200
+    monkeypatch.setattr(settings, "CA_BUNDLE_FILE", str(other))
+    monkeypatch.setenv("SSL_CERT_FILE", str(vault))
+    async with build_upstream_client() as client:
+        with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
+            await client.get(settings.VAULT_ADDR)
 
 
 @pytest.mark.asyncio

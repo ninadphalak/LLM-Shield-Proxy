@@ -902,7 +902,7 @@ class Settings(BaseSettings):
     TLS_CERT_FILE: Optional[str] = Field(default=None, description="Path to server public certificate for inbound TLS")
     TLS_KEY_FILE: Optional[str] = Field(default=None, description="Path to server private key for inbound TLS")
     CLIENT_CA_FILE: Optional[str] = Field(default=None, description="Path to CA bundle to verify inbound mTLS clients")
-    CA_BUNDLE_FILE: Optional[str] = Field(default=None, description="Path to custom CA bundle for outbound verification of the provider and of Vault")
+    CA_BUNDLE_FILE: Optional[str] = Field(default=None, description="Path to custom CA bundle. For the provider it replaces the system's certificates, for Vault it is added to them.")
     INSECURE_SKIP_VERIFY: bool = Field(default=False, description="Bypass outbound upstream certificate validation")
     OUTBOUND_CLIENT_CERT: Optional[str] = Field(default=None, description="Path to client certificate for outbound mTLS")
     OUTBOUND_CLIENT_KEY: Optional[str] = Field(default=None, description="Path to client private key for outbound mTLS")
