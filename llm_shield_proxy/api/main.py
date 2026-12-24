@@ -84,6 +84,7 @@ from llm_shield_proxy.observability.metrics import (
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
+from llm_shield_proxy.security.ca_bundle import ca_bundle_context
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
@@ -302,10 +303,7 @@ def build_upstream_client() -> httpx.AsyncClient:
     # the upstream's mTLS check refused it. Build the context here so both always apply,
     # and so the direct and any proxy transports share the same one.
     if isinstance(verify, str):
-        if os.path.isdir(verify):
-            context = ssl.create_default_context(capath=verify)
-        else:
-            context = ssl.create_default_context(cafile=verify)
+        context = ca_bundle_context(verify)
         if cert is not None:
             context.load_cert_chain(*cert)
         verify, cert = context, None

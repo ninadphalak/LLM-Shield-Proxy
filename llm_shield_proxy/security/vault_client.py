@@ -8,13 +8,31 @@ in the hot path of the proxy.
 import asyncio
 import logging
 import os
+import ssl
 from typing import Dict, Optional
 
 import httpx
 
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.security.ca_bundle import ca_bundle_context
 
 logger = logging.getLogger(__name__)
+
+
+def _verify() -> bool | ssl.SSLContext:
+    """What the Vault client trusts: CA_BUNDLE_FILE, else the httpx default (SSL_CERT_FILE, then the public list).
+
+    INSECURE_SKIP_VERIFY is for the provider and has no effect here: Vault hands out the keys.
+    """
+    if not settings.CA_BUNDLE_FILE:
+        return True
+    try:
+        return ca_bundle_context(settings.CA_BUNDLE_FILE)
+    except OSError as e:  # ssl.SSLError is one. The start prints this text, so no path in it.
+        raise ValueError(
+            f"CA_BUNDLE_FILE cannot be used to verify Vault: {type(e).__name__}. "
+            "It must name a PEM file or a folder of CA certificates"
+        ) from e
 
 
 class AsyncVaultSecretProvider:
@@ -28,7 +46,7 @@ class AsyncVaultSecretProvider:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=10.0)
+            self._client = httpx.AsyncClient(timeout=10.0, verify=_verify())
         return self._client
 
     async def aclose(self):
