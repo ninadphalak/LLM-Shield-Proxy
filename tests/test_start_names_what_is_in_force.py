@@ -95,16 +95,18 @@ def test_a_correct_environment_gets_no_warning(app_dir, stub):  # noqa: F811
 def test_names_of_other_programs_in_the_environment_are_left_alone(monkeypatch):
     others = (
         "LOGLEVEL PORTS WORKER SSL_CERT_FILE REQUESTS_CA_BUNDLE AZURE_OPENAI_API_KEY OPENAI_ADMIN_KEY OPENAI_BASE_URL "
+        "ANTHROPIC_ADMIN_KEY ANTHROPIC_ADMIN_API_KEY ANTHROPIC_API_BASE GEMINI_API_KEYS AWS_REGIONS VAULT_ROLE TELEMETRY_DISABLED "
         "GOOGLE_API_KEY MISTRAL_API_KEY AWS_PROFILE AWS_DEFAULT_REGION VAULT_NAMESPACE REDIS_HOST DATABASE_URL "
         "KUBERNETES_SERVICE_HOST UPSTREAM_MCP_BASE_URL SHIELD_VIRTUAL_KEY K8S_SIDECAR_IMAGE"
     ).split()
     for name in others:
         monkeypatch.setenv(name, "x")
-    monkeypatch.setenv("REDIS_ULR", "x")
+    ours = {"REDIS_ULR": "REDIS_URL", "REDIS_URI": "REDIS_URL", "VAULT_ADRR": "VAULT_ADDR", "TELEMETRY_ENABLE": "TELEMETRY_ENABLED"}
+    for name in ours:
+        monkeypatch.setenv(name, "x")
     monkeypatch.setenv("VALID_VIRTUAL_KEY", "")  # no value: nothing was asked for
-    assert [found for found in misspelt_environment_names() if found[0] in {*others, "REDIS_ULR", "VALID_VIRTUAL_KEY"}] == [
-        ("REDIS_ULR", "REDIS_URL")
-    ]
+    found = {name: close for name, close in misspelt_environment_names() if name in {*others, *ours, "VALID_VIRTUAL_KEY"}}
+    assert found == ours
 
 
 # --- the start-up summary -------------------------------------------------------------------

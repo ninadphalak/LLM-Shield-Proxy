@@ -286,10 +286,14 @@ NAMES_FOR_OTHER_PROGRAMS = frozenset({"SHIELD_VIRTUAL_KEY", "K8S_SIDECAR_IMAGE"}
 # Closest-name cutoff for "did you mean" (difflib ratio, 0 to 1).
 _SUGGESTION_CUTOFF = 0.85
 
-# In the environment a name near one of these settings is more likely another program's (LOGLEVEL),
-# and these names are read or known by others: the MCP route reads the first from the environment.
-_COMMON_SETTING_NAMES = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL", "AWS_REGION"})
-_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | {"UPSTREAM_MCP_BASE_URL", "OPENAI_ADMIN_KEY"}
+# In the environment a name near one of these settings is more likely another program's (LOGLEVEL).
+_COMMON_SETTING_NAMES = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL"})
+# Names there that are not misspellings: the MCP route reads the first itself, the next two are
+# other tools', and so is any name with the prefix of a provider's SDK or of the platform.
+_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | {"UPSTREAM_MCP_BASE_URL", "VAULT_ROLE", "TELEMETRY_DISABLED"}
+_PREFIXES_OF_OTHER_PROGRAMS = (
+    "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "AZURE_", "AWS_", "HF_", "OTEL_", "KUBERNETES_", "DOCKER_", "PYTHON",
+)
 
 
 def _names_in_file(path: str) -> list[str]:
@@ -340,7 +344,8 @@ def misspelt_environment_names() -> list[tuple[str, str]]:
     near = sorted(fields - _COMMON_SETTING_NAMES)
     found: list[tuple[str, str]] = []
     for name in sorted(name for name, value in os.environ.items() if value):
-        if name.upper() not in fields | _KNOWN_ENVIRONMENT_NAMES:
+        known = name.upper() in fields | _KNOWN_ENVIRONMENT_NAMES
+        if not known and not name.upper().startswith(_PREFIXES_OF_OTHER_PROGRAMS):
             close = difflib.get_close_matches(name.upper(), near, n=1, cutoff=_SUGGESTION_CUTOFF)
             found += [(name, close[0])] if close else []
     return found
