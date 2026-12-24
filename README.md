@@ -129,6 +129,7 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 | Path | How it is tested |
 | :--- | :--- |
 | [LiteLLM guardrail](website/docs/features/litellm-integration.md) (LiteLLM 1.106.0 or later) | Tested with the real client in CI |
+| [Open WebUI](website/docs/guides/open-webui.md), with one compose file | Tested with the real client in CI |
 | [Helm chart](website/docs/deployment.md) for Kubernetes | Tested with the real client in CI |
 | [Claude Code and Codex](website/docs/coding-agents.md), with `llm-shield-proxy agent claude` or `agent codex` | Tested with a stand-in for the other side |
 | [MCP gateway](website/docs/guides/mcp-tool-governance.md), a subset of MCP | Tested with a stand-in for the other side |
@@ -136,7 +137,8 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set.
 | [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Tested with the real client in CI |
 
 [What is tested, and how](website/docs/what-is-tested.md) explains the three labels and names the CI
-job behind each one.
+job behind each one. [Use it with the tools you have](website/docs/use-with-your-tools.md) has short
+recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain and coding agents.
 
 **LiteLLM:** add `guardrail: llm_shield_proxy` with `mode: [pre_call, post_call]`. A LiteLLM older
 than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
