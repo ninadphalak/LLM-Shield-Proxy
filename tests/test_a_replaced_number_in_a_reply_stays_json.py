@@ -327,6 +327,32 @@ def test_only_this_request_counts_and_a_cached_scan_gives_the_same(monkeypatch, 
     assert "857436502" not in copy
 
 
+@pytest.mark.parametrize("on", [False, True])
+def test_with_the_setting_off_nothing_is_kept(on, monkeypatch):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", on)
+    with sent_values.request_values():
+        pii_engine.redact_payload({"messages": [{"role": "user", "content": SENT}]}, Vault())
+        assert ("857436502" in sent_values.current()) is on and bool(sent_values.current()._values) is on
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_scan_cached_under_the_other_setting_is_not_used(first, monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "SCAN_CACHE_ENABLED", True)
+    session, answer = f"s-{uuid.uuid4()}", REPEATED["number"]
+    hits = scan_cache.cache.hits
+    for on in (first, not first):
+        monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", on)
+        assert _at_the_client("chat", answer, False, None, httpx_mock, SENT, session) == [answer]
+    assert scan_cache.cache.hits == hits
+
+
+@pytest.mark.parametrize("size", [None, 1])
+def test_a_number_in_a_cell_stays_when_the_reply_names_it_alone(size, httpx_mock):
+    # The phone rule reads "182\t6445662" as one number.
+    answer = "The total is 6445662."
+    assert _at_the_client("chat", answer, False, size, httpx_mock, "Total\t182\t6445662") == [answer]
+
+
 def test_nothing_is_added_past_the_limits(monkeypatch):
     def span(at, value):
         return (at, at + len(value), "PHONE", value)
