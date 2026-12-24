@@ -284,6 +284,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   letter of another script both are restored: `для Peterа`, `คุณPeterครับ`. So a word that mixes Latin and
   another script and starts or ends with a stand-in name (`Peterетинг`) gets the real name in that place.
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
+- A synthetic stand-in for a phone number is written like the number, so the provider sees that form:
+  the number of digits in each group, the brackets and a `+`, which can tell the country. A country
+  code of one digit after a `+` or before a separator is drawn from the only two there are, `1` and
+  `7`. A US number in one run with its `1` and no `+` (`14155550132`) gets a stand-in that starts with
+  `1`, `336` or `346`. An international number with eight digits in its last group, and some with seven
+  (`+49 151 50211750`, `+353 87 1234567`), is found as two values, each with its own stand-in, so the
+  two together are not written like the number. A mobile number with its
+  country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
+  number back, but the detector may not read that stand-in as a phone number when a client sends it.
+  A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
@@ -534,6 +544,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   of JSON) is restored and, with `ENABLE_RESPONSE_PII_REDACTION` on, scanned by itself. A stand-in
   cut across two such lines stays cut, and a value cut across two loses at most its second part.
   `event:`, `id:` and `retry:` lines are passed on as the provider sent them.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a reply is read with the wider number and hash rules of
+  earlier versions. An ordinary number (`Order 857436502`) or a hash that this request sent unchanged is
+  left when the reply repeats it as written, whatever the reply says about it (`His SSN is 857436502`).
+  It is replaced by a marker when the reply writes it in another way (invisible characters
+  in it do not count), or beside another number, and
+  when the request did not hold it in a text: a value only an earlier turn held, a bare number in a
+  parsed tool input (Messages `tool_use.input`), a JSON-RPC body, or a value past the first 2,000 values
+  or 65,536 characters of them in one request. `REDACT_LOOKALIKES=true` with `SYNTAX_HASHES=redact`
+  replaces these values in the request too, and then the reply restores them, in a session also later.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a marker in the place of a JSON number is written as a JSON
+  string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
+  sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in
+  a provider's error text, that is JSON, a marker in the place of a number is a JSON string with every setting.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
   such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
   that repeats the whole answer in every event has it scanned whole each time, which costs time that

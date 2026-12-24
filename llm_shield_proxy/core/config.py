@@ -1012,6 +1012,18 @@ class Settings(BaseSettings):
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
+    PHONE_STAND_IN_KEEPS_PREFIX: bool = Field(
+        default=False,
+        description=(
+            "Which digits of a phone number stay in its synthetic stand-in. False (default): none; "
+            "the stand-in has the groups, separators, brackets and '+' of the number, and every "
+            "digit is drawn, the country code too. True keeps the country code and, outside the "
+            "US and Canada, the 0 before a national number and one national digit, so the provider "
+            "sees the country and often whether it is a mobile number; in a few countries that "
+            "digit is the whole area code (+33 1, +81 3, +61 2, +353 1). Settable per role in "
+            "policies.yaml; no request header sets it."
+        ),
+    )
     ENABLE_TIER2_ENTROPY: bool = Field(
         default=True, description="Enable Tier 2 Shannon Entropy detection for unformatted high-entropy secrets"
     )

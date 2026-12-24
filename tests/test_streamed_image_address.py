@@ -147,7 +147,7 @@ def test_held_text_is_scanned_once_and_whole(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     window = streaming.SSERehydrationBuffer(_vault())
     scan, read = window._redact_model_originated, []
-    monkeypatch.setattr(window, "_redact_model_originated", lambda text: read.append(text) or scan(text))
+    monkeypatch.setattr(window, "_redact_model_originated", lambda text, *before: read.append(text) or scan(text, *before))
     made_up = [f"nuwpcbba{n}@example.com" for n in range(20)]
     reply = "![" + " and ".join(made_up) + "](https://e.example/[P_1]) end"
     sent = "".join([window.process_delta_text(c) for c in reply] + [window.process_delta_text("", is_final=True)])

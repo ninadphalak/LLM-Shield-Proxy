@@ -61,7 +61,7 @@ Tier 2 identifies token candidates that do not match known Tier 1 patterns but e
 - It comes right after a label and `:` or `=` (`alice:sha256:...`, `DB_PASS=md5:...`), unless the label is one lock files and manifests use for hashes: `hash`, `integrity`, `digest`, `image`, `id`, `checksum`, `resolved`.
 - It is the whole value, apart from spaces and quotes, such as a JSON value (`{"api_key": "sha256:..."}` in a tool input, metadata, a schema default or an MCP argument). The check cannot see the key of such a value.
 - A key or token format, or another detection, is found inside or across it.
-- It is in a provider reply scanned with `ENABLE_RESPONSE_PII_REDACTION`: replies are read as in 1.8.0, streamed or not.
+- It is in a provider reply scanned with `ENABLE_RESPONSE_PII_REDACTION`: replies are read as in 1.8.0, streamed or not. A hash that the text of the same request held and sent unchanged stays.
 
 A bare digest with none of this syntax (a 40-character commit hash alone, a `checksum = "<hex>"` line) is still replaced: many keys and tokens are bare hex. Other hashes are not covered yet, among them `actions/checkout@<40 hex>` pins, `checksum = "<hex>"` in `Cargo.lock` and `h1:` values in `go.sum`.
 

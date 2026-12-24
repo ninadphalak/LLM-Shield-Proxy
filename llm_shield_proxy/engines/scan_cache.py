@@ -63,6 +63,7 @@ DETECTOR_SETTINGS = (
     "ENABLE_TIER3_ONNX_NER",
     "ONNX_MODEL_PATH",
     "ONNX_MAX_WINDOWS_PER_TEXT",
+    "ENABLE_RESPONSE_PII_REDACTION",  # with it on, an entry also holds what is sent as written
 )
 
 _SECRET = os.urandom(32)  # never logged or stored; a restart empties the cache anyway
