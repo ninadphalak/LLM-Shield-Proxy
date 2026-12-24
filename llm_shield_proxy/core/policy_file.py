@@ -200,7 +200,9 @@ def _read_value(name: str, value: Any) -> Tuple[Any, str]:
     if value is None:
         return value, f"{name} has no value: write one, or remove the line to use the global setting"
     message = error["msg"] if error["type"] in _LIMIT_ERRORS else validation_message(error)
-    if error["type"] == "string_type" and not isinstance(value, (list, dict)):
+    if error["type"] == "string_type" and isinstance(value, list):
+        message = "it must be one text, not a list; a setting that takes several entries has them separated by commas"
+    elif error["type"] == "string_type" and not isinstance(value, dict):
         message += " (put it in quotes)"
     return value, f"{name} is not valid: {message}"
 

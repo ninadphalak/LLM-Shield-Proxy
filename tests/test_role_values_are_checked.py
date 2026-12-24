@@ -215,7 +215,8 @@ def test_a_list_setting_takes_one_text_a_list_or_nothing_as_its_reader_does(tmp_
         ("ENABLE_RATE_LIMITING", MARKER, "is not valid: Input should be a valid boolean, unable to interpret input"),
         ("upstream_api_key", 734519, "is not valid: Input should be a valid string (put it in quotes)"),
         ("ANTHROPIC_API_VERSION", datetime.date(2023, 6, 1), "is not valid: Input should be a valid string (put it in quotes)"),
-        ("PAYLOAD_PROTECTED_KEYS", [MARKER], "is not valid: Input should be a valid string"),
+        ("REQUEST_HEADER_FORWARD_ALLOW", [MARKER], "is not valid: it must be one text, not a list; a setting that takes several entries has them separated by commas"),
+        ("PAYLOAD_PROTECTED_KEYS", {MARKER: 1}, "is not valid: Input should be a valid string"),
         ("PORT", {MARKER: MARKER}, "is not valid: Input should be a valid integer"),
     ],
 )
