@@ -1088,7 +1088,9 @@ class SSERehydrationBuffer:
         # per-token loop below is kept for other vault types.
         tail_hold = getattr(self.vault, "tail_hold_length", None)
         if tail_hold is not None:
-            max_k, token_to_original = tail_hold(text), None
+            if token_to_original is None or token_to_original:  # an empty vault has no stand-in to wait for
+                max_k = tail_hold(text)
+            token_to_original = None
         if token_to_original:
             for token in token_to_original:
                 # Check prefix lengths up to min(len(text), len(token) - 1)
