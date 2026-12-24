@@ -106,4 +106,6 @@ policy-check/bin/python -c "from llm_shield_proxy.core.policy_file import read_p
 
 A `PolicyFileError` names what stops the start. A printed list holds the warnings. The release page says how to read both, and what to change on Windows or with `FAIL_OPEN`.
 
+- New sessions get different IBAN stand-ins: an IBAN of the same country, where it was always a British one. No setting.
+
 Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-policies-file-before-the-upgrade).
