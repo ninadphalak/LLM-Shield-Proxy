@@ -286,12 +286,12 @@ def _is_own_token(matched_text: str, known: Any) -> bool:
 
 
 def redact_model_originated_text(
-    text: str, vault: "Vault", raise_on_error: bool = False, before: Optional[JsonReader] = None
+    text: str, vault: "Vault", raise_on_error: bool = False, before: Optional[JsonReader] = None, after: str = ""
 ) -> str:
     """Redact PII the model produced, leaving this vault's own tokens alone.
 
     In JSON text a marker at a number's place is written as a string, so the text stays JSON.
-    `before` has read the text that came before this piece of a stream.
+    `before` has read the text that came before this piece of a stream, `after` is held after it.
 
     A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
 
@@ -329,7 +329,7 @@ def redact_model_originated_text(
             return source
         pieces: List[str] = []
         cursor = 0
-        for start, end, marker in keep_reply_json(source, markers, before or JsonReader()):
+        for start, end, marker in keep_reply_json(source, markers, before or JsonReader(), after):
             pieces.append(source[cursor:start])
             pieces.append(marker)
             cursor = end
@@ -1070,9 +1070,9 @@ class SSERehydrationBuffer:
                 moved = True
         return len(text) - cut
 
-    def _redact_model_originated(self, text: str, before: Optional[JsonReader] = None) -> str:
+    def _redact_model_originated(self, text: str, before: Optional[JsonReader] = None, after: str = "") -> str:
         """Delegate to the module-level scanner so the non-streaming path can reuse it."""
-        return redact_model_originated_text(text, self.vault, before=before)
+        return redact_model_originated_text(text, self.vault, before=before, after=after)
 
     def _calculate_retention_length(self, text: str) -> int:
         """Calculates the minimum trailing retention boundary needed for text."""
@@ -1174,7 +1174,9 @@ class SSERehydrationBuffer:
                 scanned_to = len(self.content_buffer) - retention_length
                 if scanned_to > 0:
                     self.content_buffer = (
-                        self._redact_model_originated(self.content_buffer[:scanned_to], self._json)
+                        self._redact_model_originated(
+                            self.content_buffer[:scanned_to], self._json, self.content_buffer[scanned_to:]
+                        )
                         + self.content_buffer[scanned_to:]
                     )
 

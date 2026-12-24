@@ -2824,6 +2824,14 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return kept
 
 
+def _left_as_written(text: str, found: List[_Span], kept: List[_Span]) -> List[_Span]:
+    """The spans of `found` that are not `kept`, as the reply scan can find them again: a phone shape
+    over two cells also as its parts, and shapes that overlap also as one."""
+    left = set(found).union(_phones_in_a_cell(text, found)).difference(kept)
+    types = {span[2] for span in left}
+    return [*left, *(span for span in _resolve_overlaps(text, found, False) if span[2] in types and span not in left)]
+
+
 # Types found by what stands next to the value (a label, "born on", a street word) rather
 # than by the value's own shape. The same value written again without that context is not
 # found by the rule, so it is found as a repeat of the value (_with_repeats).
@@ -4251,7 +4259,7 @@ class PIIEngine:
             raw_spans = _without_hashes_and_ids(text, raw_spans)
             raw_spans = _without_lookalikes(text, raw_spans)
             if left is not None and raw_spans is not found:
-                left += set(found).difference(raw_spans)
+                left += _left_as_written(text, found, raw_spans)
             if any(name == "PHONE" for name, _pattern in tier1_patterns):
                 raw_spans += _labeled_national_phones(text)
         if not formats_of_1_8:

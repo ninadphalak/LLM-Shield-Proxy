@@ -211,6 +211,8 @@ def test_generated_json_always_parses_and_a_stream_equals_the_whole_reply(ascii_
         ("[phone, 415-555-0132]", "[phone, [PHONE_REDACTED]]"),
         ("[1] Call 415-555-0132 now.", "[1] Call [PHONE_REDACTED] now."),
         ("{a} is 4155550132", "{a} is [PHONE_REDACTED]"),
+        ("[4155550132](tel:4155550132) is hers", "[[PHONE_REDACTED]](tel:[PHONE_REDACTED]) is hers"),
+        ("[4155550132, 4155550133]", '["[PHONE_REDACTED]", "[PHONE_REDACTED]"]'),
         ('{"note": "ok"} and 4155550132', '{"note": "ok"} and [PHONE_REDACTED]'),
         ('{"note": "phone: 4155550132, ok"}', '{"note": "phone: [PHONE_REDACTED], ok"}'),
         ('{"note": "say \\"phone\\", 4155550132"}', '{"note": "say \\"phone\\", [PHONE_REDACTED]"}'),
@@ -274,6 +276,13 @@ def test_what_the_request_sent_as_written_stays_in_the_reply(kind, api, size, ht
     assert "857436502" in body and HASH in body
     for copy in copies:
         assert (json.loads(copy) == json.loads(text)) if kind in ("tool", "json") else copy == text
+
+
+@pytest.mark.parametrize("size", [None, 1, 30])
+@pytest.mark.parametrize("sent", ["date,units,total\n2026-10-06,182,6445662\n2026-10-07,711,9086403\n", "Port 15.\n6553209 rows."])
+def test_a_number_beside_a_line_break_stays(sent, size, httpx_mock):
+    for answer in (f"You wrote:\n{sent}", sent.splitlines()[-1]):
+        assert _at_the_client("chat", answer, False, size, httpx_mock, sent) == [answer]
 
 
 @pytest.mark.parametrize("size", [None, 1, 30])

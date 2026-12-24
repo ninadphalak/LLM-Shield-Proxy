@@ -20,6 +20,8 @@ _REST_OF_STRING = re.compile(r'(?s)[^"\\]*(?:\\.[^"\\]*)*')
 _WORD = re.compile(r'[^\s{}\[\],:"]*')
 _NUMBER_SO_FAR = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]*)?)?")
 _MAX_DEPTH = 1000
+# What comes after a number in JSON, or the end of what is known. "[4155550132](tel:" is a link.
+_AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
 
 
 def keep_json(text: str, spans: List[Span], tokens: List[str]) -> Tuple[List[Span], List[str]]:
@@ -90,7 +92,8 @@ class JsonReader:
                 if not (self._part or self._next in ("value", "value]")) or len(whole) > 400:
                     self._next = ""
                 elif number and (end == size or _JSON_NUMBER.fullmatch(whole)):
-                    numbers.append((start, end))
+                    if _AFTER_NUMBER.match(text, end) is not None:
+                        numbers.append((start, end))
                 elif not any(name.startswith(whole) if end == size else name == whole for name in ("true", "false", "null")):
                     self._next = ""
                 if self._next:
@@ -134,11 +137,13 @@ def number_start(text: str, cut: int, floor: int) -> int:
     return cut
 
 
-def keep_reply_json(text: str, found: List[Tuple[int, int, str]], before: JsonReader) -> List[Tuple[int, int, str]]:
+def keep_reply_json(
+    text: str, found: List[Tuple[int, int, str]], before: JsonReader, after: str
+) -> List[Tuple[int, int, str]]:
     """`found`, the places of `text` to write a marker at, in order. A JSON number that holds one
     becomes a JSON string with the marker in it, as `keep_json` does for a request. `before` has
-    read what came before `text`, and is not changed."""
-    numbers = copy.copy(before).read(text)
+    read what came before `text`, and is not changed. `after` is what is known to follow."""
+    numbers = copy.copy(before).read(text + after)
     written: List[Tuple[int, int, str]] = []
     at = 0
     for start, end in numbers:
