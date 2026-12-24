@@ -320,7 +320,13 @@ reports may add narrower constraints; none should imply a broader assurance than
 - In a role of `policies.yaml`, the names are checked at start-up, and so are the values of settings that
   take one of a fixed set of words, such as `SHIELD_FAILURE_MODE`. Every other value is used as written: a
   number, a list or a text that the global setting would refuse does not stop the start, and `"false"` in
-  quotes turns a true or false setting on.
+  quotes turns a true or false setting on. A number in quotes can make every request of that role fail:
+  with `ENABLE_RATE_LIMITING=true`, `RATE_LIMIT_RPM: "60"` gives `HTTP 500`. Write numbers without quotes.
+- Bedrock signing (`BEDROCK_AUTH=sigv4`) has not been tested against a live Bedrock endpoint. Check one
+  real call against your models before production.
+- The agent loop breaker finds a loop whose conversation grows only in the OpenAI Chat Completions and
+  Ollama chat shapes. In the Anthropic Messages, OpenAI Responses, Gemini and Bedrock Converse shapes it
+  compares the whole body, so it misses a loop when each step adds to the conversation.
 
 ## Storage and memory depend on mode and deployment
 
@@ -341,6 +347,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   session-scoped or custom vault population. Both are open policy questions, recorded here
   because they bound what the conformance profile's `memory_bounded` check means for this
   implementation. Neither is a known defect; neither has been closed.
+
+- Redis cluster mode does not work. The proxy uses one Redis connection, not a cluster client. Use a
+  replication group with cluster mode disabled.
 
 ## Cryptography has explicit key and token contracts
 
@@ -641,6 +650,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   because they map characters, passes the URL check on `/v1/mcp` when DNS says that it does not exist. A
   name that is created between the check and the call is not caught. The mapping follows the Unicode
   tables of the installed `idna` package, so a character newer than those tables is not mapped.
+- With tool policies from OPA or Vault, the proxy sends the client's virtual key itself to that service,
+  not a fingerprint: to OPA in the request body, to Vault in the URL path. Protect the logs of that
+  service like the keys.
 - Envoy `ext_proc` behavior depends on Envoy version, body modes, buffer limits, timeout/failure
   policy, UDS permissions, and the processor's supported protobuf contract.
 - On Envoy `ext_proc` a request is refused with `HTTP 503` when the scan of its URL or body fails:
@@ -663,6 +675,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Signed, hash-linked audit records are tamper-evident evidence supplied to the verifier. Default
   delivery is best effort and can drop under pressure. Durable local JSONL is not WORM storage.
+- The audit log is not a record of every event. It has no record of a change to `config.yaml` or `.env`,
+  of the caller's address, of an allowed `tools/list` or `resources/read`, or, on Envoy `ext_proc`, of
+  values replaced in a body. Each process writes at most 60 `ACCESS_REFUSED` records a minute.
 - Deleting an unanchored suffix cannot be detected from the shortened file alone. Immutable
   retention, external checkpoints, completeness monitoring, and independent key custody are
   separate controls.
