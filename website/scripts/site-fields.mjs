@@ -89,8 +89,19 @@ function field(article, name) {
   return value?.trim().replace(/^(["'])(.*)\1$/, '$2');
 }
 
+/**
+ * The `draft` flag, read as the site's own front matter check reads it: `true` or `false` in any
+ * letter case, with or without quotes, and possibly followed by a comment. No line means false.
+ * Anything else stops the build.
+ */
 function isDraft(article) {
-  return field(article, 'draft') === 'true';
+  const line = /^draft:(.*)$/m.exec(frontMatter(article))?.[1];
+  if (line === undefined) return false;
+  const flag = /^\s+(["']?)(true|false)\1(?:\s+#.*)?\s*$/i.exec(line)?.[2];
+  if (!flag) {
+    throw new Error(`The article ${article.file} has "draft:${line.trimEnd()}". Write "draft: true" or "draft: false".`);
+  }
+  return flag.toLowerCase() === 'true';
 }
 
 /** True for a day that exists, written as YYYY-MM-DD. */
@@ -150,6 +161,9 @@ export function publishingDay(value, now = new Date()) {
 
 /** The articles a production build for `day` leaves out: drafts, and those with a later date. */
 export function hiddenArticles(articles, day) {
-  // The date is read first, so that a draft with an unclear date is an error now and not later.
-  return articles.filter((article) => articleDate(article) > day || isDraft(article));
+  // Both are read for every article, so that an unclear date or draft flag is an error now and not later.
+  return articles.filter((article) => {
+    const later = articleDate(article) > day;
+    return isDraft(article) || later;
+  });
 }

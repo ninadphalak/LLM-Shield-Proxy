@@ -119,6 +119,26 @@ test('a draft is read from the front matter only', () => {
   assert.deepEqual(hiddenArticles([text, windows], day), [windows]);
 });
 
+test('the draft flag is read as the site reads it', () => {
+  const hidden = (value) => hiddenArticles([article('2026-12-01-a.md', `draft:${value}`)], '2027-01-01').length === 1;
+  for (const value of [' true', ' True', ' TRUE', ' "true"', " 'True'", ' true # not yet', ' "true" # not yet']) {
+    assert.equal(hidden(value), true, value);
+  }
+  for (const value of [' false', ' False', ' FALSE', ' "false"', ' false # published']) {
+    assert.equal(hidden(value), false, value);
+  }
+});
+
+test('an unclear draft flag stops the build, also before the day of the article', () => {
+  for (const value of ['', ' yes', ' no', ' on', ' 1', ' 0', ' null', ' " true "', ' "true', ' true#x', ' "true #x"']) {
+    assert.throws(
+      () => hiddenArticles([article('2027-01-05-a.md', `draft:${value}`)], '2026-01-01'),
+      /The article 2027-01-05-a\.md has "draft:/,
+      value,
+    );
+  }
+});
+
 test('an unclear date stops the build', () => {
   assert.equal(articleDate(article('2027-01-05-a.md', 'date: "2027-01-05"')), '2027-01-05');
   assert.equal(articleDate(article('2027/2027-01-05-a/index.md', 'title: A')), '2027-01-05');
