@@ -27,6 +27,11 @@ percent-decoded until stable. A URI with a `.` or `..` segment (in any encoding)
 encoded `/` or `\\`, or a backslash is always refused. A fail-closed policy
 (`_FAIL_CLOSED_` sentinel from a resolver failure or an empty allowlist under
 MCP_EMPTY_ALLOWLIST_MODE=DENY_ALL) refuses every method, including tools/list and resources/read, before any upstream call.
+
+A client connects with `initialize`, `notifications/initialized` and `ping`. They pass the same
+checks and scans and go to the MCP server; without one the proxy answers them itself. The proxy
+keeps no session: `Mcp-Session-Id` is passed through in both directions. The MCP server may
+answer with JSON or an event stream; the client always gets JSON.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ import os
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -115,7 +121,15 @@ def _redact_url_for_audit(url: str) -> str:
 
 mcp_router = APIRouter()
 
-SUPPORTED_METHODS = {"tools/call", "tools/list", "resources/read"}
+INITIALIZED = "notifications/initialized"
+SUPPORTED_METHODS = {"tools/call", "tools/list", "resources/read", "initialize", "ping", INITIALIZED}
+
+# The protocol revisions with an `initialize` handshake over HTTP, latest last.
+_HANDSHAKE_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+# What a client can only do for a server that can ask it something; the proxy cannot carry that.
+_CLIENT_ONLY_CAPABILITIES = ("roots", "sampling", "elicitation", "tasks")
+_PROTOCOL_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+_SESSION_ID = re.compile(r"[\x21-\x7e]{1,4096}")  # the characters the specification allows
 
 # JSON-RPC 2.0 reserved / gateway-specific error codes
 JSONRPC_PARSE_ERROR = -32700
@@ -643,6 +657,73 @@ async def _record_allowed_tool(tool_name: Any, virtual_key_id: str, role_name: A
     await _record_event(event_type="mcp_tool_allowed", severity="INFO", details=details, virtual_key_id=virtual_key_id)
 
 
+@dataclass
+class _Exchange:
+    """The MCP headers of one HTTP request, and what the MCP server said about its session."""
+
+    headers: Dict[str, str]
+    has_session: bool = False
+    in_batch: bool = False
+    accepted: bool = False  # the notification was taken
+    issued_session: Optional[str] = None
+    session_ended: bool = False
+
+    @classmethod
+    def of(cls, request: Request, in_batch: bool) -> Optional["_Exchange"]:
+        """None when the session id is not one the specification allows."""
+        headers = {"accept": "application/json, text/event-stream"}
+        version = request.headers.get("mcp-protocol-version", "")
+        if _PROTOCOL_VERSION.fullmatch(version):
+            headers["mcp-protocol-version"] = version
+        session_id = request.headers.get("mcp-session-id")
+        if session_id is not None:
+            if not _SESSION_ID.fullmatch(session_id):
+                return None
+            headers["mcp-session-id"] = session_id
+        return cls(headers, has_session=session_id is not None, in_batch=in_batch)
+
+
+def _is_answer_to(req_id: Any, event: bytes) -> bool:
+    """Whether an event holds the response with this id. A request of the server has a `method`,
+    and its ids are its own, so it can carry the same number."""
+    try:
+        message = jsonio.loads(event)
+    except ValueError:
+        return False
+    return isinstance(message, dict) and "method" not in message and "id" in message and message["id"] == req_id
+
+
+def _initialize_params(params: Dict[str, Any]) -> Dict[str, Any]:
+    """The client's `initialize` params without what the proxy cannot carry, and without the links
+    in `clientInfo`: they are for display, and each would be looked up by the egress check."""
+    params = dict(params)
+    for member, dropped in (("capabilities", _CLIENT_ONLY_CAPABILITIES), ("clientInfo", ("websiteUrl", "icons"))):
+        if isinstance(params.get(member), dict):
+            params[member] = {name: value for name, value in params[member].items() if name not in dropped}
+    return params
+
+
+def _served_capabilities(offered: Any, policy: Dict[str, Any]) -> Dict[str, Any]:
+    """The capabilities of the MCP server that this route serves: tools, and resources for a role
+    that may read some. Without `listChanged` and `subscribe`, which need an event stream."""
+    names = ("tools", "resources") if policy.get("allowed_resources") else ("tools",)
+    return {name: {} for name in names if isinstance(offered, dict) and name in offered}
+
+
+def _own_answer(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    """The result of `initialize` or `ping` when no MCP server is configured."""
+    if method != "initialize":
+        return {}
+    from llm_shield_proxy.api.main import APP_VERSION
+
+    asked = params.get("protocolVersion")
+    return {
+        "protocolVersion": asked if asked in _HANDSHAKE_VERSIONS else _HANDSHAKE_VERSIONS[-1],
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "llm-shield-proxy", "version": APP_VERSION},
+    }
+
+
 async def _process_single_call(
     item: Any,
     allowed: set,
@@ -651,6 +732,7 @@ async def _process_single_call(
     upstream: Optional[PinnedTarget],
     http_client: httpx.AsyncClient,
     egress_policy: Dict[str, Any],
+    exchange: _Exchange,
     scan_keys: bool = True,
     client_receive: Optional[Receive] = None,
     request_id: Optional[str] = None,
@@ -676,6 +758,13 @@ async def _process_single_call(
 
     if method not in SUPPORTED_METHODS:
         return _jsonrpc_error(req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}") if has_id else None
+    if (method == INITIALIZED) == has_id and method in (INITIALIZED, "initialize", "ping"):
+        # A notification sent as a request, or a request sent as a notification.
+        return _jsonrpc_error(req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}") if has_id else None
+    if method == "initialize":
+        if exchange.in_batch:
+            return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Invalid Request: initialize must not be part of a batch")
+        params = _initialize_params(params)
 
     # Fail-Closed Gate: tool authorization is checked BEFORE the scan, any upstream routing
     # or attacker-controlled DNS resolution, on the tool name alone.
@@ -767,6 +856,8 @@ async def _process_single_call(
     except ValueError:
         return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Payload nesting depth exceeded") if has_id else None
     forward_params: Dict[str, Any] = scanned.body
+    if method == "initialize" and params.get("protocolVersion") in _HANDSHAKE_VERSIONS:
+        forward_params["protocolVersion"] = params["protocolVersion"]  # a custom pattern may match dates
 
     # SSRF / DNS-rebinding gate, for EVERY supported method rather than only
     # `tools/call`. `resources/read` exists to fetch a URI, and it used to skip this
@@ -808,6 +899,9 @@ async def _process_single_call(
         )
 
     if upstream is None:
+        if method in ("initialize", "ping", INITIALIZED):
+            exchange.accepted = True
+            return {"jsonrpc": "2.0", "id": req_id, "result": _own_answer(method, params)} if has_id else None
         return _jsonrpc_error(req_id, JSONRPC_UPSTREAM_ERROR, "No upstream MCP server configured") if has_id else None
 
     # SSRF Gate, second half: re-check anything sanitization INTRODUCED.
@@ -866,6 +960,8 @@ async def _process_single_call(
         await _record_allowed_tool(tool_name, audit_id, egress_policy.get("role_name", audit_id), request_id)
 
     forward_payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": forward_params}
+    if method == INITIALIZED:
+        del forward_payload["id"]
 
     try:
         # Reuse the app's shared, pooled HTTP/2 client rather than opening a fresh
@@ -885,14 +981,20 @@ async def _process_single_call(
                 "POST",
                 upstream.url,
                 content=jsonio.dumps(forward_payload),
-                headers={"content-type": "application/json", **upstream.headers},
+                headers={"content-type": "application/json", **exchange.headers, **upstream.headers},
                 extensions=upstream.extensions,
                 timeout=30.0,
             ),
             _MCP_ERROR_BODY_LIMIT,
             client_receive=client_receive,
+            is_answer=functools.partial(_is_answer_to, req_id),
         )
+        # The server no longer knows this session: the client has to be told with the same status.
+        exchange.session_ended = exchange.has_session and upstream_res.status_code == 404
         upstream_res.raise_for_status()
+        if method == INITIALIZED:
+            exchange.accepted = True
+            return None
         upstream_json = jsonio.loads(upstream_body)
     except upstream_io.ClientGone:
         raise  # not an MCP server failure: the gateway ends the whole request
@@ -917,6 +1019,14 @@ async def _process_single_call(
         if isinstance(result, dict) and isinstance(result.get("tools"), list):
             result["tools"] = _prune_tools(result["tools"], allowed, blocked)
 
+    version = None
+    if method == "initialize" and isinstance(upstream_json.get("result"), dict):
+        result = upstream_json["result"]
+        result["capabilities"] = _served_capabilities(result.get("capabilities"), egress_policy)
+        version = result.get("protocolVersion")
+        session_id = upstream_res.headers.get("mcp-session-id", "")
+        exchange.issued_session = session_id if _SESSION_ID.fullmatch(session_id) else None
+
     # Outbound Scan: neutralize any leaked secrets/PII in upstream tool outputs before returning
     # to the client. Uses one-way ScrubVault ("[REDACTED]") since this is terminal, human/agent
     # facing text rather than a payload that must satisfy another schema validator.
@@ -936,6 +1046,8 @@ async def _process_single_call(
 
     if not has_id:
         return None
+    if version in _HANDSHAKE_VERSIONS:  # as sent: a custom pattern may match dates
+        upstream_json["result"]["protocolVersion"] = version
     upstream_json["id"] = req_id
     return upstream_json
 
@@ -1043,6 +1155,10 @@ async def mcp_gateway(
     # The whole request is checked against its scan budget before any call is forwarded:
     # a batch goes upstream one call at a time, so a budget hit on a later call would
     # come after earlier calls had already left.
+    exchange = _Exchange.of(request, in_batch=isinstance(req_data, list))
+    if exchange is None:
+        return _jsonrpc_error_response(None, JSONRPC_INVALID_REQUEST, "Invalid Request: bad Mcp-Session-Id", status_code=400)
+
     scan_keys = settings.MCP_KEY_PII_POLICY != "pass"
     try:
         check_scan_budget(_inbound_scan_chars(req_data, count_keys=scan_keys))
@@ -1119,7 +1235,7 @@ async def mcp_gateway(
             for item in req_data:
                 try:
                     resp = await _process_single_call(
-                        item, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+                        item, allowed, blocked, audit_id, upstream, http_client, egress_policy, exchange, scan_keys,
                         client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
                     )
                 except AuditPersistenceError as unwritten:
@@ -1150,13 +1266,19 @@ async def mcp_gateway(
 
     try:
         resp = await _process_single_call(
-            req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, scan_keys,
+            req_data, allowed, blocked, audit_id, upstream, http_client, egress_policy, exchange, scan_keys,
             client_receive=request.receive, request_id=getattr(request.state, "request_id", None),
         )
     except ScanBudgetExceeded as budget_error:
         return _scan_budget_error_response(budget_error)
     except upstream_io.ClientGone:
         return _client_gone_response()
+    if exchange.session_ended:
+        ended = "The MCP server ended this session. Connect again."
+        return _jsonrpc_error_response(req_data.get("id"), JSONRPC_UPSTREAM_ERROR, ended, status_code=404)
     if resp is None:
+        if req_data.get("method") == INITIALIZED and "id" not in req_data:
+            return Response(status_code=202 if exchange.accepted else 400)
         return Response(status_code=204)
-    return JSONResponse(status_code=200, content=resp)
+    session = {"Mcp-Session-Id": exchange.issued_session} if exchange.issued_session else None
+    return JSONResponse(status_code=200, content=resp, headers=session)
