@@ -19,6 +19,14 @@ The proxy does not route traffic if it has no key for the upstream provider. It 
 If `AUDIT_DURABILITY` is set to `required` (mandatory for strict compliance) and the local disk is full or the file path is unwritable, the proxy will fail the request.
 * **Fix:** Ensure the proxy process has write access to the configured `AUDIT_DURABLE_PATH`. For local development, you can use the default `best_effort` mode which writes to `stdout` and drops logs if the internal queue is full.
 
+## Refused requests and a port in use
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `401` with `Invalid Proxy API Key` | The key your client sent is not in `VALID_VIRTUAL_KEYS`. | Send a key that is listed there. |
+| `403` with `Unauthorized virtual key` | The key is accepted, but `policies.yaml` gives it no role and sets no `default_role`. | [Map the key to a role, or set `default_role`](policies.md#client-keys-and-roles). |
+| The start fails with `error while attempting to bind on address` (exit status 3) | Another program holds the port. | Stop it, or start with another port: `llm-shield-proxy --port 8001`. |
+
 ## Behind a gateway (guard API)
 
 A gateway such as LiteLLM calls `/v1/guard/redact` and `/v1/guard/rehydrate` and shows its
@@ -37,7 +45,7 @@ user only the status code. The Shield's log says more. See also
 ## Checking Name Redaction Status
 Name (PERSON) redaction needs a local ONNX model, or a name service you run and set in `NER_PLUGIN_URL` (1.13.0 or later). With neither, it is completely inactive. You can verify whether name redaction is active using the health endpoints or the compliance pack:
 *   `/health` and `/livez` return `name_redaction: ok` or `name_redaction: unavailable`. 
-*   `/readyz` reports the same under `components` and includes a `warnings[]` entry naming the affected policy profiles if inactive.
+*   `/readyz` reports the same under `components` and includes a `warnings[]` entry if inactive. The entry names detector profiles (`global_strict`, and any from `CUSTOM_REGEX_PATH`), not the roles in `policies.yaml`.
 *   The compliance pack includes a "Redaction Coverage In Force" section and a `redaction_coverage.json` file.
 *   **Note:** A status of `name_redaction: unavailable` does not fail readiness checks (the pod stays healthy) because most deployments run without a model.
 

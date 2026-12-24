@@ -82,7 +82,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   Where a word counts, for a number that is not two groups of four digits:
   - near it: on the same line, in the 48 characters before it or the 24 after it;
   - as the heading of its column, in a CSV, a tab-separated or a Markdown table. Columns lined up
-    with spaces have no heading;
+    with spaces have no heading. Each table of a message is read under its own headings. Where tables
+    of as many columns follow each other, two things differ. The headings of the earlier ones count
+    too, so a phone heading in the first of three tables can reach ordinary numbers in the third. And
+    a later heading row is not seen as one when it has a cell of digits and no letter
+    (`name,ssn,2024`, `name,ssn,2024-01`) or an empty cell between two others (`name,,ssn`), so a bare
+    SSN under it can be sent. A row that holds only words counts as headings too, also inside a table:
+    below `Cy,none,call back`, a number in the column of `call back` is replaced;
   - as a short label on the line above, for the number that starts the next line, and with a colon
     at its end (`Phones:`) for the first number of the next line (`Ana 5550132`);
   - as the name of its JSON field in a parsed tool input, or of the field around `value`, `number`,
@@ -90,7 +96,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   - in the last message of the model before it, for a short answer of the user: "What is your
     Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
     ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
-    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    The heading of a table in the model's message, such as `name,ssn`, can count as a question too, so
+    a number in the next short message of the user may be replaced (`LIMIT = 219886720`).
+    Not caught: a question that names no kind of number ("What's your number?"), a list after a
+    request (`Please provide:`) whose lines have no `-`, `*` or number in front, an answer that
     comes after the model has said something else, the requests of a batch, and a conversation sent
     as one string.
 
@@ -541,16 +550,12 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 ## MCP and Envoy support are scoped
 
-- `POST /v1/mcp` serves `initialize`, `ping`, `tools/list`, `tools/call`, `resources/read` and
-  `notifications/initialized`. Prompts, `resources/list`, completions and other methods are not
-  served. The protocol revision 2026-07-28, which has no `initialize`, is not served either: a
-  client that knows only that revision cannot connect.
-- The client always gets one JSON reply. When the MCP server answers with an event stream, its
-  progress and log messages are dropped. A server that asks the client something during a call
-  (sampling, elicitation, roots) gets no answer, and that call ends at the time limit. `GET` and
-  `DELETE` on `/v1/mcp` get HTTP 405.
-- `/v1/mcp` does not send the caller's own `Authorization` header to the MCP server, so a server
-  that wants a token of each user cannot be used through it.
+- `POST /v1/mcp` is a JSON-RPC gateway for selected methods. It is not currently a complete MCP
+  Streamable HTTP implementation: initialization, capabilities, sessions, GET/SSE, and other
+  methods are outside the route.
+- So a standard MCP client cannot connect to `/v1/mcp` yet. An MCP server that answers as an event stream,
+  requires `Mcp-Session-Id` or refuses `Accept: */*` cannot be used behind it; the official MCP Python SDK
+  server, version 1.29.0, is one.
 - Empty MCP allowlists deny every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY`
   explicitly changes that contract to permit every tool not named in `blocked_tools`; startup
   emits a critical warning for that permissive state. Verify the effective resolver, allowlist,
