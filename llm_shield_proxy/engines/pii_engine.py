@@ -2961,6 +2961,31 @@ def _ending_on_a_digit(span: _Span) -> _Span:
     return start, start + len(card), entity_type, card
 
 
+def _without_a_lone_bracket(span: _Span) -> _Span:
+    """A phone finding in text without a bracket at its edge whose pair is outside the finding: in
+    "(+49 30 445137)" the brackets are around the number. "(415) 555-0132" keeps its own.
+
+    Not done in the pattern, and not outside text, for the reasons in _ending_on_a_digit.
+    """
+    start, end, entity_type, matched = span
+    if entity_type != "PHONE":
+        return span
+    opened, closed = matched.count("("), matched.count(")")
+    if opened > closed and matched[0] == "(":
+        start += 1
+    elif closed > opened and matched[-1] == ")":
+        end -= 1
+    else:
+        return span
+    # The part of a phone past another finding can be the bracket alone.
+    phone = matched[start - span[0] : len(matched) - (span[1] - end)]
+    return (start, end, entity_type, phone) if phone else span
+
+
+def _at_its_edges(span: _Span) -> _Span:
+    return _without_a_lone_bracket(_ending_on_a_digit(span))
+
+
 def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
     """The spans to replace, in text order, from every detection (see below)."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
@@ -3017,7 +3042,7 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
         completed.append((start, end, entity_type, matched_text))
 
     spans = _without_local_addresses(completed)
-    return spans if formats_of_1_8 else [_ending_on_a_digit(span) for span in spans]
+    return spans if formats_of_1_8 else [_at_its_edges(span) for span in spans]
 
 
 def _without_allowed_values(
@@ -4315,8 +4340,8 @@ class PIIEngine:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
         spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
         if choices.allow:
-            # Compared as they now end: the space cut from a card is not something it grew past.
-            raw_spans = [_ending_on_a_digit(span) for span in raw_spans]
+            # Compared as they now are: the space cut from a card is not something it grew past.
+            raw_spans = sorted((_at_its_edges(span) for span in raw_spans), key=lambda span: span[0])
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
         return spans
 

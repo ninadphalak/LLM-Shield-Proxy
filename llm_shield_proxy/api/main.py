@@ -59,6 +59,7 @@ from llm_shield_proxy.core.startup_checks import (
     StartupRefusalReporter,
     check_before_serving,
     on_egress_gateway,
+    startup_summary,
 )
 from llm_shield_proxy.engines import query_scan, request_scan, url_scan
 from llm_shield_proxy.engines.pii_engine import (
@@ -375,7 +376,7 @@ def _load_ext_proc() -> Any:
     (ENABLE_EXT_PROC or EXT_PROC_SOCK_PATH, as the Helm chart and the Envoy examples set).
     Otherwise ENABLE_EXT_PROC is only on by default and a plain `pip install` must still
     start: the state is then reported on /healthz, /readyz and the
-    llm_shield_ext_proc_listener metric, and logged once: at INFO, or at WARNING when the
+    llm_shield_ext_proc_listener metric, and in the start-up summary, with a WARNING when the
     default socket directory exists. That directory is not a setting: up to 1.8.0 it also
     stopped the start, and a directory left by an earlier run refused a plain pip install.
     It is named in the warning.
@@ -394,18 +395,11 @@ def _load_ext_proc() -> Any:
         _set_ext_proc_state("not_installed")
         if not _host_prepared_for_ext_proc():
             # Nothing asks for the listener, and most installs serve HTTP only (LiteLLM's
-            # guardrail calls /v1/guard/*), so this is one INFO line, not a warning.
-            # /healthz, /readyz and the metric still report not_installed.
-            logging.getLogger("uvicorn.error").info(
-                "Envoy ext_proc listener off: its optional library %s is not installed. Only an "
-                "Envoy in front of this proxy uses it; the HTTP routes, /v1/guard/* included, work "
-                "without it. To use it, pip install 'llm-shield-proxy[ext-proc]'; to drop this "
-                "line, set ENABLE_EXT_PROC=false.",
-                missing,
-            )
+            # guardrail calls /v1/guard/*), so it is a line of the start-up summary, not a
+            # warning. /healthz, /readyz and the metric still report not_installed.
             return None
         logger.warning(
-            "Envoy ext_proc listener NOT running: ENABLE_EXT_PROC is on by default but its "
+            "Envoy ext_proc listener off: ENABLE_EXT_PROC is on by default but its "
             "gRPC library %s is not installed. The HTTP proxy is unaffected. %s The socket "
             "directory %s exists (an earlier run or a container may have made it); if Envoy uses "
             "it, set ENABLE_EXT_PROC=true to make this a startup error.",
@@ -542,22 +536,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     AuditLogger.log_startup_event()
 
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    # Derive ONNX status from the loaded engine rather than the config path.
-    ner_coverage = pii_engine.describe_ner_coverage()
-    if not ner_coverage["tier3_enabled"]:
-        tier3_status = "Disabled"
-    elif ner_coverage["name_redaction_active"]:
-        sources = []
-        if ner_coverage["model_loaded"]:
-            sources.append(f"ONNX model loaded from {settings.ONNX_MODEL_PATH}")
-        if ner_coverage["plugin"]:
-            sources.append(f"name service at {ner_coverage['plugin']['url']}")
-        tier3_status = f"Active ({'; '.join(sources)})"
-    else:
-        tier3_status = "OFF - no model loaded, names are NOT redacted"
-
     warn_if_no_client_can_authenticate()
 
     if settings.TELEMETRY_ENDPOINT_URL and not settings.TELEMETRY_ENABLED:
@@ -606,7 +584,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     app.state.http_client = build_upstream_client()
-    await warn_if_mcp_policy_is_empty_at_startup(app)
+    mcp_note = await warn_if_mcp_policy_is_empty_at_startup(app)
 
     shutdown_ev = app_state.shutdown_event
 
@@ -674,21 +652,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _watch_for_shutdown_signals(asyncio.get_running_loop())
 
-    # Printed last, after every check that can refuse the start (the encryption key, Vault, the
-    # ext_proc listener), so a refused start ends with the refusal and not with "Active". Flushed
-    # because stdout is buffered when it is a file or a pipe, and would come out after the
-    # server's own lines.
-    print(
-        f"--- LLM-Shield Proxy Startup Diagnostics ---\n"
-        f"  PII Engine (Tier 1, 2): Active\n"
-        f"  Tier 3 NER (name redaction): {tier3_status}\n"
-        f"  FIPS 140-3 Self-Test: {'Enforced (Passed)' if settings.FIPS_STRICT_MODE else 'Permissive'}\n"
-        f"  Vault Provider: {'Enabled' if settings.ENABLE_VAULT_SECRETS else 'Disabled'}\n"
-        f"  Rate Limiter: {'Redis' if settings.REDIS_URL else 'In-Memory'}\n"
-        f"  Failure Mode: {settings.SHIELD_FAILURE_MODE}\n"
-        f"--------------------------------------------",
-        flush=True,
-    )
+    # Logged last, after every check that can refuse the start (the encryption key, Vault, the
+    # ext_proc listener), so a refused start ends with the refusal. Through the server's logger:
+    # the app's own have no handler.
+    logging.getLogger("uvicorn.error").info("%s", startup_summary(settings, pii_engine, mcp_note))
 
     yield
 
@@ -740,6 +707,37 @@ app = FastAPI(
 )
 # A start-up refusal is reported as one line instead of a traceback.
 app.add_middleware(StartupRefusalReporter)
+
+
+class StoreErrorResponder:
+    """Answers a session-store error with `session_store_exception_handler`.
+
+    Not an `app.exception_handler`: that takes the error class when the app is built, and
+    redis is loaded only when there is a Redis store."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def noting_the_start(message: Any) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, noting_the_start)
+        except session_vaults.store_errors() as exc:
+            if started:
+                raise RuntimeError("The session store failed after the response had started.") from exc
+            await (await session_store_exception_handler(Request(scope), exc))(scope, receive, send)
+
+
+app.add_middleware(StoreErrorResponder)
 
 
 app.include_router(health_router)
@@ -835,7 +833,7 @@ def _fixed_paths() -> frozenset:
 @functools.lru_cache(maxsize=1)
 def _own_pages() -> frozenset:
     """The app's fixed paths outside its two client APIs: metrics, health, docs, audit key, webhook."""
-    return frozenset(p for p in _fixed_paths() if p != "/v1/mcp" and not p.startswith("/v1/guard/"))
+    return frozenset(p for p in _fixed_paths() if p.rstrip("/") != "/v1/mcp" and not p.startswith("/v1/guard/"))
 
 
 def _with_cors(request: Request, response: Response) -> Response:
@@ -893,24 +891,16 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     return _with_cors(request, apply_security_headers(response, request_id if request_id != "n/a" else None))
 
 
-try:
-    from redis.exceptions import RedisError as _RedisError
-except ImportError:  # pragma: no cover  # redis is only needed with REDIS_URL
-    _RedisError = None  # type: ignore[assignment,misc]
-
-if _RedisError is not None:
-
-    @app.exception_handler(_RedisError)
-    async def session_store_exception_handler(request: Request, exc: Exception) -> Response:
-        """A session-store failure outside the vault load (for example the agent breaker's
-        state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
-        store denies when the store fails."""
-        logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
-        response = JSONResponse(
-            status_code=503,
-            content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
-        )
-        return apply_security_headers(response, getattr(request.state, "request_id", None))
+async def session_store_exception_handler(request: Request, exc: BaseException) -> Response:
+    """A session-store failure outside the vault load (for example the agent breaker's
+    state): HTTP 503 in the client's API shape, never a bare 500. A gate that needs the
+    store denies when the store fails."""
+    logger.error("Session store failure on %s (%s)", _logged_path(request), type(exc).__name__)
+    response = JSONResponse(
+        status_code=503,
+        content=session_vaults.store_unavailable_body(client_api_format(request.url.path)),
+    )
+    return apply_security_headers(response, getattr(request.state, "request_id", None))
 
 
 def get_http_client(request: Request) -> httpx.AsyncClient:
@@ -1240,6 +1230,35 @@ def _check_client_path(path: str) -> None:
             raise UnsafeUpstreamPath(path)
     if any(ch in unquote(path) for ch in "?#"):
         raise UnsafeUpstreamPath(path)
+
+
+# The proxy's own route families. The catch-all serves no path under one of them, whether the
+# family's routes are mounted (/v1/k8s is off by default) or not.
+_OWN_V1_FAMILIES = frozenset({"mcp", "guard", "k8s"})
+_OWN_ROOTS = frozenset({"health", "healthz", "livez", "readyz", "metrics", "docs", "redoc", "openapi.json"})
+_NO_ROUTE_MESSAGE = (
+    "The proxy has no route at this path and method. Paths under its own routes (/v1/mcp, /v1/guard, /v1/k8s, "
+    "/api/v1/audit, health, metrics and docs pages) are not sent to the provider."
+)
+
+
+def _is_own_path(path: str) -> bool:
+    """Whether a catch-all path lies under one of the proxy's own route families.
+
+    Read as loosely as a client can miswrite it: any letter case, doubled slashes, `;` parameters,
+    more percent-encoding, and for /v1/... any prefix, such as the /v1 of a base URL (/v1/v1/mcp).
+    """
+    from urllib.parse import unquote
+
+    for _ in range(4):
+        path = unquote(path)
+    names = [segment.partition(";")[0].strip() for segment in path.lower().split("/")]
+    names = [name for name in names if name]
+    return (
+        any(first == "v1" and second in _OWN_V1_FAMILIES for first, second in zip(names, names[1:]))
+        or names[:3] == ["api", "v1", "audit"]
+        or (bool(names) and names[0] in _OWN_ROOTS)
+    )
 
 
 def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
@@ -1874,8 +1893,8 @@ async def proxy_catch_all(
             llm_shield_latency_seconds_bucket.observe(time.perf_counter() - start_time)
             status = getattr(exc, "status_code", None)
             if not isinstance(status, int):
-                # A session-store error is answered 503 by its handler, anything else 500.
-                status = 503 if _RedisError is not None and isinstance(exc, _RedisError) else 500
+                # A session-store error is answered 503 by StoreErrorResponder, anything else 500.
+                status = 503 if isinstance(exc, session_vaults.store_errors()) else 500
             _record_traffic(request, path, x_session_id, status)
             raise exc
 
@@ -1921,6 +1940,11 @@ async def _proxy_catch_all_internal(
     # CORS Preflight
     if request.method == "OPTIONS":
         return preflight_response(request)
+
+    if _is_own_path(path):
+        return JSONResponse(
+            status_code=404, content={"error": {"message": _NO_ROUTE_MESSAGE, "type": "not_found_error"}}
+        )
 
     target_host = None
     # Original FQDN for TLS SNI when upstream_base is rewritten to an IP literal.
@@ -2451,7 +2475,7 @@ async def _proxy_catch_all_internal(
                 logger.warning("Request body could not be inspected (%s)", type(e).__name__)
                 return _uninspectable_body_response()
             except Exception as e:
-                if isinstance(e, session_vaults.STORE_ERRORS):
+                if isinstance(e, session_vaults.store_errors()):
                     # A session-store error (the blast-radius counter): 503 in both modes.
                     return session_vaults.store_failure_response(client_api_format(path), e)
                 if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":

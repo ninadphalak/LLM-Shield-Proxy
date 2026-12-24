@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import secrets
 import socket
 import subprocess
@@ -42,7 +41,16 @@ TOOL_ANSWER = f"The contact is {TOOL_EMAIL} today."
 TOOLS_PROMPT = f"The contact is {EMAIL} today. Use every tool in turn, then repeat the address."
 MODEL = "stub-model"
 CLIENT_KEY = "sk-recipe-" + secrets.token_hex(8)
-_CONTACT = re.compile(r"The contact is (\S+@\S+) today")
+
+
+def _contacts(body: str) -> list[str]:
+    """Each e-mail that stands in `The contact is <e-mail> today`. Two splits, so it takes linear time."""
+    values = [rest.split(" today", 1) for rest in body.split("The contact is ")[1:]]
+    return [
+        value[0]
+        for value in values
+        if len(value) == 2 and "@" in value[0][1:-1] and not any(map(str.isspace, value[0]))
+    ]
 
 
 def free_port() -> int:
@@ -92,7 +100,7 @@ class Stub(ThreadingHTTPServer):
     def assert_only_stand_ins(self) -> None:
         """The provider got the prompt, with another e-mail in the place of the real one."""
         assert self.requests, "nothing reached the stub"
-        contacts = [found for _, body in self.requests for found in _CONTACT.findall(body)]
+        contacts = [found for _, body in self.requests for found in _contacts(body)]
         assert contacts, f"no request held the prompt: {[path for path, _ in self.requests]}"
         for real in (EMAIL, TOOL_EMAIL):
             assert not [path for path, body in self.requests if real in body], f"{real} reached the stub"
@@ -156,7 +164,7 @@ class StubHandler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         self.server.record(path, body)
         self.server.headers.append({name.lower(): value for name, value in self.headers.items()})
-        found = _CONTACT.findall(body)
+        found = _contacts(body)
         text = f"Send it to {found[-1]} and wait." if found else "Nothing to repeat."
         pieces = _cut(text)
         request = json.loads(body or "{}")

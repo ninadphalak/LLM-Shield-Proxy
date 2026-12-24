@@ -15,9 +15,14 @@ application sees it. Your app keeps the OpenAI or Anthropic SDK and changes only
 the key it sends. Detection is not complete: read [Know the limits](#know-the-limits) before you
 rely on it.
 
+**Names of people are not replaced unless you configure a
+[name model or a name service](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).**
+
 ## Quick start
 
-Start the proxy with your provider's key, then point the SDK at it.
+Start the proxy with your provider's key, then point the SDK at it. With these commands, names of
+people reach the provider as written; to replace them,
+[set up name detection](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).
 On Windows PowerShell, write each `docker` command on one line without the `\`; the
 [docs quick start](website/docs/proxy.md#without-docker) has PowerShell commands for running without Docker.
 
@@ -265,6 +270,9 @@ Read these before you rely on it:
   (`ENABLE_TIER3_ONNX_NER` and `ONNX_MODEL_PATH`) or a name-detection service you run
   (`NER_PLUGIN_URL`). That service receives request text before it is redacted, so it must run
   inside your network.
+- A model can rewrite a stand-in, and then you may not get your value back. In the default mode the
+  reply can show a realistic value that is not yours. See
+  [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
 - Passwords are found inside URLs (`scheme://user:password@host`) and after a label such as
   `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
   as "my password is hunter2", is not found.
