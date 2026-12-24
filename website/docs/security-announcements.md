@@ -14,7 +14,7 @@ also works with no network at all. To hear about a fix, pick one of the routes o
 
 What is announced:
 
-- security fixes: what was wrong, which versions are affected, and what to do if you cannot
+- security fixes: what was fixed, which version holds the fix, and what to do if you cannot
   upgrade yet;
 - releases that change how the proxy behaves, with the setting that brings the old behaviour
   back where there is one.
@@ -91,6 +91,6 @@ routes above.
 
 ## After an announcement
 
-Each release's full notes, with the affected versions and migration notes, are under
+Each release's full notes, with what was fixed and the migration notes, are under
 [Release notes](releases/index.md). Upgrading is described in [Staying up to date](deployment.md#staying-up-to-date). To report a
 vulnerability, see the [security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md).
