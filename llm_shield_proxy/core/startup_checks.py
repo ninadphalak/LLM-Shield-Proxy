@@ -646,6 +646,17 @@ def _provider_key_state(settings: Any) -> str:
 NO_PROVIDER_KEY = "no (/v1/guard/* needs none)"
 
 
+def _keys_without_a_role(settings: Any) -> str:
+    """The client keys that are known and still refused: the policies file gives them no role."""
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    roles = settings._flattened_policies
+    if not settings._policies_loaded or settings.SHIELD_FAILURE_MODE != "FAIL_CLOSED" or "default_role" in roles:
+        return ""
+    refused = sum(key not in roles and get_virtual_key_id(key) not in roles for key in settings.valid_virtual_keys_set)
+    return f" ({refused} without a role in the policies file: refused with HTTP 403)" if refused else ""
+
+
 def _open_admission(settings: Any) -> str:
     """A setting that lets a client in without a listed key, so "0" does not read as "all 401"."""
     if settings.OVERRIDE_CLIENT_AUTH:
@@ -662,7 +673,7 @@ def _session_store_state(settings: Any) -> str:
     on one line only.
     """
     if settings.REDIS_URL:
-        return "Redis, shared by the processes that use it"
+        return "Redis, shared by the processes that use it (connection not checked at start)"
     replicas = int(settings.EXPECTED_REPLICAS or 1)
     if replicas > 1:
         return f"this process only, though EXPECTED_REPLICAS is {replicas}"
@@ -704,12 +715,15 @@ def _policies_state(settings: Any) -> str:
         return "none"
     roles, keys, default = settings._policy_roles, len(settings._policy_role_names), settings._policy_default_role
     default_role = "no default role" if default is None else f"default role: {_role_name(settings, default)}"
-    counts = f"{len(roles)} role{'s' * (len(roles) != 1)}, {keys} key{'s' * (keys != 1)}"
+    counts = f"{len(roles)} role{'s' * (len(roles) != 1)}, {keys} key{'s' * (keys != 1)} with a role"
     return f"{os.path.abspath(settings._policies_path)} ({counts}, {default_role})"
 
 
 def startup_summary(settings: Any, engine: Any) -> str:
-    """One block saying where the proxy listens and forwards and what it protects. No value."""
+    """One block saying where the proxy listens and forwards and what it protects. No value.
+
+    A line may only say what is known at this moment: the server binds the address after it, and
+    Redis, the name service and the MCP server are first called for a request."""
     import os
 
     names_on = bool(engine.name_redaction_active)
@@ -722,19 +736,19 @@ def startup_summary(settings: Any, engine: Any) -> str:
     files = settings.settings_files_read
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
-        lines.append(f"  Listening on: {LISTEN_ADDRESS}")
+        lines.append(f"  Listen address: {LISTEN_ADDRESS}")
     lines.append(f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}")
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
         if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):
             lines.append("  Failover: off (FALLBACK_BASE_URL is not on the egress gateway)")
     lines += [
-        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_open_admission(settings)}",
+        f"  Client keys accepted: {len(settings.valid_virtual_keys_set)}{_keys_without_a_role(settings)}{_open_admission(settings)}",
         f"  Provider key set: {_provider_key_state(settings)}",
         f"  Detector tiers on: {', '.join(tiers)}",
         f"  Names detected: {_names_state(settings, engine)}",
         *([f"  Name model: {settings.ONNX_MODEL_PATH}"] if names_on and getattr(engine, "_onnx_session", None) else []),
-        *([f"  Name service: {url_for_log(plugin.url)}"] if plugin is not None else []),
+        *([f"  Name service: {url_for_log(plugin.url)} (first called for a request)"] if plugin is not None else []),
         f"  Custom patterns loaded: {len(engine.custom_pattern_names)}",
     ]
     from llm_shield_proxy.engines.redaction_choices import setting_items
@@ -747,10 +761,12 @@ def startup_summary(settings: Any, engine: Any) -> str:
     lines.append(f"  Failure mode: {settings.SHIELD_FAILURE_MODE}")
     lines.append(f"  FIPS 140-3 self-test: {'passed' if settings.FIPS_STRICT_MODE else 'not enforced (FIPS_STRICT_MODE=false)'}")
     if settings.ENABLE_VAULT_SECRETS:
-        lines.append("  Secrets from HashiCorp Vault: loaded")
+        from llm_shield_proxy.security.vault_client import vault_provider
+
+        lines.append(f"  Secrets from HashiCorp Vault: {vault_provider.describe_secrets()}")
     lines.append(f"  Envoy listener: {_envoy_listener_state(settings)}")
     mcp_server = os.environ.get("UPSTREAM_MCP_BASE_URL")
-    lines.append(f"  MCP: {f'forwarding to {url_for_log(mcp_server)}' if mcp_server else 'no upstream set'}")
+    lines.append(f"  MCP: {f'upstream {url_for_log(mcp_server)}' if mcp_server else 'no upstream set'}")
     lines.append(f"  Policies file: {_policies_state(settings)}")
     none = "none besides the policies file" if settings._policies_loaded else "none"
     lines.append(f"  Settings files read: {', '.join(files) or none}")

@@ -125,8 +125,8 @@ setting, the later one in this list wins:
 
 When every start-up check has passed, the proxy logs one summary at INFO level: where it listens and
 forwards, what it detects, the session store, the failure mode, the Envoy listener and the MCP server.
-`Policies file:` gives the path of the policies file in force, how many roles and keys it holds and the
-name of its default role, or `none`. The last line, `Settings files read:`, gives the paths of the
+`Policies file:` gives the path of the policies file in force, how many roles it holds, how many keys
+it gives a role and the name of its default role, or `none`. The last line, `Settings files read:`, gives the paths of the
 `.env` files and `config.yaml` it read, or `none`. The summary never holds a key or what a settings
 file contains. To keep
 a parent folder's `.env` out, put a `.env` file (it can be empty) or a `config.yaml` in the
