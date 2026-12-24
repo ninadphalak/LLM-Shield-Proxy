@@ -96,6 +96,8 @@ def test_a_run_that_is_not_an_independent_submission_is_not_counted_as_one():
 
 
 ROW_REPORTS = {
+    "1.13.0, response scan on": "llm-shield-proxy-1.13.0-response-on",
+    "1.13.0, default settings": "llm-shield-proxy-1.13.0-response-off",
     "1.9.1, response scan on": "llm-shield-proxy-1.9.1-response-on",
     "1.9.1, default settings": "llm-shield-proxy-1.9.1-response-off",
     "1.115.0, Presidio guardrail on the request only (presidio_filter_scope: input)":

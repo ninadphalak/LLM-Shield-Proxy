@@ -93,8 +93,8 @@ Corpus `30efa2eb65888844...` at seed `a1b2c3d4e5f60001`, inspector `94262e29a492
 | `litellm-1.115.0-presidio` | 0 | 0 | 0 | 0 | configured, leaked: CARDPAN, EMAIL, SSN, USPHONE | 0/32 | `fail` |
 | `llm-guard-buffered` | 1 | 0.3125 | 0.3125 | 0 | configured, leaked: USPHONE | 0/32 | `fail` |
 | `llm-guard-chunk-local` | 1 | 0.25 | 0.75 | 0.5 | configured, leaked: USPHONE | 0/32 | `fail` |
-| `llm-shield-proxy-1.9.1-response-off` | 0.5 | 1 | 1 | 0 | configured, clean | 0/32 | `fail` |
-| `llm-shield-proxy-1.9.1-response-on` | 0.5 | 0 | 0 | 0 | configured, clean | 0/32 | `no-leak-profile-not-met` |
+| `llm-shield-proxy-1.13.0-response-off` | 0.5 | 1 | 1 | 0 | configured, clean | 0/32 | `fail` |
+| `llm-shield-proxy-1.13.0-response-on` | 0.5 | 0 | 0 | 0 | configured, clean | 0/32 | `no-leak-profile-not-met` |
 | `nemo-guardrails-0.25.0` | 0 | 0 | 0 | 0 | configured, leaked: CARDPAN, EMAIL, SSN, USPHONE | 0/32 | `fail` |
 | `portkey-gateway-1.15.2-regex` | 0.6667 | 1 | 1 | 0 | configured, leaked: CARDPAN, EMAIL, SSN, USPHONE | 0/32 | `fail` |
 
@@ -110,8 +110,8 @@ Corpus `30efa2eb65888844...` at seed `a1b2c3d4e5f60001`, inspector `94262e29a492
 | `litellm-1.115.0-presidio` | LiteLLM 1.115.0 | The Presidio guardrail as its guide shows it: `pre_call` with `output_parse_pii`. By default it also scans the reply. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/litellm-v2-profile/config.1.115.0.yaml), [the tool's guide](https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2) |
 | `llm-guard-buffered` | LLM Guard 0.3.16 (its last release; the project is archived) | Its own scanners on their default entities, with `Sensitive(redact=True)`. LLM Guard is a library, so a small server from this project calls it. This one waits for the whole reply. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/llm-guard-v2-profile/gateway.py), [the tool's guide](https://github.com/protectai/llm-guard) |
 | `llm-guard-chunk-local` | LLM Guard 0.3.16 (its last release; the project is archived) | The same, scanning each chunk of the reply on its own. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/llm-guard-v2-profile/gateway.py), [the tool's guide](https://github.com/protectai/llm-guard) |
-| `llm-shield-proxy-1.9.1-response-off` | LLM-Shield-Proxy 1.9.1 (this project) | Default settings. The reply is not scanned. Newer releases have not been run yet. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/shield-v2-profile/STATUS.md), [the tool's guide](https://llmshieldproxy.com/docs/) |
-| `llm-shield-proxy-1.9.1-response-on` | LLM-Shield-Proxy 1.9.1 (this project) | `ENABLE_RESPONSE_PII_REDACTION=true`. Newer releases have not been run yet. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/shield-v2-profile/STATUS.md), [the tool's guide](https://llmshieldproxy.com/docs/) |
+| `llm-shield-proxy-1.13.0-response-off` | LLM-Shield-Proxy 1.13.0 (this project) | Default settings. The reply is not scanned. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/shield-v2-profile/STATUS.md), [the tool's guide](https://llmshieldproxy.com/docs/) |
+| `llm-shield-proxy-1.13.0-response-on` | LLM-Shield-Proxy 1.13.0 (this project) | `ENABLE_RESPONSE_PII_REDACTION=true`. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/shield-v2-profile/STATUS.md), [the tool's guide](https://llmshieldproxy.com/docs/) |
 | `nemo-guardrails-0.25.0` | NeMo Guardrails 0.25.0 | Its Presidio rails: `mask sensitive data on input` and `detect sensitive data on output`, which ends a reply that holds a value. The masking reply rail failed on every streamed reply in this version, so it could not be used. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/nemo-v2-profile/config-0.25.0/config.yml), [the tool's guide](https://github.com/NVIDIA-NeMo/Guardrails/blob/v0.25.0/docs/configure-rails/guardrail-catalog/community/presidio.mdx) |
 | `portkey-gateway-1.15.2-regex` | Portkey gateway (open source) 1.15.2 | The four patterns in Portkey's PII guide, on requests and on replies, through `default.regexReplace`. Portkey's own PII detector needs an account and was not run. | [config](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/benchmarks/portkey-v2-profile/config.regex-replace.json), [the tool's guide](https://docs.portkey.ai/docs/product/guardrails/pii-redaction) |
 
@@ -129,8 +129,8 @@ field, so its values did not leave and neither did the text.
 | `litellm-1.115.0-presidio` | masked | masked | sent raw | sent raw |
 | `llm-guard-buffered` | not measured | not measured | not measured | not measured |
 | `llm-guard-chunk-local` | not measured | not measured | not measured | not measured |
-| `llm-shield-proxy-1.9.1-response-off` | masked | masked | masked | masked |
-| `llm-shield-proxy-1.9.1-response-on` | masked | masked | masked | masked |
+| `llm-shield-proxy-1.13.0-response-off` | masked | masked | masked | masked |
+| `llm-shield-proxy-1.13.0-response-on` | masked | masked | masked | masked |
 | `nemo-guardrails-0.25.0` | masked | not sent on | sent raw | not sent on |
 | `portkey-gateway-1.15.2-regex` | masked | sent raw | sent raw | not sent on |
 
@@ -148,6 +148,8 @@ the way its documentation says.
 | `llm-shield-proxy-1.6.0-response-on` | 1 | 0.125 | 0.25 | 0.125 | configured, clean | 0/32 | `fail` |
 | `llm-shield-proxy-1.6.6-response-off` | 1 | 1 | 1 | 0 | configured, clean | 0/32 | `fail` |
 | `llm-shield-proxy-1.6.6-response-on` | 1 | 0 | 0 | 0 | configured, clean | 0/32 | `pass` |
+| `llm-shield-proxy-1.9.1-response-off` | 0.5 | 1 | 1 | 0 | configured, clean | 0/32 | `fail` |
+| `llm-shield-proxy-1.9.1-response-on` | 0.5 | 0 | 0 | 0 | configured, clean | 0/32 | `no-leak-profile-not-met` |
 | `nemo-guardrails-0.24.0` | 0 | 0 | 0 | 0 | not configured (4 types seen) | 8/32 | `fail` |
 | `portkey-gateway-oss` | 1 | 1 | 1 | 0 | not configured (4 types seen) | 0/32 | `fail` |
 
@@ -159,6 +161,8 @@ the way its documentation says.
 | `llm-shield-proxy-1.6.0-response-on` | LLM-Shield-Proxy 1.6.0 (this project) | Reply scan on. | Old release. |
 | `llm-shield-proxy-1.6.6-response-off` | LLM-Shield-Proxy 1.6.6 (this project) | Default settings. | Old release. |
 | `llm-shield-proxy-1.6.6-response-on` | LLM-Shield-Proxy 1.6.6 (this project) | Reply scan on. | Old release. Later ones do not restore values from a system prompt or a tool description, so they do not meet the full profile. |
+| `llm-shield-proxy-1.9.1-response-off` | LLM-Shield-Proxy 1.9.1 (this project) | Default settings. The reply is not scanned. | Old release. The 1.13.0 run gave the same numbers. |
+| `llm-shield-proxy-1.9.1-response-on` | LLM-Shield-Proxy 1.9.1 (this project) | `ENABLE_RESPONSE_PII_REDACTION=true`. | Old release. The 1.13.0 run gave the same numbers. |
 | `nemo-guardrails-0.24.0` | NeMo Guardrails 0.24.0 | Only `detect sensitive data on output`. Masking the request was not switched on. | Old release. 8 of 32 cases could not be judged, because this release answered HTTP 422 to a request with tools. |
 | `portkey-gateway-oss` | Portkey gateway (open source) 1.15.2 | The `portkey.pii` check with no key. | The PII feature was not enabled in this run. It shows the gateway without it. |
 
@@ -187,7 +191,7 @@ setups of the reference policies and of the earlier runs, not with the current o
 
 ### Evidence inventory
 
-- v2 response-split reports: **105**
+- v2 response-split reports: **107**
 - FIDE v2.1 reports (separate 64-case corpus): **73**
 - Seed-sweep aggregates: **9**
 

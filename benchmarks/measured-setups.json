@@ -47,19 +47,31 @@
       "guide": "https://github.com/protectai/llm-guard",
       "config": "benchmarks/llm-guard-v2-profile/gateway.py"
     },
-    "llm-shield-proxy-1.9.1-response-off": {
+    "llm-shield-proxy-1.13.0-response-off": {
       "group": "current",
+      "tool": "LLM-Shield-Proxy 1.13.0 (this project)",
+      "setup": "Default settings. The reply is not scanned.",
+      "guide": "https://llmshieldproxy.com/docs/",
+      "config": "benchmarks/shield-v2-profile/STATUS.md"
+    },
+    "llm-shield-proxy-1.9.1-response-off": {
+      "group": "earlier",
       "tool": "LLM-Shield-Proxy 1.9.1 (this project)",
-      "setup": "Default settings. The reply is not scanned. Newer releases have not been run yet.",
+      "setup": "Default settings. The reply is not scanned.",
+      "why": "Old release. The 1.13.0 run gave the same numbers."
+    },
+    "llm-shield-proxy-1.13.0-response-on": {
+      "group": "current",
+      "tool": "LLM-Shield-Proxy 1.13.0 (this project)",
+      "setup": "`ENABLE_RESPONSE_PII_REDACTION=true`.",
       "guide": "https://llmshieldproxy.com/docs/",
       "config": "benchmarks/shield-v2-profile/STATUS.md"
     },
     "llm-shield-proxy-1.9.1-response-on": {
-      "group": "current",
+      "group": "earlier",
       "tool": "LLM-Shield-Proxy 1.9.1 (this project)",
-      "setup": "`ENABLE_RESPONSE_PII_REDACTION=true`. Newer releases have not been run yet.",
-      "guide": "https://llmshieldproxy.com/docs/",
-      "config": "benchmarks/shield-v2-profile/STATUS.md"
+      "setup": "`ENABLE_RESPONSE_PII_REDACTION=true`.",
+      "why": "Old release. The 1.13.0 run gave the same numbers."
     },
     "nemo-guardrails-0.25.0": {
       "group": "current",

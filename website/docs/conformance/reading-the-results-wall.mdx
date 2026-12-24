@@ -140,7 +140,7 @@ measured this way, which says nothing either way about how it would do.
 
 ## Ours did not pass either, at first
 
-**Our last run does not pass.** It is of 1.9.1, and our newer releases have not been run yet. 1.9.1 leaks
+**Our last run does not pass.** It is of 1.13.0. That version leaks
 nothing with its response scan on, but it does not give back every value, for the reason below. On the default settings the response scan is off, and values the
 model made up reach the client.
 
@@ -160,7 +160,7 @@ off for the system prompt, and `TOOL_DESCRIPTION_VALUES=restore` for tool descri
 off by default.) With both left off, on this profile those two request sites
 then count as fidelity misses, so a version with that behaviour scores `no-leak-profile-not-met`
 with the response scan on, with nothing leaked and the caller's own turns restored in full. The
-console prints that reason beside the row. The 1.9.1 rows show it.
+console prints that reason beside the row. The 1.13.0 and 1.9.1 rows show it.
 
 **On the default settings it still does not pass.** Response scanning is off unless you turn
 it on, because it changes what callers receive, so in the out-of-the-box run 16 of 16

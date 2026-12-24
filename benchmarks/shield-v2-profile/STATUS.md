@@ -1,14 +1,17 @@
 # LLM-Shield-Proxy v2 profile run -- measured
 
-## Last run: 1.9.1, 2026-12-23
+## Last run: 1.13.0, 2026-12-24
 
-Newer releases of this project have not been run yet.
-
-Image `ghcr.io/ninadphalak/llm-shield-proxy:v1.9.1`
-(`sha256:f511687192110e963774693c181b8564fa85b2f61b018ed72016a1f4f1cbf129`), default settings, and again with
+Image `ghcr.io/ninadphalak/llm-shield-proxy:v1.13.0`
+(`sha256:dfe60125c499e8274be7390c61c637b2c0486247e2a35d86c9a637f59de67103`), default settings, and again with
 `ENABLE_RESPONSE_PII_REDACTION=true`. All four request fields were masked in both. Values from the user message
 and the unknown key came back; values from a system prompt and a tool description do not, on purpose, so neither
-run meets the full profile.
+run meets the full profile. The 1.9.1 run of 2026-12-23 (image
+`sha256:f511687192110e963774693c181b8564fa85b2f61b018ed72016a1f4f1cbf129`) gave the same numbers.
+
+In the first per-field run with the reply scan on, the container could not connect to the stand-in
+provider for one request, so the tool marked the user message as not measured. The per-field run was
+repeated three times, with the same result each time. The first repeat is the published file.
 
 ```bash
 # The stand-in provider sends no `finish_reason`; this completes its stream (port 8798 -> 8799).
@@ -17,7 +20,15 @@ python benchmarks/openai_stream_shim.py &
 docker run -d -p 127.0.0.1:8811:8000 --add-host=host.docker.internal:host-gateway \
   -e UPSTREAM_BASE_URL=http://host.docker.internal:8798 -e VALID_VIRTUAL_KEYS=sk-shield-v2-profile \
   -e OPENAI_API_KEY=sk-dummy-upstream-not-used -e UPSTREAM_API_KEY=sk-dummy-upstream-not-used \
-  -e ENABLE_RESPONSE_PII_REDACTION=true ghcr.io/ninadphalak/llm-shield-proxy:v1.9.1
+  -e ENABLE_RESPONSE_PII_REDACTION=true ghcr.io/ninadphalak/llm-shield-proxy:v1.13.0
+
+export PYTHONPATH=pii-leak-benchmark V2_REQUEST_PATH_REDACTION=configured V2_GATEWAY_TOKEN=sk-shield-v2-profile
+URL=http://127.0.0.1:8811/v1/chat/completions
+python -m pii_leak_benchmark.v2_emitter --validate --only llm-shield-proxy-1.13.0-response-on \
+  --gateway-url $URL --upstream-port 8799 --model capture --out benchmarks/results/v2-response-split
+python benchmarks/request_sites.py --target "LLM-Shield-Proxy 1.13.0, ENABLE_RESPONSE_PII_REDACTION=true" \
+  --gateway-url $URL --upstream-port 8799 --model capture \
+  --out benchmarks/results/request-sites/llm-shield-proxy-1.13.0-response-on.json
 ```
 
 Everything below is about older releases.

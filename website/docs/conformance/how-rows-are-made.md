@@ -12,9 +12,7 @@ row has to do to be fair to the others, so that you can check it did.
 
 ## The rule for a row this project makes
 
-1. **The tool's newest release** on the day of the run. The version is on the row. This project's own
-   rows are the one place where this rule is not met yet. Our last run is of 1.9.1, and our newer
-   releases have not been run.
+1. **The tool's newest release** on the day of the run. The version is on the row.
 2. **The tool's own documented setup for masking personal data.** The guide that setup comes from and
    the exact config file are linked from the
    [results page](./results.md#what-was-run). Only what the test needs is added: the address of the
@@ -79,6 +77,7 @@ made is still open for everyone to read, but the wall does not show it yet.
 
 | Date | Row | Change |
 | :--- | :--- | :--- |
+| 2026-12-24 | LLM-Shield-Proxy | New rows on 1.13.0, released the same day. The numbers are the same as on 1.9.1. It still does not meet the full profile, for the same reason. The 1.9.1 rows stay as an old release. |
 | 2026-12-23 | LiteLLM | Run again on 1.115.0 with the setup in its Presidio guide, and with two variants. The 1.99.0 row stays as an old release. Its run did not record which field of the request the values left in, and its text now says so. |
 | 2026-12-23 | Portkey | The row that ran the PII check without a key is withdrawn from the wall: the feature was not enabled in that run. The new row uses the patterns in Portkey's own PII guide. |
 | 2026-12-23 | Guardrails AI | The row that used this project's patterns is withdrawn from the wall. The new row uses Guardrails AI's own `DetectPII` validator on 0.11.0. |
