@@ -3,10 +3,14 @@
 # Both stages name the base image by digest, so a rebuild starts from the same bytes. The
 # digest is the multi-arch index of the tag beside it. Dependabot (the docker entry in
 # .github/dependabot.yml) updates the tag and the digest together, in both lines.
-# The Python version must be one that the test matrix in ci.yml runs.
+#
+# Python 3.14, not 3.15: onnxruntime, which the local name model (`llm-shield-proxy[ner]`)
+# needs, has no package for Python 3.15 yet, so the extra could not be added to an image
+# built FROM this one. When it has one, move both lines and remove the docker `ignore` in
+# .github/dependabot.yml.
 
 # Stage 1: Build Dependencies
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS builder
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 WORKDIR /build
 
@@ -21,7 +25,7 @@ RUN pip install --no-cache-dir --user ./pii-leak-benchmark && \
     pip install --no-cache-dir --user -r requirements.txt .
 
 # Stage 2: Production Distroless-style Non-Root Runtime
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS runner
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS runner
 
 WORKDIR /app
 

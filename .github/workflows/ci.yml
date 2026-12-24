@@ -30,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.15 is the version the container image runs (Dockerfile).
+        # The oldest and the newest supported Python, and 3.12. The container image runs 3.14
+        # (Dockerfile says why); the container jobs below test it there.
         python-version: ["3.11", "3.12", "3.15"]
 
     # A real Redis server, so RedisVaultStore and the MCP tool pruner are
