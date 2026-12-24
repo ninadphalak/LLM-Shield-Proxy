@@ -96,7 +96,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   - in the last message of the model before it, for a short answer of the user: "What is your
     Social Security number?", then `536228147`. Short is up to 60 characters. Only the sentences that
     ask count ("Your phone plan is active. How many minutes did you use?" asks for no phone number).
-    Not caught: a question that names no kind of number ("What's your number?"), an answer that
+    The heading of a table in the model's message, such as `name,ssn`, can count as a question too, so
+    a number in the next short message of the user may be replaced (`LIMIT = 219886720`).
+    Not caught: a question that names no kind of number ("What's your number?"), a list after a
+    request (`Please provide:`) whose lines have no `-`, `*` or number in front, an answer that
     comes after the model has said something else, the requests of a batch, and a conversation sent
     as one string.
 
