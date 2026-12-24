@@ -21,6 +21,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import Settings, settings
 from llm_shield_proxy.core.policy_file import _LISTS, PolicyFileError, _role_problems, _words, read_policies
 from llm_shield_proxy.core.startup_checks import StartupRefusal, check_before_serving
+from llm_shield_proxy.security.rate_limit import rate_limiter
 from tests.test_policy_file_at_start_up import KEY_ONE, KEY_TWO, _errors, _refusal, policies  # noqa: F401
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
@@ -63,9 +64,11 @@ def _chat(httpx_mock, monkeypatch):
     ],
 )
 def test_a_quoted_value_acts_as_the_same_value_without_quotes(policies, monkeypatch, httpx_mock, role, answers):  # noqa: F811
+    rate_limiter._in_memory_buckets.clear()  # a key's bucket keeps the limits it was made with
     _write(policies, role)
     check_before_serving(settings)
     assert [_chat(httpx_mock, monkeypatch).status_code for _ in answers] == answers
+    rate_limiter._in_memory_buckets.clear()
 
 
 # --- A value of another type -----------------------------------------------------------------
