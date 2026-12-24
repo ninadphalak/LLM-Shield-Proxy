@@ -17,8 +17,8 @@ follow a list of known shapes, so a field a provider adds is restored like the o
   list beside it is dropped (see `logprobs.py`).
 - Every restore draws on one budget, so a reply that repeats one short stand-in cannot grow
   without bound. Past it the budget raises and the caller answers 502. A string that holds no
-  stand-in is passed on as it is, without a call: a long base64 image or audio string is not
-  charged to the budget.
+  stand-in and no Markdown image (whose address is checked) is passed on as it is, without a
+  call: a long base64 image or audio string is not charged to the budget.
 - A reply nested deeper than MAX_REPLY_DEPTH is not walked: `restore_reply` raises
   ReplyTooDeep, and the caller restores the reply's raw text instead, as it does for a reply it
   cannot read as JSON. The depth is checked before any restore, whenever the session holds a
@@ -116,9 +116,10 @@ def check_reply_depth(root: Any) -> None:
 
 
 def _stand_ins(root: Any, vault: Any) -> Optional[Tuple[str, ...]]:
-    """The vault's stand-ins that occur in a string of `root`, or None for a vault that finds
-    its own (STATELESS_CRYPTO): then every string is checked. ReplyTooDeep when `root` nests
-    deeper than MAX_REPLY_DEPTH and the vault holds a value to restore.
+    """The vault's stand-ins that occur in a string of `root`, and the start of a Markdown image,
+    whose address is checked. None for a vault that finds its own (STATELESS_CRYPTO): then every
+    string is checked. ReplyTooDeep when `root` nests deeper than MAX_REPLY_DEPTH and the vault
+    holds a value to restore.
 
     One search of the reply's strings per stand-in, not one per string and stand-in: a reply
     of many short strings (logprobs) in a session with many values stays fast.
@@ -135,6 +136,7 @@ def _stand_ins(root: Any, vault: Any) -> Optional[Tuple[str, ...]]:
             listed = tuple(tokens)
     if not listed:
         return listed  # nothing to restore: the reply is passed on as it is, not read
+    listed += ("![",)
     short, long_strings = _strings_of(root)
     # Short strings are searched as one text (a match across two of them only adds a stand-in
     # to look for, never one less); a long one (an image) is searched where it is, not copied.
@@ -208,7 +210,7 @@ class _Walk:
 
 def restore_reply(root: Any, vault: Any, budget: RestoreBudget, handled: Handled = frozenset()) -> Any:
     """`root` with the caller's values restored in every string, as a new value, or `root`
-    itself when it holds no stand-in.
+    itself when it holds no stand-in and no Markdown image.
 
     `root` itself is not changed. `handled` names places another restorer already restored
     (the text channels of a Gemini or Ollama reply), which are passed on as they are.

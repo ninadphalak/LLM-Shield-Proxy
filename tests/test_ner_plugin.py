@@ -580,6 +580,34 @@ def test_the_provider_never_sees_a_name_the_service_found(proxied, httpx_mock):
     assert "PERSON" in sent
 
 
+@pytest.mark.parametrize("label", ["persName", "PRS", "PS"])
+def test_the_provider_never_sees_a_name_passed_through_with_spacys_label(proxied, httpx_mock, label):
+    upstream: List[Dict[str, Any]] = []
+
+    def names_service(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content)["text"]
+        spans = []
+        for word, kind in (("Ravi Kumar", label), ("Lagos", "placeName")):
+            start = text.find(word)
+            if start >= 0:
+                spans.append({"start": start, "end": start + len(word), "label": kind})
+        return httpx.Response(200, json=spans)
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        upstream.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "c", "choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    httpx_mock.add_callback(names_service, url=PLUGIN_URL, is_reusable=True)
+    httpx_mock.add_callback(provider, url=UPSTREAM)
+
+    response = _chat(proxied, "Ask Ravi Kumar about the audit in Lagos.")
+
+    assert response.status_code == 200, response.text
+    sent = upstream[0]["messages"][0]["content"]
+    assert "Ravi Kumar" not in sent and "PERSON" in sent
+    assert "Lagos" in sent
+
+
 def test_a_request_is_refused_and_not_forwarded_when_the_service_fails(proxied, httpx_mock):
     httpx_mock.add_response(url=PLUGIN_URL, status_code=503, is_reusable=True)
 
@@ -632,8 +660,8 @@ def test_fail_open_still_refuses_when_the_service_fails_again(proxied, httpx_moc
 # --- The spaCy example server -------------------------------------------------------------
 
 
-def test_the_example_server_speaks_the_contract():
-    """examples/integrations/name-model/spacy_server.py, with a stand-in for spaCy."""
+def _example_server():
+    """Load examples/integrations/name-model/spacy_server.py. It imports spaCy only when used."""
     import importlib.util
     from pathlib import Path
 
@@ -642,6 +670,52 @@ def test_the_example_server_speaks_the_contract():
     assert spec and spec.loader
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
+    return example
+
+
+def _fake_spacy(monkeypatch, labels: List[str], ents: List[tuple]) -> None:
+    """Stand in for spaCy: a model with these NER labels that finds these (word, label) entities."""
+    import sys
+    from types import SimpleNamespace
+
+    class Model:
+        pipe_labels = {"ner": labels}
+
+        def __call__(self, text: str) -> Any:
+            found = []
+            for word, label in ents:
+                start = text.index(word)
+                found.append(SimpleNamespace(label_=label, start_char=start, end_char=start + len(word), text=word))
+            return SimpleNamespace(ents=found)
+
+    monkeypatch.setitem(sys.modules, "spacy", SimpleNamespace(load=lambda name, **kwargs: Model()))
+
+
+@pytest.mark.parametrize("label", ["PERSON", "PER", "persName", "PRS", "PS"])
+def test_the_example_server_returns_every_person_label_as_a_person(monkeypatch, capsys, label):
+    _fake_spacy(monkeypatch, [label, "placeName"], [("Jan Kowalski", label), ("Krakowie", "placeName")])
+
+    find_names = _example_server().build_find_names("some_model")
+
+    assert find_names("Jan Kowalski mieszka w Krakowie.") == [
+        {"start": 0, "end": 12, "entity_type": "PERSON", "text": "Jan Kowalski"}
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_the_example_server_warns_when_the_model_has_no_person_label(monkeypatch, capsys):
+    _fake_spacy(monkeypatch, ["ORG", "LOC"], [])
+
+    _example_server().build_find_names("some_model")
+
+    warning = capsys.readouterr().err
+    assert warning.count("\n") == 1
+    assert "WARNING" in warning and "some_model" in warning and "LOC, ORG" in warning
+
+
+def test_the_example_server_speaks_the_contract():
+    """examples/integrations/name-model/spacy_server.py, with a stand-in for spaCy."""
+    example = _example_server()
 
     def find_names(text: str) -> List[Dict[str, Any]]:
         return [dict(span, text=text[span["start"] : span["end"]]) for span in _find(text)]

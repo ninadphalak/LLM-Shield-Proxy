@@ -204,6 +204,24 @@ jobs:
             exit 1
           fi
 
+  envoy-listener:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # The ext_proc listener behind a real Envoy (pinned by digest in the script), with a stub
+    # provider: no real value may reach the provider, whole and streamed replies get their values
+    # back, large, compressed and binary replies arrive intact, and nothing is forwarded when the listener fails, stops during a request or is not there.
+    # Unit tests cannot show what Envoy does with an answer or with a stream that ends.
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build the image
+        run: docker build -t llm-shield-proxy:envoy-check .
+
+      - name: Check the listener behind Envoy
+        run: python3 scripts/verify_envoy.py --image llm-shield-proxy:envoy-check
+
   supply-chain-dry-run:
     name: Supply Chain Dry Run (local registry, nothing published)
     runs-on: ubuntu-latest
