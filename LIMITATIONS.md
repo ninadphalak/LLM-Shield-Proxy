@@ -29,6 +29,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The local name model does not read the inside of an unbroken run of more than 8,192 letters,
   digits, `+`, `/`, `-` and `_`, only its first and last 256 characters. The entropy detector treats
   such a run the same way. It can label only part of a word, and then the rest is sent on.
+- The proxy switches off ONNX Runtime's usage reporting in its own process, when it loads the local
+  name model. If your own code imports `onnxruntime`, or you run 1.12.0 or earlier with the `ner`
+  extra, set `ORT_DISABLE_TELEMETRY=1` in the environment yourself.
 - Name detection in replies (`ENABLE_RESPONSE_PII_REDACTION`) never refuses. In a streamed reply,
   one piece of text is read up to one window of the local name model, and a longer piece logs a
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
