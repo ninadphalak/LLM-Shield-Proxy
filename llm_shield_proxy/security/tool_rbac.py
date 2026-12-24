@@ -68,15 +68,75 @@ class BasePolicyResolver(ABC):
         pass
 
 
+_DENIAL_SECONDS = 5.0  # how long a denial is kept, and the pause between two tries while the source is down
+
+
+def _source_did_not_answer(e: Exception) -> bool:
+    """No connection, a timeout or a 5xx: nothing was said about the key."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code >= 500
+    return isinstance(e, httpx.TransportError)
+
+
 class AbstractCachingPolicyResolver(BasePolicyResolver):
+    """Keeps answers in memory. An entry is ``(policy, refresh after, not used after)``, or without
+    the third value for a denial, which never becomes too old to use.
+
+    By default the two times are the same: an expired policy is not used, the call waits for the
+    source and is denied when the fetch fails. RBAC_MAX_POLICY_AGE_SECONDS above the cache time
+    puts them apart: until the second one the old policy is used while it is fetched again."""
+
     @abstractmethod
     async def _fetch_policy(self, virtual_key: str) -> None:
         """Fetch the policy from the upstream provider and populate the cache."""
         pass
 
-    async def _safe_background_fetch(self, virtual_key: str) -> None:
+    async def _store(self, virtual_key: str, entry: tuple) -> None:
+        async with self._cache_lock:
+            if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
+                self._cache.popitem(last=False)
+            self._cache[virtual_key] = entry
+
+    async def _store_policy(self, virtual_key: str, policy: dict) -> None:
+        now, ttl = time.time(), settings.RBAC_CACHE_TTL_SECONDS
+        await self._store(virtual_key, (policy, now + ttl, now + max(ttl, settings.RBAC_MAX_POLICY_AGE_SECONDS)))
+
+    async def _store_denial(self, virtual_key: str) -> None:
+        policy = {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
+        await self._store(virtual_key, (policy, time.time() + _DENIAL_SECONDS))
+
+    @staticmethod
+    def _may_be_used(entry: tuple) -> bool:
+        return len(entry) < 3 or time.time() <= entry[2]
+
+    async def _fetch_failed(self, virtual_key: str, e: Exception, source: str) -> None:
+        """Deny, unless the source did not answer and the policy in memory may still be used."""
+        async with self._cache_lock:
+            entry = self._cache.get(virtual_key)
+        kept = entry is not None and len(entry) == 3 and self._may_be_used(entry) and _source_did_not_answer(e)
+        details: Dict[str, Any] = {
+            "reason": e.reason if isinstance(e, _NoPolicyInAnswer) else f"{source} fetch failed",
+            "error_type": type(e).__name__,
+        }
+        if kept:
+            details["last_policy_kept"] = True
+        AuditLogger.log_security_event(
+            event_type="rbac_fetch_failure",
+            severity="WARNING",
+            details=details,
+            virtual_key_id=get_virtual_key_id(virtual_key)
+        )
+        if entry is not None and kept:
+            await self._store(virtual_key, (entry[0], max(entry[1], time.time() + _DENIAL_SECONDS), entry[2]))
+        else:
+            await self._store_denial(virtual_key)
+
+    async def _safe_background_fetch(self, virtual_key: str, expired: Optional[tuple] = None) -> None:
+        """Fetch the policy. With ``expired``, only when no other task has replaced that entry meanwhile."""
         lock = await self._inflight_locks.get_lock(virtual_key)
         async with lock:
+            if expired is not None and self._cache.get(virtual_key) is not expired:
+                return
             try:
                 await self._fetch_policy(virtual_key)
             except Exception as e:
@@ -86,33 +146,26 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
                     details={"reason": "Background fetch task crashed", "error_type": type(e).__name__},
                     virtual_key_id=get_virtual_key_id(virtual_key)
                 )
-                policy = {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
-                expiration = time.time() + 5.0
-                async with self._cache_lock:
-                    if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
-                        self._cache.popitem(last=False)
-                    self._cache[virtual_key] = (policy, expiration)
+                await self._store_denial(virtual_key)
 
     async def resolve_policy(self, virtual_key: str) -> dict:
         async with self._cache_lock:
             entry = self._cache.get(virtual_key)
-        now = time.time()
 
-        if entry is not None:
-            policy, expiration = entry
-            if now > expiration:
-                task = asyncio.create_task(self._safe_background_fetch(virtual_key))
+        if entry is not None and self._may_be_used(entry):
+            if time.time() > entry[1]:
+                task = asyncio.create_task(self._safe_background_fetch(virtual_key, entry))
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
-            return policy
+            return entry[0]
 
-        # Cache miss
+        # No entry, or a policy that is too old to use without asking
         lock = await self._inflight_locks.get_lock(virtual_key)
         async with lock:
             async with self._cache_lock:
-                entry = self._cache.get(virtual_key)
-            if entry is not None:
-                return entry[0]
+                before = self._cache.get(virtual_key)
+            if before is not None and before is not entry:  # another call asked while this one waited
+                return before[0]
 
             try:
                 await self._fetch_policy(virtual_key)
@@ -122,7 +175,7 @@ class AbstractCachingPolicyResolver(BasePolicyResolver):
 
             async with self._cache_lock:
                 entry = self._cache.get(virtual_key)
-            if entry is None:
+            if entry is None or entry is before:
                 return {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
             return entry[0]
 
@@ -234,31 +287,13 @@ class OPAPolicyResolver(AbstractCachingPolicyResolver):
             response = await self.http_client.post(
                 self.opa_url,
                 json={"input": {"virtual_key": virtual_key}},
-                timeout=0.05
+                timeout=settings.RBAC_FETCH_TIMEOUT_SECONDS
             )
             response.raise_for_status()
             policy = _policy_from_opa_answer(response.json())
-
-            expiration = time.time() + settings.RBAC_CACHE_TTL_SECONDS
-            async with self._cache_lock:
-                if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
-                    self._cache.popitem(last=False)
-                self._cache[virtual_key] = (policy, expiration)
+            await self._store_policy(virtual_key, policy)
         except Exception as e:
-            # Same handling for an outage and for an answer with no policy: deny, retry soon.
-            reason = e.reason if isinstance(e, _NoPolicyInAnswer) else "OPA fetch failed"
-            AuditLogger.log_security_event(
-                event_type="rbac_fetch_failure",
-                severity="WARNING",
-                details={"reason": reason, "error_type": type(e).__name__},
-                virtual_key_id=get_virtual_key_id(virtual_key)
-            )
-            policy = {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
-            expiration = time.time() + 5.0
-            async with self._cache_lock:
-                if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
-                    self._cache.popitem(last=False)
-                self._cache[virtual_key] = (policy, expiration)
+            await self._fetch_failed(virtual_key, e, "OPA")
 
 
 class VaultPolicyResolver(AbstractCachingPolicyResolver):
@@ -278,7 +313,7 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
             response = await self.http_client.get(
                 f"{self.vault_url}/v1/secret/data/shield/tenant/{quote(virtual_key, safe='')}",
                 headers={"X-Vault-Token": self.vault_token},
-                timeout=0.05
+                timeout=settings.RBAC_FETCH_TIMEOUT_SECONDS
             )
             response.raise_for_status()
             data = response.json()
@@ -290,26 +325,9 @@ class VaultPolicyResolver(AbstractCachingPolicyResolver):
             if not isinstance(policy, dict):
                 raise ValueError("Vault response has no policy object")
             policy = _with_a_known_key(policy, "Vault policy")
-
-            expiration = time.time() + settings.RBAC_CACHE_TTL_SECONDS
-            async with self._cache_lock:
-                if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
-                    self._cache.popitem(last=False)
-                self._cache[virtual_key] = (policy, expiration)
+            await self._store_policy(virtual_key, policy)
         except Exception as e:
-            reason = e.reason if isinstance(e, _NoPolicyInAnswer) else "Vault fetch failed"
-            AuditLogger.log_security_event(
-                event_type="rbac_fetch_failure",
-                severity="WARNING",
-                details={"reason": reason, "error_type": type(e).__name__},
-                virtual_key_id=get_virtual_key_id(virtual_key)
-            )
-            policy = {"allowed_tools": ["_FAIL_CLOSED_"], "blocked_tools": []}
-            expiration = time.time() + 5.0
-            async with self._cache_lock:
-                if len(self._cache) >= self._max_cache_size and virtual_key not in self._cache:
-                    self._cache.popitem(last=False)
-                self._cache[virtual_key] = (policy, expiration)
+            await self._fetch_failed(virtual_key, e, "Vault")
 
 
 class InMemoryPolicyResolver(BasePolicyResolver):

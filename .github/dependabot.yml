@@ -11,6 +11,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # onnxruntime (the `ner` extra) has no package for Python 3.15 yet; see the Dockerfile.
+      # Newer digests of the 3.14 image are still proposed. Remove this when it has one.
+      - dependency-name: "python"
+        versions: [">=3.15"]
 
   # Maintain GitHub Actions workflows (like CodeQL)
   - package-ecosystem: "github-actions"

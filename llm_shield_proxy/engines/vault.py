@@ -223,8 +223,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
         return fake.email()
     if "SSN" in entity_type:
         return fake.ssn()
-    if "PHONE" in entity_type:
-        return fake.phone_number()
+    if "PHONE" in entity_type and (phone := _same_phone("201-202-2020", seed)):
+        return phone  # a plain number, for an original that is not written as one
     if "IP" in entity_type:
         return fake.ipv4()
     if "CREDIT_CARD" in entity_type:
@@ -267,8 +267,7 @@ _KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
 # every prefix of every stand-in in an index: a longer value keeps the stand-in of its type.
 _HEX_SHAPE = re.compile(r"[0-9a-f]{7,64}|[0-9A-F]{7,64}")
 _DIGIT_SHAPE = re.compile(r"[0-9][0-9._/: -]{0,63}")
-# Written as a phone number ("555-0132", "415-555-0132", "1 415 555 0132"): keeps the phone
-# stand-in. So does any original with "+", "(" or ")", which `_DIGIT_SHAPE` does not match.
+# Written as a phone number: "555-0132", "415-555-0132", "1 415 555 0132" (see `_same_phone`).
 _WRITTEN_AS_PHONE = re.compile(r"(?:(?:1[ .-])?\d{3}[ .-])?\d{3}[ .-]\d{4}")
 _SSN_SHAPE = re.compile(r"\d{3}[ -]\d{2}[ -]\d{4}")
 
@@ -326,6 +325,133 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
     return None
 
 
+# Country codes (ITU-T E.164).
+COUNTRY_CODE = re.compile(
+    r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
+)
+_PHONE_CHARACTERS = re.compile(r"[-0-9 +()./\u02d7\u2010-\u2015\u2043\u2212\u30fc]{7,64}")
+_PHONE_EXTENSION = re.compile(r" ?(?:x|ext\.?|extension) ?[0-9]{1,6}\Z", re.IGNORECASE)
+_US_PHONE = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
+# What a drawn number may be: a US number with no service, toll-free or 555 code and no area code
+# that reads as an HTTP status ("404 5550132" is an ordinary number to the detector), a US number
+# without its area code, and any other number.
+_US_DRAW = re.compile(r"(?!20|4[012]|50)[2-9](?!([0-9])\1)[0-8][0-9](?!555)[2-9](?!11)[0-9]{6}")
+_US_LOCAL_DRAW = re.compile(r"(?!555)[2-9](?!11)[0-9]{6}")
+_OTHER_DRAW = re.compile(r"[1-9][0-9]*")
+_SERVICE_NUMBER = re.compile(r"(?<![0-9])(?:[2-9]11|112|999|555)(?![0-9])")
+
+
+def _phone_form(original: str) -> Optional[Tuple[str, int]]:
+    """How a phone number is written, and how many digits of it are the country code (with "00").
+
+    None for a number with no sign of a phone, such as a build number. An extension, a leading
+    JSON escape and a bracket without its pair (the detector can take one of two) are left out:
+    a model rewrites or drops them, and a changed stand-in is not restored.
+    """
+    form = _PHONE_EXTENSION.sub("", _LEADING_JSON_ESCAPES.sub("", original))
+    form = re.sub(r"\s", " ", form)
+    if form.count("(") > form.count(")"):
+        form = form.replace("(", "", 1)
+    elif form.count(")") > form.count("("):
+        form = "".join(form.rsplit(")", 1))
+    digits = re.sub(r"[^0-9]", "", form)
+    if len(digits) < 7 or not _PHONE_CHARACTERS.fullmatch(form):
+        return None
+    start = 0 if form[0] == "+" else 2 if digits.startswith("00") else None
+    code = COUNTRY_CODE.match(digits, start) if start is not None else None
+    if code is None and digits[0] != "0" and "+" not in form:
+        # "1-415-555-0132", "91 98765 43210", "49 151 50211750"
+        code = COUNTRY_CODE.match(form)
+        if code and not (
+            (_US_PHONE.fullmatch(digits) and len(digits) == 11)
+            or (form[code.end()] in " -" and len(digits) - code.end() in (10, 11))
+        ):
+            code = None
+    if (
+        code
+        or re.match(r"0[1-9]", digits)
+        or _US_PHONE.fullmatch(digits)
+        or _WRITTEN_AS_PHONE.fullmatch(form)
+        or not _DIGIT_SHAPE.fullmatch(form)
+    ):
+        return form, code.end() if code else 0
+    return None
+
+
+# The country codes by length, for the draw of another one.
+_COUNTRY_CODES = {
+    length: tuple(str(n) for n in range(10 ** (length - 1), 10**length) if COUNTRY_CODE.fullmatch(str(n))) for length in (1, 2, 3)
+}
+# How a number of 11 digits in one run may start. With no "+" or groups, the detector reads only
+# a US number or a mobile number of a few countries as a phone.
+_RUN_OF_ELEVEN = ("1", "336", "346")
+_TRUNK_IN_BRACKETS = re.compile(r"\+?[0-9]+[ -]?\(0\)")
+_UK_MOBILE_GROUPS = re.compile(r"0[0-9]{4} [0-9]{6}")
+
+
+def _phone_prefix(form: str, digits: str, code: int, rng: random.Random) -> str:
+    """The first digits of a stand-in, drawn from how the number is written and not from its digits.
+
+    Only zeros of the notation stay: "00" before a country code, the trunk 0 of a national number
+    and "(0)". The country code is another real one of the same length.
+    """
+    if code:
+        if len(digits) == 11 and form.isdigit():
+            return rng.choice(_RUN_OF_ELEVEN)
+        zeros = "00" if form[0] != "+" and digits.startswith("00") else ""
+        prefix = zeros + rng.choice(_COUNTRY_CODES[code - len(zeros)])
+        return prefix + "0" if _TRUNK_IN_BRACKETS.match(form) else prefix
+    if _UK_MOBILE_GROUPS.fullmatch(form):
+        return "07"  # five and six digits: the detector knows this form only with 07, so all get it
+    return "0" if digits[0] == "0" else ""
+
+
+def _kept_prefix(digits: str, code: int) -> str:
+    """The first digits of the caller's number that stay with PHONE_STAND_IN_KEEPS_PREFIX: the
+    country code and, outside the US and Canada, the 0 before the number and one national digit."""
+    national = digits[code:]
+    if (len(national) == 10 and digits[:code].lstrip("0") in ("", "1") and national[0] in "23456789") or (
+        len(national) == 7 and not code and national[0] != "0"
+    ):
+        return digits[:code]
+    kept = code + 1 if national[0] == "0" else code
+    return digits[: kept + 1] if kept and digits[kept] != "0" else digits[:kept]
+
+
+def _same_phone(original: str, seed: int) -> Optional[str]:
+    """Another phone number written as `original` is, or None when that is not a phone number.
+
+    "(415) 555-0132" gets "(xxx) xxx-xxxx". Every digit is drawn (see `_phone_prefix`), unless
+    PHONE_STAND_IN_KEEPS_PREFIX is on. Then the country code, the 0 before a national number and,
+    outside the US and Canada, the digit after them stay.
+    """
+    written = _phone_form(original)
+    if written is None:
+        return None
+    form, code = written
+    digits = re.sub(r"[^0-9]", "", form)
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    for _ in range(64):
+        prefix = _kept_prefix(digits, code) if settings.PHONE_STAND_IN_KEEPS_PREFIX else _phone_prefix(form, digits, code, rng)
+        size = len(digits) - len(prefix)
+        if size == 10 and prefix.lstrip("0") in ("", "1", "7") and prefix != "0":
+            allowed = _US_DRAW
+        elif size == 7 and not prefix:
+            allowed = _US_LOCAL_DRAW
+        else:
+            allowed = _OTHER_DRAW
+        drawn = f"{rng.randrange(10**size):0{size}d}"
+        if allowed.fullmatch(drawn):
+            drawn = prefix + drawn
+            left = iter(drawn)
+            candidate = re.sub(r"[0-9]", lambda _: next(left), form)
+            if candidate != form and not (
+                _looks_like_card(drawn) or _SSN_SHAPE.fullmatch(candidate) or _SERVICE_NUMBER.search(candidate)
+            ):
+                return candidate
+    return None
+
+
 # A public draw comes within a few tries. Past this many, the stand-in is built in a
 # range that is public by construction (see _public_ip_stand_in).
 _PUBLIC_IP_DRAWS = 16
@@ -358,11 +484,14 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     """The synthetic stand-in for `original`: an IPv6 address gets an IPv6 address, so a
     reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
     a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
-    as an AWS key id or a build number as a phone number."""
+    as an AWS key id or a build number as a phone number. A phone number is written as the
+    original is (see `_same_phone`)."""
     if entity_type == "IP_ADDRESS" and is_public_ip(_LEADING_JSON_ESCAPES.sub("", original)):
         return _public_ip_stand_in(fake, ipv6=":" in original)
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
+    if entity_type == "PHONE" and (phone := _same_phone(original, seed)):
+        return phone
     shape = _KEPT_SHAPE.get(entity_type)
     if shape:
         shaped = _same_shape(original, seed, shape)
@@ -424,6 +553,10 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
         # a tagged token instead.
         drawn_digits = re.sub(r"\D", "", drawn)
         value_digits = re.sub(r"\D", "", value)
+        if entity_type == "PHONE" and (written := _phone_form(original)):
+            # Both have the "00" of the notation, or the country code that a setting keeps.
+            same = written[1] if settings.PHONE_STAND_IN_KEEPS_PREFIX else 2 if written[1] and value_digits[:2] == "00" else 0
+            value_digits, drawn_digits = value_digits[same:], drawn_digits[same:]
         return any(value_digits[i : i + 4] in drawn_digits for i in range(len(value_digits) - 3))
     return False
 
@@ -1136,7 +1269,9 @@ class Vault:
                         if more and match_end == length:
                             stop = pos
                             break
-                        original += "" if text[match_end : match_end + 1].strip() == "" else " "
+                        # At the end of the text, or of the JSON string, nothing goes on after it.
+                        after = text[match_end : match_end + 1]
+                        original += "" if not after.strip() or (after == '"' and self.json_text) else " "
 
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)

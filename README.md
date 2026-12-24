@@ -8,6 +8,16 @@
 
 **Replace the personal data and secrets it detects before a request reaches your LLM provider.**
 
+```text
+Your app sent:           Write to Jane Doe at jane.doe@example.com
+The provider received:   Write to Jane Doe at cynthiajohnson@example.com
+Your app got back:       The provider read: Write to Jane Doe at jane.doe@example.com
+```
+
+Jane Doe is still there, because names need a name model or a name service. To see this on your machine with no key, run
+`pip install llm-shield-proxy` and `llm-shield-proxy demo --text "Write to Jane Doe at jane.doe@example.com"`.
+A stub provider that repeats what it receives stands in for the real one. The made-up address differs from run to run.
+
 LLM-Shield-Proxy is a self-hosted, Apache 2.0 HTTP proxy. It replaces the card numbers, emails,
 phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a request leaves
 your network. It then puts the real values back into the reply, streamed or not, before your
@@ -15,11 +25,17 @@ application sees it. Your app keeps the OpenAI or Anthropic SDK and changes only
 the key it sends. Detection is not complete: read [Know the limits](#know-the-limits) before you
 rely on it.
 
+**Names of people are not replaced unless you configure a
+[name model or a name service](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).**
+
 ## Quick start
 
-Start the proxy with your provider's key, then point the SDK at it.
+Start the proxy with your provider's key, then point the SDK at it. With these commands, names of
+people reach the provider as written; to replace them,
+[set up name detection](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).
 On Windows PowerShell, write each `docker` command on one line without the `\`; the
 [docs quick start](website/docs/proxy.md#without-docker) has PowerShell commands for running without Docker.
+Already on LiteLLM, Open WebUI or n8n? [Use it with the tools you have](website/docs/use-with-your-tools.md).
 
 **OpenAI**
 
@@ -149,7 +165,8 @@ recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain a
 than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
 invalid configuration, proxy is starting WITHOUT this guardrail: Unsupported guardrail:
 llm_shield_proxy`, starts, and every request reaches the provider unredacted. Check that this line is
-absent from the startup log.
+absent from the startup log. The guardrail also does not cover LiteLLM's Gemini-native routes:
+see [which routes it covers](website/docs/features/litellm-integration.md#turn-it-on).
 
 ## Architecture
 
@@ -265,6 +282,9 @@ Read these before you rely on it:
   (`ENABLE_TIER3_ONNX_NER` and `ONNX_MODEL_PATH`) or a name-detection service you run
   (`NER_PLUGIN_URL`). That service receives request text before it is redacted, so it must run
   inside your network.
+- A model can rewrite a stand-in, and then you may not get your value back. In the default mode the
+  reply can show a realistic value that is not yours. See
+  [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
 - Passwords are found inside URLs (`scheme://user:password@host`) and after a label such as
   `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
   as "my password is hunter2", is not found.

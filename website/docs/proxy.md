@@ -18,6 +18,9 @@ model provider, and puts the original values back into the reply, streamed or no
 application sees it. Your application keeps the OpenAI or Anthropic SDK and changes only the base
 URL and the key it sends.
 
+Names of people are not replaced unless you configure a
+[name model or a name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
+
 This is the supported path. On every pull request, CI runs the commands below with both SDKs and a
 stand-in for the provider. [What is tested, and how](what-is-tested.md) lists the other ways to run
 the proxy and how each one is tested.

@@ -12,6 +12,22 @@ the provider unredacted. [Step 4](#step-4-is-it-on) shows how to tell, and
 
 ## Turn it on
 
+**Check which routes your clients call.** On LiteLLM releases up to the time of writing, the
+built-in `llm_shield_proxy` guardrail covers these routes:
+
+- `/v1/chat/completions`
+- `/v1/completions`
+- `/v1/responses`
+- `/v1/messages`
+
+It does not cover the Gemini-native `generateContent` and `streamGenerateContent` requests. Their
+text reaches the provider as written, even with the guardrail on. For those, use one of the
+covered routes. Or put LLM Shield Proxy in front of LiteLLM: set it as the client's base URL and
+set `UPSTREAM_BASE_URL` to LiteLLM, as in the [LiteLLM recipe](../litellm-ollama-recipe.md).
+
+On LiteLLM pass-through routes, such as `/gemini/...` and `/vertex_ai/...`, a reply is not
+restored. A Gemini-format request sent there is not redacted either.
+
 ### Step 1: start the Shield
 
 Use llm-shield-proxy 1.9.1 or later. Earlier versions send a value that comes right after a

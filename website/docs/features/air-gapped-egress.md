@@ -5,6 +5,8 @@ directly to a public provider.
 
 In this mode, the supported upstream path targets the configured internal egress gateway rather than a public provider URL. Enforce and verify the boundary with network policy, DNS, firewall telemetry, and tests for telemetry, updates, model downloads, and error paths.
 
+The proxy switches off the usage reporting of the ONNX Runtime that the [local name model](data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md#usage-reporting-in-onnx-runtime) uses.
+
 ## Inner Workings & Topology
 
 The intended topology isolates the proxy from direct internet routes; deployment controls should enforce and test that property:

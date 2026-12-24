@@ -1012,6 +1012,18 @@ class Settings(BaseSettings):
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
+    PHONE_STAND_IN_KEEPS_PREFIX: bool = Field(
+        default=False,
+        description=(
+            "Which digits of a phone number stay in its synthetic stand-in. False (default): none; "
+            "the stand-in has the groups, separators, brackets and '+' of the number, and every "
+            "digit is drawn, the country code too. True keeps the country code and, outside the "
+            "US and Canada, the 0 before a national number and one national digit, so the provider "
+            "sees the country and often whether it is a mobile number; in a few countries that "
+            "digit is the whole area code (+33 1, +81 3, +61 2, +353 1). Settable per role in "
+            "policies.yaml; no request header sets it."
+        ),
+    )
     ENABLE_TIER2_ENTROPY: bool = Field(
         default=True, description="Enable Tier 2 Shannon Entropy detection for unformatted high-entropy secrets"
     )
@@ -1426,7 +1438,19 @@ class Settings(BaseSettings):
     POLICIES_FILE_PATH: str = Field(default="policies.yaml", description="Path to RBAC policies file")
     POLICIES_RELOAD_INTERVAL_SECONDS: int = Field(default=5, description="Interval to check the policies file, config.yaml and .env")
     OPA_URL: Optional[str] = Field(default=None, description="Enterprise OPA server URL for RBAC")
-    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="TTL for stale-while-revalidate RBAC cache")
+    RBAC_CACHE_TTL_SECONDS: int = Field(default=300, description="How long a tool policy from OPA or Vault is used before it is asked for again")
+    RBAC_FETCH_TIMEOUT_SECONDS: float = Field(
+        default=0.5, gt=0, le=60, description="How long the proxy waits for OPA or Vault to answer with a key's tool policy."
+    )
+    RBAC_MAX_POLICY_AGE_SECONDS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "0 fails closed: a policy older than RBAC_CACHE_TTL_SECONDS is used only after OPA or Vault gave it again. "
+            "A higher value keeps the last policy up to this age while they do not answer, so tools taken away "
+            "during an outage stay usable that long. A value below RBAC_CACHE_TTL_SECONDS counts as 0."
+        ),
+    )
     MCP_EMPTY_ALLOWLIST_MODE: Literal["DENY_ALL", "BLOCKLIST_ONLY"] = Field(
         default="DENY_ALL",
         description=(
