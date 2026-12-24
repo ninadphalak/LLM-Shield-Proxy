@@ -77,7 +77,7 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | Clean texts with a finding | 6 of 129 | 11 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
 | Median time per text | 0.224 ms | 8.571 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
-Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
+Times are in-process and are not end-to-end latency. The rows were not all timed on one machine, so do not compare their times.
 
 ## What was run
 

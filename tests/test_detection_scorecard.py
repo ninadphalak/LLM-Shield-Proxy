@@ -139,6 +139,33 @@ def test_one_flipped_value_is_within_the_drift_allowed_for_a_model_based_tool():
     assert scorecard.allowed_drift(2311) == 0.01
 
 
+def _timed_run(ms: float, host=None, findings=None) -> dict:
+    environment = {"python": "3.12.0", **({"host": host} if host else {})}
+    return {
+        "tool": "presidio", "name": "Presidio", "version": "1", "packages": {}, "corpus_sha256": "x",
+        "environment": environment, "median_ms_per_record": ms, "findings": findings or {},
+    }
+
+
+def test_the_middle_run_is_kept_whole_with_the_times_of_all():
+    runs = [_timed_run(ms, "a laptop") for ms in (9.0, 5.0, 6.0)]
+    assert scorecard.middle_run(runs) == {**runs[2], "median_ms_of_each_run": [9.0, 5.0, 6.0]}
+    with pytest.raises(SystemExit):
+        scorecard.middle_run(runs[:2])
+    with pytest.raises(SystemExit):
+        scorecard.middle_run([*runs[:2], _timed_run(7.0, "a laptop", {"r": [[0, 1, "EMAIL", 1.0]]})])
+    with pytest.raises(SystemExit):
+        scorecard.middle_run([*runs[:2], _timed_run(7.0, "a server")])
+
+
+def test_times_are_called_comparable_only_when_every_row_names_the_same_machine():
+    same = scorecard.times_note([_timed_run(1.0, "a laptop"), _timed_run(2.0, "a laptop")])
+    assert "same machine, one tool at a time: a laptop." in same
+    for other in (_timed_run(2.0, "a server"), _timed_run(2.0)):
+        assert "do not compare their times" in scorecard.times_note([_timed_run(1.0, "a laptop"), other])
+    assert "do not compare their times" in scorecard.times_note([_timed_run(1.0), _timed_run(2.0)])
+
+
 def _result_with(caught: int, labeled: int = 68) -> dict:
     metrics = {
         "recall": {"AWS_ACCESS_KEY": {"labeled": labeled, "caught": caught, "partial": 0}},
