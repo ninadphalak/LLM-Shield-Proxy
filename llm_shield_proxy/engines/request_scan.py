@@ -331,7 +331,7 @@ def _fail_open_text(payload: Any, vault: Any) -> Optional[bytes]:
     except (ScanBudgetExceeded, VaultEntryLimitExceeded):
         raise
     except Exception as exc:  # noqa: BLE001
-        if isinstance(exc, session_vaults.STORE_ERRORS):
+        if isinstance(exc, session_vaults.store_errors()):
             raise  # the caller answers 503: the store failed, not the scan
         return None
 
@@ -345,7 +345,7 @@ def _fail_open_fallback(
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
     except VaultEntryLimitExceeded as limit_error:
         raise vault_limit_refusal(limit_error) from None
-    except session_vaults.STORE_ERRORS as store_error:
+    except session_vaults.store_errors() as store_error:
         raise store_failure_refusal(store_error, client_format) from None
     if fallback is None:
         raise _dlp_failure()
@@ -449,7 +449,7 @@ def _scan_post_object(
         logger.warning("Request body could not be inspected (%s)", type(error).__name__)
         raise _uninspectable() from None
     except Exception as error:  # noqa: BLE001
-        if isinstance(error, session_vaults.STORE_ERRORS):
+        if isinstance(error, session_vaults.store_errors()):
             # A new value could not be claimed in the session store: 503 in both modes.
             raise store_failure_refusal(error, client_format) from None
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
@@ -548,7 +548,7 @@ def _scan_json_value(
         logger.warning("Request body could not be inspected (%s)", type(error).__name__)
         raise _uninspectable() from None
     except Exception as error:  # noqa: BLE001
-        if isinstance(error, session_vaults.STORE_ERRORS):
+        if isinstance(error, session_vaults.store_errors()):
             raise store_failure_refusal(error, client_format) from None
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             logger.error("PII Engine failure (FAIL_CLOSED): %s", type(error).__name__)
@@ -583,7 +583,7 @@ def _scan_text_body(
         raise budget_refusal(budget_error, virtual_key_id, request_id) from None
     except VaultEntryLimitExceeded as limit_error:
         raise vault_limit_refusal(limit_error) from None
-    except session_vaults.STORE_ERRORS as store_error:
+    except session_vaults.store_errors() as store_error:
         raise store_failure_refusal(store_error, client_format) from None
     except Exception:  # noqa: BLE001
         raise _dlp_failure() from None
@@ -674,7 +674,7 @@ def _scan_ext_proc_body(
     except Exception as error:  # noqa: BLE001
         # Type name only: the message of an error raised by the walk can quote the body.
         logger.error("Failed to redact request payload: %s", type(error).__name__)
-        if isinstance(error, session_vaults.STORE_ERRORS):
+        if isinstance(error, session_vaults.store_errors()):
             raise store_failure_refusal(error, "openai") from None
         raise _dlp_failure() from None
     return ScannedRequest(
