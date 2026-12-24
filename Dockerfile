@@ -3,6 +3,7 @@
 # Both stages name the base image by digest, so a rebuild starts from the same bytes. The
 # digest is the multi-arch index of the tag beside it. Dependabot (the docker entry in
 # .github/dependabot.yml) updates the tag and the digest together, in both lines.
+# The Python version must be one that the test matrix in ci.yml runs.
 #
 # Python 3.14, not 3.15: onnxruntime, which the local name model (`llm-shield-proxy[ner]`)
 # needs, has no package for Python 3.15 yet, so the extra could not be added to an image
