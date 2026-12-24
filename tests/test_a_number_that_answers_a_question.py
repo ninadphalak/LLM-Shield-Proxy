@@ -92,6 +92,35 @@ def test_other_answers_are_sent_unchanged(question, answer, httpx_mock):
     assert _sent("/v1/chat/completions", _chat(question, answer), httpx_mock)["messages"][2]["content"] == answer
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Please provide:\n1. Full name\n2. SSN\n3. Date of birth",
+        "Please provide:\n\n1. **Full name**\n2. **SSN**\n3. **Date of birth**\n\nThanks!",
+        "I need these:\n  9. Full name\n  10. SSN\n  11. Date of birth",
+        "Can you send me the following?\nPlease include:\n1. Full name.\n2. SSN.\n3. Date of birth.",
+        "\u00bfPuede enviarme estos datos?:\n1. Nombre\n2. N\u00famero de tel\u00e9fono\n3. Fecha de nacimiento",
+        "Please provide: \n1. Nombre\n2. N\u00famero de tel\u00e9fono\n3. Fecha de nacimiento",
+    ],
+)
+def test_an_item_of_a_numbered_list_asks(message, httpx_mock):
+    sent = _sent("/v1/chat/completions", _chat(message, f"Ana Lopez, {A_NUMBER}"), httpx_mock)["messages"]
+    assert A_NUMBER not in sent[2]["content"] and sent[1]["content"] == message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Your phone runs version 2. How many units did you sell?",
+        "Your phone is on step 2.\nHow many units did you sell?",
+        "Your phone is set up.\n1. Open the report\n2. Read the total\n\nWhat does it say?",
+        "Please check:\n1. The report\n2. The total\n\nYour phone plan is active.",
+    ],
+)
+def test_a_number_before_a_full_stop_is_no_question(message, httpx_mock):
+    assert _sent("/v1/chat/completions", _chat(message, "1204500"), httpx_mock)["messages"][2]["content"] == "1204500"
+
+
 def test_only_the_message_right_before_counts(httpx_mock):
     body = _chat("What is your SSN?", "Why do you need it?")
     body["messages"] += [{"role": "assistant", "content": "Never mind. How many units?"}, {"role": "user", "content": "1204500"}]
