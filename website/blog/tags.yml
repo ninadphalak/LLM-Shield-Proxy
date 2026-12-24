@@ -6,3 +6,15 @@ soc-2:
   label: SOC 2
   permalink: /soc-2
   description: Evidence and controls for a SOC 2 examination
+coding-agents:
+  label: Coding agents
+  permalink: /coding-agents
+  description: Running coding agents without sending your keys to the model provider
+security-review:
+  label: Security review
+  permalink: /security-review
+  description: Answering questions from a customer's security team
+gdpr:
+  label: GDPR
+  permalink: /gdpr
+  description: Recording and testing what personal data a feature sends
