@@ -1584,9 +1584,10 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             re.compile(
                 # The boundary is checked after the "+", so the scan skips ahead to each "+".
                 r"\+" + _INTL_PHONE_LEFT_BOUNDARY + r"(?=(?:[ ()]{0,3}" + _DASH + r"?\d){8,15}(?!\d))[1-9]\d{0,3}"
-                + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6}"
-                # The last group of a mobile number can be longer: "+49 151 50211750".
-                + r"(?:(?: |" + _DASH + r")\d{7,8})?"
+                # "+49 151 50211750": 7 or 8 digits only as the second and last group. After a
+                # longer number they are another value: "+65 6123 4567 20250522".
+                + r"(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,4}\)?(?: |" + _DASH + r")\d{7,8}(?!\d)"
+                + r"|(?:(?: |" + _DASH + r")(?:\(0\))?\(?\d{1,6}\)?){1,6})"
                 + r"(?:" + _PHONE_EXTENSION + r")?"
                 + _ASCII_RIGHT_BOUNDARY
             ),

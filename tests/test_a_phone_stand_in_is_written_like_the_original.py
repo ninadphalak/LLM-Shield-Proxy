@@ -92,6 +92,20 @@ def test_the_stand_in_has_the_form_of_the_number_and_comes_back(number, form, st
     assert got == text
 
 
+@pytest.mark.parametrize("other", ["20250522", "88213456", "6123456"], ids=["date", "order number", "second number"])
+@pytest.mark.parametrize("number", ["+65 6123 4567", "+49 30 445137", "+1 415-555-0132", "+33 1 42 68 53 07"])
+def test_a_number_after_a_complete_phone_number_is_a_value_of_its_own(number, other):
+    """A reply that names only the phone number still gets it back."""
+    vault = Vault(session_id="phone-and-number", synthetic=True)
+    text = f"Maria {number} {other} open"
+    sent = pii_engine.redact_text(text, vault)
+
+    assert number in vault.original_to_token and not any(other in v for v in vault.original_to_token if v != other)
+    phone = vault.original_to_token[number]
+    assert phone in sent and vault.rehydrate(f"Her phone is {phone}.") == f"Her phone is {number}."
+    assert vault.rehydrate(sent) == text
+
+
 @pytest.mark.parametrize("number", ["415-555-2671x204", "(415) 555-2671 ext. 204", "+44 20 7946 0958 ext 12"])
 def test_a_number_with_an_extension_gets_a_stand_in_without_one(number, httpx_mock):
     text = f"Please call me at {number} tomorrow."
