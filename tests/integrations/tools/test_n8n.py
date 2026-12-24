@@ -24,6 +24,13 @@ COMPOSE = REPO_ROOT / "examples" / "integrations" / "n8n" / "docker-compose.yml"
 FOLDER = Path(__file__).parent
 
 
+def execution_result(output: str) -> dict:
+    """The JSON document that `n8n execute` printed. n8n writes log lines to the same stream,
+    before it and after it, for example when its task runner registers late."""
+    start = 0 if output.startswith("{") else output.index("\n{") + 1
+    return json.JSONDecoder().raw_decode(output, start)[0]
+
+
 @pytest.fixture(scope="module")
 def n8n(tmp_path_factory):
     log = tmp_path_factory.mktemp("stub")
@@ -71,7 +78,7 @@ def test_n8n_shows_the_real_value_and_the_provider_gets_a_stand_in(n8n, workflow
     log.unlink(missing_ok=True)
     run("import:workflow", f"--input=/recipe/{workflow}.json")
     output = run("execute", f"--id={workflow.replace('-', '')}", "--rawOutput")
-    result = json.loads(output[output.index("{") :])
+    result = execution_result(output)
     answer = json.dumps(result["data"]["resultData"]["runData"]["Ask"][0]["data"]["main"])
     assert EMAIL in answer
 
