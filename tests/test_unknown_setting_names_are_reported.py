@@ -125,7 +125,7 @@ def test_a_failed_scan_never_raises(caplog, monkeypatch):
     assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
 
 
-def test_the_process_environment_is_not_scanned(tmp_path, caplog, monkeypatch):
+def test_an_unrelated_name_in_the_environment_is_not_reported(tmp_path, caplog, monkeypatch):
     monkeypatch.setenv("SOME_UNRELATED_TOOL_SETTING", SECRET)
     env = _write(tmp_path, ".env", "MAX_RETRIES=0\n")
     assert _warnings(caplog, monkeypatch, env) == []

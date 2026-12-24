@@ -456,3 +456,27 @@ def test_without_a_policies_file_the_start_line_is_as_before(monkeypatch, caplog
     monkeypatch.setattr(settings, "_flattened_policies", {})
     monkeypatch.setattr(settings, "_policies_loaded", False)
     assert "the startup resolver policy has no allowed_tools entries" in _start_lines(caplog)
+
+
+def test_the_start_does_not_warn_about_tools_where_nothing_sets_mcp_up(load, monkeypatch, caplog):
+    """No MCP server and no tool rules: that every tool is refused is no news to a chat proxy."""
+    monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", "DENY_ALL")
+    monkeypatch.delenv("UPSTREAM_MCP_BASE_URL")
+    load({KEY: {"RATE_LIMIT_RPM": 60}})
+    assert _start_lines(caplog) == ""
+    monkeypatch.setattr(settings, "_flattened_policies", {})
+    monkeypatch.setattr(settings, "_policies_loaded", False)
+    assert _start_lines(caplog) == ""
+    assert asyncio.run(warn_if_mcp_policy_is_empty_at_startup(app)) == (
+        "and no tool rules; a call that names its own server is refused"
+    )
+    monkeypatch.setattr(vault_module.vault_store, "async_client", FakeRedisServer().async_client(), raising=False)
+    monkeypatch.delattr(app.state, "mcp_rbac_state", raising=False)
+    assert asyncio.run(warn_if_mcp_policy_is_empty_at_startup(app)) == (
+        "and no tool rules; a call that names its own server is refused, unless Redis holds a tool policy for the key"
+    )
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", "http://mcp.test")
+    assert "the startup resolver policy has no allowed_tools entries" in _start_lines(caplog)
+    monkeypatch.delenv("UPSTREAM_MCP_BASE_URL")
+    monkeypatch.setattr(settings, "MCP_EMPTY_ALLOWLIST_MODE", "BLOCKLIST_ONLY")
+    assert "SECURITY RISK" in _start_lines(caplog)
