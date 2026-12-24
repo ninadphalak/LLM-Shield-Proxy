@@ -5,6 +5,8 @@ sidebar_label: All releases
 description: Release notes for each LLM-Shield-Proxy release from 1.8.0 on, with migration notes for releases that change behaviour.
 ---
 
+import {SubscribeSection} from '@site/src/components/SecurityList';
+
 # Release notes
 
 Each proxy release from 1.8.0 on has a page here. It says who must act, what changed,
@@ -56,3 +58,5 @@ To move from an older version to the newest, see [Upgrading](../upgrading.md).
 Earlier releases are listed on
 [GitHub Releases](https://github.com/ninadphalak/LLM-Shield-Proxy/releases). To hear about new
 releases, see [Security announcements](../security-announcements.md).
+
+<SubscribeSection />

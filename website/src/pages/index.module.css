@@ -38,6 +38,12 @@
   margin-bottom: 1rem;
 }
 
+.subscribe {
+  display: flex;
+  justify-content: center;
+  padding-bottom: 3.5rem;
+}
+
 .alt {
   background: #11161d;
   border-top: 1px solid #21262d;
