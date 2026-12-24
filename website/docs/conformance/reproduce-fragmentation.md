@@ -59,8 +59,9 @@ while it lasts.
 
 The workflow installs exactly what Track 1 below installs, on Python 3.12, and runs the
 same two commands. The pinned Presidio image is started on the runner with Docker. This
-repository's own CI also runs Track 1 on every push, on three operating systems and two
-Python versions ([details below](#this-runs-in-ci-too)).
+repository's own CI also runs Track 1 on two Python versions: on Linux and Windows for every
+pull request, and also on macOS for `main`, releases, nightly and manual runs
+([details below](#this-runs-in-ci-too)).
 
 ## Run it on your machine
 
@@ -273,7 +274,7 @@ Use `selfcheck`. It answers one question - *does my deployment leak?* - and it d
 you to record a vendor claim, because there is no vendor to cite when the gateway is yours.
 
 ```bash
-pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.8.0#subdirectory=pii-leak-benchmark"
+pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0#subdirectory=pii-leak-benchmark"
 
 # Establish the floor FIRST. No gateway at all: this must report LEAK.
 pii-leak-benchmark selfcheck --target-base-url capture://self
@@ -488,8 +489,9 @@ Both files are byte-identical to the copies under the `v2-evidence-round-8` tag
 
 The `fragmentation-reproduction` job in
 [`.github/workflows/benchmark.yml`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/benchmark.yml)
-runs exactly the command in step 3 on Ubuntu, macOS and Windows, on Python 3.11 and 3.12,
-and uploads the regenerated reports.
+runs exactly the command in step 3, on Python 3.11 and 3.12, and uploads the regenerated
+reports. Pull requests run it on Ubuntu and Windows. Runs for `main`, releases, nightly and
+manual runs also run it on macOS.
 
 All six reproduced at commit `46f4c6d`
 ([run 34897865803](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/runs/34897865803)).

@@ -11,8 +11,7 @@ deployment HIPAA compliant. The [HIPAA page](/docs/compliance/hipaa) says what t
 cannot support.
 
 Dates of birth, postal addresses and name detection through `NER_PLUGIN_URL` need 1.13.0 or
-later. If `pip index versions llm-shield-proxy` does not list 1.13.0 yet, build the image from
-this repository, as the Presidio compose file in step 2 does.
+later.
 
 ## 1. Put it in the request path
 
@@ -35,6 +34,10 @@ guardrails:
 
 An older LiteLLM starts with this config and sends every request unredacted. Check the startup
 log as [Running behind LiteLLM](/docs/features/litellm-integration) describes.
+
+The guardrail does not cover every LiteLLM route. On releases up to the time of writing,
+Gemini-native `generateContent` and `streamGenerateContent` requests reach the provider as
+written. See [which routes it covers](/docs/features/litellm-integration#turn-it-on).
 
 ## 2. Turn on name detection
 

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-shield-proxy"
-version = "1.12.0"
-description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
+version = "1.13.0"
+description = "Self-hosted proxy that masks the personal data (PII) and secrets it detects in LLM API calls and restores them in the reply."
 # The description is README.md with its relative links made absolute; setup.py does that.
 dynamic = ["readme"]
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
@@ -25,20 +25,29 @@ keywords = [
     "llm",
     "pii",
     "redaction",
+    "data-masking",
+    "anonymization",
     "privacy",
-    "proxy",
-    "fastapi",
-    "streaming",
-    "soc2",
-    "hipaa"
+    "llm-proxy",
+    "llm-gateway",
+    "openai",
+    "anthropic",
+    "litellm",
+    "guardrails",
+    "secrets",
+    "self-hosted"
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Topic :: Internet :: Proxy Servers",
     "Topic :: Security",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
@@ -171,8 +180,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ninadphalak/LLM-Shield-Proxy"
+Homepage = "https://llmshieldproxy.com"
+Documentation = "https://llmshieldproxy.com/docs/proxy/"
 Repository = "https://github.com/ninadphalak/LLM-Shield-Proxy"
+"Release notes" = "https://llmshieldproxy.com/docs/releases/"
+"Known limits" = "https://llmshieldproxy.com/docs/limitations/"
 "Bug Tracker" = "https://github.com/ninadphalak/LLM-Shield-Proxy/issues"
 
 [project.scripts]
@@ -205,7 +217,7 @@ ignore = [
 # independently of the gateway. It is not listed here on purpose -- the measurer and
 # the measured must not be forced to move together.
 [tool.bumpversion]
-current_version = "1.12.0"
+current_version = "1.13.0"
 commit = true
 tag = true
 
@@ -241,7 +253,7 @@ typeCheckingMode = "standard"
 # the LOCAL interpreter's stdlib under 3.11 rules, so a dev on 3.14 got an error out of
 # `string/templatelib.py` -- a file nobody here wrote. Unpinned, each environment checks
 # itself: 3.14 locally, whatever CI installs in CI. Version-floor compatibility is
-# covered by the test matrix, which actually runs on 3.11, 3.12 and 3.15.
+# covered by the test matrix, which actually runs on 3.11, 3.12, 3.14 and 3.15.
 
 # `pii-leak-benchmark` is a SEPARATE distribution in this repo, installed with its own
 # `pip install ./pii-leak-benchmark`. Point the analyzer at its source so the

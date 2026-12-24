@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pii-leak-benchmark"
-version = "0.8.0"
+version = "0.9.0"
 description = "Measure whether an LLM gateway sends raw personal data to its upstream, and whether it restores it in the response."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -61,7 +61,8 @@ validate = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ninadphalak/LLM-Shield-Proxy"
+Homepage = "https://llmshieldproxy.com/docs/conformance/"
+Documentation = "https://llmshieldproxy.com/docs/conformance/ci/"
 Repository = "https://github.com/ninadphalak/LLM-Shield-Proxy"
 Specification = "https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/spec/v1.0.0"
 "Submit a result" = "https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/website/docs/conformance/submitting.md"

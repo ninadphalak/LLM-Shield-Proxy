@@ -3,7 +3,13 @@ import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {hasPublishedArticle, readAdopters, readArticles, securityListFormAction} from './scripts/site-fields.mjs';
+import {
+  hiddenArticles,
+  publishingDay,
+  readAdopters,
+  readArticles,
+  securityListFormAction,
+} from './scripts/site-fields.mjs';
 
 /**
  * The security announcement list's signup form posts to this URL. Empty means the list is not
@@ -22,13 +28,20 @@ const SECURITY_LIST_FORM_URL = 'https://buttondown.com/api/emails/embed-subscrib
 const adopters = readAdopters(readFileSync(join(__dirname, '..', 'ADOPTERS.md'), 'utf8'));
 
 /**
- * The articles live in `blog/`, apart from the product docs, and are served under /articles. The
- * links to that page appear only when it has something to list: a production build leaves drafts
- * out, while `npm start` shows them.
+ * The articles live in `blog/`, apart from the product docs, and are served under /articles.
+ *
+ * An article is published on the date in its file name. A production build leaves out every
+ * article with a later date. `deploy-docs.yml` builds and deploys the site once a day, so the
+ * article appears on its day with no further step. `draft: true` hides an article whatever its
+ * date. `npm start` shows them all. The day is counted in UTC. To see the site as it will be on
+ * another day, run `ARTICLES_AS_OF=2027-01-05 npm run build`.
+ *
+ * The links to /articles appear only when that page has something to list.
  */
 const articles = readArticles(join(__dirname, 'blog'));
-const showArticles =
-  process.env.NODE_ENV === 'development' ? articles.length > 0 : hasPublishedArticle(articles);
+const articlesDay = publishingDay(process.env.ARTICLES_AS_OF);
+const hidden = process.env.NODE_ENV === 'development' ? [] : hiddenArticles(articles, articlesDay);
+const showArticles = articles.length > hidden.length;
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -103,6 +116,10 @@ const config: Config = {
         blog: {
           path: 'blog',
           routeBasePath: 'articles',
+          // Not `exclude`: the options are part of the site's public script, so a list of names there
+          // would announce the hidden articles. A function is not written to it.
+          processBlogPosts: async ({blogPosts}) =>
+            blogPosts.filter(({metadata}) => !hidden.some(({file}) => metadata.source === `@site/blog/${file}`)),
           blogTitle: 'Articles',
           blogDescription:
             'Practical guides on personal data, secrets and audits when an application calls an LLM API. Each is checked against the code or a public source.',

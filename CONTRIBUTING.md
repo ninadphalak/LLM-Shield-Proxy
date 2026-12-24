@@ -152,8 +152,8 @@ page:
   Check that open and click tracking are still off before sending.
 
 The email list runs on Buttondown. Its signup URL is set in two places that a test keeps equal:
-`SECURITY_LIST_FORM_URL` in `website/docusaurus.config.ts` (the form on the site) and
+`SECURITY_LIST_FORM_URL` in `website/docusaurus.config.ts` (every form on the site) and
 `SECURITY_LIST_SIGNUP_URL` in `llm_shield_proxy/cli.py` (`llm-shield-proxy subscribe`). Both hold
-the list's form action URL. If both are set to `''`, the signup is off: the page shows only
-the routes that need no signup, and the command prints them. The site build refuses
+the list's form action URL. If both are set to `''`, the signup is off: the site shows no
+form, only the routes that need no signup, and the command prints them. The site build refuses
 a value that is not an `https://` URL. The command takes effect from the next release.
