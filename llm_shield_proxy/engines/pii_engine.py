@@ -3798,8 +3798,9 @@ class PIIEngine:
 
         path = settings.ONNX_MODEL_PATH
         try:
-            import onnxruntime as ort  # type: ignore
             from tokenizers import Tokenizer  # type: ignore
+
+            ort = onnx_names.import_runtime()
 
             session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
             tokenizer = Tokenizer.from_file(os.path.join(os.path.dirname(path), "tokenizer.json"))

@@ -8,6 +8,16 @@
 
 **Replace the personal data and secrets it detects before a request reaches your LLM provider.**
 
+```text
+Your app sent:           Write to Jane Doe at jane.doe@example.com
+The provider received:   Write to Jane Doe at cynthiajohnson@example.com
+Your app got back:       The provider read: Write to Jane Doe at jane.doe@example.com
+```
+
+Jane Doe is still there, because names need a name model or a name service. To see this on your machine with no key, run
+`pip install llm-shield-proxy` and `llm-shield-proxy demo --text "Write to Jane Doe at jane.doe@example.com"`.
+A stub provider that repeats what it receives stands in for the real one. The made-up address differs from run to run.
+
 LLM-Shield-Proxy is a self-hosted, Apache 2.0 HTTP proxy. It replaces the card numbers, emails,
 phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a request leaves
 your network. It then puts the real values back into the reply, streamed or not, before your
@@ -25,6 +35,7 @@ people reach the provider as written; to replace them,
 [set up name detection](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).
 On Windows PowerShell, write each `docker` command on one line without the `\`; the
 [docs quick start](website/docs/proxy.md#without-docker) has PowerShell commands for running without Docker.
+Already on LiteLLM, Open WebUI or n8n? [Use it with the tools you have](website/docs/use-with-your-tools.md).
 
 **OpenAI**
 

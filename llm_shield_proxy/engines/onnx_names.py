@@ -15,8 +15,12 @@ and the answer says that it was not read to its end.
 
 from __future__ import annotations
 
+import logging
+import os
 import unicodedata
 from typing import Any, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 Offsets = Tuple[int, int]
 
@@ -29,6 +33,30 @@ OVERLAP_TOKENS = 64
 _PART_CHARS = 16_384
 # Shared by two parts that meet inside a word. Longer than any name.
 _SHARED_CHARS = 512
+
+
+# ONNX Runtime 1.29 and later reports usage data over the network unless this is set.
+_TELEMETRY_OFF = "ORT_DISABLE_TELEMETRY"
+
+
+def import_runtime() -> Any:
+    """The onnxruntime module, with its usage reporting off. The proxy imports it only here.
+
+    The library reads the variable once, while it is imported, so it is set before the import.
+    The call after the import covers a process that had already imported the library, and the
+    Windows builds that do not read the variable.
+    """
+    asked = os.environ.get(_TELEMETRY_OFF, "").strip()
+    if asked and asked.lower() not in ("1", "true", "yes", "on", "y"):  # the values the library takes as "off"
+        logger.warning("%s asks for ONNX Runtime usage reporting. The proxy keeps it off.", _TELEMETRY_OFF)
+    os.environ[_TELEMETRY_OFF] = "1"
+
+    import onnxruntime  # type: ignore
+
+    disable = getattr(onnxruntime, "disable_telemetry_events", None)
+    if disable is not None:
+        disable()
+    return onnxruntime
 
 
 def window_size(session: Any, tokenizer: Any) -> int:
