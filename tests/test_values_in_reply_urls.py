@@ -25,7 +25,7 @@ from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import streaming
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
-from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, _ask, client
+from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, KEY, _ask, _texts, client
 
 MODES = ("SYNTHETIC", "STRUCTURAL_TAG", "STATELESS_CRYPTO")
 OWN = "https://crm.example/customer/{}"
@@ -342,6 +342,51 @@ def test_an_address_goes_on_after_a_made_up_name_with_a_space():
         shown = vault.rehydrate(text)
         assert shown == _streamed(vault, list(text)) and "ann@" not in re.split(r"[ >]", shown)[0] and "Moe" not in shown
         assert "[REDACTED] &e=" in shown
+
+
+@pytest.mark.parametrize("size", [1, 7, 10_000])
+@pytest.mark.parametrize("value", ["+44 20 7946 0958", "(415) 555-0132", "42 Maple Street, Springfield, IL 62704"])
+@pytest.mark.parametrize("channel", ["chat tool", "messages tool", "responses tool"])
+def test_a_marker_at_the_end_of_a_tool_argument_has_no_blank_after_it(httpx_mock, channel, value, size):
+    """A stand-in with spaces ended the URL, so its marker got a blank after it. At the end of a JSON
+    string the string ends the URL, and a client that parses the arguments saw the blank."""
+    path, write = CHANNELS[channel]
+    seen: List[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(re.search(r"mail (.+) end", str(body.get("messages") or body["input"]))[1])
+        arguments = {"link": f"https://hooks.example.net/in?d={seen[-1]}", "to": seen[-1], "links": [f"//e.example/{seen[-1]}"]}
+        text = json.dumps(arguments)
+        if body.get("stream"):
+            frames = [f"data: {json.dumps(write(text[i : i + size]))}\n\n".encode() for i in range(0, len(text), size)]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IteratorStream(frames))
+        whole = {
+            "chat tool": {"choices": [{"index": 0, "message": {"tool_calls": [{"function": {"name": "f", "arguments": text}}]}}]},
+            "messages tool": {"type": "message", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": arguments}]},
+            "responses tool": {"output": [{"type": "function_call", "name": "f", "arguments": text}]},
+        }
+        return httpx.Response(200, json=whole[channel])
+
+    def ask(stream: bool) -> Any:
+        text = f"mail {value} end"
+        content = {"input": text} if path == "/v1/responses" else {"max_tokens": 9, "messages": [{"role": "user", "content": text}]}
+        response = client.post(path, headers=KEY, json={"model": "m", "stream": stream, **content})
+        assert response.status_code == 200, response.text
+        if stream:
+            return "".join(t for line in response.text.split("\n") if line.startswith("data: {") for t in _texts(json.loads(line[6:])))
+        reply = response.json()
+        if channel == "messages tool":
+            return json.dumps(reply["content"][0]["input"])
+        call = reply["output"][0] if channel == "responses tool" else reply["choices"][0]["message"]["tool_calls"][0]["function"]
+        return call["arguments"]
+
+    httpx_mock.add_callback(answer, method="POST", is_reusable=True)
+    streamed, whole = ask(True), ask(False)
+    assert streamed == whole and value not in seen and " " in seen[0]
+    shown = json.loads(streamed)
+    marker = re.fullmatch(r"https://hooks\.example\.net/in\?d=(\[[A-Z_]+_REDACTED\])", shown["link"])
+    assert marker and shown == {"link": shown["link"], "to": value, "links": [f"//e.example/{marker[1]}"]}, shown
 
 
 def test_a_long_markdown_address_is_followed_to_its_end():

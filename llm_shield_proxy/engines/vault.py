@@ -1269,7 +1269,9 @@ class Vault:
                         if more and match_end == length:
                             stop = pos
                             break
-                        original += "" if text[match_end : match_end + 1].strip() == "" else " "
+                        # At the end of the text, or of the JSON string, nothing goes on after it.
+                        after = text[match_end : match_end + 1]
+                        original += "" if not after.strip() or (after == '"' and self.json_text) else " "
 
             if max_output_bytes is not None:
                 projected_characters = out_len - len(token) + len(original)
