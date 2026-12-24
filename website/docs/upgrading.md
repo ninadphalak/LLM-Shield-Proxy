@@ -81,7 +81,7 @@ Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade)
 - The MCP tool rules of the policies file now apply on `/v1/mcp`. Read `allowed_tools`, `blocked_tools`, `allowed_resources` and the egress keys of your roles before you upgrade.
 - With OPA or Vault, the proxy waits `RBAC_FETCH_TIMEOUT_SECONDS` (default `0.5`) for an answer. By default an expired tool policy is asked for again before it is used, and a call with no answer is denied. `RBAC_MAX_POLICY_AGE_SECONDS` (default `0`, fail closed) can keep the last policy during an outage. MCP servers now get `Accept: application/json, text/event-stream`.
 - With `ENABLE_RESPONSE_PII_REDACTION=true`, a number or hash that the request sent as written now stays in the reply, and a marker in the place of a JSON number is a string.
-- New sessions get different phone stand-ins, written like the number. `PHONE_STAND_IN_KEEPS_PREFIX` (default off) keeps the country code and one national digit.
+- New sessions get different phone stand-ins, written like the number. `PHONE_STAND_IN_KEEPS_PREFIX` (default off) keeps the country code and, outside the US and Canada, one national digit.
 - A replaced value inside a reply's URL now shows a placeholder. No setting. A value that a label gave away is now replaced wherever it appears in the request and session.
 - Envoy `ext_proc`: keep `failure_mode_allow: false` and `response_header_mode: SEND`. An error in the listener is now a `500`.
 - The agent loop breaker counts only answered agent steps. A call that times out is sent once. The provider's CORS headers are no longer passed on: list your browser origins in `CORS_ALLOWED_ORIGINS`.
