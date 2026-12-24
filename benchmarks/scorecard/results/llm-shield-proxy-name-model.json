@@ -3,11 +3,11 @@
  "corpus_sha256": "320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b",
  "corpus_version": "1",
  "environment": {
-  "machine": "x86_64",
-  "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-  "python": "3.12.16"
+  "machine": "AMD64",
+  "platform": "Windows-11",
+  "python": "3.12.3"
  },
- "median_ms_per_record": 4.776,
+ "median_ms_per_record": 8.571,
  "name": "LLM-Shield-Proxy",
  "packages": {
   "onnxruntime": "1.32.0",
@@ -187,7 +187,7 @@
    }
   }
  ],
- "version": "1.12.0 plus unreleased changes on main",
+ "version": "1.13.0",
  "findings": {
   "aws_access_key-0-0": [[25, 45, "AWS_API_KEY", 1.0]],
   "aws_access_key-0-1": [[25, 45, "AWS_API_KEY", 1.0]],
@@ -671,12 +671,12 @@
   "labeled_password-5-7": [[17, 36, "SECRET_KEY", 1.0]],
   "labeled_password-5-8": [[17, 28, "SECRET_KEY", 1.0]],
   "labeled_password-5-9": [[17, 28, "SECRET_KEY", 1.0]],
-  "mixed-0-0": [[20, 32, "PERSON", 1.0], [34, 64, "EMAIL", 1.0], [66, 82, "PHONE", 1.0], [89, 108, "CREDIT_CARD", 1.0]],
+  "mixed-0-0": [[20, 32, "PERSON", 1.0], [34, 64, "EMAIL", 1.0], [66, 81, "PHONE", 1.0], [89, 108, "CREDIT_CARD", 1.0]],
   "mixed-0-1": [[20, 32, "PERSON", 1.0], [34, 57, "EMAIL", 1.0], [59, 71, "PHONE", 1.0], [79, 95, "CREDIT_CARD", 1.0]],
-  "mixed-0-2": [[20, 35, "PERSON", 1.0], [37, 70, "EMAIL", 1.0], [72, 88, "PHONE", 1.0], [95, 114, "CREDIT_CARD", 1.0]],
+  "mixed-0-2": [[20, 35, "PERSON", 1.0], [37, 70, "EMAIL", 1.0], [72, 87, "PHONE", 1.0], [95, 114, "CREDIT_CARD", 1.0]],
   "mixed-0-3": [[20, 33, "PERSON", 1.0], [35, 58, "EMAIL", 1.0], [60, 72, "PHONE", 1.0], [80, 99, "CREDIT_CARD", 1.0]],
   "mixed-0-4": [[20, 39, "PERSON", 1.0], [41, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 99, "CREDIT_CARD", 1.0]],
-  "mixed-0-5": [[20, 39, "PERSON", 1.0], [41, 66, "EMAIL", 1.0], [68, 85, "PHONE", 1.0], [92, 111, "CREDIT_CARD", 1.0]],
+  "mixed-0-5": [[20, 39, "PERSON", 1.0], [41, 66, "EMAIL", 1.0], [68, 84, "PHONE", 1.0], [92, 111, "CREDIT_CARD", 1.0]],
   "mixed-0-6": [[20, 34, "PERSON", 1.0], [36, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 102, "CREDIT_CARD", 1.0]],
   "mixed-0-7": [[20, 33, "PERSON", 1.0], [35, 60, "EMAIL", 1.0], [62, 76, "PHONE", 1.0], [84, 103, "CREDIT_CARD", 1.0]],
   "mixed-1-0": [[20, 33, "PERSON", 1.0], [39, 50, "SSN", 1.0], [70, 92, "IBAN", 1.0]],

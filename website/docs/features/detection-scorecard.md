@@ -58,7 +58,7 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | Kind of finding | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Email address | 94.6% (141/149) | 94.6% (141/149) | 100.0% (120/120) | 100.0% (120/120) | 87.7% (157/179) |
-| Phone number | 98.0% (96/98) | 99.0% (96/97) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
+| Phone number | 99.0% (96/97) | 99.0% (96/97) | 97.9% (92/94) | 97.3% (36/37) | 97.8% (135/138) |
 | Person's name | none found | 78.2% (104/133) | 95.4% (124/130) | 95.4% (124/130) | 100.0% (160/160) |
 | US Social Security number | 100.0% (45/45) | 100.0% (45/45) | 87.2% (68/78) | 100.0% (58/58) | 100.0% (58/58) |
 | Payment card number | 94.4% (68/72) | 94.4% (68/72) | 100.0% (65/65) | 100.0% (65/65) | 98.6% (72/73) |
@@ -73,16 +73,16 @@ Secrets are one row, because the tools divide them up differently. LLM Guard, fo
 | | LLM-Shield-Proxy (default) | LLM-Shield-Proxy (name model on) | Presidio (every finding) | Presidio (score 0.5 or more) | LLM Guard (default) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Recall, all values | 88.8% | 97.9% | 55.4% | 49.2% | 77.1% |
-| Precision, all findings | 98.5% | 96.3% | 91.3% | 96.6% | 95.1% |
-| Clean texts with a finding | 7 of 129 | 11 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
-| Median time per text | 0.185 ms | 4.776 ms | 5.377 ms | 5.377 ms | 126.13 ms |
+| Precision, all findings | 98.6% | 96.3% | 91.3% | 96.6% | 95.1% |
+| Clean texts with a finding | 6 of 129 | 11 of 129 | 37 of 129 | 13 of 129 | 35 of 129 |
+| Median time per text | 0.224 ms | 8.571 ms | 5.377 ms | 5.377 ms | 126.13 ms |
 
 Times are in-process, on the machines listed below, and only roughly comparable. They are not end-to-end latency.
 
 ## What was run
 
-- **LLM-Shield-Proxy 1.12.0 plus unreleased changes on main.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.13.18 on Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39. These figures include changes on the main branch that are not in a release yet, so the latest released package can score lower.
-- **LLM-Shield-Proxy 1.12.0 plus unreleased changes on main.** Default settings with the Tier 3 name model on (ENABLE_TIER3_ONNX_NER=true, ONNX_MODEL_PATH set): Xenova/distilbert-base-multilingual-cased-ner-hrl (quantized ONNX, revision c2a4dbf). The model is not shipped with the proxy. Python 3.12.16 on Linux-7.0.0-1024-azure-x86_64-with-glibc2.43. These figures include changes on the main branch that are not in a release yet, so the latest released package can score lower.
+- **LLM-Shield-Proxy 1.13.0.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.12.3 on Windows-11.
+- **LLM-Shield-Proxy 1.13.0.** Default settings with the Tier 3 name model on (ENABLE_TIER3_ONNX_NER=true, ONNX_MODEL_PATH set): Xenova/distilbert-base-multilingual-cased-ner-hrl (quantized ONNX, revision c2a4dbf). The model is not shipped with the proxy. Python 3.12.3 on Windows-11.
 - **Microsoft Presidio Analyzer 2.2.366.** AnalyzerEngine() with its default recognizers and spaCy 3.8.21 en_core_web_lg, English. Two readings of the same run: every finding (the engine's default threshold is 0) and findings scored 0.5 or more. Python 3.13.18 on Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39.
 - **LLM Guard 0.3.16.** The Anonymize input scanner with its defaults (Presidio plus its default transformer name model, its own entity list and threshold) and the Secrets input scanner with its defaults (detect-secrets plugins), both run on CPU. Python 3.11.18 on Linux-7.0.0-1020-azure-x86_64-with-glibc2.43.
 
