@@ -53,11 +53,12 @@ def main() -> None:
         action="store_true",
         help="Enable auto-reload for development",
     )
+    log_levels = ["critical", "error", "warning", "info", "debug", "trace"]
     parser.add_argument(
         "--log-level",
         type=str,
         default=settings.LOG_LEVEL.lower(),
-        choices=["critical", "error", "warning", "info", "debug", "trace"],
+        choices=log_levels,
         help=f"Logging level (default: {settings.LOG_LEVEL.lower()})",
     )
     parser.add_argument(
@@ -92,6 +93,14 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if args.log_level not in log_levels:  # LOG_LEVEL: argparse checks the option only
+        words = ", ".join(f"'{level}'" for level in log_levels[:-1])
+        print(
+            f"Setting LOG_LEVEL is not valid: Input should be {words} or '{log_levels[-1]}'. "
+            "Fix LOG_LEVEL in the environment or the .env file, or unset it to use the default.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     kwargs = {
         "host": args.host,

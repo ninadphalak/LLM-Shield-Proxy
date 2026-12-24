@@ -167,7 +167,7 @@ def test_summary_names_the_replica_count_without_redis(no_redis, monkeypatch):
 def test_summary_says_redis_and_never_shows_its_url(no_redis, monkeypatch):
     monkeypatch.setattr(settings, "REDIS_URL", REDIS_WITH_PASSWORD)
     summary = startup_summary(settings, pii_engine)
-    assert _store_line(summary) == "  Session store: Redis, shared by the processes that use it"
+    assert _store_line(summary) == "  Session store: Redis, shared by the processes that use it (connection not checked at start)"
     assert "redis-token" not in summary and "cache.internal" not in summary
     # The summary's last line stays the settings files line (the docs say so).
     assert summary.splitlines()[-1].startswith("  Settings files read:")

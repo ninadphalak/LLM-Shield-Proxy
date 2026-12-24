@@ -12,6 +12,9 @@ The following core security features can be overridden on a per-role basis:
 
 1. **`ENABLE_CANARY_TRIPWIRE`** (boolean)
    - Injects a unique cryptographic marker into the system prompt. If this marker appears in the LLM output, it provides a heuristic signal for prompt extraction.
+   - In a role, `true` also needs a token: set `CANARY_TOKEN`, in the role or in the proxy's settings,
+     unless the proxy's own `ENABLE_CANARY_TRIPWIRE` is on. With no token it does nothing, and the start
+     logs a warning.
 
 2. **`ENABLE_BLAST_RADIUS_LIMITS`** (boolean)
    - Monitors the total count of sensitive entities (e.g., SSNs, credit cards) detected in a single session. Reaching the threshold severs the connection.
@@ -20,7 +23,12 @@ The following core security features can be overridden on a per-role basis:
    - Extracts token usage statistics from the LLM provider's response and attributes them to the assigned role/tenant for cost tracking.
 
 4. **`ENABLE_TIER3_ONNX_NER`** (boolean)
-   - Enables the local ONNX named-entity recognition model for contextual PII detection. 
+   - In a role, only `false` changes anything: it turns name detection off for that role. `true`
+     does not turn it on. Names are detected only when the proxy itself has a
+     [local model](features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md) or a
+     [name service](features/data-protection-pii-redaction/bring-your-own-name-model.md)
+     (`NER_PLUGIN_URL`), set up in the proxy's settings for every role. The start logs a warning when a
+     role has `true` and the proxy detects no names.
 
 5. **`payload_skip_keys`** (list of strings)
    - JSON keys this role's traffic carries that redaction must not walk or rewrite.
@@ -84,16 +92,31 @@ as `ALLOWLIST_ONLY` (with nothing after the colon it acts as `DEFAULT_BLOCK`, th
 A setting that is read only when the proxy starts, such as `PORT` or `REDIS_URL`, has no effect in
 a role.
 
+## Client Keys and Roles
+
+A client key has to pass two checks. These hold with the default settings.
+
+1. The key must be listed in `VALID_VIRTUAL_KEYS`. A key that is only in `policies.yaml` gets
+   `HTTP 401` with `Invalid Proxy API Key. Send a key listed in the proxy's VALID_VIRTUAL_KEYS setting.`
+2. When a policies file is in force, the key needs a role. A key that is in `VALID_VIRTUAL_KEYS`,
+   not under `virtual_keys`, and with no `default_role`, gets `HTTP 403` with the message
+   `Unauthorized virtual key`.
+
+To fix the 403, map the key to a role under `virtual_keys`, or set `default_role`.
+
 ## Example `policies.yaml` Template
+
+The two keys in this template must also be in the proxy's `VALID_VIRTUAL_KEYS`, for example
+`VALID_VIRTUAL_KEYS=vk-prod-finance-001,vk-dev-sandbox-001`.
 
 ```yaml
 # 1. Role Definitions
 roles:
   strict_compliance_role:
-    ENABLE_CANARY_TRIPWIRE: true
     ENABLE_BLAST_RADIUS_LIMITS: true
     ENABLE_FINOPS_METERING: true
-    ENABLE_TIER3_ONNX_NER: true
+    # Names are detected only if the proxy has a local name model or NER_PLUGIN_URL
+    # configured outside this file; a role cannot turn that on.
     MAX_PAYLOAD_SIZE_BYTES: 204800
     RATE_LIMIT_RPM: 60
     # This tenant posts base64 frames in a field of their own. Skipping it keeps the
@@ -120,6 +143,10 @@ virtual_keys:
 # Uncomment to apply a role to unmapped keys instead of blocking them.
 # default_role: "strict_compliance_role"
 ```
+
+To have names detected, first set up a
+[local model](features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md) or a
+[name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
 
 ## Start-Up Checks
 

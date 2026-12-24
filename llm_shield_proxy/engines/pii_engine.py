@@ -2317,13 +2317,33 @@ def _cells(line: str, joint: str) -> List[Tuple[int, int]]:
     return cells
 
 
+def _number_columns(line: str, cells: List[Tuple[int, int]], nine: bool) -> Set[int]:
+    """Which `cells` of `line` are the heading of a column of phone, identity, account or card numbers."""
+    return {
+        at
+        for at, (first, last) in enumerate(cells)
+        if last - first <= _MAX_HEADING_CHARS
+        and _says_a_number(line[first:last], nine)
+        and _HOLDS_A_VALUE.search(line[first:last]) is None
+    }
+
+
+def _is_labels(line: str, cells: List[Tuple[int, int]]) -> bool:
+    """Whether a row inside a table can be the headings of the next one: no cell is a number, and
+    none is empty but the first and the last (a column of row numbers, the edges of a Markdown row)."""
+    names = [line[first:last].strip(' "\r') for first, last in cells]
+    return all(names[1:-1]) and all(any(map(str.isalpha, name)) or not any(map(str.isdigit, name)) for name in names)
+
+
 def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int, int]]:
     """The parts of `text` under a heading that names a phone, identity, account or card number, in
     text order. `places`: where a word of one can be. `nine`: for a number of nine digits.
 
     A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
     after it, or a short line of its own over the number that starts the next line (with a colon at its
-    end: over the first number of the next line). A table ends where the number of cells changes. Its rows are not read as headings again, so each line is read once.
+    end: over the first number of the next line). A table ends where the number of cells changes. A row
+    of labels before that is read as the heading of the next table. It may also be a row of the same
+    table ("Cy,none,call back"), so it adds its columns and takes none away. Each line is read once.
     """
     found: List[Tuple[int, int]] = []
     done = 0  # the text before this is read
@@ -2340,13 +2360,7 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
         line = text[line_start:line_end]
         joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
         heading = _cells(line, joint)
-        columns = [
-            at
-            for at, (first, last) in enumerate(heading)
-            if last - first <= _MAX_HEADING_CHARS
-            and _says_a_number(line[first:last], nine)
-            and _HOLDS_A_VALUE.search(line[first:last]) is None
-        ]
+        columns = _number_columns(line, heading, nine)
         blank_line = False
         number_line = _NAMED_NUMBER_LINE if line.rstrip().endswith(":") else _NUMBER_LINE
         while columns and done < len(text):
@@ -2367,7 +2381,10 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
                 cells = _cells(row, joint)
                 if len(cells) != len(heading):
                     break
-                found += [(done + cells[at][0], done + cells[at][1]) for at in columns]
+                at_place = bisect.bisect_left(places, done)
+                if at_place < len(places) and places[at_place] < row_end and _is_labels(row, cells):
+                    columns |= _number_columns(row, cells, nine)
+                found += [(done + cells[at][0], done + cells[at][1]) for at in sorted(columns)]
             done = row_end + 1
     return found
 
@@ -2382,7 +2399,8 @@ _SEVEN_DIGITS = re.compile(r"(?:\d\D*){7}")
 _MAX_QUESTION_CHARS = 2_000
 
 
-_SENTENCE = re.compile(r".+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
+# A list number at the start of a line ("2. SSN") ends no sentence.
+_SENTENCE = re.compile(r"(?m:^[ \t]*[0-9]{1,2}\.[ \t]+)?.+?(?:[.!?\uff1f](?=\s|\Z)|\n|\Z)")
 _REQUEST = re.compile(
     r"(?i)\b(?:(?<!not )(?<!n't )need(?:ed)?|please|provide|enter|confirm|share|(?:send|give|tell) (?:me|us)|missing|required|"
     r"(?:do not|don't) have)\b"

@@ -1,0 +1,20 @@
+# Used by test_n8n.py on top of examples/integrations/n8n/docker-compose.yml: a stub provider in
+# the place of the real one, and the workflows to run.
+services:
+  stub:
+    image: python:3.12-slim
+    command: python -u /stub/recipe_harness.py --host 0.0.0.0 --port 9100 --log /log/requests.jsonl
+    volumes:
+      - ${RECIPE_HARNESS:?}:/stub/recipe_harness.py:ro
+      - ${RECIPE_LOG:?}:/log
+
+  llm-shield:
+    depends_on:
+      - stub
+
+  n8n:
+    environment:
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+    volumes:
+      - ./n8n:/recipe:ro

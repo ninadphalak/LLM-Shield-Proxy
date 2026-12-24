@@ -6,7 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "llm-shield-proxy"
 version = "1.12.0"
 description = "Streaming privacy gateway for configurable PII transformation and OpenAI-compatible proxy traffic."
-readme = "README.md"
+# The description is README.md with its relative links made absolute; setup.py does that.
+dynamic = ["readme"]
 # The floor is what CI tests (the `test-and-lint` matrix in ci.yml), and a test holds the
 # two equal. 1.6.8 claimed 3.9: on 3.9 the Settings class failed to import (a `|` union
 # evaluated by pydantic) and on 3.10 every request answered 400, because `asyncio.timeout`
@@ -83,12 +84,11 @@ dependencies = [
     # it. The wheel-only test now drives a REQUEST rather than only importing the app,
     # because an import-time check cannot reach a lazily imported module.
     "PyJWT>=2.13.0",
-    # Not optional in practice: security/tool_rbac.py imports redis.asyncio at module
-    # scope and api/main.py imports tool_rbac, so `pip install llm-shield-proxy`
-    # followed by `llm-shield-proxy --host ...` died with ModuleNotFoundError on a
-    # stock install. requirements.txt has always had it, which is why the container
-    # and CI never saw this; tests/ootb/test_pypi_cli.py now imports the ASGI app from
-    # a wheel-only virtualenv so the gap cannot reopen.
+    # Needed as soon as REDIS_URL is set, and imported only then (engines/vault.py):
+    # tests/test_redis_is_loaded_only_when_configured.py. Always installed, so that
+    # setting REDIS_URL on a stock install works. tests/ootb/test_pypi_cli.py imports
+    # every module from a wheel-only virtualenv, middleware/mcp_pruner.py included,
+    # which imports redis at module scope.
     "redis>=5.0.0",
     "opentelemetry-api>=1.20.0",
     "opentelemetry-sdk>=1.20.0",

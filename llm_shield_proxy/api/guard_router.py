@@ -529,7 +529,7 @@ async def guard_redact(
             limit_error.limit,
         )
         return _error(413, vault_entry_limit_message(limit_error.limit), "vault_entry_limit_exceeded")
-    except session_vaults.STORE_ERRORS as store_error:
+    except session_vaults.store_errors() as store_error:
         # The session store failed while new values were claimed in it: the same 503 as a
         # store that fails at load, in both failure modes. Type name only in the log.
         logger.error("guard.redact: session store failed (%s)", type(store_error).__name__)
