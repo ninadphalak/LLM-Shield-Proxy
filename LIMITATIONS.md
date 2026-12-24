@@ -215,7 +215,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   an OpenAI tool call, a known number is replaced like any other, and the text stays valid JSON. In the
   same text a password, key, date or address of 8 characters or more is replaced also when it
   is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
-  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time.
+  body with `"jsonrpc": "2.0"` on a provider route is read one string at a time. The text
+  inside an attached base64 file is not such other text: a password with no label there is sent,
+  also when a label elsewhere in the same request gives it away.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
   birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
@@ -253,8 +255,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   word. A stand-in that holds a digit, an `@` or a `_` (a card, a phone number, an e-mail address, a
   key) stays when an ASCII letter, a digit `0` to `9` or `_` touches it. A stand-in that is a plain
   word (a name) stays also beside a Latin letter with an accent or a digit of any script. Beside a
-  letter of another script both are restored: `для Markа`, `คุณMarkครับ`. So a word that mixes Latin and
-  another script and starts or ends with a stand-in name (`Markетинг`) gets the real name in that place.
+  letter of another script both are restored: `для Peterа`, `คุณPeterครับ`. So a word that mixes Latin and
+  another script and starts or ends with a stand-in name (`Peterетинг`) gets the real name in that place.
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
