@@ -688,3 +688,73 @@ def test_a_missing_agent_program_is_named(tmp_path, monkeypatch, capsys):
 
     assert code == coding_agent.EXIT_COULD_NOT_RUN
     assert "--agent-command" in capsys.readouterr().err
+
+
+# ---- The temporary folder of a run --------------------------------------------------------
+
+
+def _run_with_a_held_name(monkeypatch, tmp_path: Path, function: str, held: str, refusals: float) -> int:
+    """The whole command with an agent that exits 7, while the system refuses to delete `held`.
+
+    `function` (os.rmdir or os.unlink) fails the first `refusals` times, as it does on Windows
+    while a process still uses the folder or the file. The proxy is a process that only waits.
+    """
+    script = tmp_path / "exits-7.py"
+    script.write_text("import sys\nsys.exit(7)\n")
+    if os.name == "nt":
+        program = tmp_path / "stand-in.cmd"
+        program.write_text(f'@"{sys.executable}" "{script}"\n')
+    else:
+        program = tmp_path / "stand-in"
+        program.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}'\n")
+        program.chmod(0o755)
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr(coding_agent.tempfile, "tempdir", str(tmp_path / "temp"))
+    # Not sys.executable: in a venv on Windows that is a launcher, whose child would hold the folder for real.
+    python = getattr(sys, "_base_executable", sys.executable)
+    monkeypatch.setattr(coding_agent, "proxy_argv", lambda port: [python, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(coding_agent, "wait_until_ready", lambda *args: True)
+    for name in PROXY_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", KEY)
+
+    real, refused = getattr(os, function), []
+
+    def refuse(path, *args, **kwargs):
+        if os.path.basename(path).startswith(held) and len(refused) < refusals:
+            refused.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, function, refuse)
+        code = coding_agent.agent_main(["--agent-command", str(program), "--quiet", "claude"])
+    assert refused
+    return code
+
+
+def test_a_folder_in_use_for_a_moment_is_removed_and_the_agents_exit_code_kept(tmp_path, monkeypatch, capsys):
+    code = _run_with_a_held_name(monkeypatch, tmp_path, "rmdir", "llm-shield-agent-", refusals=2)
+
+    assert code == 7
+    assert capsys.readouterr().err == ""
+    assert list((tmp_path / "temp").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "function, held, left",
+    [("rmdir", "llm-shield-agent-", []), ("unlink", "proxy.log", ["proxy.log"])],
+)
+def test_a_folder_that_stays_in_use_is_named_and_the_agents_exit_code_kept(
+    function, held, left, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(coding_agent, "REMOVE_TIMEOUT_SECONDS", 0.3, raising=False)
+
+    code = _run_with_a_held_name(monkeypatch, tmp_path, function, held, refusals=float("inf"))
+
+    assert code == 7
+    (folder,) = (tmp_path / "temp").iterdir()
+    assert capsys.readouterr().err == f"llm-shield-proxy: could not remove the temporary folder {folder}\n"
+    # The settings file holds the key of this run. It is gone in both cases.
+    assert [path.name for path in folder.iterdir()] == left

@@ -1,5 +1,5 @@
 # LiteLLM proxy -> LLM-Shield-Proxy guardrail (redact on the way in, restore on the way out).
-# Needs LiteLLM >= 1.106.0 and llm-shield-proxy >= 1.9.1.
+# Needs LiteLLM >= 1.106.0 and llm-shield-proxy >= 1.9.1; tested with LiteLLM 1.115.0 and llm-shield-proxy 1.13.0.
 #
 # Env (inject from a Secret, never commit):
 #   LITELLM_MASTER_KEY          random, e.g. "sk-$(python -c 'import secrets;print(secrets.token_hex(32))')"

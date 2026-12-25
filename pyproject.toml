@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-shield-proxy"
-version = "1.13.0"
+version = "1.14.0"
 description = "Self-hosted proxy that masks the personal data (PII) and secrets it detects in LLM API calls and restores them in the reply."
 # The description is README.md with its relative links made absolute; setup.py does that.
 dynamic = ["readme"]
@@ -217,7 +217,7 @@ ignore = [
 # independently of the gateway. It is not listed here on purpose -- the measurer and
 # the measured must not be forced to move together.
 [tool.bumpversion]
-current_version = "1.13.0"
+current_version = "1.14.0"
 commit = true
 tag = true
 

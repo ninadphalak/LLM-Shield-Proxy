@@ -94,8 +94,6 @@ Full notes: [1.13.0, who should upgrade and upgrade](releases/1.13.0.md#upgrade)
 
 ## 1.14.0
 
-1.14.0 is not released yet.
-
 - **If you use roles in a policies file, check the file before you upgrade.** A wrong value in a role now stops the start, and a switch written as `"false"`, `"off"`, `"no"` or `"0"` in quotes is now off, where it counted as on. The new command `check-policies` checks the file and starts nothing. Run it with 1.14.0, in an environment of its own:
 
 ```bash
@@ -104,6 +102,8 @@ pipx run --spec llm-shield-proxy==1.14.0 llm-shield-proxy check-policies policie
 
 Exit status 2 and one line say what stops the start. Exit status 0 means the start accepts the file, and the lines after `OK:` are the warnings. The release page says how to do this without pipx.
 
+- With `ENABLE_VAULT_SECRETS=true` and `INSECURE_SKIP_VERIFY=true`, a `CA_BUNDLE_FILE` that is missing or is not PEM now stops the start. Fix the path or remove the setting. The Vault client now trusts the certificates of `CA_BUNDLE_FILE` too.
 - New sessions get different IBAN stand-ins: an IBAN of the same country, where it was always a British one. No setting.
+- From 1.13.x nothing else is needed.
 
 Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-policies-file-before-the-upgrade).
