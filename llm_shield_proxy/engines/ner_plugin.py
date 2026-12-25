@@ -384,6 +384,11 @@ class NamePlugin:
         """
         if not any(character.isalpha() for character in text):
             return []  # no letters, no name: not worth a round trip
+        # The reply scan has NUL characters in place of a stand-in (streaming._as_shown), and a
+        # service or its JSON parser may refuse them. "_" is one character too, so every position
+        # stays. It is in no name, and unlike a space it does not end the word, so a name model
+        # reads one odd word there and cannot join the names on both sides of it.
+        text = text.replace("\0", "_")
         key = self._cache.key(text, self.language)
         cached = self._cache.get(key)
         if cached is not None:

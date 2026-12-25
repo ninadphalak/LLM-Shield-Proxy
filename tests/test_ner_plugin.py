@@ -23,6 +23,7 @@ from llm_shield_proxy.engines import ner_plugin
 from llm_shield_proxy.engines.ner_plugin import NamePlugin, NamePluginFailed
 from llm_shield_proxy.engines.pii_engine import CompiledProfile, PIIEngine, pii_engine
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.streaming import redact_model_originated_text
 
 NAMES = ("Ravi Kumar", "Okonkwo", "Zoë Ångström")
 EMAIL = "ravi.kumar@example.com"
@@ -96,6 +97,23 @@ def _engine_with(plugin: Optional[NamePlugin]) -> PIIEngine:
 
 def _people(spans) -> List[str]:
     return [value for _start, _end, entity, value in spans if entity == "PERSON"]
+
+
+def test_a_service_that_refuses_nul_reads_a_reply_with_a_stand_in(service, monkeypatch):
+    """The reply scan shows the detectors a filler for the caller's values. No NUL of it leaves."""
+    service.answer = lambda body: (400, b"") if "\0" in body["text"] else (200, _find(body["text"]))
+    monkeypatch.setattr(pii_engine, "enable_tier3", True)
+    monkeypatch.setattr(pii_engine, "_ner_plugin", _plugin(service.url))
+    vault = Vault(session_id="s")
+    own = vault.get_or_create_token("+49 30 1234567", "PHONE")
+    text = f"Call {own}, that is Ravi Kumar, or Okonkwo."
+
+    out = vault.rehydrate(redact_model_originated_text(text, vault))
+
+    assert out == "Call +49 30 1234567, that is [PERSON_REDACTED], or [PERSON_REDACTED]."
+    (request,) = service.requests
+    assert len(request["body"]["text"]) == len(text)
+    assert own not in request["body"]["text"]
 
 
 # --- The contract ----------------------------------------------------------------------
