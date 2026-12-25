@@ -3,11 +3,19 @@
  "corpus_sha256": "320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b",
  "corpus_version": "1",
  "environment": {
+  "host": "a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor",
   "machine": "x86_64",
-  "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
-  "python": "3.13.18"
+  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
+  "python": "3.12.16"
  },
- "median_ms_per_record": 0.185,
+ "median_ms_of_each_run": [
+  0.131,
+  0.141,
+  0.127,
+  0.124,
+  0.128
+ ],
+ "median_ms_per_record": 0.128,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
@@ -18,11 +26,11 @@
    "metrics": {
     "negatives": {
      "records": 129,
-     "with_a_finding": 7
+     "with_a_finding": 6
     },
     "overall": {
      "correct": 1018,
-     "found": 1033,
+     "found": 1032,
      "out_of_scope": 0
     },
     "precision": {
@@ -52,7 +60,7 @@
      },
      "PHONE": {
       "correct": 96,
-      "found": 98
+      "found": 97
      },
      "SECRET": {
       "correct": 464,
@@ -159,11 +167,11 @@
     "precision.IP_ADDRESS": 0.9855,
     "precision.OTHER": null,
     "precision.PERSON": null,
-    "precision.PHONE": 0.9796,
+    "precision.PHONE": 0.9897,
     "precision.SECRET": 1.0,
     "precision.SSN": 1.0,
     "precision.UK_NINO": 1.0,
-    "precision.all": 0.9855,
+    "precision.all": 0.9864,
     "recall.AWS_ACCESS_KEY": 1.0,
     "recall.CREDIT_CARD": 1.0,
     "recall.EMAIL": 1.0,
@@ -184,7 +192,7 @@
    }
   }
  ],
- "version": "1.12.0 plus unreleased changes on main",
+ "version": "1.13.0",
  "findings": {
   "aws_access_key-0-0": [[25, 45, "AWS_API_KEY", 1.0]],
   "aws_access_key-0-1": [[25, 45, "AWS_API_KEY", 1.0]],
@@ -668,12 +676,12 @@
   "labeled_password-5-7": [[17, 36, "SECRET_KEY", 1.0]],
   "labeled_password-5-8": [[17, 28, "SECRET_KEY", 1.0]],
   "labeled_password-5-9": [[17, 28, "SECRET_KEY", 1.0]],
-  "mixed-0-0": [[34, 64, "EMAIL", 1.0], [66, 82, "PHONE", 1.0], [89, 108, "CREDIT_CARD", 1.0]],
+  "mixed-0-0": [[34, 64, "EMAIL", 1.0], [66, 81, "PHONE", 1.0], [89, 108, "CREDIT_CARD", 1.0]],
   "mixed-0-1": [[34, 57, "EMAIL", 1.0], [59, 71, "PHONE", 1.0], [79, 95, "CREDIT_CARD", 1.0]],
-  "mixed-0-2": [[37, 70, "EMAIL", 1.0], [72, 88, "PHONE", 1.0], [95, 114, "CREDIT_CARD", 1.0]],
+  "mixed-0-2": [[37, 70, "EMAIL", 1.0], [72, 87, "PHONE", 1.0], [95, 114, "CREDIT_CARD", 1.0]],
   "mixed-0-3": [[35, 58, "EMAIL", 1.0], [60, 72, "PHONE", 1.0], [80, 99, "CREDIT_CARD", 1.0]],
   "mixed-0-4": [[41, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 99, "CREDIT_CARD", 1.0]],
-  "mixed-0-5": [[41, 66, "EMAIL", 1.0], [68, 85, "PHONE", 1.0], [92, 111, "CREDIT_CARD", 1.0]],
+  "mixed-0-5": [[41, 66, "EMAIL", 1.0], [68, 84, "PHONE", 1.0], [92, 111, "CREDIT_CARD", 1.0]],
   "mixed-0-6": [[36, 61, "EMAIL", 1.0], [63, 75, "PHONE", 1.0], [83, 102, "CREDIT_CARD", 1.0]],
   "mixed-0-7": [[35, 60, "EMAIL", 1.0], [62, 76, "PHONE", 1.0], [84, 103, "CREDIT_CARD", 1.0]],
   "mixed-1-0": [[39, 50, "SSN", 1.0], [70, 92, "IBAN", 1.0]],
@@ -718,7 +726,6 @@
   "mixed-5-7": [[65, 246, "JWT_TOKEN", 1.0], [266, 292, "EMAIL", 1.0]],
   "negative-16": [[24, 43, "CREDIT_CARD", 1.0]],
   "negative-2": [[30, 39, "PHONE", 1.0]],
-  "negative-6": [[25, 35, "PHONE", 1.0]],
   "negative-7": [[21, 28, "IP_ADDRESS", 1.0]],
   "negative-generated-12": [[11, 27, "CREDIT_CARD", 1.0]],
   "negative-generated-33": [[11, 27, "CREDIT_CARD", 1.0]],
