@@ -107,3 +107,9 @@ Exit status 2 and one line say what stops the start. Exit status 0 means the sta
 - From 1.13.x nothing else is needed.
 
 Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-policies-file-before-the-upgrade).
+
+## 1.15.0
+
+1.15.0 is not released yet.
+
+Full notes: [1.15.0](releases/1.15.0.md#upgrade).

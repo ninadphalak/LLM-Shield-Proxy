@@ -102,13 +102,18 @@ jobs:
           # then the container is removed and started once more from the same image. The step
           # fails only if the second start is not healthy either. Worst case about 3.5 minutes
           # for both waits, plus the pull.
+          # A healthy start takes seconds. The failed starts were not slow ones: gunicorn 25
+          # starts a control-socket thread and then forks the worker, and the worker can
+          # freeze right after the fork, so /health never answers however long the wait is.
+          # --no-control-socket removes the thread. It changes nothing the detector returns.
           for attempt in 1 2 3; do
             if timeout 300 docker pull "$image"; then break; fi
             if [ "$attempt" = 3 ]; then echo "Could not pull $image after 3 tries"; exit 1; fi
             sleep 15
           done
           start_and_wait() {
-            docker run -d --name benchmark-presidio -p 127.0.0.1:5002:3000 "$image"
+            docker run -d --name benchmark-presidio -p 127.0.0.1:5002:3000 \
+              -e GUNICORN_CMD_ARGS='--no-control-socket' "$image"
             deadline=$((SECONDS + 100))
             while [ "$SECONDS" -lt "$deadline" ]; do
               if curl --fail --silent --connect-timeout 3 --max-time 5 http://127.0.0.1:5002/health; then return 0; fi
