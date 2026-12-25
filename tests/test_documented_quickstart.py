@@ -378,6 +378,14 @@ def test_home_page_trial_block_matches_the_documented_one():
     assert _home_block("TRY_IT").splitlines() == page_block.splitlines()[-2:]
 
 
+def test_home_page_app_blocks_match_the_tested_quick_start():
+    """CI runs the quick start's OpenAI blocks, so the home page must show the same lines."""
+    start = _block_with(PROXY_PAGE, "bash", "-e OPENAI_API_KEY")
+    client = _block_with(PROXY_PAGE, "python", "from openai import OpenAI")
+    assert _home_block("START_PROXY") == start.strip()
+    assert client.startswith(_home_block("CHANGE_CLIENT") + "\n")
+
+
 def test_the_conformance_landing_page_first_command_is_selfcheck():
     """conformance/index.md "Independent Harness" opened with the flat command and no key.
 

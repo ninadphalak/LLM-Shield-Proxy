@@ -21,6 +21,16 @@ import styles from './index.module.css';
 const TRY_IT = `pip install llm-shield-proxy
 llm-shield-proxy demo`;
 
+// The OpenAI example of docs/proxy.md, which CI runs against the image built from each commit.
+const START_PROXY = String.raw`docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e OPENAI_API_KEY \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest`;
+
+const CHANGE_CLIENT = `from openai import OpenAI
+
+client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")`;
+
 type ExchangeProps = {sent: ReactNode; received: ReactNode; back: ReactNode};
 
 /**
@@ -205,9 +215,30 @@ function TryIt(): ReactNode {
   );
 }
 
-function HowItWorks(): ReactNode {
+function YourApp(): ReactNode {
   return (
     <section className={clsx(styles.section, styles.alt)}>
+      <div className="container">
+        <Heading as="h2">Then put it in front of your app</Heading>
+        <p className={styles.lead}>
+          Start the proxy. It reads your provider key from the shell, so your app no longer needs it:
+        </p>
+        <CodeBlock language="bash">{START_PROXY}</CodeBlock>
+        <p className={styles.lead}>Then change the base URL and the key in your app. The rest of your code stays the same:</p>
+        <CodeBlock language="python">{CHANGE_CLIENT}</CodeBlock>
+        <p className={styles.note}>
+          Using Anthropic, pip or PowerShell? <Link to="/docs/proxy#anthropic">See the quick start</Link>.
+          Using LiteLLM, Open WebUI, n8n, LangChain or the Vercel AI SDK?{' '}
+          <Link to="/docs/use-with-your-tools">Find your tool</Link>.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function HowItWorks(): ReactNode {
+  return (
+    <section className={styles.section}>
       <div className="container">
         <Heading as="h2">How it works</Heading>
         <ol className={styles.steps}>
@@ -231,7 +262,7 @@ function HowItWorks(): ReactNode {
 
 function Packages(): ReactNode {
   return (
-    <section className={styles.section}>
+    <section className={clsx(styles.section, styles.alt)}>
       <div className="container">
         <Heading as="h2">Four tools, each usable on its own</Heading>
         <div className={styles.grid}>
@@ -251,7 +282,7 @@ function Packages(): ReactNode {
 
 function Faq(): ReactNode {
   return (
-    <section className={clsx(styles.section, styles.alt)}>
+    <section className={styles.section}>
       <div className="container">
         <Heading as="h2">Questions</Heading>
         {FAQ.map(({q, a}) => (
@@ -276,6 +307,7 @@ export default function Home(): ReactNode {
       <Hero />
       <main>
         <TryIt />
+        <YourApp />
         <HowItWorks />
         <Packages />
         <Faq />
