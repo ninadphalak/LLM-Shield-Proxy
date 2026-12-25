@@ -89,7 +89,7 @@ def _streamed(chunks, vault) -> str:
     return "".join(map(buffer.process_delta_text, chunks)) + buffer.process_delta_text("", is_final=True)
 
 
-def _splits(text: str):
+def _splits(text: str, mixed: int = 20):
     """Every split in two, equal sizes, one provider token per event, and random splits."""
     for at in range(1, len(text)):
         yield [text[:at], text[at:]]
