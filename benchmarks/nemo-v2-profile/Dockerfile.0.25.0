@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+RUN pip install --no-cache-dir "nemoguardrails[server,sdd]==0.25.0" \
+    && python -m spacy download en_core_web_lg \
+    && pip freeze > /packages.txt
+WORKDIR /config
+EXPOSE 9000
+ENTRYPOINT ["nemoguardrails", "server", "--config", "/config", "--port", "9000"]

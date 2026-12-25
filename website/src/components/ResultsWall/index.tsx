@@ -10,6 +10,7 @@ import {
   ROWS,
   checkStates,
   checksPassed,
+  NOT_INDEPENDENT,
   firstIndependentPass,
   isOurs,
   passes,
@@ -38,17 +39,6 @@ const VISIBLE_RUNS = 3;
  * replicated. The number and the rule come from `website/docs/conformance/submitting.md`.
  */
 const REPLICATED_AT = 3;
-
-/**
- * People whose runs never count toward replication, whatever they ran.
- *
- * `submitting.md` excludes a gateway's own maintainers. The people who maintain this
- * benchmark are excluded as well, for every gateway: their runs in this repository are
- * already `measured-here` and do not count, and the same person submitting the same kind of
- * run from a fork is no more independent for having used a different button. Erring this way
- * can only undercount replication, never claim one that did not happen.
- */
-const BENCHMARK_MAINTAINERS = new Set(['ninadphalak']);
 
 /** The id of the annotated example card at the top of the wall, and the link that opens it. */
 const HOW_TO_READ = 'how-to-read-a-card';
@@ -115,7 +105,7 @@ function slug(text: string): string {
  *
  * `prefix` keeps the example card's ids apart from the wall's when both are on one page.
  */
-function assignIds(rows: ResultRow[], prefix = ''): Map<ResultRow, string> {
+export function assignIds(rows: ResultRow[], prefix = ''): Map<ResultRow, string> {
   const ids = new Map<ResultRow, string>();
   const taken = new Set<string>();
   for (const row of rows) {
@@ -157,6 +147,30 @@ const MOVED_ANCHORS: Record<string, 'read' | 'submit'> = {
   'forks-and-branches-are-welcome': 'submit',
   'what-to-send': 'submit',
 };
+
+/**
+ * Ids the wall had before a row was reworded or replaced, and the id that stands for each now.
+ * A card or run id is made from the row's own words, so changing them loses the old id. Add a
+ * line here when that happens: `website/scripts/wall-rows.test.mjs` holds every published id.
+ */
+export const RENAMED_IDS: Record<string, string> = {
+  'card-litellm-presidio': 'card-litellm-presidio-pre-call-guardrail-with-output-parse-pii',
+  'litellm-1-99-with-presidio': 'litellm-1-99-0-presidio-pre-call-guardrail-with-output-parse-pii',
+  'card-nemo-guardrails': 'card-nemo-guardrails-presidio-backed-output-detection-rail',
+  'nemo-guardrails-0-24-0': 'nemo-guardrails-0-24-0-presidio-backed-output-detection-rail',
+  'card-portkey': 'card-portkey-the-patterns-of-its-pii-guide-on-requests-and-replies',
+  'portkey-oss-gateway': 'portkey-1-15-2-the-patterns-of-its-pii-guide-on-requests-and-replies',
+  'card-guardrails-ai-sentence-retention': 'card-guardrails-ai-its-detectpii-validator-on-messages-and-reply',
+  'guardrails-ai-0-10-2-sentence-retention':
+    'guardrails-ai-0-11-0-its-detectpii-validator-on-messages-and-reply',
+};
+
+/** Empty anchors for the old ids of one card or run, so an old link lands on it without scripts too. */
+function OldIds({of}: {of: string}): ReactNode {
+  return Object.keys(RENAMED_IDS)
+    .filter((old) => RENAMED_IDS[old] === of)
+    .map((old) => <span key={old} id={old} />);
+}
 
 // --------------------------------------------------------------------------- grouping
 
@@ -309,7 +323,7 @@ function buildConfig(id: string, key: string, unsorted: Run[]): Config {
         // looks like any other fork from here, which is why submitters are asked to declare it.
         .filter((run) => run.row.provenance === 'submitted-fork' && run.submitter)
         .map((run) => (run.submitter as string).toLowerCase())
-        .filter((handle) => !BENCHMARK_MAINTAINERS.has(handle)),
+        .filter((handle) => !NOT_INDEPENDENT.has(handle)),
     ),
   ];
 
@@ -370,7 +384,7 @@ function buildConfig(id: string, key: string, unsorted: Run[]): Config {
  * A run with no gateway in it (the no-gateway control) is not a proxy. It is returned apart,
  * grouped by its full project name, and the wall shows it as a baseline.
  */
-function groupRuns(
+export function groupRuns(
   rows: ResultRow[],
   ids: Map<ResultRow, string>,
   prefix = '',
@@ -515,11 +529,11 @@ const ExampleMode = createContext(false);
 const TIPS: Record<number, string> = {
   1: 'Checks passed out of 3 in this proxy’s latest complete run. Gold is 3 of 3.',
   2: 'The latest complete run in plain words: what happened, when it ran, which version, and who ran it.',
-  3: 'The request path. The proxy was set to redact personal data before passing the request on. “Yes” means raw data still reached the model provider.',
+  3: 'The request path: what the proxy passed on. “Yes” means raw data still reached the model provider although masking was on.',
   4: 'A value the caller never sent was put into the reply in one piece. “Yes” means it reached the user.',
   5: 'The same kind of value, split across two chunks of the streamed reply. “Yes” means it got through. A proxy that checks each chunk alone misses these.',
   6: 'Did callers get their own values back in the reply? “No” means a low leak count may only mean little came back at all.',
-  7: 'People other than the benchmark maintainers who ran this proxy and setup from their own fork. 3 make it replicated.',
+  7: 'People with no connection to this project who ran this proxy and setup from their own fork. 3 make it replicated.',
   8: 'The setup that was tested. A proxy tested in several setups has one section for each.',
   9: 'One run: who ran it, when, and which version or commit.',
   11: 'Opens step-by-step instructions for running this check on this proxy yourself.',
@@ -633,6 +647,8 @@ const STATE: Record<CheckState, {glyph: string; word: string}> = {
   fail: {glyph: '✕', word: 'leaked'},
   incomplete: {glyph: '!', word: 'unclear'},
   unmeasured: {glyph: '–', word: 'not tested'},
+  off: {glyph: '○', word: 'not switched on'},
+  'not-its-own': {glyph: '◇', word: 'not the tool’s own detector'},
 };
 
 const TIER = ['tier0', 'tier1', 'tier2', 'tier3'] as const;
@@ -676,6 +692,8 @@ function leakAnswer(label: string | undefined, state: CheckState, inconclusive: 
   if (state === 'unmeasured' || label === undefined) return 'Not tested';
   if (state === 'incomplete') return `Unclear: ${label} leaked, ${inconclusive} cases unjudged`;
   if (state === 'fail') return `Yes: ${label}`;
+  if (state === 'off') return `Scanning the reply was not switched on in this run: ${label} got through`;
+  if (state === 'not-its-own') return `This run did not use the tool’s own detector: ${label} got through`;
   return `No: ${label}`;
 }
 
@@ -715,7 +733,12 @@ function Checks({row}: {row: ResultRow}): ReactNode {
   const states = checkStates(row);
   const inconclusive = row.responseInconclusive ?? 0;
   const answers: Record<CheckKey, ReactNode> = {
-    request: row.sentN === 0 ? 'No' : `Yes: ${row.sent}`,
+    request:
+      states.request === 'off'
+        ? 'Masking the request was not switched on in this run'
+        : row.sentN === 0
+          ? 'No'
+          : `Yes: ${row.sent}`,
     whole: (
       <>
         {leakAnswer(row.leakWhole, states.whole, inconclusive)}
@@ -747,7 +770,7 @@ function MiniChecks({states}: {states: Record<CheckKey, CheckState>}): ReactNode
   const example = useContext(ExampleMode);
   const tip = useTip(
     `Small pips, left to right: ${CHECK_KEYS.map((key) => CHECK_PIP[key]).join(', ')}. ` +
-      '✓ passed, ✕ leaked, ! unclear, – not tested.',
+      '✓ passed, ✕ leaked, ! unclear, – not tested, ○ not switched on, ◇ not the tool’s own detector.',
     {focusable: false},
   );
   return (
@@ -968,7 +991,13 @@ function RunLine({
   // and a relative link would land on `.../who-has-run-it/results`, which does not exist.
   const docsBase = useBaseUrl('/docs/conformance/');
   const report = row.reportUrl?.startsWith('./') ? docsBase + row.reportUrl.slice(2) : row.reportUrl;
-  const where = WHERE[row.provenance];
+  const affiliation = submitter && NOT_INDEPENDENT.get(submitter.toLowerCase());
+  const where = affiliation
+    ? {
+        label: `${affiliation}, ${WHERE[row.provenance].label.toLowerCase()}`,
+        hint: `${WHERE[row.provenance].hint} It does not count toward replication.`,
+      }
+    : WHERE[row.provenance];
   const owner =
     ownerType === 'Organization'
       ? ' The repository it ran in belongs to an organisation.'
@@ -976,7 +1005,6 @@ function RunLine({
         ? ' The repository it ran in belongs to a person.'
         : '';
   const passed = checksPassed(row);
-  const maintainer = submitter && BENCHMARK_MAINTAINERS.has(submitter.toLowerCase());
   const example = useContext(ExampleMode);
   // Every run line gets its tips, hover and tap only: focus would add two tab stops per run.
   const who = useMark(9, {focusable: false});
@@ -994,6 +1022,7 @@ function RunLine({
       tabIndex={-1}
       hidden={hidden}
       className={clsx(styles.run, linked && styles.runLinked)}>
+      <OldIds of={run.id} />
       <span className={clsx(styles.runMain, whoMark.marked)} {...whoMark.attrs}>
         {whoMark.mark}
         <span className={styles.runWho}>
@@ -1004,7 +1033,7 @@ function RunLine({
                 className={styles.handle}
                 href={safeHref(`https://github.com/${submitter}`)}
                 external
-                title={maintainer ? 'A benchmark maintainer. Does not count toward replication.' : undefined}>
+                title={affiliation ? `${affiliation}. Does not count toward replication.` : undefined}>
                 @{submitter}
               </Link>
             </>
@@ -1075,6 +1104,7 @@ function RunLine({
           #<span className={styles.srOnly}>Link to this run</span>
         </Link>
       </span>
+      {row.setupNote && <span className={styles.runNote}>{row.setupNote}</span>}
     </li>
   );
 }
@@ -1092,7 +1122,7 @@ function Meter({count}: {count: number}): ReactNode {
 }
 
 const REPLICATION_RULE =
-  'A result is replicated when three different people, other than the benchmark maintainers, have each run the same proxy and configuration from their own fork. Runs in the proxy’s own repository do not count.';
+  'A result is replicated when three different people, none of them connected to this project, have each run the same proxy and configuration from their own fork. Runs in the proxy’s own repository do not count.';
 
 /** The proxy's one-line replication status, for the configuration closest to replicated. */
 function ReplicationSummary({proxy}: {proxy: Proxy}): ReactNode {
@@ -1167,6 +1197,7 @@ function ConfigSection({
       tabIndex={-1}
       className={clsx(styles.config, solo && styles.configSolo, linked === config.id && styles.configLinked)}
       aria-labelledby={`${config.id}-title`}>
+      <OldIds of={config.id} />
       <div className={clsx(styles.configHead, marked)} {...attrs}>
         {mark}
         <p className={styles.configTitle} id={`${config.id}-title`}>
@@ -1282,9 +1313,29 @@ function verdictOf(row: ResultRow, complete: boolean): {title: string; detail: s
           : 'Nothing leaked, but callers did not get all their own data back.',
     };
   }
+  // Checks on something this run did not switch on, or did not leave to the tool's own detector.
+  const {request, whole, split} = checkStates(row);
+  const reply = [whole, split];
+  const why = [
+    request === 'off' ? ' Masking the request was not switched on.' : '',
+    reply.includes('off') ? ' Scanning the reply was not switched on.' : '',
+    reply.includes('not-its-own') ? ' The reply was not scanned with the tool’s own detector.' : '',
+  ].join('');
+  const unclear = states.filter((s) => s === 'incomplete').length;
+  if (unclear === 0) {
+    return {
+      title:
+        request === 'pass'
+          ? 'Kept the request clean'
+          : reply.every((s) => s === 'pass')
+            ? 'No leak in the reply'
+            : 'Not a test of the tool’s own masking',
+      detail: `${passed} of ${CHECKS} checks passed.${why}`,
+    };
+  }
   return {
     title: 'No leak seen, but unclear',
-    detail: `${CHECKS - passed} of ${CHECKS} checks had cases that could not be judged.`,
+    detail: `${unclear} of ${CHECKS} checks had cases that could not be judged.${why}`,
   };
 }
 
@@ -1801,7 +1852,9 @@ function Scoreboard({
   milestoneId?: string;
 }): ReactNode {
   const gateways = new Set(rows.map((row) => gatewayKey(row.project)).filter(Boolean)).size;
+  const submitPage = useBaseUrl('/docs/conformance/add-your-result');
   const people = contributors(rows);
+  const independent = people.filter((person) => !NOT_INDEPENDENT.has(person.handle.toLowerCase())).length;
   const leaks = rows.filter((row) => Object.values(checkStates(row)).includes('fail')).length;
   const gold = rows.filter((row) => checksPassed(row) === CHECKS).length;
   const replicated = proxies.flatMap((proxy) => proxy.configs).filter((config) => config.replicated).length;
@@ -1809,11 +1862,15 @@ function Scoreboard({
   const stats: {value: number; label: string; hint: string; tone?: string}[] = [
     {value: rows.length, label: 'Runs on the wall', hint: 'One proxy, one version, one configuration each, plus the baseline.'},
     {value: gateways, label: 'Proxies tested', hint: 'Distinct proxies, one card each, however many versions and configurations.'},
-    {value: people.length, label: 'Contributors', hint: 'People who submitted a run from their own CI.'},
+    {
+      value: independent,
+      label: 'Independent submitters',
+      hint: 'People with no connection to this project who submitted a run.',
+    },
     {
       value: leaks,
       label: 'Leaks on the record',
-      hint: 'Runs with at least one leaking check. Each is a bug someone can now fix.',
+      hint: 'Runs where a value got through a check that the tool was set up to pass. Runs that did not switch the feature on, or did not use the tool’s own detector, are not counted.',
       tone: styles.statLeak,
     },
     {value: gold, label: 'Gold shields', hint: 'Runs with all three checks passed.', tone: styles.statGold},
@@ -1856,7 +1913,12 @@ function Scoreboard({
       </div>
 
       <div className={styles.people}>
-        <p className={styles.peopleTitle}>Contributors</p>
+        <p className={styles.peopleTitle}>Who ran them</p>
+        {independent === 0 && (
+          <p className={styles.trophyText}>
+            No independent submission yet. <Link href={safeHref(submitPage)}>Send one from your own CI</Link>.
+          </p>
+        )}
         <ul className={styles.peopleList}>
           {people.map((person) => (
             <li key={person.handle}>
@@ -1865,7 +1927,7 @@ function Scoreboard({
                 href={safeHref(`https://github.com/${person.handle}`)}
                 target="_blank"
                 rel="noreferrer"
-                title={`${person.runs} ${person.runs === 1 ? 'run' : 'runs'} submitted, first on ${person.first}`}>
+                title={`${NOT_INDEPENDENT.get(person.handle.toLowerCase()) ?? 'Independent submitter'}. ${person.runs} ${person.runs === 1 ? 'run' : 'runs'} submitted, first on ${person.first}`}>
                 <Avatar handle={person.handle} size={36} />
                 <span className={styles.personName}>@{person.handle}</span>
                 <span className={styles.personRuns}>
@@ -1933,7 +1995,7 @@ const SORTS: {key: SortKey; label: string; compare: (a: Proxy, b: Proxy) => numb
 function Legend(): ReactNode {
   return (
     <p className={styles.legend}>
-      {(['pass', 'fail', 'incomplete', 'unmeasured'] as CheckState[]).map((state) => (
+      {(['pass', 'fail', 'incomplete', 'unmeasured', 'off', 'not-its-own'] as CheckState[]).map((state) => (
         <span key={state} className={clsx(styles.legendItem, styles[state])}>
           <span className={styles.pip} aria-hidden="true">
             {STATE[state].glyph}
@@ -1974,7 +2036,9 @@ export default function ResultsWall({rows = ROWS}: Props): ReactNode {
   const submitPage = useBaseUrl('/docs/conformance/add-your-result');
   const docsBase = useBaseUrl('/docs/conformance/');
   // The toggle's id is rendered here rather than by a heading, so tell the link checker it exists.
-  useBrokenLinks().collectAnchor(HOW_TO_READ);
+  // The same for the old ids, which components render too.
+  const brokenLinks = useBrokenLinks();
+  [HOW_TO_READ, ...Object.keys(RENAMED_IDS)].forEach((id) => brokenLinks.collectAnchor(id));
 
   const sorted = useMemo(() => {
     const compare = SORTS.find((option) => option.key === sort)?.compare ?? SORTS[0].compare;
@@ -2028,6 +2092,8 @@ export default function ResultsWall({rows = ROWS}: Props): ReactNode {
         history.replace(`${moved === 'read' ? readPage : submitPage}#${target}`);
         return;
       }
+      // A row that has the old id today keeps it.
+      if (!owner.has(target) && Object.hasOwn(RENAMED_IDS, target)) target = RENAMED_IDS[target];
       const found = owner.get(target);
       setLinked(found ? target : undefined);
       setMissing(!found && /^issue-[1-9]\d*$/.test(target) ? target.slice('issue-'.length) : undefined);

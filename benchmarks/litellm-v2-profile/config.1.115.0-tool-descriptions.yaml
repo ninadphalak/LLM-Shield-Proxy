@@ -1,0 +1,27 @@
+# config.1.115.0.yaml plus `scan_tool_descriptions_as_text`, which the guardrail's reference
+# describes for text-only guardrails such as Presidio. The guide itself does not mention it.
+#
+# LiteLLM 1.115.0 as its Presidio guide sets it up for masking with values given back:
+# https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2 (section "Output parsing").
+# `presidio_filter_scope` is left at its default, `both`, and no entity list is set, so every
+# Presidio entity type is masked. Added for the test: `default_on`, so the guardrail runs without
+# naming it in each request, the stand-in provider's address, and the local master key.
+# Port 8798 is benchmarks/openai_stream_shim.py, which completes the capture's stream.
+model_list:
+  - model_name: capture
+    litellm_params:
+      model: openai/capture
+      api_base: http://host.docker.internal:8798/v1
+      api_key: sk-not-used-by-the-capture
+
+guardrails:
+  - guardrail_name: "presidio-pre-guard"
+    litellm_params:
+      guardrail: presidio
+      mode: "pre_call"
+      output_parse_pii: true
+      scan_tool_descriptions_as_text: true
+      default_on: true
+
+general_settings:
+  master_key: sk-v2-profile-local

@@ -99,7 +99,8 @@ body:
     attributes:
       label: Notes
       description: >-
-        What changed since a previous run, and anything that looked wrong or that you think the
-        check itself got wrong.
+        Any connection you have to the gateway's project or to this benchmark: such a run is
+        published, and does not count as independent. Also what changed since a previous run, and
+        anything that looked wrong or that you think the check itself got wrong.
     validations:
       required: false

@@ -43,9 +43,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from llm_shield_proxy.core.config import Settings
@@ -53,6 +54,7 @@ from llm_shield_proxy.core.config import Settings
 EXIT_COULD_NOT_RUN = 2
 STARTUP_TIMEOUT_SECONDS = 90.0
 STOP_TIMEOUT_SECONDS = 10.0
+REMOVE_TIMEOUT_SECONDS = 5.0
 LOG_TAIL_LINES = 30
 
 PROXY_HOST = "127.0.0.1"
@@ -409,6 +411,34 @@ def stop(process: "subprocess.Popen[bytes]") -> None:
         process.wait()
 
 
+def _remove_folder(folder: str) -> None:
+    """Delete the folder and what is in it. A failure is one line on stderr, never an exception.
+
+    On Windows a folder that is a running process's working folder cannot be removed. In a venv,
+    `python.exe` is a launcher: the proxy itself is its child, and ends a moment after the
+    launcher that stop() waited for. So the removal is tried again for a few seconds. Each try
+    deletes every file it can, also when another file or the folder is still in use.
+    """
+    deadline = time.monotonic() + REMOVE_TIMEOUT_SECONDS
+    while True:
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.lexists(folder):
+            return
+        if time.monotonic() >= deadline:
+            print(f"llm-shield-proxy: could not remove the temporary folder {folder}", file=sys.stderr)
+            return
+        time.sleep(0.1)
+
+
+@contextmanager
+def _private_folder() -> Iterator[str]:
+    folder = tempfile.mkdtemp(prefix="llm-shield-agent-")
+    try:
+        yield folder
+    finally:
+        _remove_folder(folder)
+
+
 def _tail(path: Path, lines: int = LOG_TAIL_LINES) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -456,7 +486,7 @@ def run(plan: LaunchPlan, *, proxy_log: Optional[str] = None, quiet: bool = Fals
         raise LaunchError(
             f"{plan.agent_argv[0]!r} was not found. Install {spec.name}, or give its path with --agent-command."
         )
-    with tempfile.TemporaryDirectory(prefix="llm-shield-agent-") as workdir:
+    with _private_folder() as workdir:
         log_path = Path(proxy_log).resolve() if proxy_log else Path(workdir) / "proxy.log"
         argv = [resolved, *plan.agent_argv[1:]]
         if plan.claude_settings is not None:

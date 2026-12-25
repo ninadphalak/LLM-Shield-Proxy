@@ -71,6 +71,22 @@ another CPU can flip a borderline score, so each figure may move by one percenta
 two values, whichever is more. On a data type with 68 labeled values, one flipped value moves
 recall by 1.5 points.
 
+## Times
+
+Times from different machines must not be compared. To refresh the time row, run every tool on one
+machine, one tool at a time, with nothing else heavy running, and three times each. Set
+`SCORECARD_HOST` to the machine in plain words. Then keep the run with the middle time:
+
+```bash
+export SCORECARD_HOST="a laptop with an AMD Ryzen 7 5800U"
+python benchmarks/scorecard/scorecard.py run presidio --out run1.json   # and run2.json, run3.json
+python benchmarks/scorecard/scorecard.py middle run1.json run2.json run3.json \
+  --out benchmarks/scorecard/results/presidio.json
+```
+
+The page says the times can be compared only when every result file names the same machine. If you
+refresh one row on another machine, the page says that they cannot.
+
 ## Measured on unreleased code
 
 When the proxy is measured on a commit after its last release, its result and the page say

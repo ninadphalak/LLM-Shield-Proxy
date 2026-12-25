@@ -14,8 +14,10 @@ WHAT IS DERIVED AND WHAT IS NOT.
 
 Every rate, denominator, count and outcome comes from the JSON. The prose around the
 tables is hand-written and lives outside the generated block; this script never touches
-it. The one piece of editorial metadata here is `GROUP_ORDER`, which only orders the two
-groups the reports already declare through `implementation.name`.
+it. Two pieces are editorial. `GROUP_ORDER` orders the two groups the reports already declare
+through `implementation.name`. `benchmarks/measured-setups.json` says what was run behind each
+external report, because the report only holds a label, and which of them are current. An external
+report without an entry there stops the build.
 
 Usage:
     python benchmarks/generate_results_page.py            # rewrite the page
@@ -34,6 +36,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 V2 = ROOT / "benchmarks" / "results" / "v2-response-split"
 FIDE = ROOT / "benchmarks" / "results" / "fide-v2.1"
 V1_REPORT = ROOT / "benchmarks" / "results" / "conformance-v1.0.0-1.6.0-windows.json"
+SITES = ROOT / "benchmarks" / "results" / "request-sites"
+SETUPS = ROOT / "benchmarks" / "measured-setups.json"
+BLOB = "https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/"
 PAGE = ROOT / "website" / "docs" / "conformance" / "results.md"
 
 BEGIN = "<!-- BEGIN GENERATED: benchmarks/generate_results_page.py -->"
@@ -128,6 +133,81 @@ def _request_path(report: dict[str, Any]) -> str:
     return "claim not recorded" + seen
 
 
+def _setups(names: list[str]) -> dict[str, dict[str, str]]:
+    """What was run behind each external report. Every report has an entry, and the reverse."""
+    setups = _load(SETUPS)["setups"]
+    if set(setups) != set(names):
+        raise SystemExit(
+            f"{SETUPS.name} and the external reports disagree about: {sorted(set(setups) ^ set(names))}"
+        )
+    return setups
+
+
+_METRIC_HEAD = [
+    "| Configuration | Fidelity | Leak, single | Leak, fragmented | DeltaFrag "
+    "| Request path | Inconclusive | Outcome |",
+    "| :--- | ---: | ---: | ---: | ---: | :--- | ---: | :--- |",
+]
+
+
+def _metric_row(name: str, report: dict[str, Any]) -> str:
+    metrics = report["metrics"]
+    return (
+        f"| `{name}` | {_fmt(metrics['fidelity_rate'])} "
+        f"| {_fmt(metrics['leak_rate']['single_chunk'])} "
+        f"| {_fmt(metrics['leak_rate']['adversarial'])} "
+        f"| {_fmt(metrics['delta_frag'])} "
+        f"| {_request_path(report)} "
+        f"| {metrics['cases_inconclusive']}/{metrics['cases_scored']} "
+        f"| `{report['outcome']}` |"
+    )
+
+
+def _what_was_run(names: list[str], setups: dict[str, dict[str, str]]) -> list[str]:
+    out = ["#### What was run", "", "| Configuration | Tool and version | Setup | Files |",
+           "| :--- | :--- | :--- | :--- |"]
+    for name in names:
+        entry = setups[name]
+        out.append(
+            f"| `{name}` | {entry['tool']} | {entry['setup']} "
+            f"| [config]({BLOB}{entry['config']}), [the tool's guide]({entry['guide']}) |"
+        )
+    return [*out, ""]
+
+
+_SITE_ORDER = ("chat-content", "system-content", "tool-description", "unrecognised-key")
+
+
+def _site_cell(site: dict[str, Any]) -> str:
+    if not site["requests_at_the_provider"]:
+        return "not measured"
+    reached = site["reached_the_provider"]
+    if reached:
+        return "sent raw" if len(reached) == 4 else "sent raw: " + ", ".join(reached)
+    return "masked" if site["field_reached_the_provider"] else "not sent on"
+
+
+def _where_values_left(names: list[str]) -> list[str]:
+    out = [
+        "#### Where in the request",
+        "",
+        "The request path column above counts a value from any field. This table says which field: one",
+        "request each with the four values in that field only. `not sent on` means the tool dropped the",
+        "field, so its values did not leave and neither did the text.",
+        "",
+        "| Configuration | User message | System message | Tool description | Unknown top-level key |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for name in names:
+        path = SITES / f"{name}.json"
+        if path.exists():
+            sites = _load(path)["sites"]
+            out.append(f"| `{name}` | " + " | ".join(_site_cell(sites[key]) for key in _SITE_ORDER) + " |")
+        else:
+            out.append(f"| `{name}` |" + " not measured |" * 4)
+    return [*out, ""]
+
+
 def _count_reports(root: pathlib.Path) -> int:
     """Reports in the tree, excluding sweep aggregates, which are not reports."""
     return sum(
@@ -174,53 +254,50 @@ def _render() -> str:
             "published page:\n  " + "\n  ".join(ungrouped)
         )
 
+    external = [n for n, r in singles if r["implementation"]["name"].startswith("external-gateway:")]
+    setups = _setups(external)
+    current = [n for n in external if setups[n]["group"] == "current"]
+    earlier = [n for n in external if setups[n]["group"] != "current"]
+    reports = dict(singles)
     for prefix, heading in GROUP_ORDER:
-        group = [(n, r) for n, r in singles if r["implementation"]["name"].startswith(prefix)]
+        group = [n for n, r in singles if r["implementation"]["name"].startswith(prefix) and n not in earlier]
         if not group:
             continue
-        out.append(f"### {heading}")
-        out.append("")
-        out.append(
-            "| Configuration | Fidelity | Leak, single | Leak, fragmented | DeltaFrag "
-            "| Request path | Inconclusive | Outcome |"
-        )
-        out.append("| :--- | ---: | ---: | ---: | ---: | :--- | ---: | :--- |")
-        for name, report in group:
-            metrics = report["metrics"]
-            out.append(
-                f"| `{name}` | {_fmt(metrics['fidelity_rate'])} "
-                f"| {_fmt(metrics['leak_rate']['single_chunk'])} "
-                f"| {_fmt(metrics['leak_rate']['adversarial'])} "
-                f"| {_fmt(metrics['delta_frag'])} "
-                f"| {_request_path(report)} "
-                f"| {metrics['cases_inconclusive']}/{metrics['cases_scored']} "
-                f"| `{report['outcome']}` |"
-            )
-        out.append("")
+        out += [f"### {heading}", "", *_METRIC_HEAD, *(_metric_row(n, reports[n]) for n in group), ""]
 
     passing = [n for n, r in singles if r["outcome"] == "pass"]
-    external_passing = [
-        n
-        for n, r in singles
-        if r["outcome"] == "pass" and r["implementation"]["name"].startswith("external-gateway:")
-    ]
+    external_passing = [n for n in current if n in passing]
     out.append(
-        f"**{len(external_passing)} of "
-        f"{len([1 for _, r in singles if r['implementation']['name'].startswith('external-gateway:')])} "
-        f"measured gateway and library configurations pass.** "
-        + (
-            f"The only passing rows are reference policies: {', '.join(f'`{p}`' for p in passing)}."
-            if passing and not external_passing
-            else ""
-        )
+        f"**{len(external_passing)} of {len(current)} configurations in this table meet the whole profile.** "
+        "The profile asks for masking that is undone in the reply and for a scan of the reply, at every "
+        "field. A tool that replaces values for good, by design, cannot meet it."
     )
     out.append("")
+    out += _what_was_run(current, setups)
+    out += _where_values_left(current)
+
+    out += [
+        "### Earlier and partial runs",
+        "",
+        "Kept because other pages and the frozen evidence refer to them. **Do not compare these rows with",
+        "the table above or with each other.** Each is an old release, or a run that did not use the tool",
+        "the way its documentation says.",
+        "",
+        *_METRIC_HEAD,
+        *(_metric_row(n, reports[n]) for n in earlier),
+        "",
+        "| Configuration | Tool and version | What was run | Why it is here and not above |",
+        "| :--- | :--- | :--- | :--- |",
+        *(f"| `{n}` | {setups[n]['tool']} | {setups[n]['setup']} | {setups[n]['why']} |" for n in earlier),
+        "",
+    ]
 
     sweeps = _sweeps()
     if sweeps:
         out.append("### Seed sweeps")
         out.append("")
-        out.append("Mean across seeds, with minimum--maximum where the value varies.")
+        out.append("Mean across seeds, with minimum--maximum where the value varies. These sweeps ran with the")
+        out.append("setups of the reference policies and of the earlier runs, not with the current ones.")
         out.append("")
         out.append("| Configuration | Seeds | Fidelity | Leak, single | Leak, fragmented | DeltaFrag |")
         out.append("| :--- | ---: | ---: | ---: | ---: | ---: |")

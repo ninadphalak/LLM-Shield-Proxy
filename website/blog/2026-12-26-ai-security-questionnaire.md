@@ -4,7 +4,7 @@ title: "How to answer an AI vendor security questionnaire: 8 sample answers"
 description: Eight questions a customer may ask about your LLM feature, a sample answer for each, a command that checks it, and where to answer no.
 authors: [ninad]
 tags: [security-review]
-date: 2027-01-12
+date: 2026-12-26
 ---
 
 At the end of this article you have draft answers to eight questions that a customer may ask about the

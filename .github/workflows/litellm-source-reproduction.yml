@@ -34,6 +34,7 @@ jobs:
       WALL_CONFIGURATION: Presidio pre_call guardrail with output_parse_pii
       WALL_LICENSE: MIT outside enterprise/
       WALL_PROJECT_URL: https://github.com/BerriAI/litellm
+      V2_REQUEST_PATH_REDACTION: configured
       SOURCE_REPOSITORY: ${{ inputs.source_repository || (github.repository == 'ninadphalak/LLM-Shield-Proxy' && 'BerriAI/litellm' || github.repository) }}
       SOURCE_SELECTOR: ${{ inputs.source_ref || (github.repository == 'ninadphalak/LLM-Shield-Proxy' && 'v1.99.0' || github.sha) }}
       SOURCE_IMAGE: litellm-source-reproduction:${{ github.run_id }}
@@ -213,7 +214,7 @@ jobs:
               gateway_port = listener.getsockname()[1]
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
               env.write(f'LITELLM_PORT={gateway_port}\n')
-          for name, capture_port in (('operator', 8765), ('response', 8799)):
+          for name, capture_port in (('operator', 8765), ('response', 8798)):
               config = f'''model_list:
             - model_name: capture
               litellm_params:
@@ -274,13 +275,50 @@ jobs:
         run: |
           set -euo pipefail
           name="litellm-response-$GITHUB_RUN_ID"
+          # The pinned instrument answers without the `finish_reason` a provider always sends. Newer
+          # LiteLLM releases then stop putting masked values back. This adds it, on port 8798, and
+          # changes no text and no chunk boundary (benchmarks/openai_stream_shim.py has the reasons).
+          cat > "$RUNNER_TEMP/stream_shim.py" <<'PY'
+          import json
+          import urllib.request
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          BASE = {'id': 'chatcmpl-capture', 'object': 'chat.completion.chunk', 'created': 1700000000}
+
+          class Shim(BaseHTTPRequestHandler):
+              def log_message(self, *args):
+                  return
+
+              def do_POST(self):
+                  request = self.rfile.read(int(self.headers['Content-Length']))
+                  base = {**BASE, 'model': json.loads(request).get('model', 'capture')}
+                  forward = urllib.request.Request(
+                      'http://127.0.0.1:8799' + self.path, data=request,
+                      headers={'Content-Type': 'application/json'},
+                  )
+                  with urllib.request.urlopen(forward, timeout=30) as response:
+                      frames = [f[6:] for f in response.read().split(b'\n\n') if f and f != b'data: [DONE]']
+                  deltas = [(json.loads(f)['choices'][0]['delta'], None) for f in frames] + [({}, 'stop')]
+                  self.send_response(200)
+                  self.send_header('Content-Type', 'text/event-stream')
+                  self.end_headers()
+                  for delta, reason in deltas:
+                      chunk = {**base, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': reason}]}
+                      self.wfile.write(b'data: ' + json.dumps(chunk).encode() + b'\n\n')
+                      self.wfile.flush()
+                  self.wfile.write(b'data: [DONE]\n\n')
+
+          ThreadingHTTPServer(('127.0.0.1', 8798), Shim).serve_forever()
+          PY
+          python "$RUNNER_TEMP/stream_shim.py" &
+          shim_pid=$!
           docker run --rm --network host --name "$name" \
             -e DATABASE_URL="$DATABASE_URL" -e LITELLM_MASTER_KEY=sk-v2-profile-local \
             -v "$RUNNER_TEMP/litellm-source-reproduction/response-config.yaml:/app/config.yaml:ro" \
             "$SOURCE_IMAGE" --config /app/config.yaml --port "$LITELLM_PORT" \
             > "$RUNNER_TEMP/litellm-source-proxy.log" 2>&1 &
           docker_pid=$!
-          trap 'docker rm -f "$name" > /dev/null 2>&1 || true; wait "$docker_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$shim_pid" 2>/dev/null || true; docker rm -f "$name" > /dev/null 2>&1 || true; wait "$docker_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 90); do
             if python -c 'import os, socket; socket.create_connection(("127.0.0.1", int(os.environ["LITELLM_PORT"])), 1).close()' 2>/dev/null; then break; fi
             sleep 2
