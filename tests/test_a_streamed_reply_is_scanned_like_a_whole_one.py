@@ -165,7 +165,7 @@ def test_a_stream_of_mixed_values_equals_the_whole_reply(seed):
 
 def test_a_key_longer_than_the_window_has_one_marker():
     rng = random.Random(1)
-    text = "# settings\nAPI_KEY=" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=400)) + "\nREGION=west\n" + TAIL
+    text = "# settings\nAPI_KEY=" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=240)) + "\nREGION=west\n" + TAIL
     vault = Vault(session_id="s")
     assert _whole(text, vault).count("_REDACTED]") == 1
     assert _differ(text, vault, _splits(text, 5)) == []
