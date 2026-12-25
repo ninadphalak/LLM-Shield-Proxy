@@ -239,6 +239,12 @@ model account. See the [method, full results and how to submit a run](website/do
 | Portkey OSS 1.15.2, default | `redaction-not-enabled` | 1 / 1 - unreplicated |
 | Portkey OSS 1.15.2 + regexReplace | `no-leak-profile-not-met` (no leak) | 1 / 1 - unreplicated |
 
+This is the older request profile, which puts the values in the user message only. The regexReplace
+patterns were written by this project. The
+[current results](website/docs/conformance/results.md) use newer releases and each tool's own guide, and
+say which field of the request a value left in. [How rows are
+made](website/docs/conformance/how-rows-are-made.md) gives the rules and how to correct a row.
+
 Every product result above was run once by this project's maintainer, on one workstation. A result
 becomes `replicated` only after three different people each submit a run of the same gateway and
 configuration.

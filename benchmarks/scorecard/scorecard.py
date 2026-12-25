@@ -425,6 +425,8 @@ def build_result(raw: Dict[str, Any], records: Sequence[corpus.Record]) -> Dict[
             "python": platform.python_version(),
             "platform": platform.platform(terse=True),
             "machine": platform.machine(),
+            # The machine in plain words. The page compares times only when every row names the same one.
+            **({"host": os.environ["SCORECARD_HOST"]} if os.environ.get("SCORECARD_HOST") else {}),
         },
         **raw,
         "findings": {k: [list(f) for f in v] for k, v in sorted(raw["findings"].items())},
@@ -437,6 +439,44 @@ def dump_result(result: Dict[str, Any]) -> str:
     rows = [f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(result["findings"].items())]
     findings = '"findings": {\n' + ",\n".join(rows) + "\n }"
     return head[:-2] + ",\n " + findings + "\n}\n"
+
+
+def middle_run(runs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The run whose time is in the middle, with the times of all of them. Its figures are not touched.
+
+    LLM Guard moves a finding or two between runs, so the runs may differ by `allowed_drift`. The
+    run is chosen by its time alone, never by its figures.
+    """
+    if len(runs) < 3 or len(runs) % 2 == 0:
+        raise SystemExit("Give an odd number of runs, three or more.")
+    first = runs[0]
+    for run in runs[1:]:
+        if any(run[key] != first[key] for key in ("tool", "version", "packages", "environment", "corpus_sha256")):
+            raise SystemExit("These runs are not of the same tool, versions and machine.")
+        for old, new in zip(first["variants"], run["variants"]):
+            sizes = _denominators(old["metrics"])
+            for key, before in old["summary"].items():
+                after = new["summary"][key]
+                if before != after and (
+                    before is None or after is None or abs(after - before) > allowed_drift(sizes[key]) + 1e-9
+                ):
+                    raise SystemExit(f"These runs differ too much for one to stand for the others: {key}.")
+    ordered = sorted(runs, key=lambda run: run["median_ms_per_record"])
+    return {**ordered[len(ordered) // 2], "median_ms_of_each_run": [run["median_ms_per_record"] for run in runs]}
+
+
+def times_note(results: Sequence[Dict[str, Any]]) -> str:
+    """Where the times come from, and which of them may be compared."""
+    start = "Times are in-process and are not end-to-end latency."
+    hosts = {result["environment"].get("host") for result in results}
+    if len(hosts) == 1 and None not in hosts:
+        runs = {len(result.get("median_ms_of_each_run", [0])) for result in results}
+        middle = f" Each is the middle one of {runs.pop()} runs." if len(runs) == 1 and runs != {1} else ""
+        return (
+            f"{start} All rows were timed on the same machine, one tool at a time: {hosts.pop()}.{middle} "
+            "Your machine will give other times. Do not compare times from different machines."
+        )
+    return f"{start} The rows were not all timed on one machine, so do not compare their times."
 
 
 def load_results() -> List[Dict[str, Any]]:
@@ -574,10 +614,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
     )
     w(f"| Median time per text | {' | '.join(str(r['median_ms_per_record']) + ' ms' for r, _ in variants)} |")
     w("")
-    w(
-        "Times are in-process, on the machines listed below, and only roughly comparable. "
-        "They are not end-to-end latency."
-    )
+    w(times_note(results))
     w("")
     w("## What was run")
     w("")
@@ -781,6 +818,9 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     run = sub.add_parser("run", help="measure one tool and write its result file")
     run.add_argument("tool", choices=sorted(RUNNERS))
     run.add_argument("--out", required=True)
+    middle = sub.add_parser("middle", help="keep the run with the middle time of three or more")
+    middle.add_argument("runs", nargs="+")
+    middle.add_argument("--out", required=True)
     page = sub.add_parser("page", help="write the docs page from the committed results")
     page.add_argument("--check", action="store_true", help="fail if the page is out of date")
     chk = sub.add_parser("check", help="re-measure this proxy and fail on any drop")
@@ -807,6 +847,11 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         Path(args.out).write_text(dump_result(result))
         for variant in result["variants"]:
             print(variant["name"], json.dumps(variant["summary"], indent=1))
+        return 0
+    if args.command == "middle":
+        kept = middle_run([json.loads(Path(path).read_text()) for path in args.runs])
+        Path(args.out).write_text(dump_result(kept))
+        print(kept["name"], kept["median_ms_per_record"], "ms, middle of", kept["median_ms_of_each_run"])
         return 0
     if args.command == "page":
         text = render_page(load_results())
