@@ -23,10 +23,24 @@ UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KE
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo`;
 
-// The same three lines as the first screen of the README.
-const EXAMPLE = `Your app sent:           Write to Jane Doe at jane.doe@example.com
-The provider received:   Write to Jane Doe at cynthiajohnson@example.com
-Your app got back:       The provider read: Write to Jane Doe at jane.doe@example.com`;
+type ExchangeProps = {sent: ReactNode; received: ReactNode; back: ReactNode};
+
+/**
+ * What one request looked like at each step. Labels stand beside the text on a wide screen and
+ * above it on a phone, where a code block cut off the replaced value.
+ */
+function Exchange({sent, received, back}: ExchangeProps): ReactNode {
+  return (
+    <dl className={styles.exchange}>
+      <dt>Your app sent</dt>
+      <dd>{sent}</dd>
+      <dt>The provider received</dt>
+      <dd>{received}</dd>
+      <dt>Your app got back</dt>
+      <dd>{back}</dd>
+    </dl>
+  );
+}
 
 type Package = {
   name: string;
@@ -136,7 +150,12 @@ function Hero(): ReactNode {
           hidden only with a name model or a name service.
         </p>
         <div className={styles.example}>
-          <CodeBlock language="text">{EXAMPLE}</CodeBlock>
+          {/* The same three lines as the first screen of the README. */}
+          <Exchange
+            sent={<>Write to Jane Doe at <b>jane.doe@example.com</b></>}
+            received={<>Write to Jane Doe at <b>cynthiajohnson@example.com</b></>}
+            back={<>The provider read: Write to Jane Doe at <b>jane.doe@example.com</b></>}
+          />
           <p>Jane Doe is still there, because names need a name model or a name service.</p>
         </div>
         <div className={styles.buttons}>
