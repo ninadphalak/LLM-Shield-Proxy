@@ -339,7 +339,7 @@ def _memory_check(iterations: int) -> dict[str, Any]:
     protected_vault.original_to_token["person@example.invalid"] = "[EMAIL_1]"
     protected_buffer = SSERehydrationBuffer(protected_vault)
     protected_buffer.process_delta_text("[EMAI")
-    retained_characters = len(protected_buffer.content_buffer)
+    retained_characters = len(protected_buffer.unsent)
     return {
         "scope": "Python allocations during empty-vault buffer processing; not process RSS",
         "iterations": iterations,

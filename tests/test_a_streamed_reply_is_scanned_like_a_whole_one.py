@@ -18,9 +18,11 @@ from pytest_httpx import IteratorStream
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
+from llm_shield_proxy.engines.json_text import JsonReader
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming import reply_scan
 from llm_shield_proxy.streaming.reply_scan import ReplyScan
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, _JsonStringVaultView, drain_window
 from tests.test_guard_router import _drive_stream
 from tests.test_text_sent_past_a_stream_window import CHANNELS, _body, _texts, client
 from tests.test_the_reply_scan_leaves_stand_ins import _splits, _whole
@@ -310,6 +312,101 @@ async def test_a_stream_behind_envoy(monkeypatch):
             value="anna.berg@firma.example",
         )
         assert _said((await exchange.run()).decode()) == EXPECTED.format("anna.berg@firma.example"), cut
+
+
+# A failure inside the scan, but outside the detectors: where it is raised.
+FAILS = {"marker in JSON": (reply_scan, "keep_reply_json"), "model's part": (reply_scan, "_of_the_model"),
+         "JSON reader": (JsonReader, "read"), "cut": (ReplyScan, "_cut"), "restore": (Vault, "restore_prefix"),
+         "last restore": (SSERehydrationBuffer, "_restore_start")}
+
+
+def _failing(monkeypatch, part: str) -> list:
+    """The next call of that part fails once "now" is in the list, and takes it out."""
+    place, name = FAILS[part]
+    armed, real = [], getattr(place, name)
+
+    def fails(*args, **kwargs):
+        if armed and (part != "last restore" or "is_final" in kwargs):
+            raise RuntimeError(armed.pop())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(place, name, fails)
+    if place is Vault:
+        monkeypatch.setattr(_JsonStringVaultView, name, fails)  # the vault of tool arguments
+    return armed
+
+
+def _spoken(first: int, last: int) -> str:
+    return "".join(f"w{number}w " for number in range(first, last))
+
+
+@pytest.mark.parametrize("part", [part for part in FAILS if part != "cut"])
+@pytest.mark.parametrize("before", ["", "DB_PASSWORD=hunter2pass, ", "see ![a](https://e.example/"])
+def test_a_failure_at_the_last_text_loses_nothing_of_it(monkeypatch, part, before):
+    armed = _failing(monkeypatch, part)
+    vault = Vault(session_id="s")
+    vault.get_or_create_token(PHONE, "PHONE")
+    text = before + _spoken(0, 20) + "or kim4821@northwind.io and that is all."
+    for mode in ("FAIL_OPEN", "FAIL_CLOSED"):
+        monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+        buffer = SSERehydrationBuffer(vault)
+        sent = "".join(map(buffer.process_delta_text, [text[i : i + 5] for i in range(0, len(text), 5)]))
+        armed.append("now")
+        if mode == "FAIL_CLOSED":
+            with pytest.raises(RuntimeError):
+                drain_window(buffer)
+            continue
+        sent += drain_window(buffer)
+        assert not armed and not buffer.is_holding
+        # The scan's own failure sends the held end as it came, as a failed detector does.
+        end = "[EMAIL_REDACTED]" if "restore" in part else "kim4821@northwind.io"
+        assert sent == text.replace("hunter2pass", "[PASSWORD_REDACTED]").replace("kim4821@northwind.io", end)
+
+
+@pytest.mark.parametrize("at", ["middle", "end"])
+@pytest.mark.parametrize("part", FAILS)
+@pytest.mark.parametrize("channel", CHANNELS)
+def test_a_failure_in_a_stream_loses_and_repeats_no_text(httpx_mock, monkeypatch, channel, part, at):
+    if (part, at) in (("cut", "end"), ("last restore", "middle")):
+        pytest.skip("not called there")
+    armed = _failing(monkeypatch, part)
+    path, write = CHANNELS[channel]
+    texts = [_spoken(at, at + 6) + "a@b.example " for at in range(0, 60, 6)]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        def frames():
+            for number, text in enumerate(texts):
+                if at == "middle" and number == 5:
+                    armed.append("now")
+                yield ((json.dumps(write(text)) + "\n") if channel == "ollama" else f"data: {json.dumps(write(text))}\n\n").encode()
+            if at == "end":
+                armed.append("now")
+
+        kind = "application/x-ndjson" if channel == "ollama" else "text/event-stream"
+        return httpx.Response(200, headers={"content-type": kind}, stream=IteratorStream(frames()))
+
+    httpx_mock.add_callback(answer, method="POST", is_reusable=True)
+    for mode in ("FAIL_OPEN", "FAIL_CLOSED"):
+        monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+        if (mode, at) == ("FAIL_CLOSED", "end"):
+            # The provider's stream is over: the connection to the client breaks, and nothing more is sent.
+            with pytest.raises(RuntimeError):
+                client.post(path, headers=AUTH, json=_body(path, f"mail {PHONE} end"))
+            continue
+        response = client.post(path, headers=AUTH, json=_body(path, f"mail {PHONE} end"))
+        assert response.status_code == 200 and not armed
+        said = _said(response.text)
+        words = re.findall(r"w(\d+)w", said)
+        if mode == "FAIL_OPEN":
+            assert sorted(set(map(int, words))) == list(range(60)), said
+            repeated = {int(word) for word in words if words.count(word) > 1}
+            if at == "middle" and channel.startswith("responses"):  # a failed event can arrive twice (LIMITATIONS.md)
+                assert repeated <= set(range(30, 36))
+                continue
+            assert not repeated
+            assert said.count("a@b.example") + said.count("[EMAIL_REDACTED]") == len(texts)
+        else:
+            assert len(words) < 60 and len(set(words)) == len(words) and "a@b.example" not in said
 
 
 def test_with_the_scan_off_no_reply_scan_is_made(monkeypatch):

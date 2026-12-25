@@ -149,7 +149,7 @@ Two things line up exactly with the in-tree guardrail:
   share a session vault. That is the correlation the in-tree version gets from holding state on the
   request dict.
 - `stream_holdback_chars` exists to let a rewriting guardrail hold back a trailing window before
-  rewriting — the same job `SSERehydrationBuffer.content_buffer` does.
+  rewriting — the same job `SSERehydrationBuffer.unsent` does.
 
 ## How the holdback composes with the rehydration buffer (validated)
 
@@ -158,7 +158,7 @@ This was the one untested assumption, and it is now proved against the real
 
 The framework wants the **accumulated** mutated text plus a holdback, and emits
 `text[len(already_emitted) : len(text) - holdback]`. The buffer's `process_delta_text` keeps its
-withheld tail in `content_buffer` and returns everything else, and it can re-derive that tail from
+withheld tail in `unsent` and returns everything else, and it can re-derive that tail from
 the accumulated text alone — so the shim needs no per-stream state. Concretely:
 
 - the **withheld length** comes from `/v1/guard/rehydrate/stream`, called with the whole accumulated

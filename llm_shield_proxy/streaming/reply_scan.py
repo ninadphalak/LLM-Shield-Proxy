@@ -280,9 +280,11 @@ class ReplyScan:
         if final:
             self.start_again()
             return out
-        self._json.read(out)
-        self._open = any(first < cut < end for first, end, *_ in found)
-        self._context, self.pending = text[max(0, cut - _CONTEXT) : cut], text[cut:]
+        # The state changes only here, in one step: after a failure above, all of the text is still pending.
+        read = copy.copy(self._json)
+        read.read(out)
+        is_open = any(first < cut < end for first, end, *_ in found)
+        self.state = text[cut:], text[max(0, cut - _CONTEXT) : cut], is_open, read
         return out
 
     def _find(self, text: str) -> Tuple[List[Tuple[int, int]], List[Finding]]:

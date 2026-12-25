@@ -734,7 +734,8 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
     """The text a window still holds, at the end of its channel.
 
     If restoring it fails, FAIL_OPEN sends it scanned, with its stand-ins, after the same check of
-    its images that restored text gets.
+    its images that restored text gets. If the scan fails, what it had not decided about goes out
+    as the model wrote it.
     """
     try:
         return window.process_delta_text("", is_final=True)
@@ -746,7 +747,8 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text, image, mark, _scan = window.held
+        text = window.unsent
+        _scanned, image, mark, _scan = window.held
         window.held = NOTHING_HELD
         window.forget_sent()
         check = getattr(window.vault, "block_image_exfiltration", None)
@@ -840,6 +842,7 @@ class SSERehydrationBuffer:
         self._image: str = ""
         self._mark: str = ""
         # The model's text not sent yet, as it came or as scanned: nothing restored is kept here.
+        # With the reply scan on, the scan holds the rest of it: `unsent` is all of it.
         self.content_buffer: str = ""
         # The end of the model's text already sent, from the start of a URL that is not complete.
         # A stand-in at the start of the buffer is read with what came before it, as in a whole
@@ -1031,9 +1034,10 @@ class SSERehydrationBuffer:
             # has not decided about stays with it.
             delta_text = scan.feed(delta_text, final=is_final)
 
-        if delta_text:
-            self.content_buffer += delta_text
-
+        self.content_buffer += delta_text
+        # The scan's last text is restored once, below: what a first pass restored would be lost if
+        # the second one failed.
+        if delta_text and not (is_final and scan is not None):
             # Fast path: with nothing to restore there is no work. The response scan has run
             # above, also for an empty vault.
             token_to_original = getattr(self.vault, "token_to_original", None)

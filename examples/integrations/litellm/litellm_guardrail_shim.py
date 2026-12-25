@@ -68,7 +68,7 @@ The mapping, validated against ``SSERehydrationBuffer`` in
 
 - The Shield's ``/v1/guard/rehydrate/stream`` is called once per round with the
   whole accumulated text and an empty carry, so this shim keeps no per-stream
-  state. The buffer's own ``content_buffer`` is the withheld tail, so re-feeding
+  state. The buffer's own ``unsent`` text is the withheld tail, so re-feeding
   the accumulated text reproduces it deterministically.
 - It answers ``{"text": emitted, "carry": withheld}``; the shim returns
   ``texts = [emitted + carry]`` with ``stream_holdback_chars = len(carry)``.
