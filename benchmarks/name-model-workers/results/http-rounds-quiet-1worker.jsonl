@@ -1,0 +1,9 @@
+{"round": 2, "at": "15:58", "code": "after", "workers": 1, "clients": 1, "req_s": 15.7, "median_ms": 63.8, "p95_ms": 75.9, "cpu_ms_per_req": 874.6, "not_200": 0, "load_before": 6.7, "load_after": 3.5, "free_gb": 4.2}
+{"round": 2, "at": "15:58", "code": "after", "workers": 1, "clients": 8, "req_s": 47.4, "median_ms": 155.3, "p95_ms": 267.2, "cpu_ms_per_req": 326.7, "not_200": 0, "load_before": 6.7, "load_after": 3.5, "free_gb": 4.2}
+{"round": 2, "at": "15:59", "code": "before", "workers": 1, "clients": 1, "req_s": 15.9, "median_ms": 63.3, "p95_ms": 74.5, "cpu_ms_per_req": 843.7, "not_200": 0, "load_before": 2.6, "load_after": 2.6, "free_gb": 4.2}
+{"round": 2, "at": "15:59", "code": "before", "workers": 1, "clients": 8, "req_s": 48.4, "median_ms": 152.1, "p95_ms": 277.0, "cpu_ms_per_req": 319.2, "not_200": 0, "load_before": 2.6, "load_after": 2.6, "free_gb": 4.2}
+{"round": 3, "at": "16:00", "code": "before", "workers": 1, "clients": 1, "req_s": 15.3, "median_ms": 65.2, "p95_ms": 78.0, "cpu_ms_per_req": 863.7, "not_200": 0, "load_before": 2.2, "load_after": 2.7, "free_gb": 4.2}
+{"round": 3, "at": "16:00", "code": "before", "workers": 1, "clients": 8, "req_s": 48.6, "median_ms": 148.5, "p95_ms": 270.7, "cpu_ms_per_req": 317.6, "not_200": 0, "load_before": 2.2, "load_after": 2.7, "free_gb": 4.2}
+{"round": 3, "at": "16:02", "code": "after", "workers": 1, "clients": 1, "req_s": 15.6, "median_ms": 64.7, "p95_ms": 76.0, "cpu_ms_per_req": 862.5, "not_200": 0, "load_before": 4.6, "load_after": 4.2, "free_gb": 4.1}
+{"round": 3, "at": "16:02", "code": "after", "workers": 1, "clients": 8, "req_s": 47.7, "median_ms": 153.0, "p95_ms": 271.8, "cpu_ms_per_req": 325.7, "not_200": 0, "load_before": 4.6, "load_after": 4.2, "free_gb": 4.1}
+{"note": "DONE"}
