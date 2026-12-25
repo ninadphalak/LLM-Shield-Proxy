@@ -59,7 +59,7 @@ _JSON_BLANK = re.compile(r"\\(?:[bfnrt]|u00(?:[01][0-9a-fA-F]|20))|[\x00-\x20]")
 _OPEN_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,3}\Z")
 # Up to the host of a URL, and what can follow a host. A user name may stand before the host, with
 # no "&" in it: HTML and Markdown read `&sol;` as a slash.
-_BEFORE_HOST = re.compile(r"(?:[a-z0-9+.\-]*:)?(?:\\?/){2}(?:[\w.~%!$*+,;=:\-]*@)?(\[?)\Z", re.IGNORECASE | re.ASCII)
+_BEFORE_HOST = re.compile(r"(?:[a-z0-9+.\-]*:)?(?:\\?/){2}(?:(?:[\w.~%!$*+,;=:\-]|\[[A-Z_]{1,64}_REDACTED\])*@)?(\[?)\Z", re.IGNORECASE | re.ASCII)
 # What prose, Markdown and JSON write right after a URL.
 _AFTER_URL = ".,;:!?)]}*_~`'\"|<>\\"
 _AFTER_HOST = re.compile(rf"(?::[0-9]{{0,5}})?(?:(\\?/|[?#])|[{re.escape(_AFTER_URL)}]*\Z)")
