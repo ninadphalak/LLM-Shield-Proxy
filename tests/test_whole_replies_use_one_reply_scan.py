@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle
+from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.reply_scan import _normalized_parts
 from llm_shield_proxy.streaming.streaming import redact_model_originated_text
@@ -112,6 +112,14 @@ def test_a_stand_in_beside_a_hidden_value_is_restored():
     own = vault.get_or_create_token(PHONE, "PHONE")
     out = _whole(f"\uff34el {own} 24 hours, or bob\uff20example.org\u2026", vault)
     assert out == f"\uff34el {PHONE} 24 hours, or [EMAIL_REDACTED]\u2026"
+
+
+@pytest.mark.parametrize("text, scans", [("Done.", 1), ("Done\u2026", 1), ("Done\u2026 at 5\u00a0pm", 2)])
+def test_a_text_is_scanned_again_only_when_a_character_can_hide_a_value(monkeypatch, text, scans):
+    read, detect = [], pii_engine.detect_spans
+    monkeypatch.setattr(pii_engine, "detect_spans", lambda shown, **options: read.append(shown) or detect(shown, **options))
+    assert redact_model_originated_text(text, Vault(session_id="s")) == text
+    assert len(read) == scans
 
 
 @pytest.mark.parametrize("before", ["", "a", "e\u0301", "\u1100", "x\u200b"])
