@@ -26,7 +26,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Release notes',
       link: {type: 'doc', id: 'releases/index'},
-      items: ['releases/1.14.0', 'releases/1.13.0', 'releases/1.12.0', 'releases/1.11.0', 'releases/1.10.0', 'releases/1.9.1', 'releases/1.9.0', 'releases/1.8.0'],
+      items: ['releases/1.15.0', 'releases/1.14.0', 'releases/1.13.0', 'releases/1.12.0', 'releases/1.11.0', 'releases/1.10.0', 'releases/1.9.1', 'releases/1.9.0', 'releases/1.8.0'],
     },
     'upgrading',
     'limitations',
