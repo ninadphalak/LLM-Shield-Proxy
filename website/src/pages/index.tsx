@@ -18,16 +18,38 @@ import styles from './index.module.css';
  * footer, not on this page.
  */
 
+// The last two lines of the demo block in docs/proxy.md. They work in bash and in PowerShell.
 const TRY_IT = `pip install llm-shield-proxy
+llm-shield-proxy demo`;
 
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
+// The OpenAI example of docs/proxy.md, which CI runs against the image built from each commit.
+const START_PROXY = String.raw`docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e OPENAI_API_KEY \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest`;
 
-pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo`;
+const CHANGE_CLIENT = `from openai import OpenAI
 
-// The same three lines as the first screen of the README.
-const EXAMPLE = `Your app sent:           Write to Jane Doe at jane.doe@example.com
-The provider received:   Write to Jane Doe at cynthiajohnson@example.com
-Your app got back:       The provider read: Write to Jane Doe at jane.doe@example.com`;
+client = OpenAI(api_key="sk-my-client-key", base_url="http://localhost:8000/v1")`;
+
+type ExchangeProps = {sent: ReactNode; received: ReactNode; back: ReactNode};
+
+/**
+ * What one request looked like at each step. Labels stand beside the text on a wide screen and
+ * above it on a phone, where a code block cut off the replaced value.
+ */
+function Exchange({sent, received, back}: ExchangeProps): ReactNode {
+  return (
+    <dl className={styles.exchange}>
+      <dt>Your app sent</dt>
+      <dd>{sent}</dd>
+      <dt>The provider received</dt>
+      <dd>{received}</dd>
+      <dt>Your app got back</dt>
+      <dd>{back}</dd>
+    </dl>
+  );
+}
 
 type Package = {
   name: string;
@@ -138,7 +160,12 @@ function Hero(): ReactNode {
           hidden only with a name model or a name service.
         </p>
         <div className={styles.example}>
-          <CodeBlock language="text">{EXAMPLE}</CodeBlock>
+          {/* The same three lines as the first screen of the README. */}
+          <Exchange
+            sent={<>Write to Jane Doe at <b>jane.doe@example.com</b></>}
+            received={<>Write to Jane Doe at <b>cynthiajohnson@example.com</b></>}
+            back={<>The provider read: Write to Jane Doe at <b>jane.doe@example.com</b></>}
+          />
           <p>Jane Doe is still there, because names need a name model or a name service.</p>
         </div>
         <div className={styles.buttons}>
@@ -174,15 +201,41 @@ function TryIt(): ReactNode {
       <div className="container">
         <Heading as="h2">Try it in a minute, with no API key</Heading>
         <p className={styles.lead}>
-          Install, start the proxy, wait until it answers, and run the leak check through it. The check plays the model
-          provider, so it sees exactly what the proxy forwarded. It should print{' '}
-          <code>CLEAN</code>.
+          The demo starts the proxy and a stand-in for the model provider on your machine, and sends one
+          request through. Needs Python 3.11 or later. The same two lines work in Windows PowerShell.
         </p>
         <CodeBlock language="bash">{TRY_IT}</CodeBlock>
+        <p className={styles.lead}>It prints what happened. The made-up values differ on each run, and the keys are cut short here:</p>
+        <Exchange
+          sent={<>Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
+          received={<>Please reply to <b>amaxwell@example.net</b> or call <b>+7 558 890 4669</b>. My card is <b>3538062984274451</b> and the deploy key is <b>AKIAZS4J...</b></>}
+          back={<>The provider read: Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
+        />
         <p className={styles.note}>
+          Try your own text with <code>llm-shield-proxy demo --text &quot;...&quot;</code>.
           Have Docker and no Python? <Link to="/docs/proxy#with-docker">Use the container</Link>.
-          Using Windows PowerShell? <Link to="/docs/conformance/ci">Use these commands</Link>.
-          Ready for real traffic? <Link to="/docs/proxy">Set it up with your app</Link>.
+          Want a test with a pass or fail? <Link to="/docs/proxy#run-a-leak-check-with-no-api-key">Run the leak check</Link>.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function YourApp(): ReactNode {
+  return (
+    <section className={clsx(styles.section, styles.alt)}>
+      <div className="container">
+        <Heading as="h2">Then put it in front of your app</Heading>
+        <p className={styles.lead}>
+          Start the proxy. It reads your provider key from the shell, so your app no longer needs it:
+        </p>
+        <CodeBlock language="bash">{START_PROXY}</CodeBlock>
+        <p className={styles.lead}>Then change the base URL and the key in your app. The rest of your code stays the same:</p>
+        <CodeBlock language="python">{CHANGE_CLIENT}</CodeBlock>
+        <p className={styles.note}>
+          Using Anthropic, pip or PowerShell? <Link to="/docs/proxy#anthropic">See the quick start</Link>.
+          Using LiteLLM, Open WebUI, n8n, LangChain or the Vercel AI SDK?{' '}
+          <Link to="/docs/use-with-your-tools">Find your tool</Link>.
         </p>
       </div>
     </section>
@@ -191,7 +244,7 @@ function TryIt(): ReactNode {
 
 function HowItWorks(): ReactNode {
   return (
-    <section className={clsx(styles.section, styles.alt)}>
+    <section className={styles.section}>
       <div className="container">
         <Heading as="h2">How it works</Heading>
         <ol className={styles.steps}>
@@ -215,7 +268,7 @@ function HowItWorks(): ReactNode {
 
 function Packages(): ReactNode {
   return (
-    <section className={styles.section}>
+    <section className={clsx(styles.section, styles.alt)}>
       <div className="container">
         <Heading as="h2">Four tools, each usable on its own</Heading>
         <div className={styles.grid}>
@@ -235,7 +288,7 @@ function Packages(): ReactNode {
 
 function Faq(): ReactNode {
   return (
-    <section className={clsx(styles.section, styles.alt)}>
+    <section className={styles.section}>
       <div className="container">
         <Heading as="h2">Questions</Heading>
         {FAQ.map(({q, a}) => (
@@ -260,6 +313,7 @@ export default function Home(): ReactNode {
       <Hero />
       <main>
         <TryIt />
+        <YourApp />
         <HowItWorks />
         <Packages />
         <Faq />

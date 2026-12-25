@@ -1,15 +1,64 @@
+---
+description: What LLM-Shield-Proxy does not catch, does not restore and does not promise, in one page, with a link to the full list.
+sidebar_label: Limitations
+---
+
 # Limitations and Assurance Boundaries
 
-The canonical source of truth for the proxy's limitations and assurance boundaries is the root [`LIMITATIONS.md`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md) file.
+Read this before you rely on the proxy. This page is a summary. The full list, with the
+exact rules, is the root
+[`LIMITATIONS.md`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md) file.
+That file is the canonical source.
 
-It details the project's limits regarding:
-- Detector accuracy (false positives / false negatives)
-- Storage, memory, and performance overhead
-- Cryptographic key custody boundaries
+## What it does not catch
+
+Detection is not complete. A value the detectors miss reaches the provider as written. The
+[detection scorecard](features/detection-scorecard.md) gives the measured figures per data type, on
+synthetic text.
+
+- **Names of people**, unless you set up a
+  [name model or a name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
+- **Text in images.** PDF and Word documents are read only with `DOCUMENT_SCAN` on. It is off by
+  default, and it does not read text in their pictures.
+- **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven, eight or nine
+  digits is sent when no SSN, tax, phone or card word is near it.
+- **A password in a sentence**, such as "my password is hunter2". A password after a label
+  (`password: hunter2`) is found.
+- **Some dates of birth and addresses.** A date of birth is found only right after a label
+  such as `DOB:`. A postal address is found only in the US shape, with a house number and a street
+  type, or as a PO box.
+
+It also replaces some harmless values, such as a bare 10-digit id or amount that fits a US or
+Canadian phone number.
+
+## What it does not restore
+
+- A made-up value that the model shortens, rewrites or encodes may not be turned back into the real
+  one. The reader can then see a realistic value that is not the real one.
+- A value in your **system prompt** does not come back with the default settings. See
+  [the quick start](proxy.md#if-your-system-prompt-holds-contact-details).
+- A replaced value inside a URL of a reply shows a placeholder. The main exceptions are a URL that
+  you sent and the reply repeats exactly, a host that is an IP address, and `mailto:` and `tel:` links.
+
+Personal data that the model writes on its own is not redacted, unless you set
+`ENABLE_RESPONSE_PII_REDACTION=true`.
+
+## What it does not promise
+
+- It sees only the traffic you send through it. A client that calls the provider directly is not covered.
+- It does not make you compliant with SOC 2, HIPAA, GDPR or any other framework. It can support your
+  controls: [answers for a security review](compliance/security-review.md).
+- It has no guaranteed latency. `llm-shield-proxy demo` prints the time it adds on your machine.
+- CI plays the model provider with a stand-in and calls no live one. See
+  [what is tested, and how](what-is-tested.md). The published benchmark results are the maintainer's own
+  runs unless they say otherwise.
+
+## Also in the full list
+
+- Storage, memory and encryption keys
 - Session ids, which act as secrets within a virtual key
-- Streaming rehydration edge cases
-- Compatibility with upstream providers and MCP
-- Audit evidence maturity
+- Provider formats, MCP and Envoy
+- Audit records and what they prove
 
 What works and what does not yet for coding agents such as Claude Code and Codex CLI is listed on
 [Coding agents](coding-agents.md).
