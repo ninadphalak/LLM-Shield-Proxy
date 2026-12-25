@@ -9,7 +9,6 @@ import {
   articleDate,
   articleSlug,
   hiddenArticles,
-  latestRelease,
   publishingDay,
   readAdopters,
   readArticles,
@@ -184,36 +183,4 @@ test('articles are found as flat files and as folders', () => {
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
-});
-
-const RELEASES = '- [1.15.0](1.15.0.md): STATUS\n  More text.\n- [1.14.0](1.14.0.md): minor release.\n';
-const released = () => 'Minor release.';
-
-for (const status of [
-  'not released yet. Minor release.',
-  'Not released yet, pending QA.',
-  'NOT RELEASED',
-  '**Not released yet.** Minor release.',
-  'minor release, not\n  released yet.',
-  'Not yet released.',
-  'Unreleased.',
-]) {
-  test(`the latest release skips an entry that says ${JSON.stringify(status)}`, () => {
-    assert.equal(latestRelease(RELEASES.replace('STATUS', status), released), '1.14.0');
-  });
-}
-
-test('the latest release is the first released entry', () => {
-  assert.equal(latestRelease(RELEASES.replace('STATUS', 'minor release.'), released), '1.15.0');
-  assert.throws(() => latestRelease('No list here.', released), /no released version/);
-});
-
-test('the latest release skips a version whose own notes say it is not released', () => {
-  const notes = (version) => (version === '1.15.0' ? '1.15.0 is Not released yet.' : 'Minor release.');
-  assert.equal(latestRelease(RELEASES.replace('STATUS', 'minor release.'), notes), '1.14.0');
-});
-
-test('the release notes page names a latest release', () => {
-  const read = (name) => readFileSync(new URL(`../docs/releases/${name}.md`, import.meta.url), 'utf8');
-  assert.match(latestRelease(read('index'), read), /^\d+\.\d+\.\d+$/);
 });

@@ -77,22 +77,6 @@ export function securityListFormAction(value) {
   return url;
 }
 
-const NOT_RELEASED = /\bnot\s+(?:yet\s+)?released\b|\bunreleased\b/i;
-
-/**
- * The newest released version in docs/releases/index.md. The list is newest first. An entry is
- * skipped when it, or the version's own page, says "not released" in any letter case, so one
- * forgotten word cannot show an unreleased version. `readNotes` returns the page of a version.
- * No released entry stops the build.
- */
-export function latestRelease(markdown, readNotes) {
-  for (const entry of markdown.split(/^- /m)) {
-    const version = /^\[(\d+\.\d+\.\d+)\]\(/.exec(entry)?.[1];
-    if (version && !NOT_RELEASED.test(entry) && !NOT_RELEASED.test(readNotes(version))) return version;
-  }
-  throw new Error('docs/releases/index.md lists no released version, as in "- [1.13.0](1.13.0.md): minor release".');
-}
-
 const FRONT_MATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/;
 
 function frontMatter({source}) {

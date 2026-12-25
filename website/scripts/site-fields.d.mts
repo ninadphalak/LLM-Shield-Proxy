@@ -4,7 +4,6 @@ export const ADOPTERS_END: string;
 export function httpsLink(cell: string): string;
 export function readAdopters(markdown: string): Adopter[];
 export function securityListFormAction(value: string | undefined): string;
-export function latestRelease(markdown: string, readNotes: (version: string) => string): string;
 export type Article = {file: string; source: string};
 export function readArticles(dir: string): Article[];
 export function articleDate(article: Article): string;

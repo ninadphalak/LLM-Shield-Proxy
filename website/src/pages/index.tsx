@@ -2,7 +2,6 @@ import type {ReactNode} from 'react';
 import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import Head from '@docusaurus/Head';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import useBrokenLinks from '@docusaurus/useBrokenLinks';
 import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
@@ -146,7 +145,6 @@ const STRUCTURED_DATA = {
 };
 
 function Hero(): ReactNode {
-  const version = String(useDocusaurusContext().siteConfig.customFields?.latestRelease);
   return (
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
@@ -180,15 +178,9 @@ function Hero(): ReactNode {
           Using LiteLLM? <Link to="/docs/features/litellm-integration">It is a built-in guardrail</Link>.
           Leaving LLM Guard? <Link to="/docs/coming-from-llm-guard">Start here</Link>.
           Using Claude Code or Codex CLI? <Link to="/docs/coding-agents">One command</Link>.
-          Answering a security questionnaire? <Link to="/docs/compliance/security-review">Use these answers</Link>.
           Sending patient data? <Link to="/docs/compliance/patient-data">Start here</Link>.
           Want help trying it? <Link to="/docs/design-partner-pilot">Ask for a 30-day pilot</Link>.
           Already running it? <Link to="/docs/adopters">Add yourself</Link>.
-        </p>
-        <p className={styles.note}>
-          Latest release: <Link to={`/docs/releases/${version}`}>{version}</Link> ·{' '}
-          <Link to="/docs/limitations">What it does not do</Link> ·{' '}
-          <Link to="/docs/what-is-tested">What is tested, and how</Link>
         </p>
       </div>
     </header>
