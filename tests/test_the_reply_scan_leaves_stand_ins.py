@@ -21,7 +21,8 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import TIER3_NER_ENTITIES, pii_engine
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming import streaming
+from llm_shield_proxy.streaming import reply_scan, streaming
+from llm_shield_proxy.streaming.reply_scan import ReplyScan
 from llm_shield_proxy.streaming.streaming import (
     SSERehydrationBuffer,
     _redact_across_join,
@@ -274,7 +275,7 @@ def test_without_kinds_every_stand_in_is_hidden_and_restored(own):
 
 
 def test_the_engine_gives_names_no_other_kind():
-    assert streaming._WORD_KINDS == TIER3_NER_ENTITIES
+    assert reply_scan._WORD_KINDS == TIER3_NER_ENTITIES
 
 
 @pytest.mark.parametrize(
@@ -339,7 +340,8 @@ def test_with_the_scan_off_no_stand_in_is_looked_for(monkeypatch):
     def reached(*_args, **_kwargs):
         raise AssertionError("the reply scan ran")
 
-    monkeypatch.setattr(streaming, "_model_values", reached)
+    monkeypatch.setattr(streaming, "model_values", reached)
+    monkeypatch.setattr(ReplyScan, "__init__", reached)
     monkeypatch.setattr(Vault, "stand_ins_in", reached)
     vault = Vault(session_id="s")
     text = f"I will call {vault.get_or_create_token('+49 30 1234567', 'PHONE')} tomorrow. {MODEL_PHONE}"

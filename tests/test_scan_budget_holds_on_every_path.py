@@ -415,7 +415,9 @@ CALLERS = {
     ("engines/stateless_mutation_engine/ast_mutator.py", "StatelessASTVisitor._number_text", "detect_number"): (
         "exempt: a checksum on a 13 to 19 digit number, no text scan"
     ),
-    ("streaming/streaming.py", "_model_values", "detect_spans"): "exempt: reply text",
+    ("streaming/reply_scan.py", "ReplyScan.feed", "detect_spans"): "exempt: reply text",
+    ("streaming/reply_scan.py", "_found_when_normalized", "detect_spans"): "exempt: reply text",
+    ("streaming/reply_scan.py", "model_values", "detect_spans"): "exempt: reply text, across two events",
     ("streaming/streaming.py", "SSERehydrationBuffer._response_retention_length", "detect_spans"): (
         "exempt: reply text, the retention buffer"
     ),
@@ -432,7 +434,9 @@ CALLERS = {
 UNMETERED = {
     ("api/main.py", "_scrub_provider_text"),
     ("api/mcp_router.py", "_process_single_call"),
-    ("streaming/streaming.py", "_model_values"),
+    ("streaming/reply_scan.py", "ReplyScan.feed"),
+    ("streaming/reply_scan.py", "_found_when_normalized"),
+    ("streaming/reply_scan.py", "model_values"),
     ("streaming/streaming.py", "SSERehydrationBuffer._response_retention_length"),
 }
 

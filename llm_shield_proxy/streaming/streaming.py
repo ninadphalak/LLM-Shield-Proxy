@@ -14,15 +14,13 @@ import json as stdlib_json
 import logging
 import math
 import re
-from collections import Counter
 from typing import AbstractSet, Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_finish_reason
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines import sent_values
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.json_text import JsonReader, keep_reply_json, number_start
+from llm_shield_proxy.engines.json_text import JsonReader, number_start
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
@@ -36,6 +34,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
+from llm_shield_proxy.streaming.reply_scan import ReplyScan, model_values
 
 logger = logging.getLogger(__name__)
 
@@ -135,13 +134,6 @@ def _is_sealed_reasoning(entry: dict) -> bool:
     """Encrypted reasoning the provider verifies byte for byte. Never rewritten."""
     kind = entry.get("type")
     return isinstance(kind, str) and kind.endswith("encrypted")
-
-# The kinds whose stand-in is read as a word, compared whole. PERSON is the only one the engine gives
-# to a name: the local model (pii_engine.TIER3_NER_ENTITIES), and the name service, whose labels PER,
-# PERSNAME and so on become PERSON (ner_plugin._person_spans). It has no kind for a place. A custom
-# rule's own kind, such as USERNAME, is none of these.
-_WORD_KINDS = frozenset({"PERSON"})
-_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 
 # How many retention windows one stream may open.
 MAX_STREAM_WINDOWS = 256
@@ -274,165 +266,10 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
     return len(entries) - 1
 
 
-def _is_own_token(matched_text: str, known: Any) -> bool:
-    """Whether the reply scan leaves this text: a number or hash that this request sent as written,
-    or exactly a stand-in the detectors were shown, such as a name (see `_model_values`)."""
-    sent = sent_values.current()
-    return (sent is not None and matched_text in sent) or matched_text in known
-
-
-def _is_a_word(stand_in: str, kinds: Dict[str, str]) -> bool:
-    """Whether a stand-in is a word: a made-up name. The kind that the vault recorded says
-    so, never the look. Without one (a session that 1.7.3 stored in Redis) it is none. Nor is a tag,
-    "[PERSON_1]", which the vault also gives when it finds no free name."""
-    kind = kinds.get(stand_in)
-    return kind in _WORD_KINDS and not stand_in.startswith(f"[{kind}_")
-
-
-def _as_shown(stand_in: str) -> str:
-    """The filler the detectors read in place of a stand-in, of the same length.
-
-    Two characters at each end stay what they are for the text beside them: a letter for a letter
-    or a digit. "scheme://user:password@<host>" is found by the letter after the "@". Between them
-    are NUL characters, which are in no value, so a long stand-in does not lower the entropy of a
-    key the model wrote beside it."""
-    if len(stand_in) < 5:
-        return _LETTER_OR_DIGIT.sub("x", stand_in)
-    edges = _LETTER_OR_DIGIT.sub("x", stand_in[:2] + stand_in[-2:])
-    return edges[:2] + "\0" * (len(stand_in) - 4) + edges[2:]
-
-
-def _model_values(text: str, vault: Any, after: str = "") -> List[Tuple[int, int, str, str]]:
-    """What the detectors find in `text` that the model wrote: (start, end, type, text), in order.
-
-    The one place that tells the caller's values from the model's. The vault says first where the
-    stand-ins of this request are. The detectors read a filler there (`_as_shown`), so they cannot
-    find a stand-in, or a part of one, or join a number beside it to it. Of a value found around a
-    stand-in, only the parts beside it are the model's. A stand-in that is a word, such as a name,
-    stays readable, because it can be part of an address the model wrote.
-
-    `after` is the text a stream holds after `text`. A stand-in that goes on into it, or starts right
-    there, is read whole. A failed scan raises.
-    """
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    stand_ins_in = getattr(vault, "stand_ins_in", None)
-    whole = text + after
-    kinds = getattr(vault, "_token_types", None) or {}
-    own = [
-        (start, end)
-        for start, end in (stand_ins_in(whole) if stand_ins_in is not None else ())
-        if start <= len(text) and not _is_a_word(whole[start:end], kinds)
-    ]
-    read = text
-    if own:
-        parts: List[str] = []
-        cursor = 0
-        for start, end in own:
-            parts += text[cursor:start], _as_shown(whole[start:end])
-            cursor = end
-        read = "".join(parts) + text[cursor:]
-
-    known = getattr(vault, "token_to_original", None) or {}
-    found: List[Tuple[int, int, str, str]] = []
-    at = 0
-    for start, end, entity_type, matched_text in pii_engine.detect_spans(read, metered=False):
-        while at < len(own) and own[at][1] <= start:
-            at += 1
-        if at == len(own) or own[at][0] >= end:
-            if not _is_own_token(matched_text, known):
-                found.append((start, end, entity_type, matched_text))
-            continue
-        # The spans do not overlap, but the next one can start inside this stand-in.
-        inside = at
-        while start < end:
-            stop, resume = own[inside] if inside < len(own) and own[inside][0] < end else (end, end)
-            part = text[start:stop]
-            if any(map(str.isalnum, part)) and not _is_own_token(part, known):
-                found.append((start, stop, entity_type, part))
-            start, inside = max(resume, start), inside + 1
-    return found
-
-
-def redact_model_originated_text(
-    text: str, vault: "Vault", raise_on_error: bool = False, before: Optional[JsonReader] = None, after: str = ""
-) -> str:
-    """Redact PII the model produced, leaving this vault's own tokens alone.
-
-    In JSON text a marker at a number's place is written as a string, so the text stays JSON.
-    `before` has read the text that came before this piece of a stream, `after` is held after it.
-
-    A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
-
-    Reply text is not request text, so it is not charged to the request's scan budget
-    (`metered=False`, here and in the other reply-side scans in this module).
-    """
-    if not text:
-        return text
-    from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle
-
-    try:
-        spans = _model_values(text, vault, after)
-    except Exception as exc:  # noqa: BLE001
-        if raise_on_error:
-            raise
-        # Deliberately NOT fail-closed, unlike the request path. Failing closed here
-        # means emitting nothing to the client, which breaks the response for a
-        # scanner error rather than for a leak. The text is forwarded and the failure
-        # is logged, so the gap is visible rather than silent.
-        # Type name only: a traceback renders the exception message, which can quote the text.
-        logger.warning("Response PII scan failed (%s); forwarding unscanned text", type(exc).__name__)
-        return text
-
-    def _apply(source: str, found: list) -> str:
-        # Built in one pass from the spans, which are sorted and do not overlap. Splicing
-        # each marker into a list of characters was quadratic in the number of matches.
-        markers = [(start, end, f"[{entity_type}_REDACTED]") for start, end, entity_type, _matched in found]
-        if not markers:
-            return source
-        pieces: List[str] = []
-        cursor = 0
-        for start, end, marker in keep_reply_json(source, markers, before or JsonReader(), after):
-            pieces.append(source[cursor:start])
-            pieces.append(marker)
-            cursor = end
-        pieces.append(source[cursor:])
-        return "".join(pieces)
-
-    redacted = _apply(text, spans)
-
-    # The request path normalizes before scanning; this path did not, so a zero-width
-    # space or a fullwidth `@` inside a value passed straight through. Normalizing here
-    # unconditionally is not an option because it shifts the offsets the spans point at.
-    #
-    # So: scan the raw text, then scan the normalized form as well. If normalizing
-    # reveals PII the raw scan missed, the normalized-and-redacted text is what the
-    # client gets. Text with nothing hidden in it takes neither branch and is returned
-    # byte for byte.
-    normalized = normalize_and_desmuggle(text)
-    if normalized != text:
-        try:
-            normalized_spans = _model_values(normalized, vault)
-        except Exception as exc:  # noqa: BLE001
-            if raise_on_error:
-                raise
-            logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
-            return redacted
-        # Compare OCCURRENCE COUNTS, not membership. The test used to be "does this
-        # value appear anywhere in the raw text", which a duplicate defeats: a response
-        # carrying both `bob@example.com` and its fullwidth-@ twin made that true for
-        # every normalized match, so the raw result was returned and the obfuscated copy
-        # reached the client, where it renders as an ordinary address.
-        #
-        # Normalization revealing something means strictly MORE matches of a value than
-        # the raw scan found, which is true for the duplicate case and false for text
-        # with nothing hidden in it.
-        raw_counts = Counter(span[3] for span in spans)
-        normalized_counts = Counter(span[3] for span in normalized_spans)
-        if any(count > raw_counts[value] for value, count in normalized_counts.items()):
-            return _apply(normalized, normalized_spans)
-
-    return redacted
+def redact_model_originated_text(text: str, vault: "Vault", raise_on_error: bool = False) -> str:
+    """A whole text of a reply with the personal data and secrets that the model wrote itself
+    replaced, and this vault's own stand-ins left alone (see `ReplyScan`)."""
+    return ReplyScan(vault, raise_on_error=raise_on_error).feed(text, final=True)
 
 
 def redact_model_originated_tree(
@@ -513,7 +350,7 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     join = len(head)
 
     try:
-        spans = _model_values(probe, vault)
+        spans = model_values(probe, vault)
     except Exception as exc:  # noqa: BLE001
         # Same fail-open posture as `redact_model_originated_text`, and for the same
         # reason: a scanner error must not blank the client's response. Logged, not silent.
@@ -1129,8 +966,8 @@ class SSERehydrationBuffer:
         return len(text) - cut
 
     def _redact_model_originated(self, text: str, before: Optional[JsonReader] = None, after: str = "") -> str:
-        """Delegate to the module-level scanner so the non-streaming path can reuse it."""
-        return redact_model_originated_text(text, self.vault, before=before, after=after)
+        """A piece of the stream, scanned: `before` read what came before it, `after` is held."""
+        return ReplyScan(self.vault, before).feed(text, final=False, after=after)
 
     def _calculate_retention_length(self, text: str) -> int:
         """Calculates the minimum trailing retention boundary needed for text."""
