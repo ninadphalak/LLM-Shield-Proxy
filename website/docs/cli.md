@@ -83,6 +83,33 @@ needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` f
 `--dry-run` prints what it would run without starting anything. See
 [Coding agents](coding-agents.md#one-command-for-claude-code-and-codex-cli).
 
+## check-policies
+
+```bash
+llm-shield-proxy check-policies policies.yaml
+llm-shield-proxy check-policies
+```
+
+From 1.14.0. Reads a [policies file](policies.md) with the function that the proxy's start uses, and
+says whether the start would accept it. With no file name it reads the file at `POLICIES_FILE_PATH`
+(default `policies.yaml` in the working folder). It starts no server, opens no connection and needs
+no provider key. Its output never shows a client key or a wrong value from the file.
+
+- Exit status 0: the start accepts the file. The output is `OK:` with the path, then one line for
+  each warning.
+- Exit status 2: the start would refuse the file, and the line on standard error is the one the
+  start gives. A path with no file also gives 2, also where the start would go on without a file.
+
+The command reads the environment, `.env` and `config.yaml` as the proxy does when started from this
+folder. Two settings change the answer, so give them the values that the proxy has:
+`SHIELD_FAILURE_MODE` (see [start-up checks](policies.md#start-up-checks)), and
+`SHIELD_WATERMARK_SECRET` when a role uses the `HMAC` masking mode. In CI, any text for that secret
+is enough, because only its presence is checked.
+
+A role with `DOCUMENT_SCAN` on needs the PDF reader. If it is not installed where you run the check,
+a line says so, and the exit status stays 0. The other start-up checks, such as provider URLs and
+certificates, are not part of this command.
+
 ## Other subcommands
 
 | Subcommand | What it does | More |
