@@ -24,7 +24,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import crypto_vault
 from llm_shield_proxy.engines import vault as vault_module
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming import native_formats, streaming
+from llm_shield_proxy.streaming import native_formats, reply_scan, streaming
 from tests.test_text_sent_past_a_stream_window import CHANNELS, EMAIL, KEY, _ask, _body, _texts, client
 from tests.test_values_in_reply_urls import _chat
 
@@ -146,13 +146,16 @@ def test_held_text_is_scanned_once_and_whole(monkeypatch):
     """With the reply scan on, a value the model wrote in a held image is still replaced."""
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     window = streaming.SSERehydrationBuffer(_vault())
-    scan, read = window._redact_model_originated, []
-    monkeypatch.setattr(window, "_redact_model_originated", lambda text, *before: read.append(text) or scan(text, *before))
+    feed, fed, read = reply_scan.ReplyScan.feed, [], []
+    monkeypatch.setattr(reply_scan.ReplyScan, "feed", lambda scan, text, final: fed.append(text) or feed(scan, text, final))
+    shown = reply_scan._shown
+    monkeypatch.setattr(reply_scan, "_shown", lambda text, vault: read.append(text) or shown(text, vault))
     made_up = [f"nuwpcbba{n}@example.com" for n in range(20)]
     reply = "![" + " and ".join(made_up) + "](https://e.example/[P_1]) end"
     sent = "".join([window.process_delta_text(c) for c in reply] + [window.process_delta_text("", is_final=True)])
     assert sent.endswith(f"]({BLOCKED}) end") and "nuwpc" not in sent and "@" not in sent
-    assert sum(map(len, read)) <= len(reply)
+    assert "".join(fed) == reply
+    assert max(map(len, read)) <= 128 + 2 * settings.RESPONSE_PII_SCAN_WINDOW + 16  # never the held image again
 
 
 @pytest.mark.parametrize("channel", ["chat", "messages", "responses", "gemini", "ollama"])

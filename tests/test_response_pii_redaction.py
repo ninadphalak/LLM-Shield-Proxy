@@ -66,7 +66,7 @@ def test_both_halves_at_once(response_redaction_on):
 
 def test_model_value_split_across_chunks_is_still_caught(response_redaction_on):
     """The chunk-boundary case. A fixed tail is not enough; the cut must not fall inside
-    a value, which is what `_response_retention_length` is for."""
+    a value, which is what the hold of `ReplyScan` is for."""
     vault, token = _vault_with_user_email()
     seen = _drive(["You sent: ", token, " and Reference: nuwpc", "bba@example.com", " end"], vault)
 
@@ -158,7 +158,7 @@ def test_retention_is_bounded(response_redaction_on):
     buffer = SSERehydrationBuffer(vault)
     for _ in range(200):
         buffer.process_delta_text("harmless words with spaces ")
-        assert len(buffer.content_buffer) <= settings.RESPONSE_PII_SCAN_WINDOW + 64, (
+        assert len(buffer.unsent) <= settings.RESPONSE_PII_SCAN_WINDOW + 64, (
             "buffer grew past the retention window; this is whole-response buffering"
         )
 

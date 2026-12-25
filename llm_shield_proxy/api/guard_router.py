@@ -645,13 +645,15 @@ async def guard_rehydrate_stream(
     """Rehydrates one SSE delta, returning the caller's next carry-over window.
 
     The server holds no per-stream state. The text ``SSERehydrationBuffer`` has not sent yet
-    (its ``content_buffer``) goes to the caller, who sends it back as ``carry``.
+    (its ``unsent``) goes to the caller, who sends it back as ``carry``.
     That keeps this endpoint free of a stream registry, TTLs and eviction, and
     lets non-Python gateways (Portkey's TypeScript, Kong's Lua) reuse the same
     retention logic instead of reimplementing it.
 
     The buffer also remembers the last characters it sent. Those are not returned, so a
-    stand-in at the very start of a step is read without the text before it.
+    stand-in at the very start of a step is read without the text before it. With the reply scan
+    on, the carry is scanned again with the new text, and a label such as "password: " stays in it
+    until its value is sent.
 
     Request:
         ``{"text": str, "carry": str, "final": bool}``
@@ -705,8 +707,8 @@ async def guard_rehydrate_stream(
     if mode_error is not None:
         return mode_error
 
-    buffer = SSERehydrationBuffer(vault, max_output_bytes=MAX_REHYDRATED_OUTPUT_BYTES)
-    buffer.content_buffer = carry
+    buffer = SSERehydrationBuffer(vault, max_output_bytes=MAX_REHYDRATED_OUTPUT_BYTES, one_step=True)
+    buffer.unsent = carry
 
     try:
         # The step scans the carry and the text together, so both count toward the size.
@@ -738,13 +740,13 @@ async def guard_rehydrate_stream(
         logger.error("guard.rehydrate_stream failed: %s", type(exc).__name__)
         return _error(500, "Rehydration failed", "rehydration_error")
 
-    kept = buffer.content_buffer
+    kept = buffer.unsent
     if buffer.image_is_open or buffer.url_is_open:
         # The carry is the model's own text, so the step that opens an image or a URL is kept whole.
         if len(carry) + len(text) <= MAX_HELD_IMAGE:
             emitted, kept = "", carry + text
         else:
-            _text, image, mark = buffer.held
+            _text, image, mark, _scan = buffer.held
             emitted += image
             if mark and not image:  # sent already, but its "[" is still held
                 emitted, kept = emitted[: -len(mark)], mark + kept

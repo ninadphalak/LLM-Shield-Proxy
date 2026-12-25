@@ -3,18 +3,21 @@ and which of them are personal data or secrets.
 
 `ReplyScan.feed` decides for a whole reply and for each piece of a streamed one. Every finding is a
 place in the text as the model wrote it, so only the value is replaced and the rest stays as it is.
+A stream is read with the text before and after each piece, so it gets the markers of the whole reply.
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
+from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import sent_values
-from llm_shield_proxy.engines.json_text import JsonReader, keep_reply_json
+from llm_shield_proxy.engines.json_text import JsonReader, keep_reply_json, number_start
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,13 @@ Finding = Tuple[int, int, str, str]
 # rule's own kind, such as USERNAME, is none of these.
 _WORD_KINDS = frozenset({"PERSON"})
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+
+# The characters sent last that a stream reads again, for a label such as "password: ".
+_CONTEXT = 128
+# A stream is scanned again once this many characters can leave: one scan for several small events.
+_STEP = 16
+# How far before a value its label can start: the longest label the detectors read, and what separates them.
+_LABEL = 72
 
 # What is not ASCII, with the character before it: a combining mark joins that one.
 _NOT_ASCII = re.compile(r"[\x00-\x7f]?[^\x00-\x7f]+")
@@ -60,28 +70,24 @@ def _as_shown(stand_in: str) -> str:
     return edges[:2] + "\0" * (len(stand_in) - 4) + edges[2:]
 
 
-def _shown(text: str, vault: Any, after: str = "") -> Tuple[List[Tuple[int, int]], str]:
+def _shown(text: str, vault: Any) -> Tuple[List[Tuple[int, int]], str]:
     """Where the stand-ins of this request are in `text`, and the text the detectors read: a filler
     stands in their place (`_as_shown`), so nothing can find a stand-in, or a part of one, or join a
     number beside it to it. A stand-in that is a word, such as a name, stays readable, because it can
-    be part of an address the model wrote.
-
-    `after` is the text a stream holds after `text`. A stand-in that goes on into it, or starts right
-    there, is read whole."""
+    be part of an address the model wrote."""
     stand_ins_in = getattr(vault, "stand_ins_in", None)
-    whole = text + after
     kinds = getattr(vault, "_token_types", None) or {}
     own = [
         (start, end)
-        for start, end in (stand_ins_in(whole) if stand_ins_in is not None else ())
-        if start <= len(text) and not _is_a_word(whole[start:end], kinds)
+        for start, end in (stand_ins_in(text) if stand_ins_in is not None else ())
+        if not _is_a_word(text[start:end], kinds)
     ]
     if not own:
         return own, text
     parts: List[str] = []
     cursor = 0
     for start, end in own:
-        parts += text[cursor:start], _as_shown(whole[start:end])
+        parts += text[cursor:start], _as_shown(text[start:end])
         cursor = end
     return own, "".join(parts) + text[cursor:]
 
@@ -189,33 +195,104 @@ def _joined(written: List[Finding], normalized: List[Finding], shown: str) -> Li
 
 
 class ReplyScan:
-    """Replaces the personal data and secrets that the model wrote itself with markers.
+    """Replaces the personal data and secrets that the model wrote itself with markers, in a whole
+    text or in one that a stream sends piece by piece.
 
     Reply text is not request text, so it is not charged to the request's scan budget
     (`metered=False`, here and in the other reply-side scans).
     """
 
-    def __init__(self, vault: Any, before: Optional[JsonReader] = None, raise_on_error: bool = False) -> None:
-        """`before` has read the text that came before this piece of a stream. A failed scan forwards
-        the text; with `raise_on_error` the caller gets the exception."""
+    def __init__(
+        self,
+        vault: Any,
+        raise_on_error: bool = False,
+        half_length: Callable[[str], int] = lambda _text: 0,
+        one_step: bool = False,
+    ) -> None:
+        """A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
+        `half_length`: how many characters at the end of a text can be the start of a stand-in.
+        `one_step`: the text that is held is all that the next step will know (the guard route)."""
         self._vault = vault
-        self._before = before or JsonReader()
         self._raise_on_error = raise_on_error
+        self._half_length = half_length
+        self._one_step = one_step
+        self.start_again()
 
-    def feed(self, text: str, final: bool, after: str = "") -> str:
-        """`text` with a marker in place of each finding. `final`: it is a whole text, or the end of
-        one. Else a stream goes on, and `after` is what it holds after `text`.
+    def start_again(self) -> None:
+        """The next text is the start of a text."""
+        self.pending = ""  # the model's text not decided yet
+        self._json = JsonReader()  # has read what was decided
+        self.forget_sent()
+
+    def forget_sent(self) -> None:
+        """What was decided last is not what stands before the pending text."""
+        self._context = ""  # the end of the model's text already decided
+        self._open = False  # whether that text ends inside a value, whose marker is written
+
+    @property
+    def state(self) -> Tuple[str, str, bool, JsonReader]:
+        return self.pending, self._context, self._open, copy.copy(self._json)
+
+    @state.setter
+    def state(self, state: Tuple[str, str, bool, JsonReader]) -> None:
+        self.pending, self._context, self._open, self._json = state
+
+    def feed(self, text: str, final: bool) -> str:
+        """The next part of the text, with a marker in place of each finding. `final`: `text` ends
+        it. Else what comes after can still change the decision about the end, which is held.
 
         In JSON text a marker at a number's place is written as a string, so the text stays JSON.
         """
-        if not text:
-            return text
+        self.pending += text
+        context = len(self._context)
+        text = self._context + self.pending
+        cut = len(text)
+        if final and not self.pending:
+            self.start_again()
+            return ""
+        if not final:
+            cut -= max(settings.RESPONSE_PII_SCAN_WINDOW, self._half_length(self.pending))
+            if cut - context < _STEP:
+                return ""
+        own, findings = self._find(text)
+        if not final:
+            cut = self._cut(text, cut, own, findings)
+            if cut <= context:
+                return ""
+        found = _of_the_model(text, findings, own, self._vault)
+        start = context
+        if self._open:  # the rest of a value has no second marker
+            start = min(cut, next((end for first, end, *_ in found if first < context < end), context))
+        out = text[start:cut]
+        # Built in one pass: splicing each marker in was quadratic in the number of findings.
+        markers = [
+            (max(first, start) - start, min(end, cut) - start, f"[{entity_type}_REDACTED]")
+            for first, end, entity_type, _matched in found
+            if max(first, start) < min(end, cut)
+        ]
+        if markers:
+            pieces: List[str] = []
+            cursor = 0
+            for first, end, marker in keep_reply_json(out, markers, self._json, text[cut:]):
+                pieces += out[cursor:first], marker
+                cursor = end
+            out = "".join(pieces) + out[cursor:]
+        if final:
+            self.start_again()
+            return out
+        # The state changes only here, in one step: after a failure above, all of the text is still pending.
+        read = copy.copy(self._json)
+        read.read(out)
+        is_open = any(first < cut < end for first, end, *_ in found)
+        self.state = text[cut:], text[max(0, cut - _CONTEXT) : cut], is_open, read
+        return out
+
+    def _find(self, text: str) -> Tuple[List[Tuple[int, int]], List[Finding]]:
+        """The places of the caller's stand-ins in `text`, and everything the detectors find."""
         from llm_shield_proxy.engines.pii_engine import pii_engine
 
-        if final:
-            after = ""
         try:
-            own, shown = _shown(text, self._vault, after)
+            own, shown = _shown(text, self._vault)
             findings = pii_engine.detect_spans(shown, metered=False)
         except Exception as exc:  # noqa: BLE001
             if self._raise_on_error:
@@ -226,7 +303,7 @@ class ReplyScan:
             # is logged, so the gap is visible rather than silent.
             # Type name only: a traceback renders the exception message, which can quote the text.
             logger.warning("Response PII scan failed (%s); forwarding unscanned text", type(exc).__name__)
-            return text
+            return [], []
         try:
             if hidden := _found_when_normalized(shown):
                 findings = _joined(findings, hidden, shown)
@@ -234,14 +311,41 @@ class ReplyScan:
             if self._raise_on_error:
                 raise
             logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
-        found = _of_the_model(text, findings, own, self._vault)
-        if not found:
-            return text
-        # Built in one pass: splicing each marker in was quadratic in the number of findings.
-        markers = [(start, end, f"[{entity_type}_REDACTED]") for start, end, entity_type, _matched in found]
-        pieces: List[str] = []
-        cursor = 0
-        for start, end, marker in keep_reply_json(text, markers, self._before, after):
-            pieces += text[cursor:start], marker
-            cursor = end
-        return "".join(pieces) + text[cursor:]
+        return own, findings
+
+    def _cut(self, text: str, cut: int, own: List[Tuple[int, int]], findings: List[Finding]) -> int:
+        """`cut`, moved back to where the text can be cut in two: not in a stand-in, a found value,
+        a number of JSON text, or before a combining mark.
+
+        For all but a stand-in it moves back by the scan window at most. A match that keeps growing
+        (a run of digits, an encoded file) would hold the stream back for ever.
+        """
+        context = len(self._context)
+        floor = max(context, cut - settings.RESPONSE_PII_SCAN_WINDOW)
+        is_json = self._json.goes_on_as_json(self.pending)
+        moved_from = -1
+        while cut != moved_from and cut > context:
+            moved_from = cut
+            for start, end, *_ in findings:
+                if floor <= start < cut < end:
+                    cut = start
+            for start, end in own:
+                if start < cut < end:
+                    cut = start
+            if is_json:
+                cut = context + number_start(self.pending, cut - context, floor - context)
+            while floor < cut and unicodedata.combining(text[cut]):
+                cut -= 1
+            if self._one_step:
+                cut = self._before_its_label(text, cut, findings)
+        return cut
+
+    @staticmethod
+    def _before_its_label(text: str, cut: int, findings: List[Finding]) -> int:
+        """`cut`, or a place before the label of the value that follows it: the start of its line, or
+        the end of the value before it, at most _LABEL characters before the value."""
+        value = next((start for start, *_ in findings if start >= cut), None)
+        if value is None or value - cut >= _LABEL:
+            return cut
+        earlier = max((end for _, end, *_ in findings if end <= value), default=0)
+        return min(cut, max(value - _LABEL, text.rfind("\n", 0, value) + 1, earlier))
