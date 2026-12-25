@@ -9,6 +9,7 @@ import {
   articleDate,
   articleSlug,
   hiddenArticles,
+  latestRelease,
   publishingDay,
   readAdopters,
   readArticles,
@@ -183,4 +184,53 @@ test('articles are found as flat files and as folders', () => {
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+});
+
+const RELEASES = '- [1.15.0](1.15.0.md): STATUS\n  More text.\n- [1.14.0](1.14.0.md): minor release.\n';
+
+for (const status of [
+  'not released yet. Minor release.',
+  'Not released yet, pending QA.',
+  'NOT RELEASED',
+  '**Not released yet.** Minor release.',
+  'minor release, not\n  released yet.',
+  'Not yet released.',
+  'Unreleased.',
+]) {
+  test(`the latest release skips an entry that says ${JSON.stringify(status)}`, () => {
+    assert.equal(latestRelease(RELEASES.replace('STATUS', status)), '1.14.0');
+  });
+}
+
+test('the latest release is the first released entry', () => {
+  assert.equal(latestRelease(RELEASES.replace('STATUS', 'minor release.')), '1.15.0');
+  assert.throws(() => latestRelease('No list here.'), /no released version/);
+});
+
+test('the latest release does not depend on words in another entry', () => {
+  const list = '- [1.15.0](1.15.0.md): minor release.\n- [1.14.0](1.14.0.md): connections were not released.\n';
+  assert.equal(latestRelease(list), '1.15.0');
+});
+
+test('the latest release does not read the notes page, which may say "were not released"', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'releases-'));
+  try {
+    writeFileSync(join(dir, 'index.md'), RELEASES.replace('STATUS', 'minor release.'));
+    writeFileSync(join(dir, '1.15.0.md'), 'Fixed: database connections were not released after a request failed.\n');
+    assert.equal(latestRelease(readFileSync(join(dir, 'index.md'), 'utf8')), '1.15.0');
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('known limit, chosen: a released entry that says "were not released" about something else is skipped', () => {
+  const status = 'patch release. Database connections were not released after a request failed.';
+  assert.equal(latestRelease(RELEASES.replace('STATUS', status)), '1.14.0');
+});
+
+test('the release notes index gives 1.14.0 or a newer version', () => {
+  // Not "exactly 1.14.0": the site build runs this test, so the next release would stop the site.
+  const page = readFileSync(new URL('../docs/releases/index.md', import.meta.url), 'utf8');
+  const [major, minor] = latestRelease(page).split('.').map(Number);
+  assert.ok(major > 1 || (major === 1 && minor >= 14), latestRelease(page));
 });

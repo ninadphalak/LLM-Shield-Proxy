@@ -77,6 +77,25 @@ export function securityListFormAction(value) {
   return url;
 }
 
+const NOT_RELEASED = /\bnot\s+(?:yet\s+)?released\b|\bunreleased\b/i;
+
+/**
+ * The newest released version in docs/releases/index.md. The list is newest first. An entry runs
+ * from its version to the next list item, and is skipped when it says "not released", "not yet
+ * released" or "unreleased" in any letter case. The version's own page is not read.
+ *
+ * Known limit, chosen: any such words in the entry count, so "connections were not released" in the
+ * entry of a released version hides it. The home page then shows the version before it, which is
+ * safer than showing one that nobody can install. No released entry stops the build.
+ */
+export function latestRelease(markdown) {
+  for (const entry of markdown.split(/^- /m)) {
+    const version = /^\[(\d+\.\d+\.\d+)\]\(/.exec(entry)?.[1];
+    if (version && !NOT_RELEASED.test(entry)) return version;
+  }
+  throw new Error('docs/releases/index.md lists no released version, as in "- [1.13.0](1.13.0.md): minor release".');
+}
+
 const FRONT_MATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/;
 
 function frontMatter({source}) {
