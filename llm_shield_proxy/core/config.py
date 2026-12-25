@@ -1165,6 +1165,14 @@ class Settings(BaseSettings):
             "logged. Overridable per virtual key."
         ),
     )
+    ONNX_ALLOW_SPINNING: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Whether the idle threads of the local name model (ONNX_MODEL_PATH) keep a processor core "
+            "busy while they wait for work. Unset: yes with one worker process, no when the "
+            "llm-shield-proxy command starts more than one. Read at start-up."
+        ),
+    )
     NER_PLUGIN_URL: Optional[str] = Field(
         default=None,
         description=(

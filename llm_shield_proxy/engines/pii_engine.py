@@ -3804,7 +3804,7 @@ class PIIEngine:
 
             ort = onnx_names.import_runtime()
 
-            session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            session = onnx_names.open_session(ort, path, settings.ONNX_ALLOW_SPINNING)
             tokenizer = Tokenizer.from_file(os.path.join(os.path.dirname(path), "tokenizer.json"))
             self._name_window = onnx_names.window_size(session, tokenizer)
             # One run on a fixed word, so a model that does not take what the proxy gives it
