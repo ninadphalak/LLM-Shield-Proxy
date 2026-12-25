@@ -1,0 +1,6 @@
+Fri Dec 25 15:57:47 UTC 2026
+AUDIT_SIGNING_PRIVATE_KEY is unset; generated an ephemeral Ed25519 audit-signing key. Signed receipts will not be verifiable against a stable public key across restarts.
+before.json texts 1159 spans 1165 PERSON 133 session spinning entry []
+AUDIT_SIGNING_PRIVATE_KEY is unset; generated an ephemeral Ed25519 audit-signing key. Signed receipts will not be verifiable against a stable public key across restarts.
+after.json texts 1159 spans 1165 PERSON 133 session spinning entry ['0']
+texts 1159 1159 differing 0

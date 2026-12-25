@@ -1,0 +1,4 @@
+load 3.9 free 4.1633792
+{"code": "after-nospin-forced", "workers": 1, "clients": 1, "req_s": 15.0, "median_ms": 67.0, "p95_ms": 76.3, "cpu_ms_per_req": 75.7, "not_200": 0}
+{"code": "after-nospin-forced", "workers": 1, "clients": 8, "req_s": 69.8, "median_ms": 107.9, "p95_ms": 195.9, "cpu_ms_per_req": 77.2, "not_200": 0}
+DONE
