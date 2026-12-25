@@ -20,7 +20,6 @@ from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.json_text import JsonReader, number_start
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.metrics import token_count
@@ -537,7 +536,7 @@ def _redact_sibling_strings(
         # Chunk-local first: a value whole inside this fragment is redacted here, and the
         # cross-boundary probe then runs over the text as it will actually be EMITTED,
         # which is also what the path's tail must remember.
-        emitted = buffer._redact_model_originated(node)
+        emitted = redact_model_originated_text(node, buffer.vault)
         if tails is not None:
             emitted = tails.scan(path, emitted, buffer.vault)
         return emitted
@@ -747,8 +746,8 @@ def drain_window(window: "SSERehydrationBuffer") -> str:
         if settings.SHIELD_FAILURE_MODE == "FAIL_CLOSED":
             raise
         logger.error("Held stream text could not be restored (FAIL_OPEN): %s", type(exc).__name__)
-        text, image, mark = window.held
-        window.held = ("", "", "")
+        text, image, mark, _scan = window.held
+        window.held = NOTHING_HELD
         window.forget_sent()
         check = getattr(window.vault, "block_image_exfiltration", None)
         return check(mark + image + text)[len(mark) :] if check else text
@@ -809,6 +808,13 @@ class _BoundedOutputCoalescer:
 
 # The longest piece of text a stream holds back because a Markdown image in it is not finished.
 MAX_HELD_IMAGE = 2048
+# The longest STATELESS_CRYPTO token that a stream waits for the end of, with the reply scan on.
+MAX_HELD_TOKEN = 8192
+_TOKEN_CHARACTERS = re.compile(r"[A-Za-z0-9_=-]*")
+# What a window holds (`SSERehydrationBuffer.held`): scanned text, an open image, the "!" before
+# one, and the state of the reply scan, which holds the text it has not decided about.
+Held = Tuple[str, str, str, Tuple[Any, ...]]
+NOTHING_HELD: Held = ("", "", "", ())
 
 
 class SSERehydrationBuffer:
@@ -817,22 +823,29 @@ class SSERehydrationBuffer:
     MAX_TAG_LENGTH: int = 64
 
     def __init__(
-        self, vault: Vault, max_output_bytes: Optional[int] = None, canary: Optional[str] = None
+        self,
+        vault: Vault,
+        max_output_bytes: Optional[int] = None,
+        canary: Optional[str] = None,
+        one_step: bool = False,
     ) -> None:
+        """`one_step`: the buffer reads one step, and the next one gets its `unsent` text only."""
         self.vault: Vault = vault
+        # Reads the model's text first, and holds what it has not decided about. Made with the first
+        # text, and only when ENABLE_RESPONSE_PII_REDACTION is on.
+        self._scan: Optional[ReplyScan] = None
+        self._one_step = one_step
         # Restored text not sent yet: a Markdown image that is not finished, whose address is
         # checked whole. `_mark` is the "!" sent last, which a "[" may make an image.
         self._image: str = ""
         self._mark: str = ""
-        # The model's text not sent yet, as it came: nothing restored is kept here.
+        # The model's text not sent yet, as it came or as scanned: nothing restored is kept here.
         self.content_buffer: str = ""
         # The end of the model's text already sent, from the start of a URL that is not complete.
         # A stand-in at the start of the buffer is read with what came before it, as in a whole
         # reply.
         self._sent_end: str = ""
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
-        # The model's text already sent, read as JSON (response redaction only).
-        self._json = JsonReader()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
         # JSON event per piece, so the raw-bytes check upstream of this never sees it
@@ -843,12 +856,30 @@ class SSERehydrationBuffer:
     @property
     def is_holding(self) -> bool:
         """Whether text is not sent yet."""
-        return bool(self.content_buffer or self._image)
+        return bool(self.unsent or self._image)
+
+    @property
+    def unsent(self) -> str:
+        """The model's text not sent yet, without an open image."""
+        return self.content_buffer + self._scan.pending if self._scan is not None else self.content_buffer
+
+    @unsent.setter
+    def unsent(self, text: str) -> None:
+        """Text that an earlier step held. All of it is scanned (again): what the scan had not
+        decided about is not marked in it."""
+        if scan := self._reply_scan():
+            scan.pending, text = text, ""
+        self.content_buffer = text
+
+    def _reply_scan(self) -> Optional[ReplyScan]:
+        if self._scan is None and settings.ENABLE_RESPONSE_PII_REDACTION:
+            self._scan = ReplyScan(self.vault, half_length=self._calculate_retention_length, one_step=self._one_step)
+        return self._scan
 
     @property
     def image_is_open(self) -> bool:
         """Whether the text so far ends in a Markdown image that is not finished."""
-        return bool(self._image or (self._mark and self.content_buffer.startswith("[")))
+        return bool(self._image or (self._mark and self.unsent.startswith("[")))
 
     @property
     def url_is_open(self) -> bool:
@@ -857,13 +888,18 @@ class SSERehydrationBuffer:
         return bool(sent) and bool(URL_MAY_START.search(sent) or after_a_gap(sent, self.vault.json_text))
 
     @property
-    def held(self) -> Tuple[str, str, str]:
-        """The text not sent yet, to put back after an event that failed and is sent whole."""
-        return self.content_buffer, self._image, self._mark
+    def held(self) -> Held:
+        """What is not sent yet, to put back after an event that failed and is sent whole."""
+        return self.content_buffer, self._image, self._mark, self._scan.state if self._scan is not None else ()
 
     @held.setter
-    def held(self, state: Tuple[str, str, str]) -> None:
-        self.content_buffer, self._image, self._mark = state
+    def held(self, held: Held) -> None:
+        self.content_buffer, self._image, self._mark, scan = held
+        if self._scan is not None:
+            if scan:
+                self._scan.state = scan  # type: ignore[assignment]
+            else:
+                self._scan.start_again()
 
     @property
     def sent_end(self) -> str:
@@ -874,6 +910,8 @@ class SSERehydrationBuffer:
         longer what stands before its next text, which is read as the start of a text. A URL that
         is not complete stays open, and so does `past_url`, one that the other text left open."""
         self._sent_end = after_a_gap(self._sent_end, getattr(self.vault, "json_text", False)) or past_url
+        if self._scan is not None:
+            self._scan.forget_sent()
 
     def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
         """`restored` after the text held before it, with its images checked as in a whole reply,
@@ -908,66 +946,8 @@ class SSERehydrationBuffer:
             self._sent_end = text_to_keep(sent, self.vault.json_text)
             if len(self._sent_end) > 2 * MAX_OWN_URL:
                 self._sent_end = without_middle(self._sent_end, text_before_next(sent), self.vault.json_text)
-        if settings.ENABLE_RESPONSE_PII_REDACTION:
-            self._json.read(self.content_buffer[:consumed])
         self.content_buffer = self.content_buffer[consumed:]
         return restored
-
-    def _response_retention_length(self, text: str) -> int:
-        """Characters to hold back so a detectable value cannot straddle the boundary.
-
-        The last ``RESPONSE_PII_SCAN_WINDOW`` characters are held, not just the last word.
-        Holding only the text after the last space let a value that contains spaces (a
-        card or IBAN printed in groups) leave one group at a time whenever chunks ended at
-        those spaces, as a one-token-per-event stream does: each group passed the scan
-        alone. The cut is then moved forward to the end of the word it falls in, so a word
-        is never split, and back to the start of any detected value it would cut, so a
-        complete value is always scanned in one piece. A value is protected when it is at
-        most the window long; that is the documented bound. The hold never exceeds twice the
-        window, so a match that keeps growing cannot hold the stream back.
-        """
-        if not text:
-            return 0
-        window = settings.RESPONSE_PII_SCAN_WINDOW
-        if len(text) <= window:
-            return len(text)
-        cut = len(text) - window
-        if not text[cut - 1].isspace() and not text[cut].isspace():
-            for index in range(cut, len(text)):
-                if text[index].isspace():
-                    cut = index
-                    break
-        from llm_shield_proxy.engines.pii_engine import pii_engine
-
-        try:
-            # Every detection, kept or not: the hold is the same with REDACTION_* settings.
-            spans = pii_engine.detect_spans(text, metered=False, operator_choices=False)
-        except Exception:  # noqa: BLE001
-            # The prefix scan that follows fails the same way and logs it; holding the
-            # window here keeps this path no worse than that one.
-            return len(text) - cut
-        # A value up to the window long that crosses the cut starts no earlier than this.
-        # Never moving the cut back past it keeps the hold bounded: an open-ended match (a
-        # digit run or encoded blob still growing) would otherwise pin the cut at its start,
-        # and the buffer, and the rescan of it on every event, would grow with the stream.
-        floor = max(0, len(text) - 2 * window)
-        # A marker at a JSON number's place takes the place of the whole number, sign included.
-        is_json = self._json.goes_on_as_json(text)
-        moved = True
-        while moved:
-            moved = False
-            for start, end, _entity_type, _matched in spans:
-                if floor <= start < cut < end:
-                    cut = start
-                    moved = True
-            if is_json and (start := number_start(text, cut, floor)) < cut:
-                cut = start
-                moved = True
-        return len(text) - cut
-
-    def _redact_model_originated(self, text: str, before: Optional[JsonReader] = None, after: str = "") -> str:
-        """A piece of the stream, scanned: `before` read what came before it, `after` is held."""
-        return ReplyScan(self.vault, before).feed(text, final=False, after=after)
 
     def _calculate_retention_length(self, text: str) -> int:
         """Calculates the minimum trailing retention boundary needed for text."""
@@ -1017,7 +997,10 @@ class SSERehydrationBuffer:
             if last_bracket_idx != -1:
                 suffix = text[last_bracket_idx:]
                 prefix = STATELESS_TOKEN_PREFIX
-                if prefix.startswith(suffix) or (suffix.startswith(prefix) and "]" not in suffix):
+                half = suffix.startswith(prefix) and "]" not in suffix
+                if half and self._scan is not None:
+                    half = len(suffix) <= MAX_HELD_TOKEN and _TOKEN_CHARACTERS.fullmatch(suffix, 1) is not None
+                if prefix.startswith(suffix) or half:
                     max_k = max(max_k, len(suffix))
 
         return max_k
@@ -1033,15 +1016,23 @@ class SSERehydrationBuffer:
         stateless = type(self.vault).__name__ == "StatelessCryptoVault"
         one_pass = stateless or getattr(type(self.vault), "rehydrate", None) is Vault.rehydrate
 
-        if delta_text:
-            self.content_buffer += delta_text
+        scan = self._reply_scan()
 
-            if self.canary and text_holds_canary(self.content_buffer, self.canary):
+        if delta_text:
+            if self.canary and text_holds_canary(self.unsent + delta_text, self.canary):
                 raise CanaryTripped("Canary token found in the streamed reply")
 
             # Enforce maximum safety length on the buffer
-            if len(self.content_buffer) > 64 * 1024:
+            if len(self.unsent) + len(delta_text) > 64 * 1024:
                 raise StreamCapacityExceeded("SSE buffer exceeded maximum safety threshold (backpressure protection)")
+
+        if scan is not None and (delta_text or is_final):
+            # A value of the model's own is replaced before anything is restored, and what the scan
+            # has not decided about stays with it.
+            delta_text = scan.feed(delta_text, final=is_final)
+
+        if delta_text:
+            self.content_buffer += delta_text
 
             # Fast path: with nothing to restore and no response scan, there is no work.
             # The response scan must still run when the vault is empty: a request that
@@ -1056,24 +1047,6 @@ class SSERehydrationBuffer:
             )
             # Calculate dynamic prefix retention bound
             retention_length = self._calculate_retention_length(self.content_buffer)
-            response_hold = 0
-            if not idle and settings.ENABLE_RESPONSE_PII_REDACTION:
-                # Widen the hold-back so a MODEL-originated value cannot straddle the
-                # emit boundary. The vault bound covers only this session's own
-                # tokens, and a value the model invented is not among them.
-                retention_length = max(
-                    retention_length, self._response_retention_length(self.content_buffer)
-                )
-                # Everything from here on is unscanned and must stay held below.
-                response_hold = retention_length
-                scanned_to = len(self.content_buffer) - retention_length
-                if scanned_to > 0:
-                    self.content_buffer = (
-                        self._redact_model_originated(
-                            self.content_buffer[:scanned_to], self._json, self.content_buffer[scanned_to:]
-                        )
-                        + self.content_buffer[scanned_to:]
-                    )
 
             if one_pass:
                 # What is restored is sent at once. The buffer keeps only the model's text: a
@@ -1088,12 +1061,6 @@ class SSERehydrationBuffer:
                         self.content_buffer, retention_length=retention_length
                     )
                 retention_length = self._calculate_retention_length(self.content_buffer)
-                if settings.ENABLE_RESPONSE_PII_REDACTION:
-                    # Redaction rewrote only the scanned prefix; the held tail is unchanged, so
-                    # the same hold applies. Never shorter, or an unscanned suffix is emitted.
-                    if not response_hold:
-                        response_hold = self._response_retention_length(self.content_buffer)
-                    retention_length = max(retention_length, response_hold)
 
                 if retention_length == 0 or len(self.content_buffer) <= retention_length:
                     if retention_length == 0:
@@ -1102,17 +1069,9 @@ class SSERehydrationBuffer:
                 else:
                     emitted = self.content_buffer[:-retention_length]
                     self.content_buffer = self.content_buffer[-retention_length:]
-                    self._json.read(emitted)
                     emitted_parts.append(emitted)
 
         if is_final and self.is_holding:
-            # The retained tail has never been scanned. At end of stream no further
-            # context is coming, so scan it now or it leaves the proxy unexamined --
-            # which is exactly where a value deliberately placed at the end would sit.
-            # This holds on the final call too: a caller that passes its last text with
-            # `is_final=True` (the ext_proc body hook does) gets its tail scanned here.
-            if settings.ENABLE_RESPONSE_PII_REDACTION:
-                self.content_buffer = self._redact_model_originated(self.content_buffer, self._json)
             if one_pass:
                 emitted_parts.append(self._restore_start(0, is_final=True))
             else:
@@ -1120,7 +1079,6 @@ class SSERehydrationBuffer:
             self.content_buffer = ""
         if is_final:
             self._sent_end = self._mark = ""
-            self._json = JsonReader()
 
         return "".join(emitted_parts)
 
@@ -1200,7 +1158,7 @@ async def rehydrate_sse_stream(
 
         # FAIL_OPEN only: what each window held before the event being handled. An event that
         # fails is then sent whole, so its text is taken out of the windows again.
-        held_before: Dict[_WindowKey, Tuple[str, str, str]] = {}
+        held_before: Dict[_WindowKey, Held] = {}
         # The URL the last such event left open (see `restore_past_windows`).
         past_url = ""
 
@@ -1556,7 +1514,7 @@ async def rehydrate_sse_stream(
                 # Type name only: the message can quote the event.
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
-                    window.held = held_before.get(window_key, ("", "", ""))
+                    window.held = held_before.get(window_key, NOTHING_HELD)
             return await _restore_unread(data, received, sibling_tails, failed=True)
 
         def _restore_past(data: str, _vault: Any, *args: Any) -> str:

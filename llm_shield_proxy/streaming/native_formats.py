@@ -42,6 +42,7 @@ from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
     NOT_JSON,
     CanaryTripped,
+    Held,
     SSERehydrationBuffer,
     StreamCapacityExceeded,
     _BoundedOutputCoalescer,
@@ -386,11 +387,11 @@ class NativeRestorer:
         for window in self._windows.values():
             window.forget_sent()
 
-    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]:
+    def held(self) -> Dict[Key, Tuple[SSERehydrationBuffer, Held]]:
         """Every open window and what it holds, for `put_back`."""
         return {key: (window, window.held) for key, window in self._windows.items()}
 
-    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Tuple[str, str, str]]]) -> None:
+    def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Held]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
         self._windows = {key: window for key, (window, _text) in held.items()}
         for window, text in held.values():
