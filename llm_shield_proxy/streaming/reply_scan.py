@@ -247,6 +247,9 @@ class ReplyScan:
         context = len(self._context)
         text = self._context + self.pending
         cut = len(text)
+        if final and not self.pending:
+            self.start_again()
+            return ""
         if not final:
             cut -= max(settings.RESPONSE_PII_SCAN_WINDOW, self._half_length(self.pending))
             if cut - context < _STEP:

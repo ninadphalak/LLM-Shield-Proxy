@@ -415,12 +415,9 @@ CALLERS = {
     ("engines/stateless_mutation_engine/ast_mutator.py", "StatelessASTVisitor._number_text", "detect_number"): (
         "exempt: a checksum on a 13 to 19 digit number, no text scan"
     ),
-    ("streaming/reply_scan.py", "ReplyScan.feed", "detect_spans"): "exempt: reply text",
+    ("streaming/reply_scan.py", "ReplyScan._find", "detect_spans"): "exempt: reply text",
     ("streaming/reply_scan.py", "_found_when_normalized", "detect_spans"): "exempt: reply text",
     ("streaming/reply_scan.py", "model_values", "detect_spans"): "exempt: reply text, across two events",
-    ("streaming/streaming.py", "SSERehydrationBuffer._response_retention_length", "detect_spans"): (
-        "exempt: reply text, the retention buffer"
-    ),
     ("assessment.py", "run_assessment", "redact_payload"): "charged: offline assess, per record",
     ("conformance/local.py", "_egress_conformance", "redact_payload"): "charged: offline conformance vectors",
     ("demo.py", "demo_main", "detect_spans"): "charged: demo command text, own budget, 20,000 chars at most",
@@ -434,10 +431,9 @@ CALLERS = {
 UNMETERED = {
     ("api/main.py", "_scrub_provider_text"),
     ("api/mcp_router.py", "_process_single_call"),
-    ("streaming/reply_scan.py", "ReplyScan.feed"),
+    ("streaming/reply_scan.py", "ReplyScan._find"),
     ("streaming/reply_scan.py", "_found_when_normalized"),
     ("streaming/reply_scan.py", "model_values"),
-    ("streaming/streaming.py", "SSERehydrationBuffer._response_retention_length"),
 }
 
 _ENTRY_POINTS = {

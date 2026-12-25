@@ -1034,16 +1034,13 @@ class SSERehydrationBuffer:
         if delta_text:
             self.content_buffer += delta_text
 
-            # Fast path: with nothing to restore and no response scan, there is no work.
-            # The response scan must still run when the vault is empty: a request that
-            # carried no PII leaves the vault empty, and skipping here forwarded every
-            # model-originated value except the held-back tail.
+            # Fast path: with nothing to restore there is no work. The response scan has run
+            # above, also for an empty vault.
             token_to_original = getattr(self.vault, "token_to_original", None)
             idle = (
                 token_to_original is not None
                 and not token_to_original
                 and type(self.vault).__name__ != "StatelessCryptoVault"
-                and not settings.ENABLE_RESPONSE_PII_REDACTION
             )
             # Calculate dynamic prefix retention bound
             retention_length = self._calculate_retention_length(self.content_buffer)
