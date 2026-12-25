@@ -136,6 +136,13 @@ def _is_sealed_reasoning(entry: dict) -> bool:
     kind = entry.get("type")
     return isinstance(kind, str) and kind.endswith("encrypted")
 
+# The kinds whose stand-in is read as a word, compared whole. PERSON is the only one the engine gives
+# to a name: the local model (pii_engine.TIER3_NER_ENTITIES), and the name service, whose labels PER,
+# PERSNAME and so on become PERSON (ner_plugin._person_spans). It has no kind for a place. A custom
+# rule's own kind, such as USERNAME, is none of these.
+_WORD_KINDS = frozenset({"PERSON"})
+_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+
 # How many retention windows one stream may open.
 MAX_STREAM_WINDOWS = 256
 
@@ -267,22 +274,84 @@ def _append_tool_arguments(delta: dict, tool_index: int, text: str) -> int:
     return len(entries) - 1
 
 
-# The card rule reads a space and a dash after a digit as part of the number, so its span
-# can end in them ("<stand-in> (ms)" gives "<stand-in> "). Without them the span may be the
-# session's own stand-in, which is restored, not redacted.
-_CARD_SPAN_TAIL = " -˗‐‑‒–—―⁃−ー"
-
-
 def _is_own_token(matched_text: str, known: Any) -> bool:
-    """Whether the reply scan leaves this text: a stand-in of the session, or a number or hash that
-    this request sent as written."""
+    """Whether the reply scan leaves this text: a number or hash that this request sent as written,
+    or exactly a stand-in the detectors were shown, such as a name (see `_model_values`)."""
     sent = sent_values.current()
-    if sent is not None and matched_text in sent:
-        return True
-    if matched_text in known or matched_text.rstrip(_CARD_SPAN_TAIL) in known:
-        return True
-    # The phone rule takes the bracket before a number with it: "Ana (415-555-0132)".
-    return matched_text[:1] == "(" and matched_text[1:].rstrip(_CARD_SPAN_TAIL) in known
+    return (sent is not None and matched_text in sent) or matched_text in known
+
+
+def _is_a_word(stand_in: str, kinds: Dict[str, str]) -> bool:
+    """Whether a stand-in is a word: a made-up name. The kind that the vault recorded says
+    so, never the look. Without one (a session that 1.7.3 stored in Redis) it is none. Nor is a tag,
+    "[PERSON_1]", which the vault also gives when it finds no free name."""
+    kind = kinds.get(stand_in)
+    return kind in _WORD_KINDS and not stand_in.startswith(f"[{kind}_")
+
+
+def _as_shown(stand_in: str) -> str:
+    """The filler the detectors read in place of a stand-in, of the same length.
+
+    Two characters at each end stay what they are for the text beside them: a letter for a letter
+    or a digit. "scheme://user:password@<host>" is found by the letter after the "@". Between them
+    are NUL characters, which are in no value, so a long stand-in does not lower the entropy of a
+    key the model wrote beside it."""
+    if len(stand_in) < 5:
+        return _LETTER_OR_DIGIT.sub("x", stand_in)
+    edges = _LETTER_OR_DIGIT.sub("x", stand_in[:2] + stand_in[-2:])
+    return edges[:2] + "\0" * (len(stand_in) - 4) + edges[2:]
+
+
+def _model_values(text: str, vault: Any, after: str = "") -> List[Tuple[int, int, str, str]]:
+    """What the detectors find in `text` that the model wrote: (start, end, type, text), in order.
+
+    The one place that tells the caller's values from the model's. The vault says first where the
+    stand-ins of this request are. The detectors read a filler there (`_as_shown`), so they cannot
+    find a stand-in, or a part of one, or join a number beside it to it. Of a value found around a
+    stand-in, only the parts beside it are the model's. A stand-in that is a word, such as a name,
+    stays readable, because it can be part of an address the model wrote.
+
+    `after` is the text a stream holds after `text`. A stand-in that goes on into it, or starts right
+    there, is read whole. A failed scan raises.
+    """
+    from llm_shield_proxy.engines.pii_engine import pii_engine
+
+    stand_ins_in = getattr(vault, "stand_ins_in", None)
+    whole = text + after
+    kinds = getattr(vault, "_token_types", None) or {}
+    own = [
+        (start, end)
+        for start, end in (stand_ins_in(whole) if stand_ins_in is not None else ())
+        if start <= len(text) and not _is_a_word(whole[start:end], kinds)
+    ]
+    read = text
+    if own:
+        parts: List[str] = []
+        cursor = 0
+        for start, end in own:
+            parts += text[cursor:start], _as_shown(whole[start:end])
+            cursor = end
+        read = "".join(parts) + text[cursor:]
+
+    known = getattr(vault, "token_to_original", None) or {}
+    found: List[Tuple[int, int, str, str]] = []
+    at = 0
+    for start, end, entity_type, matched_text in pii_engine.detect_spans(read, metered=False):
+        while at < len(own) and own[at][1] <= start:
+            at += 1
+        if at == len(own) or own[at][0] >= end:
+            if not _is_own_token(matched_text, known):
+                found.append((start, end, entity_type, matched_text))
+            continue
+        # The spans do not overlap, but the next one can start inside this stand-in.
+        inside = at
+        while start < end:
+            stop, resume = own[inside] if inside < len(own) and own[inside][0] < end else (end, end)
+            part = text[start:stop]
+            if any(map(str.isalnum, part)) and not _is_own_token(part, known):
+                found.append((start, stop, entity_type, part))
+            start, inside = max(resume, start), inside + 1
+    return found
 
 
 def redact_model_originated_text(
@@ -300,10 +369,10 @@ def redact_model_originated_text(
     """
     if not text:
         return text
-    from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_engine
+    from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle
 
     try:
-        spans = pii_engine.detect_spans(text, metered=False)
+        spans = _model_values(text, vault, after)
     except Exception as exc:  # noqa: BLE001
         if raise_on_error:
             raise
@@ -315,16 +384,10 @@ def redact_model_originated_text(
         logger.warning("Response PII scan failed (%s); forwarding unscanned text", type(exc).__name__)
         return text
 
-    known = getattr(vault, "token_to_original", None) or {}
-
     def _apply(source: str, found: list) -> str:
         # Built in one pass from the spans, which are sorted and do not overlap. Splicing
         # each marker into a list of characters was quadratic in the number of matches.
-        markers = [
-            (start, end, f"[{entity_type}_REDACTED]")
-            for start, end, entity_type, matched_text in found
-            if not _is_own_token(matched_text, known)
-        ]
+        markers = [(start, end, f"[{entity_type}_REDACTED]") for start, end, entity_type, _matched in found]
         if not markers:
             return source
         pieces: List[str] = []
@@ -349,7 +412,7 @@ def redact_model_originated_text(
     normalized = normalize_and_desmuggle(text)
     if normalized != text:
         try:
-            normalized_spans = pii_engine.detect_spans(normalized, metered=False)
+            normalized_spans = _model_values(normalized, vault)
         except Exception as exc:  # noqa: BLE001
             if raise_on_error:
                 raise
@@ -364,10 +427,8 @@ def redact_model_originated_text(
         # Normalization revealing something means strictly MORE matches of a value than
         # the raw scan found, which is true for the duplicate case and false for text
         # with nothing hidden in it.
-        raw_counts = Counter(span[3] for span in spans if not _is_own_token(span[3], known))
-        normalized_counts = Counter(
-            span[3] for span in normalized_spans if not _is_own_token(span[3], known)
-        )
+        raw_counts = Counter(span[3] for span in spans)
+        normalized_counts = Counter(span[3] for span in normalized_spans)
         if any(count > raw_counts[value] for value, count in normalized_counts.items()):
             return _apply(normalized, normalized_spans)
 
@@ -446,15 +507,13 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     """
     if not tail or not fragment:
         return fragment
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
     window = settings.RESPONSE_PII_SCAN_WINDOW
     head = tail[-window:] if len(tail) > window else tail
     probe = head + (fragment[:window] if len(fragment) > window else fragment)
     join = len(head)
 
     try:
-        spans = pii_engine.detect_spans(probe, metered=False)
+        spans = _model_values(probe, vault)
     except Exception as exc:  # noqa: BLE001
         # Same fail-open posture as `redact_model_originated_text`, and for the same
         # reason: a scanner error must not blank the client's response. Logged, not silent.
@@ -464,14 +523,13 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
         )
         return fragment
 
-    known = getattr(vault, "token_to_original", None) or {}
     # Every straddling span starts before the join, so they all cover the same prefix of
     # `fragment`; the one reaching furthest subsumes the rest and one slice replaces them
     # all. No per-character list is built on this path.
     furthest_end = -1
     entity = None
-    for start, end, entity_type, matched_text in spans:
-        if start >= join or end <= join or _is_own_token(matched_text, known):
+    for start, end, entity_type, _matched in spans:
+        if start >= join or end <= join:
             continue
         if end > furthest_end:
             furthest_end = end

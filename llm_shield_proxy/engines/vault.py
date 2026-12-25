@@ -1185,6 +1185,60 @@ class Vault:
             result = self.block_image_exfiltration(result)
         return result
 
+    def _stand_ins(self, text: str, first: int, stop: int) -> Iterator[Tuple[int, int]]:
+        """The (start, end) of each stand-in in `text` that starts from `first` on and before `stop`.
+
+        At each position it is the longest one that starts there and passes the word-boundary
+        check, and reading goes on after it. The cost is the length of `text` times at most the
+        length of the longest stand-in.
+        """
+        with self._lock:
+            prefixes = self._token_index()
+            longest = self.max_token_length
+            next_start = self._next_start
+        if next_start is None:
+            return
+        tokens = self.token_to_original
+        length = len(text)
+        escape_last_chars = _JSON_ESCAPE_LAST_CHARS
+        boundary_safe = self._is_boundary_safe_chars
+        last = first
+        # Only places that hold the first character of a stand-in are looked at.
+        for match in next_start.finditer(text, first):
+            pos = match.start()
+            if pos < last:
+                continue  # inside the stand-in just found
+            if pos >= stop:
+                return
+            before = text[pos - 1] if pos > 0 else ""
+            match_end = 0
+            end = pos + 1
+            limit = min(length, pos + longest)
+            while end <= limit:
+                candidate = text[pos:end]
+                if candidate in tokens:
+                    after = text[end] if end < length else ""
+                    if boundary_safe(before, after, candidate) or (
+                        # A JSON escape ends in a letter or a hex digit, but it is no word:
+                        # the stand-in after "\n" is restored.
+                        before in escape_last_chars
+                        and json_escape_ends_at(text, pos)
+                        and boundary_safe("", after, candidate)
+                    ):
+                        match_end = end
+                if candidate not in prefixes:
+                    break
+                end += 1
+            if match_end:
+                yield pos, match_end
+                last = match_end
+
+    def stand_ins_in(self, text: str) -> list[Tuple[int, int]]:
+        """The (start, end) of each stand-in that `restore_prefix` reads in `text`, in order."""
+        if not text or not self.token_to_original:
+            return []
+        return list(self._stand_ins(text, 0, len(text)))
+
     def restore_prefix(
         self,
         text: str,
@@ -1237,17 +1291,7 @@ class Vault:
                 if result_bytes > max_output_bytes:
                     raise ValueError("Rehydrated output exceeded maximum safe length")
 
-        with self._lock:
-            prefixes = self._token_index()
-            longest = self.max_token_length
-            next_start = self._next_start
         tokens = self.token_to_original
-        escape_last_chars = _JSON_ESCAPE_LAST_CHARS
-        boundary_safe = self._is_boundary_safe_chars
-
-        # Only places that hold the first character of a stand-in are looked at.
-        starts = (match.start() + skipped for match in next_start.finditer(text)) if next_start else ()
-
         out_len = length  # length of the output if the read stopped here
         text = preceding + text
         length += skipped
@@ -1255,32 +1299,7 @@ class Vault:
         pieces: list[str] = []
         last = skipped  # text[skipped:last] is covered by pieces
         urls: Optional[ReplyUrls] = None
-        for pos in starts:
-            if pos < last:
-                continue  # inside the stand-in just replaced
-            if pos >= stop:
-                break
-            before = text[pos - 1] if pos > 0 else ""
-            match_end = 0
-            end = pos + 1
-            limit = min(length, pos + longest)
-            while end <= limit:
-                candidate = text[pos:end]
-                if candidate in tokens:
-                    after = text[end] if end < length else ""
-                    if boundary_safe(before, after, candidate) or (
-                        # A JSON escape ends in a letter or a hex digit, but it is no word:
-                        # the stand-in after "\n" is restored.
-                        before in escape_last_chars
-                        and json_escape_ends_at(text, pos)
-                        and boundary_safe("", after, candidate)
-                    ):
-                        match_end = end
-                if candidate not in prefixes:
-                    break
-                end += 1
-            if not match_end:
-                continue
+        for pos, match_end in self._stand_ins(text, skipped, stop):
             if retention_length > 0 and match_end > stop:
                 # Reaches into the held end: leave it, and all after it, for later.
                 stop = pos

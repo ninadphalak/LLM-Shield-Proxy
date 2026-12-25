@@ -229,6 +229,14 @@ class StatelessCryptoVault:
         restored, consumed = self.restore_prefix(text, retention_length, preceding=self.sent_url)
         return restored + text[consumed:]
 
+    def stand_ins_in(self, text: str) -> list[Tuple[int, int]]:
+        """The (start, end) of each token in `text` that decrypts for this caller, in order."""
+        return [
+            token.span()
+            for token in self.TOKEN_REGEX.finditer(text)
+            if decrypt_from_token(token[0], self._context, self._cipher) != token[0]
+        ]
+
     def restore_prefix(
         self,
         text: str,

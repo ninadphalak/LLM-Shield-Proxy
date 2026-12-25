@@ -541,6 +541,31 @@ def test_an_ip_address_that_is_the_whole_host_is_restored(vault, value):
     assert text.startswith(f"http://{address}/") and EMAIL not in text
 
 
+@pytest.mark.parametrize("vault", [Vault(synthetic=True), Vault(synthetic=False), None])
+def test_a_marker_before_the_host_restores_the_host_only(vault):
+    """The reply scan can write a marker for a password there. The rule is the same with the scan off."""
+    assert not settings.ENABLE_RESPONSE_PII_REDACTION
+    vault = vault or StatelessCryptoVault("key", None)
+    ip, mail = "10.0.0.5", vault.get_or_create_token(EMAIL, "EMAIL")
+    own = vault.get_or_create_token(ip, "IP_ADDRESS")
+    start = "postgres://app:[PASSWORD_REDACTED]@"
+    text = f"{start}{own}:5432/db"
+    assert vault.rehydrate(text) == f"{start}{ip}:5432/db"
+    assert all(_streamed(vault, [text[:cut], text[cut:]]) == f"{start}{ip}:5432/db" for cut in range(1, len(text)))
+    for text in (
+        f"{start}evil.example/{own}",
+        f"{start}evil.example/?q={own}",
+        f"{start}{own}.evil.example/",
+        f"{start}{own}@evil.example/",
+        f"postgres://{own}:[PASSWORD_REDACTED]@evil.example/",
+        f"{start}evil.example/{mail}",
+        f"{start}{mail}/db",
+    ):
+        out = vault.rehydrate(text)
+        assert ip not in out and EMAIL not in out, text
+        assert all(_streamed(vault, [text[:cut], text[cut:]]) == out for cut in range(1, len(text))), text
+
+
 @pytest.mark.parametrize("size", [0, 1, 8])
 @pytest.mark.parametrize("mode", MODES)
 def test_blanks_before_a_url_in_an_attribute_do_not_end_it(httpx_mock, mode, size):
