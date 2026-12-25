@@ -178,6 +178,53 @@ FORWARDED = [
     "postgres://u:${DB_PASS}@db/x",
 ]
 
+# Parameters, defaults and arguments named like a secret, with code right after the ")".
+SIGNATURES = [
+    "def login(user, password=None):",
+    "def f(user: str, password: str):",
+    "def f(user: str, password: str) -> bool:",
+    "def f(user, password=None)->bool:",
+    "def connect(host, password=fallback):",
+    "def connect(password=DEFAULT_PASSWORD):",
+    "def f(user, password: Optional[str] = None):",
+    "def f(user, password: Hidden):",
+    "def f(auth: Auth, key: str, api_key: ts.Node):",
+    "def connect(\n    host,\n    password=fallback):\n    pass",
+    "class A:\n    def login(self, user, token=missing):\n        return 1",
+    "    api_key=supplied):",
+    "open = lambda user, password=fallback: user",
+    "if verify(user, password=supplied):",
+    "Client(url, api_key=supplied).chat()",
+    "if check(user, password=password2):",
+    "function f(user: string, password: string) {",
+    "function f(user:string,password:string):void{",
+    "const open = (user, password = null) => {",
+    "const open = (user,password=null)=>{",
+    "const open = async (user: string, password: Hidden): Promise<void> => {",
+    "const hashPassword = (password: string): string => {",
+    "const hashPassword = (password) => password",
+    "public login(user: string, password?: string): boolean {",
+    "fun login(user: String, password: String): Boolean {",
+    "fun login(user: String, password: String?): Boolean {",
+    "func login(user: String, password: String) -> Bool {",
+    "def login(user: String, password: String): Boolean = {",
+    "fn login(user: &str, password: &str) -> bool {",
+    "fn login(user: &str, password: String) -> bool {",
+]
+
+# A literal keeps being found where a bracket closes after it: (text, value, type).
+CLOSED = [
+    ('connect(password="hunt' 'er2pass"):', "hunt" "er2pass", "PASSWORD"),
+    ("if connect(host, password=hunt" "er2pass):", "hunt" "er2pass", "PASSWORD"),
+    ("the box (user app, password: hunt" "er2pass): use it", "hunt" "er2pass", "PASSWORD"),
+    ("the box (user app, password: letm" "einnow): use it", "letm" "einnow", "PASSWORD"),
+    ("log in (password: Wint" "er2025!) first", "Wint" "er2025!", "PASSWORD"),
+    ("DB_PASS=letm)" "einnow", "letm)" "einnow", "PASSWORD"),
+    ("open(user=u, password=letm)" "einnow) failed", "letm)" "einnow", "PASSWORD"),
+    ("password: letm" "einnow):", "letm" "einnow", "PASSWORD"),
+    ("the box (host db1, token: abcd" "1234efgh): use it", "abcd" "1234efgh", "SECRET_KEY"),
+]
+
 
 @pytest.fixture(autouse=True)
 def placeholders(monkeypatch):
@@ -258,6 +305,17 @@ def test_a_prefixed_key_is_found_with_the_entropy_tier_off(monkeypatch):
 @pytest.mark.parametrize("text", FORWARDED)
 def test_values_that_are_no_literal_secret_are_forwarded(text, httpx_mock):
     assert _sent_text(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text", SIGNATURES)
+def test_a_function_signature_and_a_call_are_sent_as_written(text, httpx_mock):
+    assert _sent_text(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text, value, kind", CLOSED)
+def test_a_literal_before_a_closing_bracket_is_replaced_alone(text, value, kind, httpx_mock):
+    assert (kind, value) in _found(text), _found(text)
+    assert _STAND_IN.sub("\0", _sent_text(text, httpx_mock)) == text.replace(value, "\0")
 
 
 # --- Types and the entropy tier ---------------------------------------------------------------
@@ -458,7 +516,8 @@ def test_a_labeled_value_in_a_tool_call_id_is_sent_as_written(httpx_mock):
 @pytest.mark.parametrize(
     "unit",
     ["password=", "password=a.b7;", "a_token=b", "password: x ", 'password="', "password='a ", "--password ", "\\npassword=a",
-     "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer "],
+     "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer ",
+     "password=abc): ", "(x password=ab1c): "],
     ids=repr,
 )
 def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):

@@ -1203,6 +1203,43 @@ def _line_ends(text: str, index: int) -> bool:
     return index == len(text) or text[index] in "\r\n#" or text.startswith(("//", "\\n", "\\r"), index)
 
 
+# A name, then the bracket that closes the arguments or parameters before it, then code: "None):",
+# "string):void{", "api_key).chat". And the start of an arrow function: "(password:", "(user,".
+_NAME_THEN_CLOSED = re.compile(r"([A-Za-z_$][\w$.]*\??)[\]}]*\)(?!\w)(.*)")
+_ARROW_PARAMETERS = re.compile(r"\([A-Za-z_$][A-Za-z_$?]*[:,)]*")
+_CALL_MAX_CHARS = 1024
+_WORDS_BEFORE_PARENTHESIS = frozenset({"async", "def", "function"})
+
+
+def _closes_a_call(text: str, start: int, rest: str, colon: bool) -> bool:
+    """Whether the ")" after the value at `start` closes the arguments of a call or the parameters
+    of a function: its "(" stands after a name ("connect(") or an operator ("= (user, ..."), not
+    after a word and a space as in prose ("the box (host db1, ..."). `rest`: what follows the ")"."""
+    opened = text.rfind("(", max(0, start - _CALL_MAX_CHARS), start)
+    if opened < 0:
+        return rest == ":" and not colon  # "password=fallback):", the last line of a long signature
+    before = text[max(0, opened - 16) : opened].rstrip(" ")
+    if not before or before[-1] in ".,:;":
+        return False
+    return text[opened - 1] != " " or not before[-1].isalnum() or before.split()[-1] in _WORDS_BEFORE_PARENTHESIS
+
+
+def _without_code_after_it(text: str, start: int, value: str, colon: bool) -> Optional[str]:
+    """The bare `value` at `start` without the "):" that follows it, or None when it is a variable, a
+    default or a type at the end of a call or a signature ("def f(user, password=None):")."""
+    closed = _NAME_THEN_CLOSED.match(value)
+    if closed is None:
+        in_lambda = value[-1] == ":" and _is_identifier(value[:-1]) and "lambda " in text[max(0, start - 256) : start]
+        return None if in_lambda else value
+    name, rest = closed.groups()
+    stem = name.rstrip("0123456789")  # "password2" and "s3_token" are variables, "hunter2pass" is not
+    named_like_a_secret = ("_" in stem or stem.isalpha()) and _label_kind(stem) is not None
+    literal = any(character.isdigit() for character in name) and not named_like_a_secret
+    if not literal and _closes_a_call(text, start, rest, colon):
+        return None
+    return name if rest == ":" else value
+
+
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
     found: List[Tuple[int, int, str]] = []
@@ -1295,6 +1332,12 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     if value_end is None or value_end <= value_start:
         return None, end
     value = text[value_start:value_end]
+    if not quote and not flag:
+        bare = _without_code_after_it(text, value_start, value, colon)
+        if bare is None or (code and _ARROW_PARAMETERS.fullmatch(value)):
+            return None, end
+        if bare != value:  # a literal, "(password: ...):"
+            value, value_end, code, colon = bare, value_start + len(bare), False, False
     line_ends = bool(quote) or _line_ends(text, value_end)
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
