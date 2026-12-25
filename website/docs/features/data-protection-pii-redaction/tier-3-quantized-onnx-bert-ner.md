@@ -99,7 +99,9 @@ Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply 
 
 ## Several workers
 
-With more than one worker (`WORKERS` or `--workers`), the idle threads of the model sleep while they wait for work, so that the workers do not take processor time from each other. With one worker they keep a processor core busy while they wait, which makes a single text faster. `ONNX_ALLOW_SPINNING` set to `true` or `false` overrides this choice.
+With more than one worker (`WORKERS` or `--workers`), the idle threads of the model sleep while they wait for work, so that the workers do not take processor time from each other. With one worker they keep processor cores busy while they wait. `ONNX_ALLOW_SPINNING` set to `true` or `false` overrides this choice.
+
+On our test machine (AMD Ryzen 7 5800U, 16 threads, Linux container, 25 December 2026), a proxy with 4 workers and 8 clients answered 94 to 100 requests per second with sleeping threads, and 32 to 42 with busy ones. The median time of a request was 70 to 73 ms, against 157 to 200 ms. These are short texts, 25 tokens in the median. The names found were the same.
 
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.
