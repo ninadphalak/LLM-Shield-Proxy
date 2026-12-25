@@ -44,6 +44,9 @@ const articlesDay = publishingDay(process.env.ARTICLES_AS_OF);
 const hidden = process.env.NODE_ENV === 'development' ? [] : hiddenArticles(articles, articlesDay);
 const showArticles = articles.length > hidden.length;
 
+const readReleaseNotes = (name: string) =>
+  readFileSync(join(__dirname, 'docs', 'releases', `${name}.md`), 'utf8');
+
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
 const config: Config = {
@@ -71,7 +74,7 @@ const config: Config = {
     securityListFormUrl: securityListFormAction(SECURITY_LIST_FORM_URL),
     adopters,
     // The home page shows it, so a visitor sees which version is current without leaving the site.
-    latestRelease: latestRelease(readFileSync(join(__dirname, 'docs', 'releases', 'index.md'), 'utf8')),
+    latestRelease: latestRelease(readReleaseNotes('index'), readReleaseNotes),
   },
 
   /**
