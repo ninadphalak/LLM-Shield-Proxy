@@ -192,6 +192,7 @@ SIGNATURES = [
     "def connect(\n    host,\n    password=fallback):\n    pass",
     "class A:\n    def login(self, user, token=missing):\n        return 1",
     "    api_key=supplied):",
+    "    password: str):",
     "open = lambda user, password=fallback: user",
     "if verify(user, password=supplied):",
     "Client(url, api_key=supplied).chat()",
@@ -210,7 +211,32 @@ SIGNATURES = [
     "def login(user: String, password: String): Boolean = {",
     "fn login(user: &str, password: &str) -> bool {",
     "fn login(user: &str, password: String) -> bool {",
+    "interface Reader {\n  (user: string, password: Hidden): void;\n}",
+    "wrap((user: string, password: Hidden): void => {})",
+    "const open = function (user: string, password: Hidden): void {",
 ]
+
+# Brackets of prose and Markdown: a password in them is replaced, however it is spelled.
+PROSE_BRACKETS = [
+    "Log in to **staging** (password: {}).",
+    "Log in to **staging** (user app, password: {}).",
+    "- **staging** (user app, password: {}): use it",
+    "* **Admin** (login: root, password={}).",
+    'Log in to "staging" (password: {}). Then',
+    "`db1` (password: {}): x",
+    "Log in to _staging_ (password: {}).",
+    "See [wiki](https://w.example/x) (password: {}).",
+    "- (password: {}): x",
+    "> (password: {}): x",
+    "Notes\n(password: {}): x",
+    "On staging, (password: {}): x",
+    "credentials for (user: a, password: {}).",
+    "Admin (password: {}).",
+    "Admin (user app, password: {}).",
+    "Our lambda handler reads password={}: rotate it",
+]
+# Built from words here, so that no whole credential stands in the file.
+SPELLINGS = ["letm" "einnow", "Pass" "word123", "mypass" "word1", "hunt" "er2pass", "sun" "shine", "my_sec" "ret_pass"]
 
 # A literal keeps being found where a bracket closes after it: (text, value, type).
 CLOSED = [
@@ -316,6 +342,12 @@ def test_a_function_signature_and_a_call_are_sent_as_written(text, httpx_mock):
 def test_a_literal_before_a_closing_bracket_is_replaced_alone(text, value, kind, httpx_mock):
     assert (kind, value) in _found(text), _found(text)
     assert _STAND_IN.sub("\0", _sent_text(text, httpx_mock)) == text.replace(value, "\0")
+
+
+@pytest.mark.parametrize("value", SPELLINGS)
+@pytest.mark.parametrize("text", PROSE_BRACKETS)
+def test_a_password_in_the_brackets_of_prose_is_replaced(text, value):
+    assert any(kind == "PASSWORD" and value in found for kind, found in _found(text.format(value)))
 
 
 # --- Types and the entropy tier ---------------------------------------------------------------

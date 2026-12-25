@@ -185,6 +185,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  A password without quotes at the end of a call that is followed by `):` or `).`, made only of
+  letters and underscores, is NOT found, as in the log line `connect(host=db1, password=sunshine): timeout`. In a
+  comma-separated list of settings, a password or key without quotes that is made only of letters,
+  digits and underscores can be taken for a variable and is then NOT replaced
+  (`host=db1, user=app, password=hunter2pass, port=5432`).
   Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
   replaced, unless they read as code. They read as code, and are left alone, when the last word is a
   password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number

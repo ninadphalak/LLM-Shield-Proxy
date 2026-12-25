@@ -1209,35 +1209,44 @@ _NAME_THEN_CLOSED = re.compile(r"([A-Za-z_$][\w$.]*\??)[\]}]*\)(?!\w)(.*)")
 _ARROW_PARAMETERS = re.compile(r"\([A-Za-z_$][A-Za-z_$?]*[:,)]*")
 _CALL_MAX_CHARS = 1024
 _WORDS_BEFORE_PARENTHESIS = frozenset({"async", "def", "function"})
+# The parameters of a lambda up to a default: "user, password=" in "lambda user, password=None: ...".
+_LAMBDA_PARAMETERS = re.compile(r"(?:[^\s,():]+, ?)*[\w.]+=")
 
 
-def _closes_a_call(text: str, start: int, rest: str, colon: bool) -> bool:
+def _closes_a_call(text: str, start: int, name: str, rest: str, colon: bool) -> bool:
     """Whether the ")" after the value at `start` closes the arguments of a call or the parameters
-    of a function: its "(" stands after a name ("connect(") or an operator ("= (user, ..."), not
-    after a word and a space as in prose ("the box (host db1, ..."). `rest`: what follows the ")"."""
+    of a function: its "(" touches a name ("connect("), or stands after an operator or a word of code
+    ("= (user, ...", "function ("). Any other "(" after a space is prose or Markdown ("**staging**
+    (user app, ..."). `name`: the value; `rest`: what follows the ")"."""
     opened = text.rfind("(", max(0, start - _CALL_MAX_CHARS), start)
     if opened < 0:
-        return rest == ":" and not colon  # "password=fallback):", the last line of a long signature
-    before = text[max(0, opened - 16) : opened].rstrip(" ")
-    if not before or before[-1] in ".,:;":
-        return False
-    return text[opened - 1] != " " or not before[-1].isalnum() or before.split()[-1] in _WORDS_BEFORE_PARENTHESIS
+        # The last line of a long signature: "password=fallback):", "password: str):".
+        return rest == ":" and (not colon or name.lower() in _NOT_A_SECRET_VALUE)
+    if opened and (text[opened - 1].isalnum() or text[opened - 1] in "_$>])?!"):
+        return True
+    before = text[max(0, opened - 16) : opened].rstrip()
+    if before.endswith(("=", "(", "{", "=>")):
+        return True
+    return bool(before) and before.split()[-1] in _WORDS_BEFORE_PARENTHESIS
 
 
-def _without_code_after_it(text: str, start: int, value: str, colon: bool) -> Optional[str]:
+def _without_code_after_it(text: str, start: int, value: str, kind: str, colon: bool) -> Optional[str]:
     """The bare `value` at `start` without the "):" that follows it, or None when it is a variable, a
     default or a type at the end of a call or a signature ("def f(user, password=None):")."""
     closed = _NAME_THEN_CLOSED.match(value)
     if closed is None:
-        in_lambda = value[-1] == ":" and _is_identifier(value[:-1]) and "lambda " in text[max(0, start - 256) : start]
-        return None if in_lambda else value
+        if value[-1] == ":" and _is_identifier(value[:-1]):
+            before = text[max(0, start - 256) : start].rpartition("lambda ")
+            if before[1] and _LAMBDA_PARAMETERS.fullmatch(before[2]):
+                return None
+        return value
     name, rest = closed.groups()
-    stem = name.rstrip("0123456789")  # "password2" and "s3_token" are variables, "hunter2pass" is not
-    named_like_a_secret = ("_" in stem or stem.isalpha()) and _label_kind(stem) is not None
-    literal = any(character.isdigit() for character in name) and not named_like_a_secret
-    if not literal and _closes_a_call(text, start, rest, colon):
-        return None
-    return name if rest == ":" else value
+    numbered = name[-1:].isdigit() and name[:-1] in ("password", "secret", "token")  # "password2"
+    if numbered or not any(character.isdigit() for character in name):
+        if _closes_a_call(text, start, name, rest, colon):
+            return None
+    still = rest == ":" and _labeled_value(name, kind, quoted=False, code=False, colon=False, line_ends=True)
+    return name if still else value
 
 
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
@@ -1333,7 +1342,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         return None, end
     value = text[value_start:value_end]
     if not quote and not flag:
-        bare = _without_code_after_it(text, value_start, value, colon)
+        bare = _without_code_after_it(text, value_start, value, kind, colon)
         if bare is None or (code and _ARROW_PARAMETERS.fullmatch(value)):
             return None, end
         if bare != value:  # a literal, "(password: ...):"
