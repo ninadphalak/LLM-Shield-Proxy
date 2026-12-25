@@ -194,7 +194,7 @@ docker run -d --name litellm --network bench -p 4000:4000 \
   -e DATABASE_URL="postgresql://litellm:litellm@litellm-db:5432/litellm" \
   -e LITELLM_MASTER_KEY="sk-local-only" \
   -v "$(pwd)/litellm.yaml:/app/config.yaml:ro" \
-  ghcr.io/berriai/litellm:main-latest --config /app/config.yaml --port 4000
+  ghcr.io/berriai/litellm:main-stable --config /app/config.yaml --port 4000
 ```
 
 :::note Windows, Git Bash
@@ -214,7 +214,7 @@ docker run -d --name litellm --network host \
   -e DATABASE_URL="postgresql://litellm:litellm@127.0.0.1:5432/litellm" \
   -e LITELLM_MASTER_KEY="sk-local-only" \
   -v "$(pwd)/litellm.yaml:/app/config.yaml:ro" \
-  ghcr.io/berriai/litellm:main-latest --config /app/config.yaml --port 4000
+  ghcr.io/berriai/litellm:main-stable --config /app/config.yaml --port 4000
 ```
 
 Checked on an Ubuntu runner: LiteLLM comes up in about half a minute and the check below
