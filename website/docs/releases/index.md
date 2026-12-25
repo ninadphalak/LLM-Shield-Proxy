@@ -14,6 +14,9 @@ what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.14.0](1.14.0.md): not released yet. Minor release that changes behaviour. The values in a
+  role of the policies file are checked at the start; some configurations no longer start; a switch
+  with an off word in quotes is now off; the Vault client accepts a CA from `CA_BUNDLE_FILE`.
 - [1.13.0](1.13.0.md): minor release that changes behaviour. Security fixes in policy loading,
   `/v1/mcp`, request scanning, air-gapped mode, replies and logs; some configurations no
   longer start; the MCP tool rules of the policies file apply; a replaced value inside a reply's URL

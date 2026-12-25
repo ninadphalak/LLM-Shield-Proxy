@@ -23,6 +23,7 @@ import logging
 import os
 import random
 import re
+import string
 import sys
 import threading
 import time
@@ -252,8 +253,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
 
 
 # Which shape a built-in type's stand-in may keep: the hex of a secret, the digits of a phone
-# number or a digit run. The names are matched exactly. Every other type (a name, an e-mail
-# address, an SSN, an IP address, a card, an IBAN, a password, an encoded or a custom type,
+# number or a digit run. The names are matched exactly. An IBAN has `_same_iban`. Every other
+# type (a name, an e-mail address, an SSN, an IP address, a card, a password, an encoded or a custom type,
 # whatever its name holds) gets the stand-in of its type: the shape of a password or of a
 # custom value could tell what it is made of.
 _KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
@@ -452,6 +453,36 @@ def _same_phone(original: str, seed: int) -> Optional[str]:
     return None
 
 
+_IBAN_CHARACTERS = re.compile(r"[A-Za-z]{2}[0-9]{2}[-. 0-9A-Za-z]{1,60}")
+
+
+def _same_iban(original: str, seed: int) -> Optional[str]:
+    """Another IBAN of the same country and length, with valid check digits, without spaces.
+
+    A digit becomes a drawn digit and a letter a drawn letter. The grouping is not kept: a model
+    often drops the spaces, and a changed stand-in is not restored. Digits the detector took in
+    after the IBAN ("... 500") are left out, as a model that names only the account leaves them
+    out; the reply gets them back with the IBAN. None when the country is not in the detector's
+    table or the value is shorter than an IBAN of that country.
+    """
+    # Imported here: pii_engine imports this module.
+    from llm_shield_proxy.engines.pii_engine import _IBAN_FORMATS
+
+    form = _LEADING_JSON_ESCAPES.sub("", original)
+    if not _IBAN_CHARACTERS.fullmatch(form):
+        return None
+    compact = re.sub(r"[-. ]", "", form).upper()
+    country = compact[:2]
+    length = _IBAN_FORMATS.get(country, (0, False))[0]
+    after = compact[length:]
+    if not length or len(compact) < length or (after and not after.isdigit()):
+        return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    drawn = "".join(rng.choice(string.digits if c.isdigit() else string.ascii_uppercase) for c in compact[4:length])
+    number = int("".join(str(int(c, 36)) for c in f"{drawn}{country}00"))
+    return f"{country}{98 - number % 97:02d}{drawn}"
+
+
 # A public draw comes within a few tries. Past this many, the stand-in is built in a
 # range that is public by construction (see _public_ip_stand_in).
 _PUBLIC_IP_DRAWS = 16
@@ -485,13 +516,15 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
     a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
     as an AWS key id or a build number as a phone number. A phone number is written as the
-    original is (see `_same_phone`)."""
+    original is (see `_same_phone`), and an IBAN keeps its country (see `_same_iban`)."""
     if entity_type == "IP_ADDRESS" and is_public_ip(_LEADING_JSON_ESCAPES.sub("", original)):
         return _public_ip_stand_in(fake, ipv6=":" in original)
     if entity_type == "IP_ADDRESS" and ":" in original:
         return fake.ipv6()
     if entity_type == "PHONE" and (phone := _same_phone(original, seed)):
         return phone
+    if entity_type == "IBAN" and (iban := _same_iban(original, seed)):
+        return iban
     shape = _KEPT_SHAPE.get(entity_type)
     if shape:
         shaped = _same_shape(original, seed, shape)

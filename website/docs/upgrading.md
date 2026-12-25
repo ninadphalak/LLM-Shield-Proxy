@@ -91,3 +91,19 @@ Full notes: [1.12.0, who should upgrade and upgrade](releases/1.12.0.md#upgrade)
 - The Helm chart now sets `EXPECTED_REPLICAS`, so several replicas without `REDIS_URL` log a warning.
 
 Full notes: [1.13.0, who should upgrade and upgrade](releases/1.13.0.md#upgrade).
+
+## 1.14.0
+
+1.14.0 is not released yet.
+
+- **If you use roles in a policies file, check the file before you upgrade.** A wrong value in a role now stops the start, and a switch written as `"false"`, `"off"`, `"no"` or `"0"` in quotes is now off, where it counted as on. The new command `check-policies` checks the file and starts nothing. Run it with 1.14.0, in an environment of its own:
+
+```bash
+pipx run --spec llm-shield-proxy==1.14.0 llm-shield-proxy check-policies policies.yaml
+```
+
+Exit status 2 and one line say what stops the start. Exit status 0 means the start accepts the file, and the lines after `OK:` are the warnings. The release page says how to do this without pipx.
+
+- New sessions get different IBAN stand-ins: an IBAN of the same country, where it was always a British one. No setting.
+
+Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-policies-file-before-the-upgrade).
