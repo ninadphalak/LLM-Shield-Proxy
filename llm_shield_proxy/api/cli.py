@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import os
 import sys
 import traceback
 
@@ -130,6 +131,7 @@ def main() -> None:
         shared_state_problem,
         url_setting_problems,
     )
+    from llm_shield_proxy.engines.onnx_names import WORKER_PROCESSES
 
     # For the start-up summary the app logs (one worker: the app runs in this process).
     bind_host = f"[{args.host}]" if ":" in args.host else args.host
@@ -184,6 +186,8 @@ def main() -> None:
     if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters and settings.DRAIN_TIMEOUT_SECONDS > 0:
         kwargs["timeout_graceful_shutdown"] = settings.DRAIN_TIMEOUT_SECONDS
 
+    # uvicorn runs several workers in processes of their own, and one process with --reload.
+    os.environ[WORKER_PROCESSES] = "1" if args.reload else str(args.workers)
     try:
         uvicorn.run("llm_shield_proxy.api.main:app", **kwargs)
     except StartupRefusal as refused:
@@ -198,6 +202,8 @@ def main() -> None:
         if refused_at_startup():
             sys.exit(EXIT_BAD_SETTING)
         raise
+    finally:
+        os.environ.pop(WORKER_PROCESSES, None)
 
 
 if __name__ == "__main__":
