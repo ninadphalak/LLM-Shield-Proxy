@@ -34,6 +34,8 @@ jobs:
       WALL_CONFIGURATION: Presidio-backed output detection rail
       WALL_LICENSE: Apache-2.0
       WALL_PROJECT_URL: https://github.com/NVIDIA/NeMo-Guardrails
+      # The recipe switches on the reply rail only.
+      V2_REQUEST_PATH_REDACTION: not-configured
       SOURCE_REPOSITORY: ${{ inputs.source_repository || (github.repository == 'ninadphalak/LLM-Shield-Proxy' && 'NVIDIA/NeMo-Guardrails' || github.repository) }}
       SOURCE_SELECTOR: ${{ inputs.source_ref || (github.repository == 'ninadphalak/LLM-Shield-Proxy' && 'v0.24.0' || github.sha) }}
       SOURCE_IMAGE: nemo-source-reproduction:${{ github.run_id }}

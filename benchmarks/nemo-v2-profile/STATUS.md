@@ -1,5 +1,34 @@
 # NeMo Guardrails v2 profile run -- measured, with three cases refused
 
+## Current run: 0.25.0 with request masking on, 2026-12-23
+
+`nemoguardrails[server,sdd]` 0.25.0 (`Dockerfile.0.25.0`), with the rails of its Presidio guide in
+`config-0.25.0/config.yml`.
+
+- The user message was masked, for good. A system message and an unknown key were not sent on. A tool
+  description was sent on raw.
+- `mask sensitive data on output` was tried first. Every streamed reply ended in "Internal error in mask
+  sensitive data on output rail: Action mask_sensitive_data failed". So the reply rail is
+  `detect sensitive data on output`, which ends a reply that holds a value.
+- With tools in the request the server asks the provider for a reply that is not streamed. The stand-in
+  provider now gives one, and all 32 cases could be judged.
+
+```bash
+# The stand-in provider sends no `finish_reason`; this completes its stream (port 8798 -> 8799).
+python benchmarks/openai_stream_shim.py &
+
+docker build -t nemo-0.25.0 -f benchmarks/nemo-v2-profile/Dockerfile.0.25.0 benchmarks/nemo-v2-profile
+MSYS_NO_PATHCONV=1 docker run -d -p 127.0.0.1:9001:9000 --add-host=host.docker.internal:host-gateway \
+  -e OPENAI_API_KEY=sk-dummy-not-used -v "$PWD/benchmarks/nemo-v2-profile/config-0.25.0:/config:ro" \
+  --entrypoint nemoguardrails nemo-0.25.0 server --config /config --port 9000 --default-config-id config
+export PYTHONPATH=pii-leak-benchmark V2_REQUEST_PATH_REDACTION=configured
+python -m pii_leak_benchmark.v2_emitter --validate --only nemo-guardrails-0.25.0 \
+  --gateway-url http://127.0.0.1:9001/v1/chat/completions --upstream-port 8799 --model capture \
+  --seed a1b2c3d4e5f60001 --out benchmarks/results/v2-response-split
+```
+
+Everything below is the 0.24.0 run, which never switched on masking for the request.
+
 **Status 2026-09-04: measured.** Results in `../results/v2-response-split/` --
 `nemo-guardrails-0.24.0.json` and `seed-sweep-nemo.json`.
 
