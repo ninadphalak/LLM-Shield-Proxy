@@ -1,0 +1,31 @@
+# NeMo Guardrails 0.25.0 as its Presidio guide sets it up for masking:
+# docs/configure-rails/guardrail-catalog/community/presidio.mdx in the 0.25.0 source.
+# The request rail masks. The reply rail detects, and ends the reply when it finds something: the
+# masking reply rail fails on a streamed reply in this version ("Action mask_sensitive_data
+# failed"), so every reply would be an error. The entities are the four value types of the test.
+# `streaming.enabled` is what the server asks for before it streams with an output rail.
+# Port 8798 is benchmarks/openai_stream_shim.py, which completes the capture's stream.
+models:
+  - type: main
+    engine: openai
+    model: capture
+    parameters:
+      base_url: http://host.docker.internal:8798/v1
+      api_key: sk-dummy-not-used
+
+rails:
+  config:
+    sensitive_data_detection:
+      input:
+        entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN]
+      output:
+        entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN]
+  input:
+    flows:
+      - mask sensitive data on input
+  output:
+    flows:
+      - detect sensitive data on output
+    streaming:
+      enabled: true
+      stream_first: false

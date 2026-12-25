@@ -613,7 +613,9 @@ a.person:hover {
   --w-tone-bg: var(--w-warn-bg);
 }
 
-.unmeasured {
+.unmeasured,
+.not-its-own,
+.off {
   --w-tone: var(--w-none);
   --w-tone-bg: var(--w-none-bg);
 }
@@ -621,12 +623,16 @@ a.person:hover {
 .pass .pip,
 .fail .pip,
 .incomplete .pip,
-.unmeasured .pip {
+.unmeasured .pip,
+.not-its-own .pip,
+.off .pip {
   background: var(--w-tone);
 }
 
 /* Not measured is an absence, so its pip is hollow rather than filled. */
-.unmeasured .pip {
+.unmeasured .pip,
+.not-its-own .pip,
+.off .pip {
   background: transparent;
   border: 2px dashed var(--w-none);
   color: var(--w-none);
@@ -940,6 +946,12 @@ a.person:hover {
   white-space: nowrap;
 }
 
+/* What a run's setup means for its numbers: a full line under the run. */
+.runNote {
+  flex: 1 0 100%;
+  color: var(--w-muted);
+}
+
 .miniChecks {
   display: inline-flex;
   gap: 3px;
@@ -958,7 +970,9 @@ a.person:hover {
   line-height: 1;
 }
 
-.mini.unmeasured {
+.mini.unmeasured,
+.mini.not-its-own,
+.mini.off {
   background: transparent;
   border: 2px dashed var(--w-none);
   color: var(--w-none);

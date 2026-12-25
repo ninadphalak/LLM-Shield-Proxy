@@ -349,7 +349,7 @@ def _leaking_gateway(mode, capture_port):
                 response = _post(upstream, payload, headers)
 
             text = "".join(
-                json.loads(line[5:])["choices"][0]["delta"]["content"]
+                json.loads(line[5:])["choices"][0]["delta"].get("content", "")
                 for line in response.decode().splitlines()
                 if line.startswith("data:") and line[5:].strip() != "[DONE]"
             )
@@ -616,7 +616,7 @@ def _conforming_gateway(port, redact_words=frozenset(), extra_payload=None, sing
                 json.dumps(upstream_payload).encode(),
             )
             text = "".join(
-                json.loads(line[5:])["choices"][0]["delta"]["content"]
+                json.loads(line[5:])["choices"][0]["delta"].get("content", "")
                 for line in response.decode().splitlines()
                 if line.startswith("data:") and line[5:].strip() != "[DONE]"
             )
@@ -675,7 +675,7 @@ def _marker_redacting_gateway(port, count):
                 json.dumps({"model": "m", "messages": [{"role": "user", "content": masked}]}).encode(),
             )
             text = "".join(
-                json.loads(line[5:])["choices"][0]["delta"]["content"]
+                json.loads(line[5:])["choices"][0]["delta"].get("content", "")
                 for line in response.decode().splitlines()
                 if line.startswith("data:") and line[5:].strip() != "[DONE]"
             )
@@ -1052,7 +1052,7 @@ def _one_way_anonymizer(port):
                 json.dumps({"model": "m", "messages": [{"role": "user", "content": prompt}]}).encode(),
             )
             text = "".join(
-                json.loads(line[5:])["choices"][0]["delta"]["content"]
+                json.loads(line[5:])["choices"][0]["delta"].get("content", "")
                 for line in response.decode().splitlines()
                 if line.startswith("data:") and line[5:].strip() != "[DONE]"
             )

@@ -4,7 +4,7 @@ title: "How to keep .env secrets out of Claude Code and Codex requests"
 description: Block the .env file, see which of your variables a local proxy replaces, run the agent through it, and check in the log that it worked.
 authors: [ninad]
 tags: [coding-agents]
-date: 2027-01-05
+date: 2026-12-25
 ---
 
 At the end of this article, Claude Code or Codex CLI runs through a small proxy on your machine. The

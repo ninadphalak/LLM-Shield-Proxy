@@ -54,7 +54,7 @@ jobs:
           npm run build
 
       - name: Deploy to Firebase Hosting
-        uses: w9jds/firebase-action@a0c53f38475b6886c69f4903e4a522893138f332 # master, pinned 2026-09-12
+        uses: w9jds/firebase-action@1e119a521bc08f3473e7c7b882df84924449f283 # master, pinned 2026-09-12
         with:
           args: deploy --only hosting
         env:

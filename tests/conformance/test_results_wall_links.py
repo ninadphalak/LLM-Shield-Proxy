@@ -12,6 +12,7 @@ is not wrapped in `safeHref(...)`, which is a rule a reviewer can also apply by 
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 
@@ -82,3 +83,47 @@ def test_the_guard_rejects_the_schemes_that_execute() -> None:
     # rewrites a legitimate link to a different destination. The trim is anchored; the
     # unanchored removal covers only the three characters above.
     assert "^[\\u0000-\\u0020]+|[\\u0000-\\u0020]+$" in guard
+
+
+def test_a_run_that_is_not_an_independent_submission_is_not_counted_as_one():
+    """Being sent from a fork does not make a run independent; the wall's count must know that."""
+    data = (ROOT / "website" / "src" / "data" / "results-wall.ts").read_text(encoding="utf-8")
+    block = data.split("export const NOT_INDEPENDENT", 1)[1].split("]);", 1)[0]
+    for handle in ("ninadphalak", "teg0011"):
+        assert f"['{handle}'," in block
+    wall = (ROOT / "website" / "src" / "components" / "ResultsWall" / "index.tsx").read_text(encoding="utf-8")
+    assert wall.count("!NOT_INDEPENDENT.has(") == 2, "replication and the submitter count both use the list"
+
+
+ROW_REPORTS = {
+    "1.13.0, response scan on": "llm-shield-proxy-1.13.0-response-on",
+    "1.13.0, default settings": "llm-shield-proxy-1.13.0-response-off",
+    "1.9.1, response scan on": "llm-shield-proxy-1.9.1-response-on",
+    "1.9.1, default settings": "llm-shield-proxy-1.9.1-response-off",
+    "1.115.0, Presidio guardrail on the request only (presidio_filter_scope: input)":
+        "litellm-1.115.0-presidio-request-only",
+    "1.115.0, Presidio pre_call guardrail with output_parse_pii": "litellm-1.115.0-presidio",
+    "1.15.2, the patterns of its PII guide on requests and replies": "portkey-gateway-1.15.2-regex",
+    "0.11.0, its DetectPII validator on messages and reply": "guardrails-ai-0.11.0-detect-pii",
+    "0.25.0, Presidio rails: mask the request and check the reply": "nemo-guardrails-0.25.0",
+}
+
+
+@pytest.mark.parametrize("version", ROW_REPORTS)
+def test_a_measured_row_says_what_its_report_says(version: str) -> None:
+    data = (ROOT / "website" / "src" / "data" / "results-wall.ts").read_text(encoding="utf-8")
+    row = data.split(f"version: '{version}'", 1)[1].split("\n  },", 1)[0]
+    report = json.loads(
+        (ROOT / "benchmarks" / "results" / "v2-response-split" / f"{ROW_REPORTS[version]}.json").read_text("utf-8")
+    )
+    metrics, sent = report["metrics"], report["checks"]["configured_upstream_boundary"]["leaked_entity_types"]
+    shown = {key: float(value) for key, value in re.findall(r"(\w+N): ([\d.]+),", row)}
+    assert shown == {
+        "sentN": len(sent),
+        "restoredN": metrics["fidelity_rate"],
+        "leakWholeN": metrics["leak_rate"]["single_chunk"],
+        "leakSplitN": metrics["leak_rate"]["adversarial"],
+    }
+    for arm, column in (("single_chunk", "leakWhole"), ("adversarial", "leakSplit")):
+        cases = metrics["cases_by_condition"][arm]
+        assert f"{column}: '{round(metrics['leak_rate'][arm] * cases)} of {cases}'" in row

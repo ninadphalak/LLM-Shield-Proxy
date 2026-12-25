@@ -1,0 +1,11 @@
+# Guardrails AI 0.11.0 with Guardrails AI's own PII validator, both from PyPI. No account, no Hub token.
+FROM python:3.12-slim
+RUN pip install --no-cache-dir "guardrails-ai[api]==0.11.0" "guardrails-ai-detect-pii==0.0.6" \
+    && python -m guardrails_ai.detect_pii.post_install \
+    && pip freeze > /packages.txt
+# Usage metrics off: a container without internet access retries them, and a request then times out.
+RUN printf 'enable_metrics=false\nuse_remote_inferencing=false\ntoken=\n' > /root/.guardrailsrc
+WORKDIR /app
+COPY gateway_detect_pii.py /app/
+EXPOSE 8000
+CMD ["python", "/app/gateway_detect_pii.py"]
