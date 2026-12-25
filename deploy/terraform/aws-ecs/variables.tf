@@ -46,7 +46,7 @@ variable "certificate_arn" {
 variable "image" {
   description = "Container image, pinned to a version or digest."
   type        = string
-  default     = "ghcr.io/ninadphalak/llm-shield-proxy:v1.13.0"
+  default     = "ghcr.io/ninadphalak/llm-shield-proxy:v1.14.0"
 }
 
 variable "cpu" {
