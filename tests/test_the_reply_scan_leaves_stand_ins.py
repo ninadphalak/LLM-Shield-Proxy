@@ -220,15 +220,6 @@ def test_a_value_found_by_the_text_beside_it_is_redacted_next_to_a_stand_in(repl
             assert set(streamed) == {want}
 
 
-def test_a_stand_in_of_capitals_only_is_not_read_as_a_name():
-    """The stand-in of a provider key can be drawn without a digit."""
-    own, value = "AKIA" + "QZXWRTMKBVDHJNPC", "the caller's own key"
-    vault = Vault(session_id="s")
-    vault.token_to_original[own] = value
-    out = _whole(f"DB_PASSWORD=hunter2pass,API_KEY={own}", vault)
-    assert out == f"DB_PASSWORD=[PASSWORD_REDACTED]{value}"
-
-
 # A stand-in made of letters can look like a word. The kind the vault recorded says that it is none.
 LETTERS = {"hex": "deadbeefcafefeed", "capital hex": "DEADBEEF", "base32": "mzxwqytbojsqkpnv"}
 
@@ -270,13 +261,27 @@ def test_a_key_of_letters_only_inside_a_longer_word_is_not_a_stand_in():
     assert _whole(text, vault) == "Here is your key: [AWS_API_KEY_REDACTED] for the API."
 
 
-@pytest.mark.parametrize("own", ["cafebeadfeed", "CAFEBEAD", "QZXWRTMKBVDHJNPC"])
-def test_a_session_without_kinds_goes_by_the_look(own):
-    """1.7.3 stored a session in Redis without them."""
+@pytest.mark.parametrize("own", ["DeAdBeEfCaFeFeEd", "cafebeadfeed", "QZXWRTMKBVDHJNPC", "mzxwqytbojsqkpnv", "Kimberly"])
+def test_without_kinds_every_stand_in_is_hidden_and_restored(own):
+    """1.7.3 stored a session in Redis without them. The look of a stand-in decides nothing."""
     vault = Vault(session_id="s")
-    vault.load_state({"token_to_original": {own: "the caller's own key"}, "max_token_length": len(own)})
-    out = _whole(f"DB_PASSWORD=hunter2pass,API_KEY={own}", vault)
-    assert out == "DB_PASSWORD=[PASSWORD_REDACTED]the caller's own key"
+    vault.load_state({"token_to_original": {own: "the caller's value"}, "max_token_length": len(own)})
+    end = "\nThen start the service again and look at the log, and tell the team when it is up and running."
+    text = f"DB_PASSWORD=hunter2pass,API_KEY={own}{end}"
+    want = f"DB_PASSWORD=[PASSWORD_REDACTED]the caller's value{end}"
+    assert _whole(text, vault) == want
+    assert [chunks for chunks in _splits(text) if _streamed(chunks, vault) != want] == []
+
+
+@pytest.mark.parametrize("kind", ["PERSON", "LOCATION", "LOCATION_KEY"])
+def test_a_tag_or_a_key_is_not_a_word_whatever_its_kind_is_called(kind):
+    """A tag is no word, and a kind that names a key and a place gets the stand-in of a key."""
+    text = "DB_PASSWORD=hunter2pass,OWNER={}\nThen start the service again, and tell the team when it is up and running."
+    vault = Vault(session_id="s", synthetic=kind == "LOCATION_KEY")
+    own = vault.get_or_create_token("Zorro", kind)
+    want = text.replace("hunter2pass,OWNER=", "[PASSWORD_REDACTED]").format("Zorro")
+    assert _whole(text.format(own), vault) == want
+    assert [chunks for chunks in _splits(text.format(own)) if _streamed(chunks, vault) != want] == []
 
 
 def test_an_address_that_ends_in_the_callers_stand_in_is_redacted():
@@ -294,12 +299,14 @@ def test_a_key_the_model_wrote_beside_a_long_stand_in_is_redacted():
         assert key not in out and "anna.berg@firma.example" in out
 
 
-def test_a_name_that_is_a_plain_word_does_not_hide_the_address_around_it():
+@pytest.mark.parametrize("value, kind", [("Kim", "PERSON"), ("Berlin", "GPE")])
+def test_a_made_up_name_does_not_hide_the_address_around_it(value, kind):
+    """The reason a made-up name stays visible to the detectors: it can be the street of an address
+    that the model wrote. With a filler there, no address is found and all of it is shown."""
     vault = Vault(session_id="s")
-    name = vault.get_or_create_token("Kim", "PERSON")
-    assert name.isalpha()
-    assert _whole(f"Send it to 2457 {name} Avenue.", vault) == "Send it to [POSTAL_ADDRESS_REDACTED]."
-    assert _whole(f"Ask {name} about it.", vault) == "Ask Kim about it."
+    own = next(own for n in range(50) if (own := vault.get_or_create_token(value + "x" * n, kind)).isalpha())
+    assert _whole(f"Send it to 2457 {own} Avenue.", vault) == "Send it to [POSTAL_ADDRESS_REDACTED]."
+    assert _whole(f"Ask {own} about it.", vault).startswith(f"Ask {value}")
 
 
 def test_a_reply_with_hidden_characters_restores_the_stand_in_and_redacts_the_rest():

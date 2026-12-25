@@ -575,6 +575,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   parsed tool input (Messages `tool_use.input`), a JSON-RPC body, or a value past the first 2,000 values
   or 65,536 characters of them in one request. `REDACT_LOOKALIKES=true` with `SYNTAX_HASHES=redact`
   replaces these values in the request too, and then the reply restores them, in a session also later.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, in a session that 1.7.3 stored in Redis and that is still
+  alive after the upgrade, the reply scan cannot tell a stored name from other stored values, so an
+  address that the model writes around such a name can be shown until the session expires (one hour
+  without use by default, `SESSION_TTL_SECONDS`).
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a marker in the place of a JSON number is written as a JSON
   string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
   sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in
