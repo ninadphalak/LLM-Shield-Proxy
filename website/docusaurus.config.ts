@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {
   hiddenArticles,
+  latestRelease,
   publishingDay,
   readAdopters,
   readArticles,
@@ -69,6 +70,8 @@ const config: Config = {
   customFields: {
     securityListFormUrl: securityListFormAction(SECURITY_LIST_FORM_URL),
     adopters,
+    // The home page shows it, so a visitor sees which version is current without leaving the site.
+    latestRelease: latestRelease(readFileSync(join(__dirname, 'docs', 'releases', 'index.md'), 'utf8')),
   },
 
   /**
