@@ -265,7 +265,7 @@ class ReplyScan:
         markers = [
             (max(first, start) - start, min(end, cut) - start, f"[{entity_type}_REDACTED]")
             for first, end, entity_type, _matched in found
-            if first < cut and end > start
+            if max(first, start) < min(end, cut)
         ]
         if markers:
             pieces: List[str] = []

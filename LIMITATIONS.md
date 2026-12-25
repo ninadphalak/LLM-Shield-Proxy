@@ -214,8 +214,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
-  replies, and not in JSON keys, headers, identifiers or decoded text. In a streamed reply the
-  label must be in the same scan window as the value. Labels in names such as `max_tokens`,
+  replies, and not in JSON keys, headers, identifiers or decoded text. With
+  `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is read with the 128 characters before a value
+  and at least `RESPONSE_PII_SCAN_WINDOW` characters after its start. In a stream, a password can be
+  shown when its label is further away, or when it is written again without a label, or before its
+  label. The start of a quoted password longer than the window can be shown. A private key gets more
+  than one marker; parts of its lines, and its last line, `-----END ...-----`, can stay. A reply that is not
+  streamed has none of these limits. `/v1/guard/rehydrate/stream` knows only the `carry` and the `text`
+  of the step: a password is found when its label is on the same line, at most 72 characters before it,
+  and the gateway must send the `carry` back unchanged. Labels in names such as `max_tokens`,
   `page_token`, `next_token`, `eos_token`, `public_key` and `sort_key` are not secret labels. In a URL a `/`, `?`,
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
@@ -579,6 +586,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   alive after the upgrade, the reply scan cannot tell a stored name from other stored values, so an
   address that the model writes around such a name can be shown until the session expires (one hour
   without use by default, `SESSION_TTL_SECONDS`).
+- With `ENABLE_RESPONSE_PII_REDACTION` on, an address that the model writes around the stand-in of a
+  custom rule's kind (for example a rule that defines `LOCATION`) is shown: only the stand-in of a
+  person's name is read as a word.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, a `STATELESS_CRYPTO` token longer than 8,192 characters (a
+  value of about 6,000) is not restored in a streamed reply.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a marker in the place of a JSON number is written as a JSON
   string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
   sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in

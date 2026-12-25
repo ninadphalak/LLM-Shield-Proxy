@@ -163,6 +163,14 @@ def test_a_stream_of_mixed_values_equals_the_whole_reply(seed):
     assert _differ(text, vault, list(_splits(text))[len(text) - 1 :] + [[text[:at], text[at:]] for at in range(1, len(text), 9)]) == []
 
 
+def test_a_key_longer_than_the_window_has_one_marker():
+    rng = random.Random(1)
+    text = "# settings\nAPI_KEY=" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=400)) + "\nREGION=west\n" + TAIL
+    vault = Vault(session_id="s")
+    assert _whole(text, vault).count("_REDACTED]") == 1
+    assert _differ(text, vault, _splits(text, 5)) == []
+
+
 @pytest.mark.parametrize("size", [1, 3, 64])
 @pytest.mark.parametrize("stateless", [False, True])
 def test_the_hold_is_bounded(size, stateless):
