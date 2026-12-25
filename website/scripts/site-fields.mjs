@@ -77,6 +77,18 @@ export function securityListFormAction(value) {
   return url;
 }
 
+/**
+ * The newest released version in docs/releases/index.md: the first entry of its list that does not
+ * say "not released yet". The list is newest first. No such entry stops the build.
+ */
+export function latestRelease(markdown) {
+  const entries = markdown.matchAll(/^- \[(\d+\.\d+\.\d+)\]\([^)]*\): *(not released yet)?/gm);
+  for (const [, version, unreleased] of entries) {
+    if (!unreleased) return version;
+  }
+  throw new Error('docs/releases/index.md lists no released version, as in "- [1.13.0](1.13.0.md): minor release".');
+}
+
 const FRONT_MATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/;
 
 function frontMatter({source}) {

@@ -9,6 +9,7 @@ import {
   articleDate,
   articleSlug,
   hiddenArticles,
+  latestRelease,
   publishingDay,
   readAdopters,
   readArticles,
@@ -183,4 +184,16 @@ test('articles are found as flat files and as folders', () => {
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('the latest release skips one that is not released yet', () => {
+  const list = '- [1.14.0](1.14.0.md): not released yet. Minor release.\n  More text.\n- [1.13.0](1.13.0.md): minor release.\n';
+  assert.equal(latestRelease(list), '1.13.0');
+  assert.equal(latestRelease(list.replace('not released yet. ', '')), '1.14.0');
+  assert.throws(() => latestRelease('No list here.'), /no released version/);
+});
+
+test('the release notes page names a latest release', () => {
+  const page = readFileSync(new URL('../docs/releases/index.md', import.meta.url), 'utf8');
+  assert.match(latestRelease(page), /^\d+\.\d+\.\d+$/);
 });
