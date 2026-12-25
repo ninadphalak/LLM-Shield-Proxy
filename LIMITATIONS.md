@@ -218,11 +218,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is read with the 128 characters before a value
   and at least `RESPONSE_PII_SCAN_WINDOW` characters after its start. In a stream, a password can be
   shown when its label is further away, or when it is written again without a label, or before its
-  label. The start of a quoted password longer than the window can be shown. A private key gets more
+  label. Part of a value longer than `RESPONSE_PII_SCAN_WINDOW` (64 by default) can be shown: with the
+  default, the start of a quoted password, the end of an unquoted password longer than about 128
+  characters, or the header or another part of a JWT. A private key gets more
   than one marker; parts of its lines, and its last line, `-----END ...-----`, can stay. A reply that is not
   streamed has none of these limits. `/v1/guard/rehydrate/stream` knows only the `carry` and the `text`
-  of the step: a password is found when its label is on the same line, at most 72 characters before it,
-  and the gateway must send the `carry` back unchanged. Labels in names such as `max_tokens`,
+  of the step: a password or key found by its label is replaced when the label is on the same line and
+  starts at most `RESPONSE_PII_SCAN_WINDOW` less 8 characters before the value (56 by default), and never
+  more than 72. The gateway must send the `carry` back unchanged. Labels in names such as `max_tokens`,
   `page_token`, `next_token`, `eos_token`, `public_key` and `sort_key` are not secret labels. In a URL a `/`, `?`,
   `#` or space in the password must be percent-encoded, as the URL standard requires; written
   raw, the password is not found. It is also not found when it holds a raw `'`, `"`, `<`, `>`,
@@ -587,7 +590,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   address that the model writes around such a name can be shown until the session expires (one hour
   without use by default, `SESSION_TTL_SECONDS`).
 - With `ENABLE_RESPONSE_PII_REDACTION` on, an address that the model writes around the stand-in of a
-  custom rule's kind (for example a rule that defines `LOCATION`) is shown: only the stand-in of a
+  custom rule's kind (for example a rule that defines `LOCATION`) can be shown: only the stand-in of a
   person's name is read as a word.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a `STATELESS_CRYPTO` token longer than 8,192 characters (a
   value of about 6,000) is not restored in a streamed reply.

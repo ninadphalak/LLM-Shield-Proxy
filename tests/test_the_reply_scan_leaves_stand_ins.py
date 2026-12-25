@@ -97,7 +97,7 @@ def _splits(text: str, mixed: int = 20):
         yield [text[i : i + size] for i in range(0, len(text), size)]
     yield re.findall(r"\s?[A-Za-z]{1,6}|\s?\d{1,3}|\s|[^\sA-Za-z\d]", text)
     rng = random.Random(7)
-    for _ in range(20):
+    for _ in range(mixed):
         cuts = [0, *sorted(rng.sample(range(1, len(text)), 8)), len(text)]
         yield [text[a:b] for a, b in zip(cuts, cuts[1:])]
 

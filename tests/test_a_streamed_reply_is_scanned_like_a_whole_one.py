@@ -281,6 +281,22 @@ def test_a_step_of_the_guard_route_keeps_a_label_with_its_value(monkeypatch, rep
     assert bad == []
 
 
+@pytest.mark.parametrize("window, distance", [(32, 24), (64, 56), (128, 72)])
+@pytest.mark.parametrize("label", ["password:", "api_key:", "Authorization: Bearer"])
+def test_the_guard_route_finds_a_value_as_far_from_its_label_as_the_limits_say(monkeypatch, label, window, distance):
+    """LIMITATIONS.md: the label starts at most the window less 8 characters before the value, and never more than 72."""
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    monkeypatch.setattr(settings, "RESPONSE_PII_SCAN_WINDOW", window)
+    assert distance == min(window - 8, 72)
+    headers = {"X-Session-ID": "guard-label-distance", "Authorization": "Bearer dev-key"}
+    before = "Here:\n" + label.ljust(distance)
+    text = f"{before}tango-fox-9917-delta\n{TAIL}" + TAIL[: window - 32]
+    expected = _whole(text, Vault(session_id="s"))
+    assert "tango" not in expected
+    bad = [cut[1] for cut in _cuts(len(text)) if "".join(_drive_stream([text[a:b] for a, b in zip(cut, cut[1:])], headers)) != expected]
+    assert bad == []
+
+
 @pytest.mark.asyncio
 async def test_a_stream_behind_envoy(monkeypatch):
     pytest.importorskip("grpclib", reason="ext_proc needs the ext-proc extra")
