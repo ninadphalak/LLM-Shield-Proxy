@@ -19,7 +19,7 @@ import pytest
 from llm_shield_proxy.api import main as proxy_main
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import TIER3_NER_ENTITIES, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import streaming
 from llm_shield_proxy.streaming.streaming import (
@@ -273,11 +273,17 @@ def test_without_kinds_every_stand_in_is_hidden_and_restored(own):
     assert [chunks for chunks in _splits(text) if _streamed(chunks, vault) != want] == []
 
 
-@pytest.mark.parametrize("kind", ["PERSON", "LOCATION", "LOCATION_KEY"])
-def test_a_tag_or_a_key_is_not_a_word_whatever_its_kind_is_called(kind):
-    """A tag is no word, and a kind that names a key and a place gets the stand-in of a key."""
+def test_the_engine_gives_names_no_other_kind():
+    assert streaming._WORD_KINDS == TIER3_NER_ENTITIES
+
+
+@pytest.mark.parametrize(
+    "kind", ["PERSON", "USERNAME", "HOSTNAME", "FULL_NAME_KEY", "DOMAIN_NAME", "LOCATION", "LOCATION_KEY"]
+)
+def test_a_tag_or_a_custom_kind_is_not_a_word_whatever_it_is_called(kind):
+    """A tag is no word ("PERSON" here), and only the engine's own kind for a name is one."""
     text = "DB_PASSWORD=hunter2pass,OWNER={}\nThen start the service again, and tell the team when it is up and running."
-    vault = Vault(session_id="s", synthetic=kind == "LOCATION_KEY")
+    vault = Vault(session_id="s", synthetic=kind != "PERSON")
     own = vault.get_or_create_token("Zorro", kind)
     want = text.replace("hunter2pass,OWNER=", "[PASSWORD_REDACTED]").format("Zorro")
     assert _whole(text.format(own), vault) == want
@@ -299,14 +305,14 @@ def test_a_key_the_model_wrote_beside_a_long_stand_in_is_redacted():
         assert key not in out and "anna.berg@firma.example" in out
 
 
-@pytest.mark.parametrize("value, kind", [("Kim", "PERSON"), ("Berlin", "GPE")])
-def test_a_made_up_name_does_not_hide_the_address_around_it(value, kind):
+def test_a_made_up_name_does_not_hide_the_address_around_it():
     """The reason a made-up name stays visible to the detectors: it can be the street of an address
     that the model wrote. With a filler there, no address is found and all of it is shown."""
     vault = Vault(session_id="s")
-    own = next(own for n in range(50) if (own := vault.get_or_create_token(value + "x" * n, kind)).isalpha())
+    own = vault.get_or_create_token("Kim", "PERSON")
+    assert own.isalpha()
     assert _whole(f"Send it to 2457 {own} Avenue.", vault) == "Send it to [POSTAL_ADDRESS_REDACTED]."
-    assert _whole(f"Ask {own} about it.", vault).startswith(f"Ask {value}")
+    assert _whole(f"Ask {own} about it.", vault) == "Ask Kim about it."
 
 
 def test_a_reply_with_hidden_characters_restores_the_stand_in_and_redacts_the_rest():

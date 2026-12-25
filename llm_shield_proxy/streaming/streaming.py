@@ -136,9 +136,11 @@ def _is_sealed_reasoning(entry: dict) -> bool:
     kind = entry.get("type")
     return isinstance(kind, str) and kind.endswith("encrypted")
 
-# The kinds whose stand-in is a place name. A kind with PERSON or NAME in it gets a first name
-# (vault._synthetic_for).
-_PLACE_KINDS = frozenset({"GPE", "LOC", "LOCATION"})
+# The kinds whose stand-in is read as a word, compared whole. PERSON is the only one the engine gives
+# to a name: the local model (pii_engine.TIER3_NER_ENTITIES), and the name service, whose labels PER,
+# PERSNAME and so on become PERSON (ner_plugin._person_spans). It has no kind for a place. A custom
+# rule's own kind, such as USERNAME, is none of these.
+_WORD_KINDS = frozenset({"PERSON"})
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 
 # How many retention windows one stream may open.
@@ -280,13 +282,11 @@ def _is_own_token(matched_text: str, known: Any) -> bool:
 
 
 def _is_a_word(stand_in: str, kinds: Dict[str, str]) -> bool:
-    """Whether a stand-in is a word: a made-up name or place. The kind that the vault recorded says
+    """Whether a stand-in is a word: a made-up name. The kind that the vault recorded says
     so, never the look. Without one (a session that 1.7.3 stored in Redis) it is none. Nor is a tag,
     "[PERSON_1]", which the vault also gives when it finds no free name."""
     kind = kinds.get(stand_in)
-    if kind is None or stand_in.startswith(f"[{kind}_"):
-        return False
-    return "PERSON" in kind or "NAME" in kind or kind in _PLACE_KINDS
+    return kind in _WORD_KINDS and not stand_in.startswith(f"[{kind}_")
 
 
 def _as_shown(stand_in: str) -> str:
