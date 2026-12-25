@@ -66,9 +66,9 @@ def import_runtime() -> Any:
 def open_session(ort: Any, path: str, allow_spinning: Optional[bool] = None) -> Any:
     """The model at `path`, ready to run.
 
-    The runtime's idle threads spin while they wait for work. That makes one process faster, but
-    several processes on one machine then take the cores from each other, so with more than one
-    worker the threads sleep instead. `allow_spinning` (ONNX_ALLOW_SPINNING) decides when it is set.
+    The runtime's idle threads spin for a short time after each text, waiting for the next one, and
+    then sleep. Several processes on one machine take the cores from each other that way, so with
+    more than one worker the threads sleep at once. `allow_spinning` (ONNX_ALLOW_SPINNING) decides when it is set.
     """
     if allow_spinning is None:
         allow_spinning = int(os.environ.get(WORKER_PROCESSES) or 1) <= 1

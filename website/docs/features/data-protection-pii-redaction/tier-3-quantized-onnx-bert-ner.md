@@ -29,6 +29,7 @@ flowchart LR
 | `ENABLE_TIER3_ONNX_NER` | Enables the optional ONNX entity model. Defaults to `false`. | [View in deployment.md](/docs/deployment) |
 | `ONNX_MODEL_PATH` | Path to a custom quantized Hugging Face ONNX model and tokenizer. | [View in deployment.md](/docs/deployment) |
 | `ONNX_MAX_WINDOWS_PER_TEXT` | The longest text the model reads, in windows of 512 tokens. Defaults to `64` (28,608 tokens). See [long texts](#long-texts). | [View in deployment.md](/docs/deployment) |
+| `ONNX_ALLOW_SPINNING` | Whether the idle threads of the model stay busy for a short time after each text. Unset by default, which means automatic: yes with one worker, no with several. See [several workers](#several-workers). | [View in deployment.md](/docs/deployment) |
 
 ## Turn on the model CI tests
 
@@ -99,9 +100,11 @@ Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply 
 
 ## Several workers
 
-With more than one worker (`WORKERS` or `--workers`), the idle threads of the model sleep while they wait for work, so that the workers do not take processor time from each other. With one worker they keep processor cores busy while they wait. `ONNX_ALLOW_SPINNING` set to `true` or `false` overrides this choice.
+With more than one worker (the `WORKERS` setting, or the `--workers` option of the `llm-shield-proxy` command), the idle threads of the model sleep at once, so that the workers do not take processor time from each other. With one worker they keep processor cores busy for a short time after each text, waiting for the next one, and then sleep. `ONNX_ALLOW_SPINNING` set to `true` or `false` overrides this choice.
 
-On our test machine (AMD Ryzen 7 5800U, 16 threads, Linux container, 25 December 2026), a proxy with 4 workers and 8 clients answered 94 to 100 requests per second with sleeping threads, and 32 to 42 with busy ones. The median time of a request was 70 to 73 ms, against 157 to 200 ms. These are short texts, 25 tokens in the median. The names found were the same.
+The proxy does not notice several workers that you start with `uvicorn --workers` or gunicorn directly. Set `ONNX_ALLOW_SPINNING=false` there.
+
+On our test machine (AMD Ryzen 7 5800U, 16 threads, Linux container, ONNX Runtime 1.32.0, 25 December 2026), a proxy with 4 workers and 8 clients answered 94 to 100 requests per second with sleeping threads, and 32 to 42 with busy ones. The median time of a request was 70 to 73 ms, against 157 to 200 ms. These are short texts, 25 tokens in the median. The names found were the same.
 
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.

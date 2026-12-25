@@ -1168,8 +1168,8 @@ class Settings(BaseSettings):
     ONNX_ALLOW_SPINNING: Optional[bool] = Field(
         default=None,
         description=(
-            "Whether the idle threads of the local name model (ONNX_MODEL_PATH) keep a processor core "
-            "busy while they wait for work. Unset: yes with one worker process, no when the "
+            "Whether the idle threads of the local name model (ONNX_MODEL_PATH) keep processor cores "
+            "busy for a short time after each text, waiting for the next one, before they sleep. Unset: yes with one worker process, no when the "
             "llm-shield-proxy command starts more than one. Read at start-up."
         ),
     )
