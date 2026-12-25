@@ -219,6 +219,15 @@ def test_a_value_found_by_the_text_beside_it_is_redacted_next_to_a_stand_in(repl
             assert set(streamed) == {want}
 
 
+def test_a_stand_in_of_capitals_only_is_not_read_as_a_name():
+    """The stand-in of a provider key can be drawn without a digit."""
+    own, value = "AKIA" + "QZXWRTMKBVDHJNPC", "the caller's own key"
+    vault = Vault(session_id="s")
+    vault.token_to_original[own] = value
+    out = _whole(f"DB_PASSWORD=hunter2pass,API_KEY={own}", vault)
+    assert out == f"DB_PASSWORD=[PASSWORD_REDACTED]{value}"
+
+
 def test_an_address_that_ends_in_the_callers_stand_in_is_redacted():
     vault = Vault(session_id="s")
     own = vault.get_or_create_token("anna.berg@firma.example", "EMAIL")
