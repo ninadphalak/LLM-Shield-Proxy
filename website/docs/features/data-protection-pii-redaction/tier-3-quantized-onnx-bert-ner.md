@@ -97,6 +97,10 @@ Raise the setting to accept longer texts, or lower it to bound the time one text
 
 Reply text (`ENABLE_RESPONSE_PII_REDACTION`) is never refused. A streamed reply is scanned on the event loop, so one piece of it gets one window; a longer piece logs a WARNING.
 
+## Several workers
+
+With more than one worker (`WORKERS` or `--workers`), the idle threads of the model sleep while they wait for work, so that the workers do not take processor time from each other. With one worker they keep a processor core busy while they wait, which makes a single text faster. `ONNX_ALLOW_SPINNING` set to `true` or `false` overrides this choice.
+
 ## Implementation Details & Edge Cases
 * **Non-Latin Scripts:** Languages lacking standard whitespace boundaries (e.g., CJK scripts) require specific tokenizer testing. Validate your exact model and script behavior thoroughly.
 * **A model that cannot be used stops the start.** With `ENABLE_TIER3_ONNX_NER=true` and `ONNX_MODEL_PATH` set, the proxy loads the model and runs it once. If the file or its `tokenizer.json` is missing, the `ner` extra is not installed, or the model does not take `input_ids` and `attention_mask`, the proxy does not start and prints one line with the cause. The `redact` and `assess --enable-tier3` commands stop with the same line.
