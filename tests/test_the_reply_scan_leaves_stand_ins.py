@@ -19,6 +19,7 @@ import pytest
 from llm_shield_proxy.api import main as proxy_main
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
+from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming import streaming
 from llm_shield_proxy.streaming.streaming import (
@@ -226,6 +227,56 @@ def test_a_stand_in_of_capitals_only_is_not_read_as_a_name():
     vault.token_to_original[own] = value
     out = _whole(f"DB_PASSWORD=hunter2pass,API_KEY={own}", vault)
     assert out == f"DB_PASSWORD=[PASSWORD_REDACTED]{value}"
+
+
+# A stand-in made of letters can look like a word. The kind the vault recorded says that it is none.
+LETTERS = {"hex": "deadbeefcafefeed", "capital hex": "DEADBEEF", "base32": "mzxwqytbojsqkpnv"}
+
+
+@pytest.mark.parametrize("reply", ["DB_PASSWORD=hunter2pass,API_KEY={}", "password: hunter2pass/{}"])
+@pytest.mark.parametrize("letters", LETTERS)
+def test_a_stand_in_of_letters_is_hidden_from_the_detectors_whatever_its_kind(letters, reply):
+    value = LETTERS[letters]
+    text = reply + "\nThen start the service again and look at the log, and tell the team when it is up and running."
+    lost = []
+    for kind in sorted({*pii_engine.entity_types, "CUSTOMER_REFERENCE"} - {"PERSON"}):
+        for synthetic in (True, False):
+            vault = Vault(session_id="s", synthetic=synthetic)
+            own = vault.get_or_create_token(value, kind)
+            want = text.replace("hunter2pass", "[PASSWORD_REDACTED]").format(value)
+            want = want.replace("],", "]").replace("]/", "]").replace("API_KEY=", "")
+            if _whole(text.format(own), vault) != want:
+                lost.append((kind, own))
+    assert lost == []
+
+
+@pytest.mark.parametrize("value", [LETTERS["hex"], LETTERS["capital hex"]])
+def test_every_split_restores_a_key_of_letters_only(value):
+    vault = Vault(session_id="s")
+    own = vault.get_or_create_token(value, "SECRET_KEY")
+    assert own.isalpha()
+    text = f"DB_PASSWORD=hunter2pass,API_KEY={own}\nThen start the service again, and tell the team when it is up."
+    want = _whole(text, vault)
+    assert value in want and "hunter2pass" not in want
+    assert [chunks for chunks in _splits(text) if _streamed(chunks, vault) != want] == []
+
+
+def test_a_key_of_letters_only_inside_a_longer_word_is_not_a_stand_in():
+    """Glued to other letters or digits it is not restored with the scan off either."""
+    vault = Vault(session_id="s")
+    own = vault.get_or_create_token(LETTERS["hex"], "SECRET_KEY")
+    text = f"Here is your key: sk_live_{own}1234abcd for the API."
+    assert vault.rehydrate(text) == text
+    assert _whole(text, vault) == "Here is your key: [AWS_API_KEY_REDACTED] for the API."
+
+
+@pytest.mark.parametrize("own", ["cafebeadfeed", "CAFEBEAD", "QZXWRTMKBVDHJNPC"])
+def test_a_session_without_kinds_goes_by_the_look(own):
+    """1.7.3 stored a session in Redis without them."""
+    vault = Vault(session_id="s")
+    vault.load_state({"token_to_original": {own: "the caller's own key"}, "max_token_length": len(own)})
+    out = _whole(f"DB_PASSWORD=hunter2pass,API_KEY={own}", vault)
+    assert out == "DB_PASSWORD=[PASSWORD_REDACTED]the caller's own key"
 
 
 def test_an_address_that_ends_in_the_callers_stand_in_is_redacted():

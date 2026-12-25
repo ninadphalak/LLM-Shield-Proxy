@@ -136,9 +136,10 @@ def _is_sealed_reasoning(entry: dict) -> bool:
     kind = entry.get("type")
     return isinstance(kind, str) and kind.endswith("encrypted")
 
-# What a stand-in for a number, an address or a key holds, and one for a name does not. A key can
-# be capitals only.
-_NOT_A_WORD = re.compile(r"[0-9@_]|[A-Z]{12}")
+# The kinds whose stand-in is a word of ordinary text: a first name or a city (vault._synthetic_for).
+_WORD_KINDS = ("PERSON", "NAME", "GPE", "LOC")
+# What no such word looks like: a digit, "@" or "_", capitals only, or letters of a hex number only.
+_NOT_A_WORD = re.compile(r"[0-9@_]|[A-Z]{12}|\A(?:[a-f]{7,}|[A-F]{7,})\Z")
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 
 # How many retention windows one stream may open.
@@ -279,6 +280,13 @@ def _is_own_token(matched_text: str, known: Any) -> bool:
     return (sent is not None and matched_text in sent) or matched_text in known
 
 
+def _is_a_word(stand_in: str, kinds: Dict[str, str]) -> bool:
+    """Whether a stand-in is a word, such as a name. The vault recorded its kind. The look decides
+    alone for a stand-in without one: a session that 1.7.3 stored in Redis has no kinds."""
+    kind = kinds.get(stand_in)
+    return not _NOT_A_WORD.search(stand_in) and (kind is None or any(word in kind for word in _WORD_KINDS))
+
+
 def _as_shown(stand_in: str) -> str:
     """The filler the detectors read in place of a stand-in, of the same length.
 
@@ -308,10 +316,11 @@ def _model_values(text: str, vault: Any, after: str = "") -> List[Tuple[int, int
 
     stand_ins_in = getattr(vault, "stand_ins_in", None)
     whole = text + after
+    kinds = getattr(vault, "_token_types", None) or {}
     own = [
         (start, end)
         for start, end in (stand_ins_in(whole) if stand_ins_in is not None else ())
-        if start <= len(text) and _NOT_A_WORD.search(whole, start, end)
+        if start <= len(text) and not _is_a_word(whole[start:end], kinds)
     ]
     read = text
     if own:
