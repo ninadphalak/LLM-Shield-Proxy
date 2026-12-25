@@ -4,12 +4,14 @@
 which is quadratic in the number of matches: 1 MB of dense matches took 6.7 to 9.3 s on the
 development machine, per reply, with ENABLE_RESPONSE_PII_REDACTION on. It now builds the
 result from the spans in one pass (as `redact_text` has since 1.7.3). The output is
-unchanged; the reference below is the 1.7.3 algorithm.
+unchanged; the reference below is the 1.7.3 algorithm. It returned the whole text in its normalized
+form when an unusual character hid a value. Now only the value is replaced (second test).
 """
 
 from __future__ import annotations
 
 import random
+import re
 import time
 from collections import Counter
 
@@ -82,9 +84,24 @@ for _ in range(300):
     CORPUS.append("".join(_rng.choice(VALUES) + _rng.choice(SEPARATORS) for _ in range(_rng.randint(1, 30))))
 
 
-@pytest.mark.parametrize("text", CORPUS)
+PLAIN = [text for text in CORPUS if normalize_and_desmuggle(text) == text]
+ODD = [text for text in CORPUS if text not in PLAIN]
+
+
+@pytest.mark.parametrize("text", PLAIN)
 def test_output_is_identical_to_the_splicing_version(text):
     assert redact_model_originated_text(text, _vault_with_known_token()) == _reference(text, _vault_with_known_token())
+
+
+@pytest.mark.parametrize("text", ODD)
+def test_with_an_unusual_character_as_much_is_hidden_and_the_rest_is_kept(text):
+    out = redact_model_originated_text(text, _vault_with_known_token())
+    reference = _reference(text, _vault_with_known_token())
+    for value in ("example.org", "4111", "0100", "9999", "7654", "AKIA", "203.0"):
+        assert normalize_and_desmuggle(out).count(value) <= reference.count(value)
+    at = 0
+    for piece in re.split(r"\[[A-Z_]+_REDACTED\]", out):
+        at = text.index(piece, at) + len(piece)
 
 
 def _dense(size: int) -> str:

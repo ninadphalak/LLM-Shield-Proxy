@@ -2,7 +2,7 @@
 
 The request leaves an ordinary number or a hash as it is (REDACT_LOOKALIKES, SYNTAX_HASHES). The
 reply is read with wider rules, which find the same value. What the caller sent as written and the
-model repeats is no news to the caller, so the reply scan leaves it (streaming._is_own_token).
+model repeats is no news to the caller, so the reply scan leaves it (reply_scan._is_own_token).
 Only what the request scan found and left on purpose is kept here, for this one request, and it is
 emptied when the request and its reply are over.
 """
