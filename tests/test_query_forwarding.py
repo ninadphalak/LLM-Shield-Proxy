@@ -211,7 +211,13 @@ def test_a_list_of_names_works_like_a_comma_separated_string(httpx_mock, vk, mon
 
 
 def test_a_setting_of_another_type_adds_no_name_and_warns_once(httpx_mock, vk, monkeypatch, policies, caplog):
-    policies({"roles": {"r": {"QUERY_FORWARD_ALLOW": {"region": True}}}, "virtual_keys": {vk["Authorization"][7:]: "r"}})
+    key = vk["Authorization"][7:]
+    policies({"roles": {"r": {}}, "virtual_keys": {key: "r"}})
+    in_force = settings._flattened_policies
+    policies({"roles": {"r": {"QUERY_FORWARD_ALLOW": {"region": True}}}, "virtual_keys": {key: "r"}})
+    assert settings._flattened_policies is in_force and "QUERY_FORWARD_ALLOW is not valid" in caplog.text
+    # Past the check of the file, which refuses the value, its reader still adds no name.
+    settings._flattened_policies = {key: {"QUERY_FORWARD_ALLOW": {"region": True}}}
     httpx_mock.add_response(json={"data": []})
     httpx_mock.add_response(json={"data": []})
 

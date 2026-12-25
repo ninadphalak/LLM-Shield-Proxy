@@ -84,8 +84,24 @@ Put `"off"` in quotes for `DOCUMENT_SCAN` and `REFERENCE_FIELD_SCAN`, because YA
 A role whose own masking mode is `HMAC` needs `SHIELD_WATERMARK_SECRET`, in the proxy's settings or in the
 role. Without it the start stops, and on a reload the policy in force stays.
 
-No other value is checked. It is used as written. Write true and false settings without quotes, because
-`"false"` in quotes counts as on. The start does not stop for an unknown word in `egress_mode`, which then acts
+Every other setting is read as the proxy's own setting of that name reads it from `config.yaml`. A number or a
+switch can stand in quotes: `RATE_LIMIT_RPM: "60"` is the number 60, and `"false"` turns a switch off.
+Up to 1.13.0, `"false"` in quotes counted as on. So a switch with an off word in quotes, such as `"false"`,
+`"off"`, `"no"` or `"0"`, gives one warning at the start and when a changed file is loaded. It names the setting
+and the position of the role. Write `false` without quotes and the warning is gone. A value of
+another kind stops the start, such as `10MB` for `MAX_PAYLOAD_SIZE_BYTES` (write the number of bytes), a number
+outside the range of the setting, or nothing after the colon. A setting that can be empty in the proxy's own
+settings, such as `FALLBACK_BASE_URL` or `upstream_api_key`, still loads with nothing after the colon. Put a
+text that looks like a number or a date in quotes: `ANTHROPIC_API_VERSION: "2023-06-01"`.
+`REDACTION_ALLOW_VALUES`, `REDACTION_DISABLED_TYPES`, `QUERY_FORWARD_ALLOW`, `ALLOWED_AUDIENCES`,
+`allowed_audiences` and `allowed_issuers` take one text or a list, or nothing.
+
+The proxy does not expand variables in this file. A value that holds `${NAME}`, such as
+`upstream_api_key: "${TEAM_KEY}"`, stops the start: write the value itself, or let the tool that deploys the
+file fill it in. Only `description` and `REDACTION_ALLOW_VALUES` can hold such a text.
+
+The other keys in lower case have no setting of the same kind, and their form is not checked at the start. The
+start does not stop for an unknown word in `egress_mode`, which then acts
 as `ALLOWLIST_ONLY` (with nothing after the colon it acts as `DEFAULT_BLOCK`, the default), or in
 `allowed_masking_modes`, where it allows nothing.
 
@@ -150,6 +166,10 @@ To have names detected, first set up a
 
 ## Start-Up Checks
 
+From 1.14.0, `llm-shield-proxy check-policies policies.yaml` makes the checks of this section without
+starting the proxy, for example in CI. It exits with status 2 when the start would refuse the file.
+See [check-policies](cli.md#check-policies).
+
 The proxy loads the file at `POLICIES_FILE_PATH` (default `policies.yaml` in the working folder)
 before it answers the first request. If the file cannot be used, the proxy does not start. One
 line gives the file's path and the reason, and the `llm-shield-proxy` command exits with status 2.
@@ -161,7 +181,7 @@ start stops when:
   nothing under it is fine);
 - a role holds an unknown name, or a setting name in the wrong case (see
   [names in a role](#names-in-a-role));
-- a setting in a role that takes one of a fixed set of words holds anything else (see
+- a setting in a role holds a value that the setting does not take, or a value in a role holds `${NAME}` (see
   [values in a role](#values-in-a-role));
 - `POLICIES_FILE_PATH` is set to a path other than the default, and there is no file or an empty
   one (nothing in it, or only comments).

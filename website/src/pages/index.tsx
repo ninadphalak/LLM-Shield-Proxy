@@ -23,6 +23,11 @@ UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KE
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo`;
 
+// The same three lines as the first screen of the README.
+const EXAMPLE = `Your app sent:           Write to Jane Doe at jane.doe@example.com
+The provider received:   Write to Jane Doe at cynthiajohnson@example.com
+Your app got back:       The provider read: Write to Jane Doe at jane.doe@example.com`;
+
 type Package = {
   name: string;
   to: string;
@@ -130,6 +135,10 @@ function Hero(): ReactNode {
           the model provider, and puts the real values back in the streamed reply. Names of people are
           hidden only with a name model or a name service.
         </p>
+        <div className={styles.example}>
+          <CodeBlock language="text">{EXAMPLE}</CodeBlock>
+          <p>Jane Doe is still there, because names need a name model or a name service.</p>
+        </div>
         <div className={styles.buttons}>
           <Link className="button button--primary button--lg" to="#try-it">
             Try it in a minute
@@ -140,6 +149,8 @@ function Hero(): ReactNode {
         </div>
         <p className={styles.heroLinks}>
           Using LiteLLM? <Link to="/docs/features/litellm-integration">It is a built-in guardrail</Link>.
+          Leaving LLM Guard? <Link to="/docs/coming-from-llm-guard">Start here</Link>.
+          Using Claude Code or Codex CLI? <Link to="/docs/coding-agents">One command</Link>.
           Sending patient data? <Link to="/docs/compliance/patient-data">Start here</Link>.
           Want help trying it? <Link to="/docs/design-partner-pilot">Ask for a 30-day pilot</Link>.
           Already running it? <Link to="/docs/adopters">Add yourself</Link>.
@@ -236,7 +247,7 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title="Open-source PII redaction proxy for LLM APIs"
-      description="LLM-Shield-Proxy is a self-hosted, open-source proxy that hides personal data and secrets from LLM providers and restores them in streamed replies. Also: a leak benchmark for any LLM gateway, an MCP security checker, and a streaming-filter test library.">
+      description="Open-source proxy that replaces the personal data and secrets it detects in LLM requests and restores them in the reply. Self-hosted. Try it with no API key.">
       <Head>
         <script type="application/ld+json">{JSON.stringify(STRUCTURED_DATA)}</script>
       </Head>
