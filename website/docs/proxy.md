@@ -209,16 +209,16 @@ provider received and what your app got back:
 
 ```
 Your app sent:
-  Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIA...
+  Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIAIOSF...
 
 The provider received:
-  Please reply to millermary@example.org or call +1-826-657-3938. My card is 213107784089506 and the deploy key is AKIA...
+  Please reply to amaxwell@example.net or call +7 558 890 4669. My card is 3538062984274451 and the deploy key is AKIAZS4J...
 
 Your app got back:
-  The provider read: Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIA...
+  The provider read: Please reply to jane.doe@example.com or call +1 415 555 0123. My card is 4111 1111 1111 1111 and the deploy key is AKIAIOSF...
 ```
 
-The made-up values differ on each run. Below the three blocks it lists each type it replaced,
+The made-up values differ on each run, and the keys are cut short on this page. Below the three blocks it lists each type it replaced,
 the time the proxy added (the median of 5 requests on your machine), and a line saying that
 people's names are not caught with the default settings. Try your own text with
 `llm-shield-proxy demo --text "..."`, a streamed reply with `--stream`, and JSON output with

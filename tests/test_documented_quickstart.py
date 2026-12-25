@@ -172,9 +172,7 @@ def _without_specimens(report: str) -> str:
 )
 def test_one_line_start_and_check_reports_clean(page, needle, tmp_path):
     """The ci.mdx LLM-Shield-Proxy block, and the same trial in the README, docs/proxy.md
-    and docs/coming-from-llm-guard.md.
-
-    The home page's block is the same text in src/pages/index.tsx; see the test below."""
+    and docs/coming-from-llm-guard.md."""
     block = _block_with(page, "bash", needle)
     proxy_line = next(w for w in _commands(block) if "llm-shield-proxy" in w and "pip" not in w)
     split = proxy_line.index("llm-shield-proxy")
@@ -365,11 +363,19 @@ def test_a_failure_message_carries_only_proxy_status_lines():
     assert '" 401 Unauthorized' in kept and "exception_type=ValueError" in kept
 
 
-def test_home_page_trial_block_matches_the_tested_one():
-    """The home page renders its trial block from a string, not a Markdown fence."""
+def _home_block(name: str) -> str:
     home = (REPO_ROOT / "website" / "src" / "pages" / "index.tsx").read_text(encoding="utf-8")
-    readme_block = _block_with(README, "bash", "--target-api-key sk-demo").strip()
-    assert f"const TRY_IT = `{readme_block}`;" in home
+    found = re.findall(rf"const {name} = (?:String\.raw)?`([^`]*)`;", home)
+    assert len(found) == 1, name
+    return found[0]
+
+
+def test_home_page_trial_block_matches_the_documented_one():
+    """The home page renders its trial block from a string, not a Markdown fence.
+
+    tests/test_demo_and_redact_commands.py runs the demo itself."""
+    page_block = _block_with(PROXY_PAGE, "bash", "llm-shield-proxy demo")
+    assert _home_block("TRY_IT").splitlines() == page_block.splitlines()[-2:]
 
 
 def test_the_conformance_landing_page_first_command_is_selfcheck():

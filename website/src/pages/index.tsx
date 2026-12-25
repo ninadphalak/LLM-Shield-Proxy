@@ -17,11 +17,9 @@ import styles from './index.module.css';
  * footer, not on this page.
  */
 
+// The last two lines of the demo block in docs/proxy.md. They work in bash and in PowerShell.
 const TRY_IT = `pip install llm-shield-proxy
-
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --port 4000 &
-
-pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo`;
+llm-shield-proxy demo`;
 
 type ExchangeProps = {sent: ReactNode; received: ReactNode; back: ReactNode};
 
@@ -187,15 +185,20 @@ function TryIt(): ReactNode {
       <div className="container">
         <Heading as="h2">Try it in a minute, with no API key</Heading>
         <p className={styles.lead}>
-          Install, start the proxy, wait until it answers, and run the leak check through it. The check plays the model
-          provider, so it sees exactly what the proxy forwarded. It should print{' '}
-          <code>CLEAN</code>.
+          The demo starts the proxy and a stand-in for the model provider on your machine, and sends one
+          request through. Needs Python 3.11 or later. The same two lines work in Windows PowerShell.
         </p>
         <CodeBlock language="bash">{TRY_IT}</CodeBlock>
+        <p className={styles.lead}>It prints what happened. The made-up values differ on each run, and the keys are cut short here:</p>
+        <Exchange
+          sent={<>Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
+          received={<>Please reply to <b>amaxwell@example.net</b> or call <b>+7 558 890 4669</b>. My card is <b>3538062984274451</b> and the deploy key is <b>AKIAZS4J...</b></>}
+          back={<>The provider read: Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
+        />
         <p className={styles.note}>
+          Try your own text with <code>llm-shield-proxy demo --text &quot;...&quot;</code>.
           Have Docker and no Python? <Link to="/docs/proxy#with-docker">Use the container</Link>.
-          Using Windows PowerShell? <Link to="/docs/conformance/ci">Use these commands</Link>.
-          Ready for real traffic? <Link to="/docs/proxy">Set it up with your app</Link>.
+          Want a test with a pass or fail? <Link to="/docs/proxy#run-a-leak-check-with-no-api-key">Run the leak check</Link>.
         </p>
       </div>
     </section>
