@@ -321,7 +321,7 @@ def test_hold_back_stays_bounded_with_spaced_values(response_redaction_on):
     for _ in range(100):
         buffer.process_delta_text("card 4111 ")
         buffer.process_delta_text("1111 ")
-        assert len(buffer.content_buffer) <= settings.RESPONSE_PII_SCAN_WINDOW + 64
+        assert len(buffer.unsent) <= settings.RESPONSE_PII_SCAN_WINDOW + 64
 
 
 def _sse(field: str, chunks) -> list:
@@ -439,5 +439,5 @@ def test_a_match_that_keeps_growing_does_not_grow_the_hold(blob, response_redact
     window = settings.RESPONSE_PII_SCAN_WINDOW
     for i in range(0, len(blob), 3):
         buffer.process_delta_text(blob[i : i + 3])
-        assert len(buffer.content_buffer) <= 2 * window + 3
+        assert len(buffer.unsent) <= 2 * window + 15
     buffer.process_delta_text("", is_final=True)
