@@ -5,8 +5,8 @@ sidebar_label: Limitations
 
 # Limitations and Assurance Boundaries
 
-Read this before you rely on the proxy. These are the limits that matter to most teams. The full
-list, with every exact case, is the root
+Read this before you rely on the proxy. This page is a summary. The full list, with the
+exact rules, is the root
 [`LIMITATIONS.md`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md) file.
 That file is the canonical source.
 
@@ -20,22 +20,25 @@ synthetic text.
   [name model or a name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
 - **Text in images.** PDF and Word documents are read only with `DOCUMENT_SCAN` on. It is off by
   default, and it does not read text in their pictures.
-- **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven digits is sent
-  when no word near it says what it is.
+- **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven, eight or nine
+  digits is sent when no SSN, tax, phone or card word is near it.
 - **A password in a sentence**, such as "my password is hunter2". A password after a label
   (`password: hunter2`) is found.
-- **Some dates of birth and addresses.** A date of birth needs a label right before it, such as `DOB:`.
-  Postal addresses are found in the US form only.
+- **Some dates of birth and addresses.** A date of birth is found only right after a label
+  such as `DOB:`. A postal address is found only in the US shape, with a house number and a street
+  type, or as a PO box.
 
-It also replaces some harmless values, such as a 10-digit order number that fits a US phone number.
+It also replaces some harmless values, such as a bare 10-digit id or amount that fits a US or
+Canadian phone number.
 
 ## What it does not restore
 
-- A made-up value comes back as the real one only when the model repeats it as it was written. A model
-  that shortens or rewrites it breaks the link.
+- A made-up value that the model shortens, rewrites or encodes may not be turned back into the real
+  one. The reader can then see a realistic value that is not the real one.
 - A value in your **system prompt** does not come back with the default settings. See
   [the quick start](proxy.md#if-your-system-prompt-holds-contact-details).
-- A replaced value inside a URL of a reply shows a placeholder.
+- A replaced value inside a URL of a reply shows a placeholder. The main exceptions are a URL that
+  you sent and the reply repeats exactly, a host that is an IP address, and `mailto:` and `tel:` links.
 
 Personal data that the model writes on its own is not redacted, unless you set
 `ENABLE_RESPONSE_PII_REDACTION=true`.
