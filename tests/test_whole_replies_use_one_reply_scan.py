@@ -21,6 +21,7 @@ from llm_shield_proxy.engines.pii_engine import normalize_and_desmuggle, pii_eng
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.reply_scan import _normalized_parts
 from llm_shield_proxy.streaming.streaming import redact_model_originated_text
+from tests.test_the_reply_scan_leaves_stand_ins import _splits, _streamed, _whole
 
 client = TestClient(app)
 
@@ -59,10 +60,6 @@ SENTENCES = ["{} ok", "see https://db.example.com/{} ok", "password: {} ok"]
 def _scan_on(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     monkeypatch.setattr(settings, "MAX_RETRIES", 0, raising=False)
-
-
-def _whole(text: str, vault: Vault) -> str:
-    return vault.rehydrate(redact_model_originated_text(text, vault))
 
 
 def _full_width(text: str) -> str:
@@ -107,6 +104,21 @@ def test_only_the_value_behind_an_unusual_character_is_replaced(text, expected):
     assert redact_model_originated_text(text, Vault(session_id="s")) == expected
 
 
+@pytest.mark.parametrize(
+    "written, value",
+    [
+        ("DATABASE_URL=postgres://app:hunter2pass@\u2026rds.amazonaws.com:5432/db", "hunter2pass"),
+        ("Write to kim4821@north\u2026wind.io today.", "kim4821"),
+        ("Write to joh\u2026@example.org today.", "joh"),
+    ],
+)
+def test_a_value_with_an_ellipsis_in_it_is_hidden_whole_and_in_every_split(written, value):
+    text = written + "\nThen start the service again and look at the log, and tell the team when it is up and running."
+    vault = Vault(session_id="s")
+    assert value not in _whole(text, vault)
+    assert [chunks for chunks in _splits(text) if value in _streamed(chunks, vault)] == []
+
+
 def test_a_stand_in_beside_a_hidden_value_is_restored():
     vault = Vault(session_id="s")
     own = vault.get_or_create_token(PHONE, "PHONE")
@@ -114,8 +126,8 @@ def test_a_stand_in_beside_a_hidden_value_is_restored():
     assert out == f"\uff34el {PHONE} 24 hours, or [EMAIL_REDACTED]\u2026"
 
 
-@pytest.mark.parametrize("text, scans", [("Done.", 1), ("Done\u2026", 1), ("Done\u2026 at 5\u00a0pm", 2)])
-def test_a_text_is_scanned_again_only_when_a_character_can_hide_a_value(monkeypatch, text, scans):
+@pytest.mark.parametrize("text, scans", [("Done.", 1), ("\u201cCaf\u00e9\u201d", 1), ("Done\u2026", 2)])
+def test_a_text_is_scanned_again_only_when_its_normalized_form_differs(monkeypatch, text, scans):
     read, detect = [], pii_engine.detect_spans
     monkeypatch.setattr(pii_engine, "detect_spans", lambda shown, **options: read.append(shown) or detect(shown, **options))
     assert redact_model_originated_text(text, Vault(session_id="s")) == text

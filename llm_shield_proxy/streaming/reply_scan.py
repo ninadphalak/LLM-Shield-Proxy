@@ -28,8 +28,6 @@ Finding = Tuple[int, int, str, str]
 _WORD_KINDS = frozenset({"PERSON"})
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 
-# The ellipsis character is common, and "..." in its place shows no value.
-_ELLIPSIS = str.maketrans({"\u2026": "..."})
 # What is not ASCII, with the character before it: a combining mark joins that one.
 _NOT_ASCII = re.compile(r"[\x00-\x7f]?[^\x00-\x7f]+")
 
@@ -155,7 +153,7 @@ def _found_when_normalized(shown: str) -> List[Finding]:
     if shown.isascii():
         return []
     normalized = normalize_and_desmuggle(shown)
-    if normalized == shown or normalized == shown.translate(_ELLIPSIS):
+    if normalized == shown:
         return []
     findings = pii_engine.detect_spans(normalized, metered=False)
     if not findings:
