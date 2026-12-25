@@ -4,7 +4,7 @@ title: "GDPR data mapping for an LLM feature: a template and a test"
 description: A table to fill in for each place a prompt goes, and a test with invented data that shows what the model provider really receives.
 authors: [ninad]
 tags: [gdpr]
-date: 2027-01-19
+date: 2026-12-27
 ---
 
 At the end of this article you have one page that says what personal data your LLM feature sends and to
