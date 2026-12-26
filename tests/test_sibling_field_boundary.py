@@ -251,8 +251,8 @@ def test_ten_thousand_fresh_paths_stay_bounded(response_redaction_on):
 
     assert len(tails) == MAX_SIBLING_PATHS
     assert tails.evictions == 10_000 - MAX_SIBLING_PATHS
-    retained = sum(len(tails._tails[p]) for p in tails.tracked_paths)
-    assert retained <= MAX_SIBLING_PATHS * settings.RESPONSE_PII_SCAN_WINDOW
+    retained = sum(len(tails._tails[p]._context) for p in tails.tracked_paths)
+    assert 0 < retained <= MAX_SIBLING_PATHS * max(settings.RESPONSE_PII_SCAN_WINDOW, 128)
 
 
 # --------------------------------------------------------------------------------------
@@ -300,14 +300,13 @@ def test_the_cross_boundary_probe_is_constant_cost_per_path(response_redaction_o
 
     A probe built from the whole retained field and the whole incoming fragment would make
     the per-event cost grow with the response, which on the streaming path is a latency
-    regression rather than a correctness one. Both halves are clipped to the retention
-    window -- the same bound the content channel already holds back -- so the added work
-    is fixed. The wall-clock ratio is a coarse backstop; the probe-length assertion is the
+    regression rather than a correctness one. Both halves are clipped to 128 characters, or to
+    a longer scan window, so the added work is fixed. The wall-clock ratio is a coarse backstop; the probe-length assertion is the
     part that actually pins the regression.
     """
     from llm_shield_proxy.engines.pii_engine import pii_engine
 
-    window = settings.RESPONSE_PII_SCAN_WINDOW
+    window = max(settings.RESPONSE_PII_SCAN_WINDOW, 128)
     probe_lengths: list[int] = []
     real_detect = pii_engine.detect_spans
 
@@ -327,6 +326,7 @@ def test_the_cross_boundary_probe_is_constant_cost_per_path(response_redaction_o
     finally:
         pii_engine.detect_spans = real_detect
 
+    assert probe_lengths.pop(0) == len(big)  # the fragment alone, as in the first event
     assert probe_lengths, "the second fragment ran no cross-boundary probe at all"
     assert max(probe_lengths) <= 2 * window, (
         f"probe grew with the field: {max(probe_lengths)} chars for a {len(big)}-char field"

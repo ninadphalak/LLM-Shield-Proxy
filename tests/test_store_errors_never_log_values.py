@@ -308,16 +308,17 @@ def test_reply_sibling_scan_error_is_logged_without_the_value(monkeypatch, caplo
     from llm_shield_proxy.engines.pii_engine import pii_engine
     from llm_shield_proxy.streaming import reply_scan, streaming
 
+    tails, vault = streaming._SiblingPathTails(), vault_module.Vault()
+    assert tails.scan(".note", "write to jane.doe", vault) == "write to jane.doe"
     monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
     monkeypatch.setattr(pii_engine, "detect_spans", _quoting_error)
     caplog.set_level(logging.DEBUG)
     if mode == "FAIL_CLOSED":
         with pytest.raises(reply_scan.ReplyScanFailed) as failed:
-            streaming._redact_across_join("write to jane.doe", "@example.com", vault_module.Vault())
+            tails.scan(".note", "@example.com", vault)
         _absent(str(failed.value), "the error")
     else:
-        fragment = streaming._redact_across_join("write to jane.doe", "@example.com", vault_module.Vault())
-        assert fragment == "@example.com"
+        assert tails.scan(".note", "@example.com", vault) == "@example.com"
     _assert_logged_without_value(caplog.records, logging.ERROR if mode == "FAIL_CLOSED" else logging.WARNING)
 
 

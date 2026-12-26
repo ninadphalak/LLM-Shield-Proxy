@@ -21,11 +21,11 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import StatelessCryptoVault
 from llm_shield_proxy.engines.pii_engine import TIER3_NER_ENTITIES, pii_engine
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming import reply_scan, streaming
+from llm_shield_proxy.streaming import reply_scan
 from llm_shield_proxy.streaming.reply_scan import ReplyScan
 from llm_shield_proxy.streaming.streaming import (
     SSERehydrationBuffer,
-    _redact_across_join,
+    _SiblingPathTails,
     json_escaped_vault,
     redact_model_originated_text,
 )
@@ -331,7 +331,9 @@ def test_tool_arguments_and_fields_beside_the_text_leave_the_stand_in():
     view = json_escaped_vault(vault)
     assert [chunks for chunks in _splits(text) if _streamed(chunks, view) != expected] == []
     for at in range(1, len(own)):
-        assert _redact_across_join(f"call {own[:at]}", f"{own[at:]} 24 hours", vault) == f"{own[at:]} 24 hours"
+        tails = _SiblingPathTails()
+        tails.scan(".note", f"call {own[:at]}", vault)
+        assert tails.scan(".note", f"{own[at:]} 24 hours", vault) == f"{own[at:]} 24 hours"
 
 
 def test_with_the_scan_off_no_stand_in_is_looked_for(monkeypatch):
@@ -340,7 +342,6 @@ def test_with_the_scan_off_no_stand_in_is_looked_for(monkeypatch):
     def reached(*_args, **_kwargs):
         raise AssertionError("the reply scan ran")
 
-    monkeypatch.setattr(streaming, "model_values", reached)
     monkeypatch.setattr(ReplyScan, "__init__", reached)
     monkeypatch.setattr(Vault, "stand_ins_in", reached)
     vault = Vault(session_id="s")
