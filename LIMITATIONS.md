@@ -191,9 +191,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`, and LiteLLM's `os.environ/OPENAI_API_KEY`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
-  In a comma-separated list of settings, a password or key without quotes that is made only of
-  letters, digits and underscores can be taken for a variable and is then NOT replaced
-  (`host=db1, user=app, password=hunter2pass, port=5432`).
+  After a comma in a list of settings, a password or key without quotes, made only of letters and
+  digits, is replaced when it has at least 8 characters and either two or more digits or a digit right
+  before a small letter (`host=db1, user=app, password=hunter2pass, port=5432`). These are usually
+  taken for a variable and are NOT replaced: letters only (`letmeinnow`); one digit that no small
+  letter follows (`letmein1`, `Hunter2Pass`); fewer than 8 characters (`hunter2`); an underscore
+  (`blue_horse_77`); a word that names a secret with fewer than three digits at the end
+  (`Password12`); a technical name, or a status word with a number (`passwordSha256`, `k8sadmin2025`,
+  `expired30d`); spaces around the `=`; and the first setting of a list in round brackets or with
+  colons (`(password=hunter2pass, host=db1)`, `password: hunter2pass, user: app`).
   Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
   replaced, unless they read as code. They read as code, and are left alone, when the last word is a
   password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
