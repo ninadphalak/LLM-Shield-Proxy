@@ -72,7 +72,7 @@ def test_a_place_is_compared_with_long_values_only_where_the_text_goes_on_like_o
     known = KnownValues()
     for length in range(24, 1_100):
         known.add(long[:length], "SECRET_KEY")
-    assert len(known._index.at(long[:22] + " " + "x" * 2_000, 0)) < 64
+    assert known._index.longest(long[:22] + " " + "x" * 2_000, 0) == ""
     assert [span[:2] for span in known.find(f"{long[:22]} {long[:900]} {long[:30]}")] == [(23, 923), (924, 954)]
 
 
@@ -94,11 +94,11 @@ def test_one_pass_for_many_values_finds_what_a_search_for_each_finds(monkeypatch
         first = {value: text.find(value) for value in values if value in text}
         spans = [(at, at + len(value), "PASSWORD", value) for value, at in first.items()]
         monkeypatch.setattr(engine, "_FEW_VALUES", 100, raising=False)
-        each = engine._with_repeats(text, spans)
+        each = engine._resolve_overlaps(text, engine._with_repeats(text, list(spans)), False)
         monkeypatch.setattr(engine, "_FEW_VALUES", 0, raising=False)
-        assert sorted(engine._with_repeats(text, spans)) == sorted(each)
-        new += len(each) - len(spans)
-    assert new > 500
+        assert engine._resolve_overlaps(text, engine._with_repeats(text, list(spans)), False) == each
+        new += len(each)
+    assert new > 5_000
 
 
 @pytest.mark.parametrize("end", ["", "\n"], ids=["at the end of the text", "before a newline"])
