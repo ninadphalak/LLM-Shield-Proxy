@@ -253,8 +253,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
 
 
 # Which shape a built-in type's stand-in may keep: the hex of a secret, the digits of a phone
-# number or a digit run. The names are matched exactly. An IBAN has `_same_iban`. Every other
-# type (a name, an e-mail address, an SSN, an IP address, a card, a password, an encoded or a custom type,
+# number or a digit run. The names are matched exactly. An IBAN has `_same_iban` and a token with
+# a known prefix `_same_token`. Every other type (a name, an e-mail address, an SSN, an IP address, a card, a password, an encoded or a custom type,
 # whatever its name holds) gets the stand-in of its type: the shape of a password or of a
 # custom value could tell what it is made of.
 _KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
@@ -483,6 +483,45 @@ def _same_iban(original: str, seed: int) -> Optional[str]:
     return f"{country}{98 - number % 97:02d}{drawn}"
 
 
+# The public prefixes that name the kind of a token: those of the detectors (pii_engine: GITHUB_PAT,
+# SLACK_TOKEN, AWS_API_KEY) and a few that are found by a label or by entropy. An AWS key id that
+# starts "AKIA" is not here: `_synthetic_for` draws one. Nothing else of a token is kept.
+_TOKEN_PREFIXES = (
+    *(f"gh{kind}_" for kind in "pousr"), "github_pat_",
+    *(f"xox{kind}-" for kind in "baprse"), "xapp-",
+    "sk-", "sk-proj-", "sk-svcacct-", "sk-admin-", "sk-or-v1-", "sk-ant-",
+    *(f"{kind}_{mode}_" for kind in ("sk", "rk", "pk") for mode in ("live", "test")), "whsec_",
+    "ASIA", "AIza", "hf_", "api_org_", "npm_",
+    *(f"gl{kind}-" for kind in ("pat", "dt", "rt", "cbt", "ptt", "ft", "imt", "agent", "oas", "soat", "ffct")),
+)
+# The entropy tier reads "OPENAI_KEY=sk-..." as one value, name included; the name is left out.
+# "sk-ant-api03-" would leave too few characters to draw: such a key keeps "sk-ant-".
+_TOKEN = re.compile(
+    f"(?:[A-Za-z0-9_.-]{{1,64}}=)?({'|'.join(sorted(_TOKEN_PREFIXES, key=len, reverse=True))})([A-Za-z0-9_.+/=-]+)"
+)
+_TOKEN_TYPES = frozenset({"GITHUB_PAT", "SLACK_TOKEN", "AWS_API_KEY", "SECRET_KEY"})
+# As long as an AWS key id. A longer stand-in fills the characters that the reply scan reads ahead in
+# a stream (a password the model wrote before it was shown in part) and takes more memory.
+_TOKEN_STAND_IN_LENGTH = 20
+
+
+def _same_token(original: str, seed: int) -> Optional[str]:
+    """A made-up token with the same public prefix, or None for a value with no known prefix.
+
+    Everything after the prefix is drawn, from the kinds of characters the original has there
+    (digits, small hex digits, small or capital letters). The length is not kept."""
+    match = _TOKEN.fullmatch(_LEADING_JSON_ESCAPES.sub("", original))
+    if match is None or len(match[2]) < 10:
+        return None
+    used = set(match[2])
+    small = "abcdef" if used <= _HEX_DIGITS else string.ascii_lowercase
+    alphabet = "".join([kind for kind in (string.digits, string.ascii_uppercase, small) if not used.isdisjoint(kind)])
+    if not alphabet:
+        return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    return match[1] + "".join(rng.choices(alphabet, k=_TOKEN_STAND_IN_LENGTH - len(match[1])))
+
+
 # A public draw comes within a few tries. Past this many, the stand-in is built in a
 # range that is public by construction (see _public_ip_stand_in).
 _PUBLIC_IP_DRAWS = 16
@@ -516,7 +555,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     reply that keeps it in brackets with a port ("[addr]:443") still reads as one. A hash or
     a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
     as an AWS key id or a build number as a phone number. A phone number is written as the
-    original is (see `_same_phone`), and an IBAN keeps its country (see `_same_iban`)."""
+    original is (see `_same_phone`), an IBAN keeps its country (see `_same_iban`) and a token
+    with a known prefix keeps that prefix (see `_same_token`)."""
     if entity_type == "IP_ADDRESS" and is_public_ip(_LEADING_JSON_ESCAPES.sub("", original)):
         return _public_ip_stand_in(fake, ipv6=":" in original)
     if entity_type == "IP_ADDRESS" and ":" in original:
@@ -525,6 +565,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         return phone
     if entity_type == "IBAN" and (iban := _same_iban(original, seed)):
         return iban
+    if entity_type in _TOKEN_TYPES and (token := _same_token(original, seed)):
+        return token
     shape = _KEPT_SHAPE.get(entity_type)
     if shape:
         shaped = _same_shape(original, seed, shape)
