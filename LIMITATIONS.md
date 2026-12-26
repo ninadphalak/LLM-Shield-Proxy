@@ -209,14 +209,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`password = Blue.Pass77`), and after a colon, one that starts with a capital letter and has
   `pass`, `pw`, `secret`, `token`, `key` or `auth` anywhere in it (`Password: Monkey.Sun77`, for the
   `key` in `Monkey`). In quotes all of these are replaced.
-  Some code is replaced as if it were a password: a default or a type that is a name of its own before
-  `):` (`def connect(host, password=fallback):`, where the bracket stays), a dotted name with a digit in it whose password
+  Some code is replaced as if it were a password: a name before a closing bracket and `:` or a method
+  call (`def connect(host, password=fallback):`, `Client(api_key=key_name).chat()`), a dotted name with a digit in it whose password
   word is not the last word, or ends in a version such as `_v2` (`password=form.password1.data`,
   `secret=self.secret_v2`), and one of the nouns above with a plain last
   word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
   after a password label; after a key or token label no value can be kept.
-  A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that the value
-  did not open and that ends it or has code after it (`):`, `) =>`); a value in YAML's `'it''s'` form is
+  A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that it did not
+  open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
+  such a bracket `None`, `null`, `true`, `false` and a plain type word (`password: str):`) are sent as
+  written; any other name is replaced and the bracket stays. A value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
   replies, and not in JSON keys, headers, identifiers or decoded text. With
