@@ -138,7 +138,7 @@ ner = [
     # Encoding.offsets, which Tier 3 needs to place each name: every request then logged
     # "Tier 3 ONNX inference failed" and no name was redacted. Kept below 1.0 until the
     # engine moves to the new API.
-    "tokenizers>=0.15.0,<1",
+    "tokenizers>=0.15.0,<2",
     "numpy>=1.21.0"
 ]
 onnx = [
