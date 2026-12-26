@@ -14,6 +14,7 @@ what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.16.0](1.16.0.md): not released yet.
 - [1.15.0](1.15.0.md): minor release that changes behaviour. A function signature in code is sent as
   written; with `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is scanned like a whole one and
   the caller's own values are left alone; with several workers, the idle threads of the local name
