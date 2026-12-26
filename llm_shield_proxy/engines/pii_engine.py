@@ -1266,6 +1266,7 @@ _NUMBERED_NAMES = frozenset(
     }
 )
 _NUMBERED_STARTS = ("s3", "k8s", "e2e", "ec2", "b64")
+_SECRET_WITH_A_3 = ("s3cr", "s3cur")  # "s3cretpass", "s3curepass99": a password, not the S3 of "s3bucket"
 _STATUS_WORDS = frozenset({"expired", "expires", "rotated", "error", "attempt"})  # "expired30d", "error401"
 _SECRET_NAME_WORDS = _PASSWORD_LABEL_WORDS | {"secret", "token", "key", "auth", "hash", "apikey"}
 
@@ -1277,7 +1278,9 @@ def _is_word_with_digits(value: str) -> bool:
     if len(value) < 8 or not digits or not (value.isascii() and value.isalnum()):
         return False
     words = [word.lower() for word in _LABEL_WORDS.findall(value)]
-    if words[0] in _STATUS_WORDS or value.startswith(_NUMBERED_STARTS):
+    if words[0] in _STATUS_WORDS:
+        return False
+    if value.startswith(_NUMBERED_STARTS) and not value.startswith(_SECRET_WITH_A_3):
         return False
     if any(word + number in _NUMBERED_NAMES for word, number in zip(words, words[1:])):
         return False

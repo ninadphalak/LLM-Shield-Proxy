@@ -23,13 +23,14 @@ LISTS = [
     "DB_USER=app, DB_PASSWORD={}",
     "region=eu, api_key={}, timeout=30",
 ]
-PASSWORDS = ["hunter2pass", "Summer2025", "dragon77", "secret123", "Dr4gonmoon", "kT7mQ2xW9vB4nR6z"]
+PASSWORDS = ["hunter2pass", "Summer2025", "dragon77", "secret123", "Dr4gonmoon", "kT7mQ2xW9vB4nR6z",
+             "s3cretpass", "s3cret2025", "s3cr3tpass", "s3curepass99"]
 
 # Why each entry of the three word lists is there: a name or a status that would else be replaced.
 NUMBERED = """passwordSha256 sha1digest hmacSha384 hmacSha512 md5digest aes128key aes256key rsa2048pem rsa4096pem
 base32text base64text utf8bytes utf16text int32value int64value uint32value uint64value ed25519key x25519key x509cert
 secp256k1 pbkdf2hash argon2hash oauth2token auth0token jwtHs256 jwtRs256 jwtEs256 pkcs8der varchar255 http2client
-s3bucket k8stoken e2etoken ec2token b64token expired30d expires2025 rotated2025 error401 attempt12""".split()
+s3bucket s3bucket2 s3client s3secret k8stoken e2etoken ec2token b64token expired30d expires2025 rotated2025 error401 attempt12""".split()
 NAMES = """pw password1 password2 token2 pw1 user_password hashed_pw2 access_token2 dep_token0 s3_connection
 CancellationToken11 API_KEY_1 TOKEN_1 response1 fixture1 auth0Token k8sToken step1Result
 sha256 utf8 base64 md5 v2 http2 oauth2 u64 varchar varchar2 string hashed expired missing required optional
@@ -43,7 +44,16 @@ CODE = [
 STILL_MISSED = {
     "letters only": "host=db1, password=letmeinnow, port=1",
     "one digit at the end": "host=db1, password=letmein1, port=1",
+    "one digit before a capital": "host=db1, password=Hunter2Pass, port=1",
+    "fewer than 8 characters": "host=db1, password=hunter2, port=1",
     "an underscore": "host=db1, password=blue_horse_77, port=1",
+    "two digits after a word that names a secret": "host=db1, password=Password12, port=1",
+    "a technical name": "host=db1, password=passwordSha256, port=1",
+    "a technical start": "host=db1, password=k8sadmin2025, port=1",
+    "a status word": "host=db1, password=expired30d, port=1",
+    "the first setting, with colons": "password: hunter2pass, user: app, host: db1",
+    "the first setting, in braces with colons": "{password: hunter2pass, user: app}",
+    "the first setting, in round brackets": "connect settings (password=hunter2pass, host=db1, user=app)",
     "spaces around =": "host = db1, password = hunter2pass, port = 1",
 }
 
@@ -85,7 +95,8 @@ def test_what_is_still_taken_for_a_variable(text):
 
 
 def test_nothing_found_before_is_lost_and_only_listed_values_with_digits_are_new(monkeypatch):
-    # 49,896 texts, 1,512 new values, none lost. Without the value test the detector reads a label after a comma as it did before.
+    # Compared with this same code, the value test off; that was checked against the earlier detector on 646,272 texts.
+    # 57,288 texts, 2,376 new values, none lost. Without the value test the detector reads a label after a comma as it did before.
     before = ["", "x, ", "f(a=b, ", "f(", "{user: u, ", "x,\n", "x, --"]
     labels = ["password", "DB_PASSWORD", "api_key", '"token"']
     separators = ["=", ": ", ":", " = ", " : ", "=>"]
