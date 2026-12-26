@@ -2963,31 +2963,25 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
     return not (before.isalnum() or before == "_" or after.isalnum() or after == "_")
 
 
-# With more values than this, one pass over the text looks for all of them.
+# With more values than this, or more places, one pass over the text looks for all values of a type.
 _FEW_VALUES = 64
+_FEW_PLACES = 1000
 _AFTER_NO_WORD = re.compile(r"(?<!\w)")
 
 
-def _places(text: str, values: Dict[str, str]) -> Iterator[Tuple[int, str]]:
-    """Where each of the values, of 8 characters or more, stands in the text (start, value): at least
-    every place where it stands alone."""
-    if len(values) <= _FEW_VALUES:
-        for value in values:
-            start = text.find(value)
-            while start != -1:
-                yield start, value
-                start = text.find(value, start + 1)
-        return
-    index = ValueIndex()
+def _few_places(text: str, values: Dict[str, str]) -> Optional[List[Tuple[int, str]]]:
+    """Every place where one of the values stands in the text (start, value), or None when they are many."""
+    if len(values) > _FEW_VALUES:
+        return None
+    places: List[Tuple[int, str]] = []
     for value in values:
-        index.add(value)
-    kept = {value: value for value in values}  # one string for each value, however often it stands in the text
-    for place in _AFTER_NO_WORD.finditer(text):
-        start = place.start()
-        for length in index.at(text, start):
-            found = kept.get(text[start : start + length])
-            if found is not None:
-                yield start, found
+        start = text.find(value)
+        while start != -1:
+            places.append((start, value))
+            if len(places) > _FEW_PLACES:
+                return None
+            start = text.find(value, start + 1)
+    return places
 
 
 def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
@@ -2995,7 +2989,8 @@ def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
 
     "password: Tr0ub4dor&3 ... I typed Tr0ub4dor&3" found the first one only, and the second
     reached the provider. A repeat counts only where it stands alone (not inside a longer
-    word), and gets the type of the value it repeats.
+    word), and gets the type of the value it repeats. Of several values of one type at one place
+    the longest is enough: _resolve_overlaps never uses a shorter one.
     """
     values: Dict[str, str] = {}
     for start, end, entity_type, _matched in raw_spans:
@@ -3004,13 +2999,24 @@ def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
     if not values:
         return raw_spans
     taken = {(span[0], span[1]) for span in raw_spans}
-    added: List[_Span] = []
-    for start, value in _places(text, values):
-        end = start + len(value)
-        if (start, end) not in taken and _stands_alone(text, start, end):
-            added.append((start, end, values[value], value))
-            taken.add((start, end))
-    return raw_spans + added if added else raw_spans
+
+    def repeats(start: int, value: str) -> bool:
+        return (start, start + len(value)) not in taken and _stands_alone(text, start, start + len(value))
+
+    places = _few_places(text, values)
+    if places is not None:
+        added = [(start, start + len(value), values[value], value) for start, value in places if repeats(start, value)]
+        return raw_spans + added
+    added = []
+    for entity_type in set(values.values()):
+        index = ValueIndex(value for value in values if values[value] == entity_type)
+        for place in _AFTER_NO_WORD.finditer(text):
+            value = index.longest(text, place.start())
+            while value and not repeats(place.start(), value):
+                value = index.shorter[value]
+            if value:
+                added.append((place.start(), place.start() + len(value), entity_type, value))
+    return raw_spans + added
 
 
 # Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
