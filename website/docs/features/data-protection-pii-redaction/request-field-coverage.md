@@ -547,8 +547,9 @@ non-streamed one is as long as the provider makes it), the first 2048 characters
 upstream error message, and an upstream MCP server's result. The offline
 `llm-shield-proxy assess` command counts each record on its own.
 
-Lower it to bound the CPU time one request can cost: text costs roughly 0.3 to 0.7 s
-per MB to scan, depending on how dense the matches are.
+Lower it to bound the CPU time one request can cost: on a laptop, plain prose costs
+roughly 0.3 to 0.7 s per MB to scan. Text dense with values, such as a log or an export
+full of keys, addresses or card numbers, costs roughly 1 to 6 s per MB.
 
 ## Cost
 
