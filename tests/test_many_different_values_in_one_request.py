@@ -49,7 +49,7 @@ def test_the_search_for_repeats_reads_the_text_a_fixed_number_of_times(monkeypat
     for count in (500, 1_000, 2_000):
         text, spans = _labeled(count)
         _Read.read = _CountedRe.calls = 0
-        assert engine._with_repeats(_Read(text), spans) == spans
+        assert list(engine._repeats(_Read(text), spans)()) == []
         reads.append(_Read.read / len(text) + _CountedRe.calls)  # a pattern for each value counts as well
     # The same bound for every number of values.
     assert max(reads) <= 130, reads
@@ -94,9 +94,9 @@ def test_one_pass_for_many_values_finds_what_a_search_for_each_finds(monkeypatch
         first = {value: text.find(value) for value in values if value in text}
         spans = [(at, at + len(value), "PASSWORD", value) for value, at in first.items()]
         monkeypatch.setattr(engine, "_FEW_VALUES", 100, raising=False)
-        each = engine._resolve_overlaps(text, engine._with_repeats(text, list(spans)), False)
+        each = engine._resolve_overlaps(text, list(spans), False, engine._repeats(text, spans)())
         monkeypatch.setattr(engine, "_FEW_VALUES", 0, raising=False)
-        assert engine._resolve_overlaps(text, engine._with_repeats(text, list(spans)), False) == each
+        assert engine._resolve_overlaps(text, list(spans), False, engine._repeats(text, spans)()) == each
         new += len(each)
     assert new > 5_000
 
