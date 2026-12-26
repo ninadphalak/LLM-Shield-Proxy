@@ -178,6 +178,94 @@ FORWARDED = [
     "postgres://u:${DB_PASS}@db/x",
 ]
 
+# Parameters named like a secret: a bare value ends at the bracket that closes them, and what is left
+# is a word that is never a secret.
+SIGNATURES = [
+    "def login(user, password=None):",
+    "def f(user: str, password: str):",
+    "def f(user: str, password: str) -> bool:",
+    "def f(user, password=None)->bool:",
+    "def f(user, password: Optional[str]):",
+    "def f(user, password: Optional[str] = None):",
+    "def login(\n    user: str,\n    password: str):\n    pass",
+    "    password: str):",
+    "function f(user: string, password: string) {",
+    "const open = (user, password = null) => {",
+    "const open = (user,password=null)=>{",
+    "public login(user: string, password?: string): boolean {",
+    "fun login(user: String, password: String): Boolean {",
+    "func login(user: String, password: String) -> Bool {",
+    "def login(user: String, password: String): Boolean = {",
+    "fn login(user: &str, password: &str) -> bool {",
+    "fn login(user: &str, password: String) -> bool {",
+]
+
+# A name before "):" can be a password in prose as well ("... password=sunshine): rotate it"). It is
+# replaced, and the bracket and the colon stay, so the code keeps its shape: (text, name).
+REPLACED_CLEANLY = [
+    ("def connect(host, password=fallback):", "fallback"),
+    ("def connect(password=DEFAULT_PASSWORD):", "DEFAULT_PASSWORD"),
+    ("def f(user, password: Shape):", "Shape"),
+    ("def f(user, password: Outer.Shape):", "Outer.Shape"),
+    ("def connect(\n    host,\n    password=fallback):\n    pass", "fallback"),
+    ("class A:\n    def login(self, user, token=missing):\n        return 1", "missing"),
+    ("if verify(user, password=supplied):", "supplied"),
+    ("if verify(user, password=pw):", "pw"),
+    ("Client(url, api_key=supplied).chat()", "supplied"),
+    ("def f(auth: Auth, key: str, api_key: ts.Node):", "ts.Node"),
+    ("if verify(user, password=changeit):", "changeit"),
+    ("the box (host db1, token: Blue" ".Summer): use it", "Blue" ".Summer"),
+    ("if check(user, password=password2):", "password2"),
+    ("const open = async (user: string, password: Shape): Promise<void> => {", "Shape"),
+    ("fun login(user: String, password: String?): Boolean {", "String?"),
+]
+
+# Brackets of prose and Markdown: a password in them is replaced, however it is spelled.
+PROSE_BRACKETS = [
+    "Log in to **staging** (password: {}).",
+    "Log in to **staging** (user app, password: {}).",
+    "- **staging** (user app, password: {}): use it",
+    "* **Admin** (login: root, password={}).",
+    'Log in to "staging" (password: {}). Then',
+    "`db1` (password: {}): x",
+    "Log in to _staging_ (password: {}).",
+    "See [wiki](https://w.example/x) (password: {}).",
+    "- (password: {}): x",
+    "> (password: {}): x",
+    "Notes\n(password: {}): x",
+    "On staging, (password: {}): x",
+    "credentials for (user: a, password: {}).",
+    "Admin (password: {}).",
+    "Admin (user app, password: {}).",
+    "Our lambda handler reads password={}: rotate it",
+    "Error: login(user=app, password={}): timed out",
+    "AuthFailure(password={}): timeout",
+    "db.connect(password={}).execute()",
+    "The script calls process(data\nLater in the thread, Bob wrote: password={}): keep it safe",
+    "password={}): invalid",
+    "the saved password={}): rotate it",
+    "It worked with user=app and password={}): nobody knows why.",
+    "The new one is below\npassword={}): use it today",
+    "I ran open(5) and then password={}): it failed",
+    "I ran get(user(5)) and then password: {}): it failed",
+    "password = ({})",
+]
+# Built from words here, so that no whole credential stands in the file.
+SPELLINGS = ["letm" "einnow", "Pass" "word123", "mypass" "word1", "hunt" "er2pass", "sun" "shine", "my_sec" "ret_pass"]
+
+# A literal keeps being found where a bracket closes after it: (text, value, type).
+CLOSED = [
+    ('connect(password="hunt' 'er2pass"):', "hunt" "er2pass", "PASSWORD"),
+    ("if connect(host, password=hunt" "er2pass):", "hunt" "er2pass", "PASSWORD"),
+    ("the box (user app, password: hunt" "er2pass): use it", "hunt" "er2pass", "PASSWORD"),
+    ("the box (user app, password: letm" "einnow): use it", "letm" "einnow", "PASSWORD"),
+    ("log in (password: Wint" "er2025!) first", "Wint" "er2025!", "PASSWORD"),
+    ("DB_PASS=letm)" "einnow", "letm)" "einnow", "PASSWORD"),
+    ("open(user=u, password=letm)" "einnow) failed", "letm)" "einnow", "PASSWORD"),
+    ("password: letm" "einnow):", "letm" "einnow", "PASSWORD"),
+    ("the box (host db1, token: abcd" "1234efgh): use it", "abcd" "1234efgh", "SECRET_KEY"),
+]
+
 
 @pytest.fixture(autouse=True)
 def placeholders(monkeypatch):
@@ -258,6 +346,94 @@ def test_a_prefixed_key_is_found_with_the_entropy_tier_off(monkeypatch):
 @pytest.mark.parametrize("text", FORWARDED)
 def test_values_that_are_no_literal_secret_are_forwarded(text, httpx_mock):
     assert _sent_text(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text", SIGNATURES)
+def test_a_function_signature_and_a_call_are_sent_as_written(text, httpx_mock):
+    assert _sent_text(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text, name", REPLACED_CLEANLY)
+def test_a_name_before_a_closing_bracket_is_replaced_and_the_bracket_stays(text, name, httpx_mock):
+    sent = _sent_text(text, httpx_mock)
+
+    start = text.rindex(name)
+    assert _STAND_IN.sub("\0", sent) == text[:start] + "\0" + text[start + len(name) :]
+
+
+@pytest.mark.parametrize("text, value, kind", CLOSED)
+def test_a_literal_before_a_closing_bracket_is_replaced_alone(text, value, kind, httpx_mock):
+    assert (kind, value) in _found(text), _found(text)
+    assert _STAND_IN.sub("\0", _sent_text(text, httpx_mock)) == text.replace(value, "\0")
+
+
+@pytest.mark.parametrize("value", SPELLINGS)
+@pytest.mark.parametrize("text", PROSE_BRACKETS)
+def test_a_password_in_the_brackets_of_prose_is_replaced(text, value):
+    assert any(kind == "PASSWORD" and value in found for kind, found in _found(text.format(value)))
+
+
+FIXED_WORDS = ["None", "null", "nil", "undefined", "True", "False", "true", "false"]
+FIXED_TYPES = [
+    "str", "string", "String", "int", "bool", "boolean", "bytes", "any", "Any", "object", "number", "SecretStr",
+]
+GRID_LABELS = ["password", "DB_PASSWORD", "pwd", "token", "api_key", "client_secret"]
+GRID_VALUES = [
+    *FIXED_WORDS, *FIXED_TYPES, "Optional[str]", "string[]", "String?", "NONE", "Str", "unknown", "hidden", "changeit",
+    "your_password", "my_secret", "pw", "sunshine", "letm" "einnow", "blue_horse", "userToken", "key_name", "password2",
+    "hunt" "er2pass", "Pass" "word123", "Wint" "er2025!", "Blue.Summer", "Summer.Sun25", "settings.DB_PASSWORD",
+    "ts.Node", "os.getenv(X)", "ab)cd9efgh", "ab).cd9!x", "x9]kd)2efg", "a(b)c)d9ef", "$PW", "****", "'quo" "ted99'",
+]
+GRID_SEPARATORS = ["=", ": ", ":", " = ", " => "]
+GRID_FOLLOWERS = [
+    "", ")", "):", ").", "),", ") {", "){", ").execute()", ").name", ") =>", ")=>{", ")->x:", ")]", "}):", "});", "):\n  x", "]", " x",
+]
+GRID_CONTEXTS = [
+    "{}", "name({}", "name(a=1, {}", "name(\n    a=1,\n    {}", "the box (user app, {}", "**box** (login: a, {}",
+    "process(data\nLater: {}", "{{a: 1, {}", "--{}", "f = lambda a, {}",
+]
+
+
+def test_the_closing_bracket_only_makes_a_span_shorter(monkeypatch):
+    """Against the reading without the cut: every value is found at the same place, never longer,
+    and only the fixed words before a closing bracket are left alone. With `_own_end` answering the
+    end of the value, nothing is cut, which is the reading before the rule."""
+    from llm_shield_proxy.engines import pii_engine as engine
+
+    texts = [
+        (context.format(label + separator + value + follower), separator)
+        for label in GRID_LABELS
+        for separator in GRID_SEPARATORS
+        for value in GRID_VALUES
+        for follower in GRID_FOLLOWERS
+        for context in GRID_CONTEXTS
+    ]
+    now = [engine._labeled_secrets(text) for text, _separator in texts]
+    monkeypatch.setattr(engine, "_own_end", lambda value, follows: len(value))
+    before = [engine._labeled_secrets(text) for text, _separator in texts]
+
+    shorter = left = 0
+    for (text, separator), old, new in zip(texts, before, now, strict=True):
+        ends = {(start, kind): end for start, end, kind in new}
+        assert {(start, kind) for start, _end, kind in old} >= set(ends), text
+        for start, end, kind in old:
+            if (start, kind) in ends:
+                cut = ends[start, kind]
+                assert start < cut <= end and (cut == end or text[cut] in ")]}"), text
+                shorter += cut < end
+            else:
+                words = FIXED_WORDS + (FIXED_TYPES if ":" in separator else [])
+                assert any(text.startswith(word, start) and text[start + len(word)] in ")]}" for word in words), text
+                left += 1
+    assert shorter and left
+
+
+@pytest.mark.parametrize("first", ["hunt" "er2pass", "None"])
+def test_a_second_value_behind_the_bracket_stays_replaced(first, httpx_mock):
+    # A bare name in a call is read as a variable, so a cut here would send the second value.
+    second = "abcd" "1234efgh"
+
+    assert second not in _sent_text(f"db(password={first}).open(token={second})", httpx_mock)
 
 
 # --- Types and the entropy tier ---------------------------------------------------------------
@@ -458,7 +634,8 @@ def test_a_labeled_value_in_a_tool_call_id_is_sent_as_written(httpx_mock):
 @pytest.mark.parametrize(
     "unit",
     ["password=", "password=a.b7;", "a_token=b", "password: x ", 'password="', "password='a ", "--password ", "\\npassword=a",
-     "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer "],
+     "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer ",
+     "password=abc): ", "(x password=ab1c): "],
     ids=repr,
 )
 def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):

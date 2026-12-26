@@ -1203,6 +1203,31 @@ def _line_ends(text: str, index: int) -> bool:
     return index == len(text) or text[index] in "\r\n#" or text.startswith(("//", "\\n", "\\r"), index)
 
 
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+# The only words that make a value before a closing bracket no secret: the empty values and the truth
+# values of code, and after ":" the plain types ("password=None):", "password: str):"). Matched
+# whole, as written. Nothing else may be added by pattern: any other name can be a password.
+_NO_VALUE_WORDS = frozenset({"None", "null", "nil", "undefined", "True", "False", "true", "false"})
+_PLAIN_TYPES = frozenset(
+    {"str", "string", "String", "int", "bool", "boolean", "bytes", "any", "Any", "object", "number", "SecretStr"}
+)
+_METHOD_CALL = re.compile(r"\.[A-Za-z_]\w*\(")
+
+
+def _own_end(value: str, follows: str) -> int:
+    """Where a bare value ends: at a closing bracket that has no opener inside the value and has the
+    end or the punctuation of code after it ("None):", "None)->", "key_name).chat("), else at its
+    end. A closing bracket before any other character is one of the value ("ab)cd9"). `follows`: the
+    character after the value."""
+    for index, character in enumerate(value):
+        opener = _CLOSERS.get(character)
+        if opener and value.count(character, 0, index + 1) > value.count(opener, 0, index):
+            rest = value[index:].lstrip(")]}")
+            in_code = not rest or rest[0] in ":.,;{" or (rest in ("=", "-") and follows == ">")
+            return index if index and in_code else len(value)
+    return len(value)
+
+
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
     found: List[Tuple[int, int, str]] = []
@@ -1299,6 +1324,16 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
         return None, end
+    # Whether it is a secret is decided above on the whole value. Here the span only gets shorter, by
+    # punctuation ("):") and one method name (").chat("), or what is left is one of the fixed words.
+    # With more after the bracket the whole stays replaced: ").set(token=..." holds a second value.
+    if not quote and any(closer in value for closer in _CLOSERS):
+        cut = _own_end(value, text[value_end : value_end + 1])
+        rest = value[cut:].lstrip(")]}")
+        if cut < len(value) and (_METHOD_CALL.fullmatch(rest) or not any(character.isalnum() for character in rest)):
+            if value[:cut] in _NO_VALUE_WORDS or (colon and value[:cut] in _PLAIN_TYPES):
+                return None, end
+            value_end = value_start + cut
     return (value_start, value_end, kind), value_end
 
 

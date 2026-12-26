@@ -185,6 +185,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
+  In a comma-separated list of settings, a password or key without quotes that is made only of
+  letters, digits and underscores can be taken for a variable and is then NOT replaced
+  (`host=db1, user=app, password=hunter2pass, port=5432`).
   Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
   replaced, unless they read as code. They read as code, and are left alone, when the last word is a
   password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
@@ -206,12 +209,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`password = Blue.Pass77`), and after a colon, one that starts with a capital letter and has
   `pass`, `pw`, `secret`, `token`, `key` or `auth` anywhere in it (`Password: Monkey.Sun77`, for the
   `key` in `Monkey`). In quotes all of these are replaced.
-  Some code is replaced as if it were a password: a dotted name with a digit in it whose password
+  Some code is replaced as if it were a password: a name before a closing bracket and `:` or a method
+  call (`def connect(host, password=fallback):`, `Client(api_key=key_name).chat()`), a dotted name with a digit in it whose password
   word is not the last word, or ends in a version such as `_v2` (`password=form.password1.data`,
   `secret=self.secret_v2`), and one of the nouns above with a plain last
   word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
   after a password label; after a key or token label no value can be kept.
-  A bare value stops at a space, a quote, `&`, `;` or `, `; a value in YAML's `'it''s'` form is
+  A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that it did not
+  open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
+  such a bracket `None`, `null`, `true`, `false` and a plain type word (`password: str):`) are sent as
+  written; any other name is replaced and the bracket stays. A value in YAML's `'it''s'` form is
   cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
   replies, and not in JSON keys, headers, identifiers or decoded text. With
