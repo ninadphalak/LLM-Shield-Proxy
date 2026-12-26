@@ -5,6 +5,10 @@
       "firebase.json",
       "**/.*",
       "**/node_modules/**"
+    ],
+    "redirects": [
+      {"source": "/docs", "destination": "/docs/proxy", "type": 301},
+      {"source": "/docs/", "destination": "/docs/proxy", "type": 301}
     ]
   }
 }

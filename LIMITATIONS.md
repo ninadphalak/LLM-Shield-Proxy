@@ -217,9 +217,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   after a password label; after a key or token label no value can be kept.
   A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that it did not
   open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
-  such a bracket `None`, `null`, `true`, `false` and a plain type word (`password: str):`) are sent as
-  written; any other name is replaced and the bracket stays. A value in YAML's `'it''s'` form is
-  cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
+  such a bracket `None`, `null`, `true`, `false` and, after a colon only, a plain type word
+  (`password: str):`) are sent as written; any other name is replaced and the bracket stays. A value
+  in YAML's `'it''s'` form is cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
   replies, and not in JSON keys, headers, identifiers or decoded text. With
   `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is read with the 128 characters before a value
