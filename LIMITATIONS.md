@@ -182,7 +182,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
   template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
   `changeme`, `****`), a file path, a reference to a secret store (`arn:`, `vault:`, `op://`,
-  `ENC[`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
+  `ENC[`, and LiteLLM's `os.environ/OPENAI_API_KEY`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
   In a comma-separated list of settings, a password or key without quotes that is made only of
@@ -218,7 +218,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that it did not
   open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
   such a bracket `None`, `null`, `true`, `false` and, after a colon only, a plain type word
-  (`password: str):`) are sent as written; any other name is replaced and the bracket stays. A value
+  (`password: str):`) are sent as written; any other name is replaced and the bracket stays.
+  A bare value that is, whole, the start of code is sent as written too: `(` with a name of letters and
+  `:` (`hashPassword = (password: string)`), the parameters of an arrow function up to `=>`
+  (`(token:string)=>`), `(` with a word that is no secret by itself (`(password or default)`), an empty
+  or truth value with `:` (`lambda user, password=None: user`), and a plain type with `):` and a plain
+  result type. So a password written without quotes as `(sunshine:` is NOT found; `(sunshine)` and
+  `(hunter2:` are replaced. Other brackets in code are still replaced: a name alone in brackets
+  (`resetPassword = (email) =>`), a name before `or` (`password = (user or guest)`), and a list taken
+  apart (`resetPassword = ([first, second]) =>`). A value
   in YAML's `'it''s'` form is cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
   replies, and not in JSON keys, headers, identifiers or decoded text. With
