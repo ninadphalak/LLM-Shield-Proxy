@@ -547,13 +547,15 @@ non-streamed one is as long as the provider makes it), the first 2048 characters
 upstream error message, and an upstream MCP server's result. The offline
 `llm-shield-proxy assess` command counts each record on its own.
 
-Lower it to bound the CPU time one request can cost: text costs roughly 0.3 to 0.7 s
-per MB to scan, depending on how dense the matches are.
+Lower it to bound the CPU time one request can cost: on a laptop, plain prose costs
+roughly 0.3 to 0.7 s per MB to scan. Text dense with values, such as a log or an export
+full of keys, addresses or card numbers, costs roughly 1 to 6 s per MB.
 
 ## Cost
 
 Walking text costs roughly 0.1 to 0.7 ms on a chat payload. A long tool argument costs
-what its length costs: about 3.4 ms for 12 KB and 0.27 s for 1 MB. Raising
+what its length costs: about 3.4 ms for 12 KB. Per MB, plain prose costs roughly
+0.3 to 0.7 s to scan, and text dense with values costs several seconds. Raising
 `PAYLOAD_MAX_REDACT_STRING_LENGTH` past your largest attachment is the change that
 matters: a 1 MB blob in an unclaimed field goes from 0.25 ms to 8.35 ms, because the
 walk then scans base64 that can never match.

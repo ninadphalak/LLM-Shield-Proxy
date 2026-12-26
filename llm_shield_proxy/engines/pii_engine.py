@@ -17,6 +17,7 @@ import difflib
 import functools
 import html
 import ipaddress
+import itertools
 import logging
 import math
 import os
@@ -28,7 +29,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import accumulate
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
@@ -2248,49 +2249,6 @@ def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, 
     return sent
 
 
-def _with_uncovered_parts(text: str, kept: List[_Span], dropped: List[_Span]) -> List[_Span]:
-    """`kept` plus the parts of `dropped` spans that no kept span covers, in text order.
-
-    `kept` are disjoint and sorted; each dropped span overlaps one of them. Each part keeps
-    its own span's type. Where parts of two dropped spans overlap, the earlier one wins and
-    the later keeps what is past it. A part with no letter or digit (the dash between two
-    SSNs that a card match also covered) is left out: it carries no value.
-
-    So the kept spans, their types and their order are what the resolver always chose,
-    and every letter or digit any detector found is replaced as well. The work is linear in
-    the number of spans: a dropped span is checked against the kept spans it overlaps.
-    """
-    starts = [span[0] for span in kept]
-    parts: List[Tuple[int, int, str]] = []
-    for start, end, entity_type, _matched in dropped:
-        cursor = start
-        index = max(0, bisect.bisect_right(starts, start) - 1)
-        while cursor < end and index < len(kept):
-            kept_start, kept_end = kept[index][0], kept[index][1]
-            if kept_start >= end:
-                break
-            if kept_start > cursor:
-                parts.append((cursor, kept_start, entity_type))
-            cursor = max(cursor, kept_end)
-            index += 1
-        if cursor < end:
-            parts.append((cursor, end, entity_type))
-    if not parts:
-        return kept
-    parts.sort(key=lambda part: (part[0], -(part[1] - part[0])))
-    found: List[_Span] = []
-    last_end = -1
-    for start, end, entity_type in parts:
-        start = max(start, last_end)
-        if end <= start:
-            continue
-        last_end = end
-        piece = text[start:end]
-        if any(character.isalnum() for character in piece):
-            found.append((start, end, entity_type, piece))
-    return sorted(kept + found, key=lambda span: span[0])
-
-
 def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
     """`spans`, with spans that touch joined into one when `vault` mints bare stand-ins.
 
@@ -2298,7 +2256,7 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     where a stand-in is not part of a longer word. Two stand-ins with nothing between them
     read as one word, so neither came back. One stand-in for both restores the text whole.
     A touching pair is common: the part of an overlapping span that no kept span covers
-    starts where the kept span ends (see _with_uncovered_parts). The joined span keeps the
+    starts where the kept span ends (see _resolve_overlaps). The joined span keeps the
     earlier span's type.
     """
     if getattr(vault, "synthetic", False) is not True:
@@ -2306,11 +2264,10 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     joined: List[Tuple[int, int, str, str]] = []
     for span in spans:
         if joined and span[0] == joined[-1][1]:
-            start, _end, entity_type, _matched = joined[-1]
-            joined[-1] = (start, span[1], entity_type, text[start : span[1]])
+            joined[-1] = (joined[-1][0], span[1], joined[-1][2], "")  # its text is read once, below
         else:
             joined.append(span)
-    return joined
+    return [span if span[3] else (*span[:3], text[span[0] : span[1]]) for span in joined]
 
 
 def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
@@ -2993,7 +2950,7 @@ def _left_as_written(text: str, found: List[_Span], kept: List[_Span]) -> List[_
 
 # Types found by what stands next to the value (a label, "born on", a street word) rather
 # than by the value's own shape. The same value written again without that context is not
-# found by the rule, so it is found as a repeat of the value (_with_repeats).
+# found by the rule, so it is found as a repeat of the value (_repeats).
 _REPEATED_TYPES = frozenset({"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS"})
 # Shorter values are left to their context: replacing every "abc12" in a text would change
 # words that only look like the value.
@@ -3006,54 +2963,73 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
     return not (before.isalnum() or before == "_" or after.isalnum() or after == "_")
 
 
-# With more values than this, one pass over the text looks for all of them.
+# With more values than this, or more places, one pass over the text looks for all values of a type.
 _FEW_VALUES = 64
+_FEW_PLACES = 1000
 _AFTER_NO_WORD = re.compile(r"(?<!\w)")
 
 
-def _places(text: str, values: Dict[str, str]) -> Iterator[Tuple[int, str]]:
-    """Where each of the values, of 8 characters or more, stands in the text (start, value): at least
-    every place where it stands alone."""
-    if len(values) <= _FEW_VALUES:
-        for value in values:
-            start = text.find(value)
-            while start != -1:
-                yield start, value
-                start = text.find(value, start + 1)
-        return
-    index = ValueIndex()
+def _few_places(text: str, values: Dict[str, str]) -> Optional[List[Tuple[int, str]]]:
+    """Every place where one of the values stands in the text (start, value), or None when they are many."""
+    if len(values) > _FEW_VALUES:
+        return None
+    places: List[Tuple[int, str]] = []
     for value in values:
-        index.add(value)
-    kept = {value: value for value in values}  # one string for each value, however often it stands in the text
-    for place in _AFTER_NO_WORD.finditer(text):
-        start = place.start()
-        for length in index.at(text, start):
-            found = kept.get(text[start : start + length])
-            if found is not None:
-                yield start, found
+        start = text.find(value)
+        while start != -1:
+            places.append((start, value))
+            if len(places) > _FEW_PLACES:
+                return None
+            start = text.find(value, start + 1)
+    return places
 
 
-def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
-    """The spans, plus a span for each other place a context-found value is written again.
+def _repeats(text: str, raw_spans: List[_Span], without: Collection[str] = ()) -> Callable[[], Iterator[_Span]]:
+    """Finds each other place a context-found value is written again, in the order of _resolve_overlaps.
 
     "password: Tr0ub4dor&3 ... I typed Tr0ub4dor&3" found the first one only, and the second
     reached the provider. A repeat counts only where it stands alone (not inside a longer
-    word), and gets the type of the value it repeats.
+    word), and gets the type of the value it repeats; a type in `without` has none. Of several values
+    of one type at one place the longest is enough: _resolve_overlaps never uses a shorter one. A value
+    such as "!!!!!!!!" can stand at every place of a long text, so the places are given one by one and
+    not kept.
     """
     values: Dict[str, str] = {}
     for start, end, entity_type, _matched in raw_spans:
         if entity_type in _REPEATED_TYPES and end - start >= _REPEAT_MIN_CHARS:
             values.setdefault(text[start:end], entity_type)
+    values = {value: entity_type for value, entity_type in values.items() if entity_type not in without}
     if not values:
-        return raw_spans
+        return lambda: iter(())
     taken = {(span[0], span[1]) for span in raw_spans}
-    added: List[_Span] = []
-    for start, value in _places(text, values):
-        end = start + len(value)
-        if (start, end) not in taken and _stands_alone(text, start, end):
-            added.append((start, end, values[value], value))
-            taken.add((start, end))
-    return raw_spans + added if added else raw_spans
+
+    def repeats(start: int, value: str) -> bool:
+        return (start, start + len(value)) not in taken and _stands_alone(text, start, start + len(value))
+
+    def order(span: _Span) -> Tuple[int, int, bool]:
+        return span[0], -span[1], span[2] == "PASSWORD"
+
+    few = _few_places(text, values)
+    if few is not None:
+        found = [(start, start + len(value), values[value], value) for start, value in few if repeats(start, value)]
+        found.sort(key=order)
+        return lambda: iter(found)
+    types = sorted(set(values.values()))
+    indexes = [(kind, ValueIndex(value for value in values if values[value] == kind)) for kind in types]
+
+    def one_by_one() -> Iterator[_Span]:
+        for place in _AFTER_NO_WORD.finditer(text):
+            start = place.start()
+            here: List[_Span] = []
+            for entity_type, index in indexes:
+                value = index.longest(text, start)
+                while value and not repeats(start, value):
+                    value = index.shorter[value]
+                if value:
+                    here.append((start, start + len(value), entity_type, value))
+            yield from sorted(here, key=order) if len(here) > 1 else here
+
+    return one_by_one
 
 
 # Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
@@ -3121,13 +3097,31 @@ def _at_its_edges(span: _Span) -> _Span:
     return _without_a_lone_bracket(_ending_on_a_digit(span))
 
 
-def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -> List[_Span]:
-    """The spans to replace, in text order, from every detection (see below)."""
+def _merged(spans: List[_Span], repeats: Iterable[_Span], order: Callable[[_Span], Any]) -> Iterator[_Span]:
+    """Both in one order, each being in it; one of `spans` goes first where two are equal."""
+    at = 0
+    for repeat in repeats:
+        while at < len(spans) and (
+            spans[at][0] < repeat[0] or (spans[at][0] == repeat[0] and order(spans[at]) <= order(repeat))
+        ):
+            yield spans[at]
+            at += 1
+        yield repeat
+    yield from itertools.islice(spans, at, None)
+
+
+def _resolve_overlaps(
+    text: str, raw_spans: List[_Span], formats_of_1_8: bool, repeats: Iterable[_Span] = ()
+) -> List[_Span]:
+    """The spans to replace, in text order, from every detection (see below) and the `repeats`."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
     # that overlaps a kept one used to be dropped whole, and the part of it past the
     # kept span reached the provider: an entropy token ending inside an email
-    # ("<token>-alice.smith@example.com") hid the email. That part is now kept too
-    # (see _with_uncovered_parts).
+    # ("<token>-alice.smith@example.com") hid the email. That part is now kept too: what
+    # is between a kept span and the next one goes to the first span that reaches
+    # furthest there, with that span's type. A part with no letter or digit (the dash
+    # between two SSNs that a card match also covered) is left out: it carries no value.
+    # Only the spans that can still give such a part are remembered (`past`).
     #
     # One exception to "the longest first": where an SSN and a card start at the same
     # character, the SSN goes first. The card pattern allows a dash or a space between
@@ -3138,22 +3132,34 @@ def _resolve_overlaps(text: str, raw_spans: List[_Span], formats_of_1_8: bool) -
     # A PASSWORD span goes after a span of another type with the same start and end, so a
     # URL password that is also an address, a number or a key keeps the type it had before.
     ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
-    raw_spans.sort(
-        key=lambda s: (s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD")
-    )
+    def order(s: _Span) -> Tuple[int, bool, int, bool]:
+        return s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD"
+
+    raw_spans.sort(key=order)
     non_overlapping: List[Tuple[int, int, str, str]] = []
-    dropped: List[Tuple[int, int, str, str]] = []
+    # The spans that reach past the last kept one, each further than the one before it.
+    past: List[_Span] = []
     last_end = -1
 
-    for span in raw_spans:
-        start, end, entity_type, matched_text = span
+    def keep_what_is_past(next_start: int) -> None:
+        furthest = past[min(bisect.bisect_left(past, next_start, key=lambda one: one[1]), len(past) - 1)]
+        end = min(furthest[1], next_start)
+        piece = text[last_end:end]
+        if any(character.isalnum() for character in piece):
+            non_overlapping.append((last_end, end, furthest[2], piece))
+
+    for span in _merged(raw_spans, repeats, order):
+        start, end, _type, _matched = span
         if start >= last_end:
+            if past:
+                keep_what_is_past(start)
+                past = [one for one in past if one[1] > end]
             non_overlapping.append(span)
             last_end = end
-        elif end > last_end and not formats_of_1_8:
-            dropped.append(span)
-    if dropped:
-        non_overlapping = _with_uncovered_parts(text, non_overlapping, dropped)
+        elif end > last_end and not formats_of_1_8 and (not past or end > past[-1][1]):
+            past.append(span)
+    if past:
+        keep_what_is_past(len(text))
 
     # A span that ends on a digit while the run continues is a partial match. An IPv6
     # address before a dot is whole: the digits after the dot are a port (_ipv6_address). A
@@ -3216,6 +3222,28 @@ def _without_allowed_values(
     if allowed and metered and budget is not None:
         budget.allowed.update(allowed)
     return kept
+
+
+def _repeats_over(spans: List[_Span], repeats: Iterable[_Span]) -> List[_Span]:
+    """Of the repeats, one for each of the `spans` that keeps it from being allowed: it reaches out of
+    the span, or has a type that is never allowed (see _without_allowed_values)."""
+    found: List[_Span] = []
+    decided = set()
+    at = 0
+    for repeat in repeats:
+        while at < len(spans) and spans[at][1] <= repeat[0]:
+            at += 1
+        if at == len(spans):
+            break
+        start, end, entity_type, _value = one = _at_its_edges(repeat)
+        for number in range(at, len(spans)):
+            first, last = spans[number][:2]
+            if first >= end:
+                break
+            if number not in decided and start < last and (start < first or end > last or entity_type in NEVER_ALLOWED_TYPES):
+                decided.add(number)
+                found.append(one)
+    return found
 
 
 def _allows(allow: "redaction_choices.AllowList", value: str) -> bool:
@@ -4471,16 +4499,19 @@ class PIIEngine:
                 left += _left_as_written(text, found, raw_spans)
             if any(name == "PHONE" for name, _pattern in tier1_patterns):
                 raw_spans += _labeled_national_phones(text)
-        if not formats_of_1_8:
-            raw_spans = _with_repeats(text, raw_spans)
+        disabled = choices.disabled if choices is not None else ()
+        repeats = (lambda: iter(())) if formats_of_1_8 else _repeats(text, raw_spans, disabled)
         if choices is None:
-            return _resolve_overlaps(text, raw_spans, formats_of_1_8)
+            return _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
         # The operator's choices, in this one place. A type turned off leaves before the overlap
         # rule, so a detection of another type that overlaps it is kept whole.
         if choices.disabled:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
-        spans = _resolve_overlaps(text, raw_spans, formats_of_1_8)
+        spans = _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
         if choices.allow:
+            maybe = [span for span in spans if span[2] not in NEVER_ALLOWED_TYPES and _allows(choices.allow, span[3])]
+            if maybe:
+                raw_spans += _repeats_over(maybe, repeats())
             # Compared as they now are: the space cut from a card is not something it grew past.
             raw_spans = sorted((_at_its_edges(span) for span in raw_spans), key=lambda span: span[0])
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)

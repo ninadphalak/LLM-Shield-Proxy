@@ -10,9 +10,10 @@ rewrite "this summer". It is replaced beside its label only.
 
 from __future__ import annotations
 
+import bisect
 import re
 import threading
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -22,7 +23,6 @@ _CONTEXT_TYPES = frozenset(
     {"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS", "PHONE", "SSN", "CREDIT_CARD"}
 )
 _MIN_CHARS = 4
-_LONG_CHARS = 64
 # "summer", "my-app-secret", "March 12", "12 March", "2026", "12345": a short number is also a count.
 _ORDINARY = re.compile(
     r"[^\W\d]+(?:[ .,'/\-]+[^\W\d]+)*[ .,]*|[^\W\d]+\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?(?: of)? [^\W\d]+|\d{1,5}"
@@ -38,35 +38,56 @@ _MAX_LISTED = 128
 
 
 class ValueIndex:
-    """Which lengths a value that starts at a place of a text can have. A value is kept under its first
-    4 characters, a long one under its first 64, 256, 1,024 ... So a place is compared with long values
-    only where the text goes on like one of them: the work grows with the text, not with the values."""
+    """Finds the longest of its values that stands at a place of a text. The values are kept in sorted
+    order, each with the longest other value it starts with (`shorter`, "" for none). The last value
+    that sorts before the text at a place, or one of its shorter ones, is the one that stands there: so
+    the work at a place does not depend on how many values there are, or how alike they are."""
 
-    __slots__ = ("_lengths", "_sizes")
+    __slots__ = ("shorter", "_sorted", "_longest", "_lock")
 
-    def __init__(self) -> None:
-        self._lengths: Dict[str, Tuple[int, ...]] = {}
-        self._sizes: Tuple[int, ...] = ()
+    def __init__(self, values: Iterable[str] = ()) -> None:
+        self.shorter: Dict[str, str] = {}
+        self._sorted = sorted(values)
+        # The first four characters of the values, with the length of the longest that starts so.
+        self._longest: Dict[str, int] = {}
+        # Another request may read the sorted values while one is added.
+        self._lock = threading.Lock()
+        open_values: List[str] = []
+        for value in self._sorted:
+            while open_values and not value.startswith(open_values[-1]):
+                open_values.pop()
+            self._keep(value, open_values[-1] if open_values else "")
+            open_values.append(value)
+
+    def _keep(self, value: str, shorter: str) -> None:
+        self.shorter[value] = shorter
+        first = value[:_MIN_CHARS]
+        self._longest[first] = max(len(value), self._longest.get(first, 0))
 
     def add(self, value: str) -> None:
-        size = _MIN_CHARS if len(value) < _LONG_CHARS else _LONG_CHARS
-        while size >= _LONG_CHARS and 4 * size <= len(value):
-            size *= 4
-        lengths = self._lengths.get(value[:size], ())
-        self._lengths.setdefault(value[:_MIN_CHARS], ())
-        # The tuples are replaced, not changed: another request may be reading them.
-        if len(value) not in lengths:
-            self._lengths[value[:size]] = tuple(sorted((*lengths, len(value)), reverse=True))
-        if size not in self._sizes:
-            self._sizes = tuple(sorted((*self._sizes, size), reverse=True))
+        self._keep(value, self.longest(value, 0))
+        with self._lock:
+            at = bisect.bisect_left(self._sorted, value)
+            self._sorted.insert(at, value)
+            at += 1
+            while at < len(self._sorted) and self._sorted[at].startswith(value):
+                longer = self._sorted[at]
+                if len(self.shorter[longer]) < len(value):
+                    self.shorter[longer] = value
+                at += 1
 
-    def at(self, text: str, start: int) -> List[int]:
-        """The lengths that fit in the rest of the text, longest first."""
-        if text[start : start + _MIN_CHARS] not in self._lengths:
-            return []
-        rest = len(text) - start
-        found = (self._lengths.get(text[start : start + size], ()) for size in self._sizes)
-        return [length for lengths in found for length in lengths if length <= rest]
+    def longest(self, text: str, start: int) -> str:
+        """The longest value that the text goes on with at `start`, or ""."""
+        length = self._longest.get(text[start : start + _MIN_CHARS])
+        if length is None:
+            return ""
+        rest = text[start : start + length]
+        with self._lock:
+            at = bisect.bisect_right(self._sorted, rest)
+            value = self._sorted[at - 1] if at else ""
+        while value and not rest.startswith(value):
+            value = self.shorter[value]
+        return value
 
 
 class KnownValues:
@@ -101,9 +122,10 @@ class KnownValues:
                 # A tenth at a time, so that the index is not built again for every value.
                 new = list(self.values)[1 + self.limit // 10 :]
                 self.values = {kept: self.values[kept] for kept in new}
-                self._index = ValueIndex()
+                self._index = ValueIndex(new)
+            else:
+                self._index.add(value)
             for one in new:
-                self._index.add(one)
                 for column, character in zip(self._columns, one):
                     if character not in column and len(column) <= _MAX_LISTED:
                         column.add(character)
@@ -134,15 +156,17 @@ class KnownValues:
             return []
         found: List[Span] = []
         done = 0
+        index = self._index  # one for the whole search: another request may put a new one in its place
         for at in (self._starts or self._start_pattern()).finditer(text):
             start = at.start()
-            for length in self._index.at(text, start) if start >= done else ():
-                value = text[start : start + length]
+            value = index.longest(text, start) if start >= done else ""
+            while value:
                 entity_type = self.values.get(value)
-                if entity_type is not None and _AT_AN_END.match(text, start + length):
-                    found.append((start, start + length, entity_type, value))
-                    done = start + length
+                if entity_type is not None and _AT_AN_END.match(text, start + len(value)):
+                    done = start + len(value)
+                    found.append((start, done, entity_type, value))
                     break
+                value = index.shorter[value]
         return found
 
 
