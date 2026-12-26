@@ -978,6 +978,8 @@ _NOT_A_SECRET_VALUE = frozenset(
 ) | _PASSWORD_WORDS
 # A reference to a secret held elsewhere, not the secret: a secret manager, a vault, SOPS.
 _SECRET_REFERENCES = ("arn:", "vault:", "op://", "sm://", "ref+", "secret://", "enc[", "azurekeyvault")
+# LiteLLM's reference to an environment variable, matched whole: "api_key: os.environ/OPENAI_API_KEY".
+_ENVIRON_REFERENCE = re.compile(r"os\.environ/[A-Za-z_][A-Za-z0-9_]*")
 # Read with string methods, not regular expressions, so no value can make them backtrack.
 _PLACEHOLDER_WORDS = ("your", "my", "enter", "insert", "replace", "put")
 _PLACEHOLDER_REST = frozenset("abcdefghijklmnopqrstuvwxyz_-")
@@ -1107,6 +1109,8 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
         return False
     lowered = value.lower()
     if lowered in _NOT_A_SECRET_VALUE or lowered.startswith(_SECRET_REFERENCES) or "://" in value:
+        return False
+    if _ENVIRON_REFERENCE.fullmatch(value):
         return False
     if value[0] in "$[{<" or _TEMPLATE.search(value) or _MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value):
         return False  # "$DB_PASS", "${PW}", "{{ .Values.pw }}", "<your-token>", "%s", "****", a stand-in
@@ -1342,7 +1346,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     line_ends = bool(quote) or _line_ends(text, value_end)
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
-        return None, end
+        return None, value_end if _ENVIRON_REFERENCE.fullmatch(value) else end
     if not quote and not flag and _is_code_syntax(value, text[value_end : value_end + 1]):
         return None, value_end
     # Whether it is a secret is decided above on the whole value. Here the span only gets shorter, by

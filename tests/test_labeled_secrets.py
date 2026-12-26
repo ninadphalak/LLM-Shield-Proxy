@@ -446,9 +446,15 @@ def test_the_closing_bracket_only_makes_a_span_shorter(monkeypatch):
 
 # A bare value that is one of these texts, whole, is syntax of code. Written out here, not taken from the rule.
 CODE_TEXTS = [
-    "(password:", "(value:", "(token?:", "(...args:", "(password", "(token", "(string",
+    "(password:", "(token:", "(string:", "(value:", "(token?:", "(...args:", "(password", "(token", "(string",
     "(token:string)=", "(token)=", "(key,value)=", "({token:a})=", "()=",
     *(word + ":" for word in FIXED_WORDS), "string):void{", "string):void", "str):bool", "string):Promise",
+]
+# LiteLLM's reference to an environment variable: no secret, with quotes and without.
+ENVIRON_TEXTS = ["os.environ/OPENAI_API_KEY", "os.environ/API_KEY", "os.environ/AZURE_KEY_2", "os.environ/db_password"]
+NEAR_ENVIRON = [
+    "os.environ/", "os.environ/certs/client.key", "os.environ/MY-API-KEY", "os.environ/2abcd", "xos.environ/API_KEY",
+    "os.environ/API_KEY:x9Kq", "os.environ[API_KEY", "environ/API_KEY",
 ]
 # Near to them, and a password can be written so: replaced as before.
 NEAR_CODE = [
@@ -467,27 +473,63 @@ def test_only_the_listed_code_texts_are_left_alone(monkeypatch):
         context.format(label + separator + value + follower)
         for label in [*GRID_LABELS, "hashPassword", "verifyToken", "getApiKey"]
         for separator in GRID_SEPARATORS
-        for value in CODE_TEXTS + NEAR_CODE + GRID_VALUES
+        for value in [
+            *CODE_TEXTS, *NEAR_CODE, *GRID_VALUES, *ENVIRON_TEXTS, *NEAR_ENVIRON, "'os.environ/API_KEY': abcd" "1234efgh",
+            *(quote + inner + quote for quote in "\"'`" for inner in ENVIRON_TEXTS + NEAR_ENVIRON + ["os.environ/A B"]),
+        ]
         for follower in ["", " x", ">{", "> x", ";", ", b", " = 1", "\nx", ")", "):"]
         for context in ["{}", "name(a=1, {}", "const f = {}", "the box (user app, {}", "f = lambda a, {}", "--{}"]
     ]
     now = [engine._labeled_secrets(text) for text in texts]
     monkeypatch.setattr(engine, "_is_code_syntax", lambda value, follows: False)
+    monkeypatch.setattr(engine, "_ENVIRON_REFERENCE", re.compile(r"(?!)"))
     before = [engine._labeled_secrets(text) for text in texts]
 
     left = set()
     for text, old, new in zip(texts, before, now, strict=True):
         assert set(new) <= set(old), text
         for start, end, _kind in set(old) - set(new):
-            assert text[start:end] in CODE_TEXTS, text
+            assert text[start:end] in CODE_TEXTS + ENVIRON_TEXTS, text
             assert not text[start:end].endswith("=") or text[end] == ">", text
             left.add(text[start:end])
-    assert {"(password:", "(...args:", "(token:string)=", "None:", "string):void{"} <= left
+    assert {"(password:", "(...args:", "(token:string)=", "None:", "string):void{", *ENVIRON_TEXTS} <= left
 
 
 @pytest.mark.parametrize("text", CODE_AFTER_A_NAME)
 def test_code_after_a_name_that_ends_in_a_label_word_is_sent_as_written(text, httpx_mock):
     assert _sent_text(text, httpx_mock) == text
+
+
+LITELLM_CONFIG = """model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: azure/gpt-4o
+      api_base: os.environ/AZURE_API_BASE
+      api_key: os.environ/AZURE_API_KEY  # read at start
+  - model_name: claude
+    litellm_params: {model: anthropic/claude, api_key: "os.environ/ANTHROPIC_API_KEY"}
+general_settings:
+  master_key: 'os.environ/LITELLM_MASTER_KEY'
+  database_url: os.environ/DATABASE_URL
+"""
+
+
+@pytest.mark.parametrize("text", [LITELLM_CONFIG, json.dumps({"api_key": "os.environ/OPENAI_API_KEY"})])
+def test_a_litellm_reference_to_an_environment_variable_is_sent_as_written(text, httpx_mock):
+    assert _sent_text(text, httpx_mock) == text
+
+
+def test_a_litellm_reference_in_a_json_field_is_sent_as_written(httpx_mock, monkeypatch):
+    tool_input = {"api_key": "os.environ/OPENAI_API_KEY", "password": "os.environ/DB_PASSWORD"}
+
+    assert _sent_tool_input(tool_input, httpx_mock, monkeypatch) == tool_input
+
+
+@pytest.mark.parametrize("value", ["os.environ/certs/client.key", "'os.environ/MY KEY'", "sk-abcd" "1234efgh5678"])
+def test_a_key_that_is_no_plain_reference_is_replaced(value, httpx_mock):
+    sent = _sent_text(f"  api_key: {value}\n  master_key: os.environ/LITELLM_MASTER_KEY\n", httpx_mock)
+
+    assert value.strip("'") not in sent and sent.endswith("master_key: os.environ/LITELLM_MASTER_KEY\n"), sent
 
 
 ODD_VALUES = ["", "(", "()", "([{", "(" * 100_000, "(:", "\0", "(\0:", "(\ud83d:", "(\U0001f511:"]
