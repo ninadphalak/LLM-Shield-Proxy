@@ -641,6 +641,8 @@ _STREAM_ABORTED = {
     }
 }
 _ABORT_FRAMES = (b"data: " + json.dumps(_STREAM_ABORTED) + b"\n\n", b"data: [DONE]\n\n")
+# For a client of the Messages API: its SDK skips an event without a name and ends without an error.
+_MESSAGES_ABORT_FRAMES = (b"event: error\ndata: " + json.dumps({"type": "error", **_STREAM_ABORTED}) + b"\n\n",)
 
 
 class _EventBudget:
@@ -1121,6 +1123,7 @@ async def rehydrate_sse_stream(
     `finish` is applied to each piece of output, last (see `json_rpc.py`).
     """
     native_anthropic = client_format == "anthropic"
+    abort_frames = _MESSAGES_ABORT_FRAMES if native_anthropic else _ABORT_FRAMES
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
 
     # Imported here: that module builds on the classes above.
@@ -2271,7 +2274,7 @@ async def rehydrate_sse_stream(
                         )
                         stream_aborted = True
                         # Fail closed, but not silently.
-                        for abort_frame in _ABORT_FRAMES:
+                        for abort_frame in abort_frames:
                             yield abort_frame
                         return
                     else:
@@ -2318,7 +2321,7 @@ async def rehydrate_sse_stream(
                     # Nothing that is held is sent. After a failure of the provider, its own error
                     # event ends the stream.
                     if not upstream_failed:
-                        for abort_frame in _ABORT_FRAMES:
+                        for abort_frame in abort_frames:
                             yield abort_frame
                     watermark_text, done_sent = None, True
 

@@ -150,10 +150,34 @@ def test_every_streamed_route_with_a_failure_at_each_call(httpx_mock, monkeypatc
             assert stopped == 1 and expected.format(PHONE).startswith(said), (call, said)
             assert not any(value in body for value in VALUES)
             last = [line for line in body.split("\n") if line.strip()][-1]
-            assert last == "data: [DONE]" if channel not in ("gemini", "ollama") else "was stopped by" in last
+            own_event = channel in ("gemini", "ollama") or path == "/v1/messages"
+            assert "was stopped by" in last if own_event else last == "data: [DONE]"
         elif not channel.startswith("responses"):  # there the text of a failed event can arrive twice (LIMITATIONS.md)
             assert not stopped and _loses_nothing(said, written.format(PHONE)), call
     assert SECRET not in caplog.text and not any(value in caplog.text for value in VALUES)
+
+
+@pytest.mark.parametrize("cause", ["first scan", "last scan", "line too long"])
+def test_a_stop_on_the_messages_route_is_a_messages_error_event(httpx_mock, monkeypatch, detector, cause):
+    """Named `error`, or an SDK of that API skips it and shows a short reply. The same for each stop of the proxy."""
+    provider = _stream_answer("messages", WRITTEN if cause != "line too long" else WRITTEN + "x" * 5000, 5500 if cause == "line too long" else 40)
+    httpx_mock.add_callback(provider, is_reusable=True)
+
+    def ask(fails: int = -1) -> str:
+        detector.start(fails)
+        return client.post("/v1/messages", headers=AUTH, json=_body("/v1/messages", f"mail {PHONE} end")).text
+
+    if cause == "line too long":
+        monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 4096)
+        body = ask()
+    else:
+        assert "event: error" not in ask()
+        body = ask(0 if cause == "first scan" else detector.calls - 1)
+    *before, stop, rest = body.split("\n\n")
+    name, data = stop.split("\n")
+    assert (name, rest) == ("event: error", "") and "[DONE]" not in body and all(event.startswith("data: ") for event in before)
+    event = json.loads(data.removeprefix("data: "))
+    assert (event["type"], event["error"]["type"], event["error"]["code"]) == ("error", "shield_stream_aborted", "stream_aborted")
 
 
 @pytest.mark.parametrize("channel", ["chat", "gemini"])
