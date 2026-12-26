@@ -338,6 +338,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   written without spaces, and a model that writes it in groups of four changes it, so it is not
   restored. An amount or a date after an IBAN with only a space between (`... 500 EUR`) is read as part
   of it: the provider does not see that number, and the reply gets it back with the IBAN.
+- A synthetic stand-in for a token with a known prefix (`ghp_`, `sk-`, `xoxb-`) shows the provider the
+  kind of the token and whether it is made of digits, small letters or capitals. It keeps the public
+  prefix and not the length: it is 20 characters long (`sk-ant-api03-...` gets `sk-ant-...`). A JWT, a private
+  key and a key with no known prefix that is not plain hex still get a stand-in that looks like an AWS access
+  key id.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
