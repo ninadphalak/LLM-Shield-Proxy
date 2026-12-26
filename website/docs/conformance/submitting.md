@@ -79,11 +79,19 @@ A row on the [results wall](./who-has-run-it.mdx) needs less than a full artifac
 it publishes fewer claims. For that, run:
 
 ```bash
-pii-leak-benchmark submit
+pii-leak-benchmark submit --name "Your gateway"
 ```
 
-It opens a prefilled submission carrying the citation block and the facts a report records. The
-report itself is never uploaded. A check reads the submission when it arrives, confirms the
+It prints a submission carrying the citation block and the facts a report records, and names the
+repository it goes to. The submission is a public issue under your own GitHub account, so nothing is
+sent until you type `yes`. Without a terminal it prints the text and stops, unless you pass `--yes`.
+If the GitHub CLI is not signed in, `yes` opens a prefilled form in your browser, and the issue is
+posted when you submit that form.
+`--name` and the question before posting need a release later than 0.8.0: on 0.8.0 the command
+posts at once when the GitHub CLI is signed in, and `submit --dry-run` shows the text without posting.
+
+The report itself is never uploaded. URLs, network addresses, host names, file paths and keys found in
+the report are left out of the text. The one link kept is the public GitHub Actions run. A check reads the submission when it arrives, confirms the
 linked CI run exists and on which branch it ran, and posts back the draft row or a list of what
 is missing. The intake downloads the linked public run’s recognized report artifact, derives the
 measurement columns from its JSON reports, builds the site, and publishes the row through a

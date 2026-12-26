@@ -296,8 +296,13 @@ If you ran this in CI rather than on your laptop, your result can go on the
 [results wall](./who-has-run-it.mdx) by itself:
 
 ```bash
-pii-leak-benchmark submit
+pii-leak-benchmark submit --name "Your gateway"
 ```
+
+The command shows the text first. It posts a public issue under your own GitHub account only after you
+type `yes`.
+`--name` and the question before posting need a release later than 0.8.0: on 0.8.0 the command
+posts at once when the GitHub CLI is signed in, and `submit --dry-run` shows the text without posting.
 
 Every measured number is read from your CI run's own build artifact, so nothing is retyped.
 See [the CI setup](./ci.mdx) for the workflow file.
