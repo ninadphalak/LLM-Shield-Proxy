@@ -282,6 +282,7 @@ it privately. The project promises no notice time.
 ### What happens when something fails?
 
 `SHIELD_FAILURE_MODE=FAIL_CLOSED` is the default. If a request cannot be masked, it is not sent.
+With `ENABLE_RESPONSE_PII_REDACTION=true`, a reply that cannot be scanned is stopped too.
 If Redis cannot be reached, a request that needs it is refused with HTTP 503. By default a
 provider call is retried after a connection error or a 408 or 5xx answer. A call that ran out of
 time after it was sent is not sent again. You can set a fallback provider. Behind LiteLLM, a

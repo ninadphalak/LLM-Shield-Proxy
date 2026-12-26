@@ -40,6 +40,12 @@ UPSTREAM_REPLY_TOO_LARGE = (
     "The upstream provider's reply is larger than MAX_UPSTREAM_RESPONSE_BYTES ({limit} bytes). "
     "Raise MAX_UPSTREAM_RESPONSE_BYTES to accept it."
 )
+# (type, message, code) of the 502 for a reply whose scan failed under FAIL_CLOSED.
+REPLY_SCAN_FAILED = (
+    "shield_reply_stopped",
+    "The reply was stopped by LLM-Shield-Proxy because it could not be scanned.",
+    "reply_scan_failed",
+)
 STREAM_DEADLINE = (
     "The stream was stopped after STREAM_MAX_DURATION_SECONDS ({limit:g} s). Raise "
     "STREAM_MAX_DURATION_SECONDS for longer streams."

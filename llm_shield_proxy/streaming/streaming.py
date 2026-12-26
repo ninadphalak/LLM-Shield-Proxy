@@ -33,7 +33,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
-from llm_shield_proxy.streaming.reply_scan import ReplyScan, model_values
+from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed, model_values, refuse_unscanned
 
 logger = logging.getLogger(__name__)
 
@@ -351,8 +351,9 @@ def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
     try:
         spans = model_values(probe, vault)
     except Exception as exc:  # noqa: BLE001
-        # Same fail-open posture as `redact_model_originated_text`, and for the same
-        # reason: a scanner error must not blank the client's response. Logged, not silent.
+        # The same rule as `ReplyScan`.
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
+            raise refuse_unscanned(exc) from None
         # Type name only: a traceback renders the exception message, which can quote the text.
         logger.warning(
             "Cross-event sibling scan failed (%s); forwarding fragment unscanned", type(exc).__name__
@@ -631,6 +632,17 @@ class _UpstreamPieces:
             raise
 
 
+# What ends a stream that the proxy stops itself.
+_STREAM_ABORTED = {
+    "error": {
+        "message": "The response stream was stopped by LLM-Shield-Proxy because it could not be safely processed.",
+        "type": "shield_stream_aborted",
+        "code": "stream_aborted",
+    }
+}
+_ABORT_FRAMES = (b"data: " + json.dumps(_STREAM_ABORTED) + b"\n\n", b"data: [DONE]\n\n")
+
+
 class _EventBudget:
     """The output one event may restore to. Past it the stream ends (StreamCapacityExceeded)."""
 
@@ -680,7 +692,7 @@ def restore_unread_event(
             if redact:
                 node = _redact_sibling_strings(node, SSERehydrationBuffer(vault), skip_content=False, tails=tails)
             return event_json(restore_reply(node, vault, _EventBudget(max_output_bytes)))
-        except StreamCapacityExceeded:
+        except (StreamCapacityExceeded, ReplyScanFailed):
             raise
         except Exception as exc:  # noqa: BLE001  # nested too deep to walk: its text is handled below
             logger.warning("A stream event could not be restored by field (%s); restored as text", type(exc).__name__)
@@ -1126,6 +1138,7 @@ async def rehydrate_sse_stream(
         line_accumulator = ""
         client_disconnected = False
         stream_aborted = False
+        upstream_failed = False
         max_line_length = settings.MAX_SSE_LINE_LENGTH
         # One accepted upstream line can contain a token representing data from
         # one accepted request. Allow that request-bounded value plus the input
@@ -2258,18 +2271,8 @@ async def rehydrate_sse_stream(
                         )
                         stream_aborted = True
                         # Fail closed, but not silently.
-                        error_event = {
-                            "error": {
-                                "message": (
-                                    "The response stream was stopped by LLM-Shield-Proxy "
-                                    "because it could not be safely processed."
-                                ),
-                                "type": "shield_stream_aborted",
-                                "code": "stream_aborted",
-                            }
-                        }
-                        yield f"data: {json.dumps(error_event).decode('utf-8')}\n\n".encode()
-                        yield b"data: [DONE]\n\n"
+                        for abort_frame in _ABORT_FRAMES:
+                            yield abort_frame
                         return
                     else:
                         logging.getLogger(__name__).error(
@@ -2285,6 +2288,9 @@ async def rehydrate_sse_stream(
         except (GeneratorExit, asyncio.CancelledError):
             client_disconnected = True
             raise
+        except Exception:
+            upstream_failed = True
+            raise
         finally:
             if not client_disconnected and not stream_aborted:
                 trailing_text = decoder.decode(b"", final=True)
@@ -2296,17 +2302,25 @@ async def rehydrate_sse_stream(
                     # so nothing flushed below is written under them.
                     yield (_take_held_fields() + "\n").encode("utf-8")
 
-                if native_anthropic:
-                    # An upstream that ended without message_stop: held text and the
-                    # watermark still leave as Anthropic events.
-                    for event_name, frame in _native_tails(None) + _native_watermark_block():
-                        header = f"event: {event_name}\n" if stream_has_event_headers else ""
-                        yield (header + frame + "\n\n").encode("utf-8")
+                try:
+                    if native_anthropic:
+                        # An upstream that ended without message_stop: held text and the
+                        # watermark still leave as Anthropic events.
+                        for event_name, frame in _native_tails(None) + _native_watermark_block():
+                            header = f"event: {event_name}\n" if stream_has_event_headers else ""
+                            yield (header + frame + "\n\n").encode("utf-8")
 
-                for flush_piece in _responses_tails():
-                    yield flush_piece
-                for flush_piece in _flush_all_windows():
-                    yield flush_piece
+                    for flush_piece in _responses_tails():
+                        yield flush_piece
+                    for flush_piece in _flush_all_windows():
+                        yield flush_piece
+                except ReplyScanFailed:
+                    # Nothing that is held is sent. After a failure of the provider, its own error
+                    # event ends the stream.
+                    if not upstream_failed:
+                        for abort_frame in _ABORT_FRAMES:
+                            yield abort_frame
+                    watermark_text, done_sent = None, True
 
                 if watermark_text:
                     if is_anthropic_stream:

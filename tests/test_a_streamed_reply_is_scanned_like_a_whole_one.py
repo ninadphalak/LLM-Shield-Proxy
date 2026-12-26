@@ -353,7 +353,7 @@ def test_a_failure_at_the_last_text_loses_nothing_of_it(monkeypatch, part, befor
         sent = "".join(map(buffer.process_delta_text, [text[i : i + 5] for i in range(0, len(text), 5)]))
         armed.append("now")
         if mode == "FAIL_CLOSED":
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError if "restore" in part else reply_scan.ReplyScanFailed):
                 drain_window(buffer)
             continue
         sent += drain_window(buffer)
@@ -388,7 +388,7 @@ def test_a_failure_in_a_stream_loses_and_repeats_no_text(httpx_mock, monkeypatch
     httpx_mock.add_callback(answer, method="POST", is_reusable=True)
     for mode in ("FAIL_OPEN", "FAIL_CLOSED"):
         monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
-        if (mode, at) == ("FAIL_CLOSED", "end"):
+        if (mode, at) == ("FAIL_CLOSED", "end") and "restore" in part:
             # The provider's stream is over: the connection to the client breaks, and nothing more is sent.
             with pytest.raises(RuntimeError):
                 client.post(path, headers=AUTH, json=_body(path, f"mail {PHONE} end"))
@@ -406,6 +406,7 @@ def test_a_failure_in_a_stream_loses_and_repeats_no_text(httpx_mock, monkeypatch
             assert not repeated
             assert said.count("a@b.example") + said.count("[EMAIL_REDACTED]") == len(texts)
         else:
+            assert "was stopped by LLM-Shield-Proxy" in response.text
             assert len(words) < 60 and len(set(words)) == len(words) and "a@b.example" not in said
 
 

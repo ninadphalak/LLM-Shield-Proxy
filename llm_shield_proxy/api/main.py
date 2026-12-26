@@ -120,6 +120,7 @@ from llm_shield_proxy.streaming.native_formats import (
     restore_native_reply,
 )
 from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
+from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import (
     CanaryTripped,
     StreamCapacityExceeded,
@@ -2725,6 +2726,8 @@ async def _proxy_catch_all_internal(
                 except (RehydratedOutputTooLarge, StreamCapacityExceeded):
                     logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
                     return _rehydrated_too_large_response()
+                except ReplyScanFailed:
+                    return _reply_scan_failed_response(client_api_format(path))
                 except Exception as exc:
                     # Structured rehydration failed; fall back to rehydrating the raw body.
                     # Type name only: the message of a JSON error can quote the body.
@@ -2746,11 +2749,10 @@ async def _proxy_catch_all_internal(
                         # The structured path scans model-originated text before restoring
                         # the caller's values. The fallback must too, or a reply that is not
                         # one JSON document (NDJSON, plain text) goes back unscanned.
-                        # A scanner error behaves as on the streaming path: logged, and the
-                        # text forwarded (see redact_model_originated_text).
-                        raw_text = await asyncio.to_thread(
-                            redact_model_originated_text, raw_text, vault
-                        )
+                        try:
+                            raw_text = await asyncio.to_thread(redact_model_originated_text, raw_text, vault)
+                        except ReplyScanFailed:
+                            return _reply_scan_failed_response(client_api_format(path))
                     try:
                         rehydrated_text = await loop.run_in_executor(
                             None, _RehydrateBudget().rehydrate, vault, raw_text
@@ -3163,6 +3165,8 @@ async def _proxy_catch_all_internal(
         except RehydratedOutputTooLarge:
             logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
             return _rehydrated_too_large_response()
+        except ReplyScanFailed:
+            return _reply_scan_failed_response(client_api_format(path))
 
     return Response(
         content=content,
@@ -3348,6 +3352,12 @@ def _rehydrated_too_large_response() -> JSONResponse:
             }
         },
     )
+
+
+def _reply_scan_failed_response(client_format: str) -> JSONResponse:
+    """For a reply whose scan failed under FAIL_CLOSED (logged there). No part of it is sent."""
+    error_type, message, code = upstream_io.REPLY_SCAN_FAILED
+    return JSONResponse(status_code=502, content=upstream_io.error_body(client_format, message, error_type, code))
 
 
 def _client_gone_response() -> Response:

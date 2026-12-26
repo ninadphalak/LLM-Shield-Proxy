@@ -194,6 +194,18 @@ def _joined(written: List[Finding], normalized: List[Finding], shown: str) -> Li
     return joined
 
 
+class ReplyScanFailed(Exception):
+    """The scan of a reply failed under SHIELD_FAILURE_MODE=FAIL_CLOSED: the text it was reading must
+    not reach the client. A type of its own, so that no reader takes it for a text it cannot read."""
+
+
+def refuse_unscanned(exc: Exception) -> ReplyScanFailed:
+    """What a scan raises under FAIL_CLOSED after `exc`, which is logged by its type: its message
+    can quote the text."""
+    logger.error("Response PII scan failed (FAIL_CLOSED): %s; the text is not sent", type(exc).__name__)
+    return ReplyScanFailed("The reply scan failed")
+
+
 class ReplyScan:
     """Replaces the personal data and secrets that the model wrote itself with markers, in a whole
     text or in one that a stream sends piece by piece.
@@ -209,7 +221,8 @@ class ReplyScan:
         half_length: Callable[[str], int] = lambda _text: 0,
         one_step: bool = False,
     ) -> None:
-        """A failed scan forwards the text; with `raise_on_error` the caller gets the exception.
+        """A failed scan raises ReplyScanFailed under FAIL_CLOSED, and forwards the text under
+        FAIL_OPEN; with `raise_on_error` the caller gets the exception there too.
         `half_length`: how many characters at the end of a text can be the start of a stand-in.
         `one_step`: the text that is held is all that the next step will know (the guard route)."""
         self._vault = vault
@@ -238,6 +251,15 @@ class ReplyScan:
         self.pending, self._context, self._open, self._json = state
 
     def feed(self, text: str, final: bool) -> str:
+        """The next part of the text, scanned (see `_next`)."""
+        try:
+            return self._next(text, final)
+        except Exception as exc:  # noqa: BLE001
+            if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
+                raise
+            raise refuse_unscanned(exc) from None
+
+    def _next(self, text: str, final: bool) -> str:
         """The next part of the text, with a marker in place of each finding. `final`: `text` ends
         it. Else what comes after can still change the decision about the end, which is held.
 
@@ -295,12 +317,9 @@ class ReplyScan:
             own, shown = _shown(text, self._vault)
             findings = pii_engine.detect_spans(shown, metered=False)
         except Exception as exc:  # noqa: BLE001
-            if self._raise_on_error:
+            if self._raise_on_error or settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
                 raise
-            # Deliberately NOT fail-closed, unlike the request path. Failing closed here
-            # means emitting nothing to the client, which breaks the response for a
-            # scanner error rather than for a leak. The text is forwarded and the failure
-            # is logged, so the gap is visible rather than silent.
+            # FAIL_OPEN: the text is forwarded and the failure is logged, so the gap is visible.
             # Type name only: a traceback renders the exception message, which can quote the text.
             logger.warning("Response PII scan failed (%s); forwarding unscanned text", type(exc).__name__)
             return [], []
@@ -308,7 +327,7 @@ class ReplyScan:
             if hidden := _found_when_normalized(shown):
                 findings = _joined(findings, hidden, shown)
         except Exception as exc:  # noqa: BLE001
-            if self._raise_on_error:
+            if self._raise_on_error or settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
                 raise
             logger.warning("Normalized response scan failed (%s); forwarding raw scan", type(exc).__name__)
         return own, findings
