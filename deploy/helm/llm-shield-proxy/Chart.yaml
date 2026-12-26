@@ -2,8 +2,8 @@ apiVersion: v2
 name: llm-shield-proxy
 description: Self-hosted proxy that masks the personal data and secrets it detects in LLM API calls and restores them in the reply
 type: application
-version: 1.14.0
-appVersion: "1.14.0"
+version: 1.15.0
+appVersion: "1.15.0"
 keywords: [llm, pii, dlp, proxy, gateway, privacy, redaction, openai, anthropic, litellm]
 home: https://github.com/ninadphalak/LLM-Shield-Proxy
 icon: https://llmshieldproxy.com/img/logo.svg

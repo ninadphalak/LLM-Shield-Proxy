@@ -110,6 +110,10 @@ Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-polic
 
 ## 1.15.0
 
-1.15.0 is not released yet.
+- With the default settings, one thing changes in what the provider receives: a function signature in code, such as `def login(user, password=None):`, is sent as written. No setting.
+- With `ENABLE_RESPONSE_PII_REDACTION=true`, a streamed reply shows a marker such as `[PASSWORD_REDACTED]` where the model writes a password, a key or a date of birth after its label, as a whole reply does. `REDACTION_ALLOW_VALUES` and `REDACTION_DISABLED_TYPES` make exceptions, for requests too.
+- If your gateway calls `/v1/guard/rehydrate/stream` with that setting on, the `carry` it returns can be longer. Send it back unchanged, as before.
+- With `ENABLE_TIER3_ONNX_NER=true` and more than one worker, the idle threads of the name model sleep at once. `ONNX_ALLOW_SPINNING=true` brings the old behaviour back. If you start several workers with `uvicorn` or gunicorn directly, set `ONNX_ALLOW_SPINNING=false`.
+- From 1.14.x nothing else is needed.
 
 Full notes: [1.15.0](releases/1.15.0.md#upgrade).

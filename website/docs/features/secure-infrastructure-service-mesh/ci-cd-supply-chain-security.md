@@ -23,18 +23,18 @@ The `.github/workflows/docker-publish.yml` workflow runs when a proxy release `v
 The CI job `supply-chain-dry-run` runs the same tools and the same chart script on every pull request, against a registry inside the job, with a throwaway key and nothing sent to a transparency log.
 
 ### Verify it yourself
-Replace `v1.14.0` with the release you are installing. The identity names the one workflow file that may sign, at that release's tag, so an image signed by any other workflow does not verify.
+Replace `v1.15.0` with the release you are installing. The identity names the one workflow file that may sign, at that release's tag, so an image signed by any other workflow does not verify.
 
 ```bash
-IDENTITY="https://github.com/ninadphalak/LLM-Shield-Proxy/.github/workflows/docker-publish.yml@refs/tags/v1.14.0"
+IDENTITY="https://github.com/ninadphalak/LLM-Shield-Proxy/.github/workflows/docker-publish.yml@refs/tags/v1.15.0"
 ISSUER="https://token.actions.githubusercontent.com"
 
 # The image (the same command works for docker.io/<user>/llm-shield-proxy)
 cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
-  ghcr.io/ninadphalak/llm-shield-proxy:v1.14.0
+  ghcr.io/ninadphalak/llm-shield-proxy:v1.15.0
 
 # The SBOM is attached to each platform image, not to the index, so look up that digest first
-AMD64=$(docker buildx imagetools inspect ghcr.io/ninadphalak/llm-shield-proxy:v1.14.0 --format '{{json .Manifest}}' \
+AMD64=$(docker buildx imagetools inspect ghcr.io/ninadphalak/llm-shield-proxy:v1.15.0 --format '{{json .Manifest}}' \
   | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
 cosign verify-attestation --type spdxjson --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
   "ghcr.io/ninadphalak/llm-shield-proxy@$AMD64" \
@@ -42,8 +42,8 @@ cosign verify-attestation --type spdxjson --certificate-identity "$IDENTITY" --c
 
 # The chart, then install it
 cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
-  ghcr.io/ninadphalak/charts/llm-shield-proxy:1.14.0
-helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version 1.14.0
+  ghcr.io/ninadphalak/charts/llm-shield-proxy:1.15.0
+helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version 1.15.0
 ```
 
 In a cluster, an admission policy (Kyverno, or the Sigstore policy-controller) can run the same image check on every pod, with the same identity and issuer.

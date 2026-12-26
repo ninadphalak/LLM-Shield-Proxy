@@ -6,7 +6,7 @@ description: Answers about LLM-Shield-Proxy for a vendor security questionnaire.
 # Answers for a security review
 
 A team that runs LLM-Shield-Proxy, or puts it in a product, is often asked about it in a vendor
-questionnaire. These answers describe release 1.14.0. "You" is the company that runs the proxy.
+questionnaire. These answers describe release 1.15.0. "You" is the company that runs the proxy.
 A setting can change an answer, so check each one against your own settings before you send it.
 The proxy can support your security controls. It does not make a deployment compliant with any
 framework.

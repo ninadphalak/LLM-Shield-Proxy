@@ -31,16 +31,16 @@ email list.
 
 | Distribution | Version | Supported |
 | :--- | :--- | :--- |
-| `llm-shield-proxy` | 1.14.x | Yes |
-| `llm-shield-proxy` | < 1.14 | No |
+| `llm-shield-proxy` | 1.15.x | Yes |
+| `llm-shield-proxy` | < 1.15 | No |
 | `pii-leak-benchmark` | 0.9.x | Yes |
 | `pii-leak-benchmark` | < 0.9 | No |
 
 Only the latest minor line of each distribution receives security fixes, and only its latest
 patch release carries them. Fixes are not backported to older minor lines, and there are no
-long-term support branches. If you run 1.13.x or older, upgrade to 1.14.x. The
-[1.14.0 release notes](https://llmshieldproxy.com/docs/releases/1.14.0) list each behaviour
-change and the setting that restores the old behaviour, where there is one. If you run 1.12.x or
+long-term support branches. If you run 1.14.x or older, upgrade to 1.15.x. The
+[1.15.0 release notes](https://llmshieldproxy.com/docs/releases/1.15.0) list each behaviour
+change and the setting that restores the old behaviour, where there is one. If you run 1.13.x or
 older, the [upgrade page](https://llmshieldproxy.com/docs/upgrading) says what to read for each
 release in between.
 
