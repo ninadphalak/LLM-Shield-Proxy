@@ -624,6 +624,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   string when the text is a JSON object or array from its start. JSON inside other text (a code block, a
   sentence before it) or inside a JSON string gets the bare marker. In the text of an MCP answer, and in
   a provider's error text, that is JSON, a marker in the place of a number is a JSON string with every setting.
+- With `ENABLE_RESPONSE_PII_REDACTION` on, in a stream field beside the text (a refusal, a field the
+  proxy does not know), nothing is held back. When a value is cut over two events, its first characters can
+  be sent before it is recognised, and its last characters after its marker. A password of letters
+  only that ends its event is shown when its label stood in an earlier event, because it can be the first
+  word of ordinary text. A bare date or number after a text that ended with a label such as `password:` can
+  get a marker, as it would in the text of a reply. Decoded tool arguments and citations are read alone.
 - With `ENABLE_RESPONSE_PII_REDACTION` on, a short constant that repeats in every event of a stream,
   such as `"version":"1.0"` or a bare date, can be read together across events and replaced. A provider
   that repeats the whole answer in every event has it scanned whole each time, which costs time that

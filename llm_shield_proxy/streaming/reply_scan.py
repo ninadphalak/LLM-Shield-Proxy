@@ -116,15 +116,6 @@ def _of_the_model(text: str, findings: List[Finding], own: List[Tuple[int, int]]
     return found
 
 
-def model_values(text: str, vault: Any) -> List[Finding]:
-    """What the detectors find in `text`, as it is written, that the model wrote. In order.
-    A failed scan raises."""
-    from llm_shield_proxy.engines.pii_engine import pii_engine
-
-    own, shown = _shown(text, vault)
-    return _of_the_model(text, pii_engine.detect_spans(shown, metered=False), own, vault)
-
-
 def _normalized_parts(text: str) -> Iterator[Tuple[str, int, int, bool]]:
     """(normalized, start, end, same) for each part of `text`. The normalized parts together are the
     normalized text. `same` says that the part is not changed, so its characters map one to one."""
@@ -194,6 +185,20 @@ def _joined(written: List[Finding], normalized: List[Finding], shown: str) -> Li
     return joined
 
 
+def _read_on(alone: List[Finding], read_on: List[Finding], at: int, text: str) -> List[Finding]:
+    """Both lists in one: what is found in `text[at:]` alone, and in `text` as it goes on. The rest of a
+    value from before `at` and a value found alone in the same place are one, with a marker of its own:
+    the field can be one that is sent anew in each event."""
+    alone, rest = list(alone), []
+    for finding in read_on:
+        start, end, entity_type, matched = finding
+        if start < at < end and alone and alone[0][0] < end:
+            alone[0] = (at, max(alone[0][1], end), entity_type, matched)
+        elif end > at:
+            rest.append(finding)
+    return _joined(alone, rest, text)
+
+
 class ReplyScanFailed(Exception):
     """The scan of a reply failed under SHIELD_FAILURE_MODE=FAIL_CLOSED: the text it was reading must
     not reach the client. A type of its own, so that no reader takes it for a text it cannot read."""
@@ -220,15 +225,18 @@ class ReplyScan:
         raise_on_error: bool = False,
         half_length: Callable[[str], int] = lambda _text: 0,
         one_step: bool = False,
+        holds: bool = True,
     ) -> None:
         """A failed scan raises ReplyScanFailed under FAIL_CLOSED, and forwards the text under
         FAIL_OPEN; with `raise_on_error` the caller gets the exception there too.
         `half_length`: how many characters at the end of a text can be the start of a stand-in.
-        `one_step`: the text that is held is all that the next step will know (the guard route)."""
+        `one_step`: the text that is held is all that the next step will know (the guard route).
+        `holds`: False for a field beside the text, of which nothing is held (see `_at_once`)."""
         self._vault = vault
         self._raise_on_error = raise_on_error
         self._half_length = half_length
         self._one_step = one_step
+        self._holds = holds
         self.start_again()
 
     def start_again(self) -> None:
@@ -253,7 +261,7 @@ class ReplyScan:
     def feed(self, text: str, final: bool) -> str:
         """The next part of the text, scanned (see `_next`)."""
         try:
-            return self._next(text, final)
+            return self._next(text, final) if self._holds else self._at_once(text)
         except Exception as exc:  # noqa: BLE001
             if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
                 raise
@@ -282,6 +290,54 @@ class ReplyScan:
             if cut <= context:
                 return ""
         found = _of_the_model(text, findings, own, self._vault)
+        out = self._marked(text, cut, found, self._json)
+        if final:
+            self.start_again()
+            return out
+        # The state changes only here, in one step: after a failure above, all of the text is still pending.
+        read = copy.copy(self._json)
+        read.read(out)
+        is_open = any(first < cut < end for first, end, *_ in found)
+        self.state = text[cut:], text[max(0, cut - _CONTEXT) : cut], is_open, read
+        return out
+
+    def _at_once(self, fragment: str) -> str:
+        """The next part of a field beside the text. All of it leaves now, so a value is cut wherever
+        the event ends, and a stand-in of the caller cut over two events is not restored.
+
+        A field can go on from event to event, or be sent anew in each. So what is found in the fragment
+        alone counts too, and the context is the text as SENT: a value found before stands there as its
+        marker, and no word of a new text is taken for the rest of it.
+        """
+        at = len(self._context)
+        text = self._context + fragment
+        own, findings = self._find(fragment)
+        alone = _of_the_model(fragment, findings, own, self._vault)
+        found = [(start + at, end + at, entity_type, matched) for start, end, entity_type, matched in alone]
+        reach = max(_CONTEXT, settings.RESPONSE_PII_SCAN_WINDOW)
+        if at and fragment:
+            near = text[: at + reach]
+            own, findings = self._find(near)
+            if findings and findings[-1][1] == len(near) < len(text):  # a long value: read to its end
+                near = text
+                own, findings = self._find(near)
+            # What the end of a stand-in of the caller looks like alone does not count.
+            own_end = next((end for start, end in own if start < at < end), at)
+            found = [finding for finding in found if finding[0] >= own_end]
+            # A word after "password:" that ends the event can be the start of ordinary text.
+            joined = [
+                f
+                for f in _of_the_model(near, findings, own, self._vault)
+                if not (f[0] >= at and f[1] == len(text) and text[f[0] : f[1]].isalpha())
+            ]
+            found = _read_on(found, joined, at, text)
+        out = self._marked(text, len(text), found, JsonReader())
+        self._context, self._open = (text[:at] + out)[-reach:], False
+        return out
+
+    def _marked(self, text: str, cut: int, found: List[Finding], json_reader: JsonReader) -> str:
+        """The text after the context, up to `cut`, with a marker in place of each value found."""
+        context = len(self._context)
         start = context
         if self._open:  # the rest of a value has no second marker
             start = min(cut, next((end for first, end, *_ in found if first < context < end), context))
@@ -295,18 +351,10 @@ class ReplyScan:
         if markers:
             pieces: List[str] = []
             cursor = 0
-            for first, end, marker in keep_reply_json(out, markers, self._json, text[cut:]):
+            for first, end, marker in keep_reply_json(out, markers, json_reader, text[cut:]):
                 pieces += out[cursor:first], marker
                 cursor = end
             out = "".join(pieces) + out[cursor:]
-        if final:
-            self.start_again()
-            return out
-        # The state changes only here, in one step: after a failure above, all of the text is still pending.
-        read = copy.copy(self._json)
-        read.read(out)
-        is_open = any(first < cut < end for first, end, *_ in found)
-        self.state = text[cut:], text[max(0, cut - _CONTEXT) : cut], is_open, read
         return out
 
     def _find(self, text: str) -> Tuple[List[Tuple[int, int]], List[Finding]]:
