@@ -41,7 +41,7 @@ from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import keep_json
-from llm_shield_proxy.engines.known_values import KnownValues, with_known
+from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
@@ -2963,6 +2963,33 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
     return not (before.isalnum() or before == "_" or after.isalnum() or after == "_")
 
 
+# With more values than this, one pass over the text looks for all of them.
+_FEW_VALUES = 64
+_AFTER_NO_WORD = re.compile(r"(?<!\w)")
+
+
+def _places(text: str, values: Dict[str, str]) -> Iterator[Tuple[int, str]]:
+    """Where each of the values, of 8 characters or more, stands in the text (start, value): at least
+    every place where it stands alone."""
+    if len(values) <= _FEW_VALUES:
+        for value in values:
+            start = text.find(value)
+            while start != -1:
+                yield start, value
+                start = text.find(value, start + 1)
+        return
+    index = ValueIndex()
+    for value in values:
+        index.add(value)
+    kept = {value: value for value in values}  # one string for each value, however often it stands in the text
+    for place in _AFTER_NO_WORD.finditer(text):
+        start = place.start()
+        for length in index.at(text, start):
+            found = kept.get(text[start : start + length])
+            if found is not None:
+                yield start, found
+
+
 def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """The spans, plus a span for each other place a context-found value is written again.
 
@@ -2978,14 +3005,11 @@ def _with_repeats(text: str, raw_spans: List[_Span]) -> List[_Span]:
         return raw_spans
     taken = {(span[0], span[1]) for span in raw_spans}
     added: List[_Span] = []
-    for value, entity_type in values.items():
-        start = text.find(value)
-        while start != -1:
-            end = start + len(value)
-            if (start, end) not in taken and _stands_alone(text, start, end):
-                added.append((start, end, entity_type, value))
-                taken.add((start, end))
-            start = text.find(value, start + 1)
+    for start, value in _places(text, values):
+        end = start + len(value)
+        if (start, end) not in taken and _stands_alone(text, start, end):
+            added.append((start, end, values[value], value))
+            taken.add((start, end))
     return raw_spans + added if added else raw_spans
 
 
