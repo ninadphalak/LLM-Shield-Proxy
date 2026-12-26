@@ -259,7 +259,7 @@ def test_a_full_session_keeps_no_more_known_values_than_entries():
         with pytest.raises(VaultEntryLimitExceeded):
             _sent("\n".join(f"password: Pw{request:02}{number:03}#x" for number in range(50)), vault=vault)
     known = vault.known_values
-    assert 0 < len(known.values) <= 10 and len(known._lengths) <= 10
+    assert 0 < len(known.values) <= 10 and len(known._index._lengths) <= 10
     assert "Pw19049#x" in known.values  # the newest stay
 
 
@@ -385,4 +385,4 @@ def test_the_search_finds_the_longest_value_and_takes_no_longer_with_more_values
         known.add(f"Pw{number:05}#x", "PASSWORD")
     known.add("Pw00007#x y9", "PASSWORD")
     assert [span[3] for span in known.find("a Pw00007#x y9 b Pw00008#x c Pw99999#x")] == ["Pw00007#x y9", "Pw00008#x"]
-    assert len(known._lengths) < len(known.values)
+    assert len(known._index._lengths) < len(known.values)
