@@ -1251,6 +1251,41 @@ def _own_end(value: str, follows: str) -> int:
     return len(value)
 
 
+# After a comma a bare name is a variable ("connect(user=u, password=pw)"), and so was every password of
+# letters and digits in a settings list ("user=app, password=hunter2pass"). The rule that tells them apart:
+# all that is found without it is found with it, at the same start and end; in addition a value after a
+# label that follows a comma is found when its own text passes _is_word_with_digits. Nothing around the
+# value is read, because "f(user=u, password=pw)" and "user=u, password=pw" look the same.
+#
+# Names in code that hold a number of their own ("passwordSha256", "http2client"): fixed, matched exactly.
+_NUMBERED_NAMES = frozenset(
+    {
+        "sha1", "sha256", "sha384", "sha512", "md5", "aes128", "aes256", "rsa2048", "rsa4096", "base32", "base64",
+        "utf8", "utf16", "int32", "int64", "uint32", "uint64", "ed25519", "x25519", "x509", "secp256", "pbkdf2",
+        "argon2", "oauth2", "auth0", "hs256", "rs256", "es256", "pkcs8", "varchar255", "http2",
+    }
+)
+_NUMBERED_STARTS = ("s3", "k8s", "e2e", "ec2", "b64")
+_STATUS_WORDS = frozenset({"expired", "expires", "rotated", "error", "attempt"})  # "expired30d", "error401"
+_SECRET_NAME_WORDS = _PASSWORD_LABEL_WORDS | {"secret", "token", "key", "auth", "hash", "apikey"}
+
+
+def _is_word_with_digits(value: str) -> bool:
+    """"hunter2pass", "Summer2025": 8 or more letters and digits, with a digit right before a small
+    letter or with two digits. "CancellationToken11", a name of a secret, needs three at its end."""
+    digits = sum(character.isdigit() for character in value)
+    if len(value) < 8 or not digits or not (value.isascii() and value.isalnum()):
+        return False
+    words = [word.lower() for word in _LABEL_WORDS.findall(value)]
+    if words[0] in _STATUS_WORDS or value.startswith(_NUMBERED_STARTS):
+        return False
+    if any(word + number in _NUMBERED_NAMES for word, number in zip(words, words[1:])):
+        return False
+    if any(one.isdigit() and "a" <= other <= "z" for one, other in zip(value, value[1:])):
+        return True
+    return value[-3:].isdigit() if _SECRET_NAME_WORDS.intersection(words) else digits > 1
+
+
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
     found: List[Tuple[int, int, str]] = []
@@ -1292,6 +1327,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     while before and text[before - 1] in " \t":
         before -= 1
     keyword_argument = before > 0 and text[before - 1] in "(,"
+    listed = before > 0 and text[before - 1] == ","
     index = end
     escaped = _ESCAPED_QUOTE.match(text, index)
     if escaped is not None:
@@ -1344,6 +1380,9 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         return None, end
     value = text[value_start:value_end]
     line_ends = bool(quote) or _line_ends(text, value_end)
+    listed = listed and code and not (spaced or quote or flag) and _is_word_with_digits(value)
+    if listed:  # a password in a settings list, not a variable: judged as if it stood alone
+        code, colon, line_ends = False, False, True
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
         return None, value_end if _ENVIRON_REFERENCE.fullmatch(value) else end
@@ -1359,7 +1398,8 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
             if value[:cut] in _NO_VALUE_WORDS or (colon and value[:cut] in _PLAIN_TYPES):
                 return None, end
             value_end = value_start + cut
-    return (value_start, value_end, kind), value_end
+    # After a listed value the scan goes on where it did before, so nothing behind it is lost.
+    return (value_start, value_end, kind), end if listed else value_end
 
 
 # The text _labeled_secrets read last and what it found: the PASSWORD and the SECRET_KEY finder

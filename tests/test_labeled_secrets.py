@@ -748,7 +748,8 @@ def test_a_labeled_value_in_a_tool_call_id_is_sent_as_written(httpx_mock):
     "unit",
     ["password=", "password=a.b7;", "a_token=b", "password: x ", 'password="', "password='a ", "--password ", "\\npassword=a",
      "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer ",
-     "password=abc): ", "(x password=ab1c): ", "password=(", "password=(a: ", "password=(" + "a" * 250 + ")=>"],
+     "password=abc): ", "(x password=ab1c): ", "password=(", "password=(a: ", "password=(" + "a" * 250 + ")=>",
+     "password=hunt" "er2pass, "],
     ids=repr,
 )
 def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):
