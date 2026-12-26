@@ -192,8 +192,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
   In a comma-separated list of settings, a password or key without quotes that is made only of
-  letters, digits and underscores can be taken for a variable and is then NOT replaced
-  (`host=db1, user=app, password=hunter2pass, port=5432`).
+  letters and digits is replaced when it has at least 8 characters and either a digit right before a
+  small letter or two or more digits (`host=db1, user=app, password=hunter2pass, port=5432`,
+  `user: app, password: Summer2025`). Any other password or key of letters, digits and underscores that
+  does not start with a digit is taken for a variable there and is NOT replaced: letters only
+  (`password=letmeinnow`), a single digit at the end (`letmein1`), fewer than three digits at the end
+  when a word in it names a secret (`Password12`), fewer than 8 characters (`hunter2`), an underscore
+  (`blue_horse_77`), a technical name or a status word with a number (`passwordSha256`, `expired30d`),
+  or spaces around the `=` (`user = app, password = hunter2pass`).
   Words joined by a dot (`Password=Summer.Sun25;`, `password: blue.summer`) are a password and are
   replaced, unless they read as code. They read as code, and are left alone, when the last word is a
   password or key word or a type (`settings.DB_PASSWORD`, `Sequelize.STRING`), also with a number
