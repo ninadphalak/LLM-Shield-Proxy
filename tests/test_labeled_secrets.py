@@ -191,8 +191,6 @@ SIGNATURES = [
     "def f(auth: Auth, key: str, api_key: ts.Node):",
     "def connect(\n    host,\n    password=fallback):\n    pass",
     "class A:\n    def login(self, user, token=missing):\n        return 1",
-    "    api_key=supplied):",
-    "    password: str):",
     "open = lambda user, password=fallback: user",
     "if verify(user, password=supplied):",
     "Client(url, api_key=supplied).chat()",
@@ -213,6 +211,7 @@ SIGNATURES = [
     "fn login(user: &str, password: String) -> bool {",
     "interface Reader {\n  (user: string, password: Hidden): void;\n}",
     "wrap((user: string, password: Hidden): void => {})",
+    "def connect(host=get(names(0)), password=fallback):",
     "const open = function (user: string, password: Hidden): void {",
 ]
 
@@ -234,6 +233,14 @@ PROSE_BRACKETS = [
     "Admin (password: {}).",
     "Admin (user app, password: {}).",
     "Our lambda handler reads password={}: rotate it",
+    # No bracket is open before the value, so ")" closes no call.
+    "password={}): invalid",
+    "the saved password={}): rotate it",
+    "It worked with user=app and password={}): nobody knows why.",
+    "The new one is below\npassword={}): use it today",
+    "I ran open(5) and then password={}): it failed",
+    "I ran get(user(5)) and then password: {}): it failed",
+    "password = ({})",
 ]
 # Built from words here, so that no whole credential stands in the file.
 SPELLINGS = ["letm" "einnow", "Pass" "word123", "mypass" "word1", "hunt" "er2pass", "sun" "shine", "my_sec" "ret_pass"]
