@@ -417,7 +417,6 @@ CALLERS = {
     ),
     ("streaming/reply_scan.py", "ReplyScan._find", "detect_spans"): "exempt: reply text",
     ("streaming/reply_scan.py", "_found_when_normalized", "detect_spans"): "exempt: reply text",
-    ("streaming/reply_scan.py", "model_values", "detect_spans"): "exempt: reply text, across two events",
     ("assessment.py", "run_assessment", "redact_payload"): "charged: offline assess, per record",
     ("conformance/local.py", "_egress_conformance", "redact_payload"): "charged: offline conformance vectors",
     ("demo.py", "demo_main", "detect_spans"): "charged: demo command text, own budget, 20,000 chars at most",
@@ -433,7 +432,6 @@ UNMETERED = {
     ("api/mcp_router.py", "_process_single_call"),
     ("streaming/reply_scan.py", "ReplyScan._find"),
     ("streaming/reply_scan.py", "_found_when_normalized"),
-    ("streaming/reply_scan.py", "model_values"),
 }
 
 _ENTRY_POINTS = {

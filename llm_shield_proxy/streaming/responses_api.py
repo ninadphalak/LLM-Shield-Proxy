@@ -249,7 +249,10 @@ class ResponsesStreamRestorer:
             return frames, event if changed else None
 
         if redact:
-            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails)
+            # Only a delta goes on from the event before it. Any other event holds whole texts, and the
+            # next one of its type is about another part or call.
+            tails = self._tails if suffix == "delta" else None
+            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=tails)
             self._changed = swept != event
             event = swept
         self._budget = self._max_output_bytes

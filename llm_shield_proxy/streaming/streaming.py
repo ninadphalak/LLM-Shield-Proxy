@@ -33,7 +33,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
-from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed, model_values, refuse_unscanned
+from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed
 
 logger = logging.getLogger(__name__)
 
@@ -321,67 +321,17 @@ def redact_model_originated_tree(
     return node
 
 
-def _redact_across_join(tail: str, fragment: str, vault: Any) -> str:
-    """Redact the part of a value that this fragment COMPLETES across an event boundary.
-
-    `tail` is text already emitted on this JSON path, `fragment` is the text about to be
-    emitted on it. Neither matched a detector alone -- that is why the leak exists -- but
-    their concatenation does, and a client that appends the field reconstructs the value.
-
-    The probe is a scratch view and is never emitted. Only spans that STRADDLE the join
-    are acted on: a span lying wholly in `tail` was already emitted and cannot be recalled,
-    and a span lying wholly in `fragment` is the caller's per-event scan's job and has
-    already been handled by the time this runs. Redacting the completing half is enough,
-    because the prefix was emitted precisely because nothing matched it; what the client
-    keeps is a partial identifier, not a recoverable value. That residue is a documented
-    reduction in disclosure, not an elimination of it.
-
-    Both halves of the probe are clipped to the retention window, the same bound the
-    ordered content channel holds back at its own emit boundary. A straddling span longer
-    than that window is out of scope for the content channel too, and clipping is what
-    keeps this constant-cost per path per event instead of proportional to field length.
-    """
-    if not tail or not fragment:
-        return fragment
-    window = settings.RESPONSE_PII_SCAN_WINDOW
-    head = tail[-window:] if len(tail) > window else tail
-    probe = head + (fragment[:window] if len(fragment) > window else fragment)
-    join = len(head)
-
-    try:
-        spans = model_values(probe, vault)
-    except Exception as exc:  # noqa: BLE001
-        # The same rule as `ReplyScan`.
-        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
-            raise refuse_unscanned(exc) from None
-        # Type name only: a traceback renders the exception message, which can quote the text.
-        logger.warning(
-            "Cross-event sibling scan failed (%s); forwarding fragment unscanned", type(exc).__name__
-        )
-        return fragment
-
-    # Every straddling span starts before the join, so they all cover the same prefix of
-    # `fragment`; the one reaching furthest subsumes the rest and one slice replaces them
-    # all. No per-character list is built on this path.
-    furthest_end = -1
-    entity = None
-    for start, end, entity_type, _matched in spans:
-        if start >= join or end <= join:
-            continue
-        if end > furthest_end:
-            furthest_end = end
-            entity = entity_type
-    if entity is None:
-        return fragment
-    return f"[{entity}_REDACTED]{fragment[furthest_end - join:]}"
-
+# Inside a tool call's decoded arguments, or a citation of a chat reply, which arrive whole. The next event
+# on the same path is another one: read as one text, "to": "Bob" would be the rest of the address before it.
+_ARRIVES_WHOLE = re.compile(r"\.(?:input|args|arguments)[.\[]|\.annotations\[")
 
 # The `jsonrpc` member of every JSON-RPC message. The protocol allows no other value.
 _JSON_RPC_VERSION = "2.0"
 
 
 class _SiblingPathTails:
-    """Bounded, per-stream memory of what each sibling JSON path already emitted.
+    """Bounded, per-stream memory of what each sibling JSON path already sent: a `ReplyScan` for
+    each, which keeps the end of that text.
 
     Keyed by JSON PATH rather than by key name, because that is the only join a client
     actually performs: two events agreeing on `choices[0].delta.note` are the same field,
@@ -396,7 +346,7 @@ class _SiblingPathTails:
     __slots__ = ("_tails", "_max_paths", "evictions")
 
     def __init__(self, max_paths: Optional[int] = None) -> None:
-        self._tails: Dict[str, str] = {}
+        self._tails: Dict[str, ReplyScan] = {}
         self._max_paths = MAX_SIBLING_PATHS if max_paths is None else max_paths
         self.evictions = 0
 
@@ -409,33 +359,28 @@ class _SiblingPathTails:
         return tuple(self._tails)
 
     def scan(self, path: str, fragment: str, vault: Any) -> str:
-        """Redacts what `fragment` completes on `path`, then remembers what it emits.
+        """`fragment` with the model's values replaced, read after what `path` sent before.
 
-        One `pop` and one assignment per path per event, and one slice to build the tail.
-        An empty fragment is not an emission and must not erase the tail: a provider that
-        sends `""` on a field between two halves of a value would otherwise clear the very
-        memory this exists for.
-
-        The tail ACCUMULATES and is then clipped, rather than being replaced by the latest
-        fragment. A value split three ways puts nothing usable in any single fragment, so a
-        tail that remembered only the last one would never see the first, and the event
-        that completes the value would probe a join that does not exist.
+        An empty fragment changes nothing: a provider that sends `""` on a field between two
+        halves of a value would otherwise clear the very memory this exists for.
         """
         if not fragment:
             return fragment
         tails = self._tails
         # pop, not get: re-inserting below is what moves this path to the recency end.
-        previous = tails.pop(path, "")
-        if fragment == previous == _JSON_RPC_VERSION and path.endswith(".jsonrpc"):
+        scan = tails.pop(path, None) or ReplyScan(vault, holds=False)
+        if fragment == _JSON_RPC_VERSION and path.endswith(".jsonrpc") and scan.state[1] == fragment:
             # One constant in every event, not a text that grows: "2.02.02.0" is no address.
-            previous = ""
-        emitted = _redact_across_join(previous, fragment, vault)
-        window = settings.RESPONSE_PII_SCAN_WINDOW
-        joined = previous + emitted
-        tails[path] = joined[-window:] if len(joined) > window else joined
+            scan.forget_sent()
+        tails[path] = scan
+        emitted = scan.feed(fragment, final=False)
         if len(tails) > self._max_paths:
             self._evict_oldest()
         return emitted
+
+    def forget_sent(self) -> None:
+        """For an event that failed and is scanned again: it does not go on from itself."""
+        self._tails.clear()
 
     def _evict_oldest(self) -> None:
         tails = self._tails
@@ -480,9 +425,8 @@ def _redact_sibling_strings(
     `tails` closes the cross-event half of that gap. Sibling fields are still never
     buffered or delayed -- an arbitrary JSON field has no defined concatenation semantics,
     and withholding the tail of a field a client may treat as "last value wins" would
-    delay or corrupt a value rather than protect one. Instead each path remembers a bounded
-    tail of what it ALREADY emitted, and a fragment that completes a value across that
-    boundary is redacted on its way out. See `_redact_across_join`.
+    delay or corrupt a value rather than protect one. Instead each path remembers the end
+    of what it ALREADY sent, and a fragment is read after it. See `ReplyScan._at_once`.
 
     REMAINING LIMIT, still declared rather than hidden: the already-emitted prefix stays
     with the client. It is a partial identifier and not a recoverable value, but it is
@@ -534,13 +478,9 @@ def _redact_sibling_strings(
             for position, item in enumerate(node)
         ]
     if isinstance(node, str):
-        # Chunk-local first: a value whole inside this fragment is redacted here, and the
-        # cross-boundary probe then runs over the text as it will actually be EMITTED,
-        # which is also what the path's tail must remember.
-        emitted = redact_model_originated_text(node, buffer.vault)
-        if tails is not None:
-            emitted = tails.scan(path, emitted, buffer.vault)
-        return emitted
+        if tails is not None and not _ARRIVES_WHOLE.search(path):
+            return tails.scan(path, node, buffer.vault)
+        return redact_model_originated_text(node, buffer.vault)
     return node
 
 
@@ -702,7 +642,7 @@ def restore_unread_event(
         if getattr(vault, "sent_url", ""):
             return one_line(text)  # which of its strings goes on with the open URL is not known
     if redact:
-        text = tails.scan("", redact_model_originated_text(text, vault), vault)
+        text = tails.scan("", text, vault)
     # Text that opens a JSON object or array gets the values escaped for a JSON string.
     as_json = (is_json or data.lstrip()[:1] in ("{", "[")) and hasattr(vault, "token_to_original")
     try:
@@ -1532,6 +1472,7 @@ async def rehydrate_sse_stream(
                 logger.warning("A stream event could not be handled (%s); restored whole", type(exc).__name__)
                 for window_key, window in buffers.items():
                     window.held = held_before.get(window_key, NOTHING_HELD)
+                sibling_tails.forget_sent()
             return await _restore_unread(data, received, sibling_tails, failed=True)
 
         def _restore_past(data: str, _vault: Any, *args: Any) -> str:

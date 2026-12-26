@@ -395,6 +395,7 @@ class NativeRestorer:
     def put_back(self, held: Dict[Key, Tuple[SSERehydrationBuffer, Held]]) -> None:
         """The windows as they were before an event that failed: that event is restored whole."""
         self._windows = {key: window for key, (window, _text) in held.items()}
+        self._tails.forget_sent()
         for window, text in held.values():
             window.held = text
 
