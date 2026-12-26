@@ -303,15 +303,22 @@ async def test_ext_proc_stream_error_is_logged_without_the_value(caplog):
     _assert_logged_without_value(caplog.records, logging.ERROR)
 
 
-def test_reply_sibling_scan_error_is_logged_without_the_value(monkeypatch, caplog):
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+def test_reply_sibling_scan_error_is_logged_without_the_value(monkeypatch, caplog, mode):
     from llm_shield_proxy.engines.pii_engine import pii_engine
-    from llm_shield_proxy.streaming import streaming
+    from llm_shield_proxy.streaming import reply_scan, streaming
 
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
     monkeypatch.setattr(pii_engine, "detect_spans", _quoting_error)
     caplog.set_level(logging.DEBUG)
-    fragment = streaming._redact_across_join("write to jane.doe", "@example.com", vault_module.Vault())
-    assert fragment == "@example.com"
-    _assert_logged_without_value(caplog.records, logging.WARNING)
+    if mode == "FAIL_CLOSED":
+        with pytest.raises(reply_scan.ReplyScanFailed) as failed:
+            streaming._redact_across_join("write to jane.doe", "@example.com", vault_module.Vault())
+        _absent(str(failed.value), "the error")
+    else:
+        fragment = streaming._redact_across_join("write to jane.doe", "@example.com", vault_module.Vault())
+        assert fragment == "@example.com"
+    _assert_logged_without_value(caplog.records, logging.ERROR if mode == "FAIL_CLOSED" else logging.WARNING)
 
 
 def test_vault_save_callback_error_is_logged_without_the_value(caplog):

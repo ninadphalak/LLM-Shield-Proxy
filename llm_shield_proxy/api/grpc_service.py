@@ -46,6 +46,7 @@ from llm_shield_proxy.streaming.native_formats import (
     native_reply_streams,
     rehydrate_native_stream,
 )
+from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import rehydrate_sse_stream
 
 logger = logging.getLogger(__name__)
@@ -326,9 +327,13 @@ class ExtProcService(ExternalProcessorBase):
                             await stream.send_message(_reply_too_large_immediate_response())
                             break
                         if is_final:
-                            restored = await asyncio.get_running_loop().run_in_executor(
-                                thread_pool, contextvars.copy_context().run, _restore_whole_reply, b"".join(pieces), vault
-                            )
+                            try:
+                                restored = await asyncio.get_running_loop().run_in_executor(
+                                    thread_pool, contextvars.copy_context().run, _restore_whole_reply, b"".join(pieces), vault
+                                )
+                            except ReplyScanFailed:
+                                await stream.send_message(_immediate_json(502, *upstream_io.REPLY_SCAN_FAILED))
+                                break
                             if restored is None:
                                 message = "The upstream reply expands past the gateway's rehydration limit."
                                 await stream.send_message(_immediate_json(502, "upstream_error", message))

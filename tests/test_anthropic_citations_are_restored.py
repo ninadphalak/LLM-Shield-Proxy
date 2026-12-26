@@ -290,9 +290,9 @@ def test_a_citation_that_cannot_be_scanned_ends_the_stream(httpx_mock, monkeypat
     response, stand_in = _stream_with_only_a_citation(httpx_mock, monkeypatch, redact=True)
 
     data = [line[5:].strip() for line in response.text.splitlines() if line.startswith("data:")]
-    # The error every stream capacity limit ends with.
-    assert data[-1] == "[DONE]"
-    error = json.loads(data[-2])["error"]
+    # The error every stream capacity limit ends with, as an event of the Messages API.
+    assert response.text.split("\n\n")[-2].startswith("event: error\ndata: ") and "[DONE]" not in response.text
+    error = json.loads(data[-1])["error"]
     assert (error["type"], error["code"]) == ("shield_stream_aborted", "stream_aborted")
     assert "citations_delta" not in response.text
     for value in (MODEL_EMAIL, EMAIL, stand_in):

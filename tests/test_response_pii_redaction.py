@@ -17,6 +17,7 @@ import pytest
 
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 USER_EMAIL = "lylyfwzv@example.com"
@@ -173,9 +174,8 @@ def test_output_is_emitted_incrementally(response_redaction_on):
     assert any(piece for piece in emitted), "nothing was emitted before the final flush"
 
 
-def test_scan_failure_forwards_rather_than_blanking(response_redaction_on, monkeypatch):
-    """Deliberately not fail-closed. Failing closed here breaks the response for a
-    scanner error rather than for a leak; the gap is logged instead of hidden."""
+def test_scan_failure_follows_the_failure_mode(response_redaction_on, monkeypatch):
+    """The text that was not scanned goes out under FAIL_OPEN only."""
     vault, _token = _vault_with_user_email()
     from llm_shield_proxy.engines import pii_engine as engine_module
 
@@ -183,5 +183,8 @@ def test_scan_failure_forwards_rather_than_blanking(response_redaction_on, monke
         raise RuntimeError("detector unavailable")
 
     monkeypatch.setattr(engine_module.pii_engine, "detect_spans", boom)
-    seen = _drive(["some ordinary text here"], vault)
-    assert "some ordinary text here" in seen
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_CLOSED")
+    with pytest.raises(ReplyScanFailed):
+        _drive(["some ordinary text here"], vault)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    assert "some ordinary text here" in _drive(["some ordinary text here"], vault)

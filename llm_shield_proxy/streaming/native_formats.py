@@ -37,6 +37,7 @@ from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.reply_restore import restore_reply
+from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
@@ -606,7 +607,12 @@ async def rehydrate_native_stream(
             async for piece in step(decoder.decode(b"", final=True), True):
                 yield piece
             if not state["ended"]:
-                frames = restorer.finish()
+                try:
+                    frames = restorer.finish()
+                except ReplyScanFailed:
+                    state["ended"] = True
+                    yield (b"\n" if state["open"] else b"") + native_error_frame(fmt, _ABORTED, "shield_stream_aborted", 500)
+                    return
                 if frames and state["open"]:
                     yield b"\n"
                 for frame in frames:
@@ -617,8 +623,11 @@ async def rehydrate_native_stream(
         finally:
             if not complete and not state["ended"]:
                 # The provider failed: held text goes out before the error event that follows.
-                for frame in restorer.finish():
-                    yield encoded(frame, "\n", True)
+                try:
+                    for frame in restorer.finish():
+                        yield encoded(frame, "\n", True)
+                except ReplyScanFailed:
+                    pass  # logged; the held text is not sent
                 if state["pending"]:
                     logger.warning("Native stream ended mid-line; dropped %d unterminated bytes",
                                    len(state["pending"].encode()))

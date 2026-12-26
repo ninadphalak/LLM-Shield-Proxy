@@ -36,6 +36,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   one piece of text is read up to one window of the local name model, and a longer piece logs a
   WARNING. If the model fails on a reply, the reply goes on without name redaction and a WARNING is
   logged, under `FAIL_CLOSED` too.
+- When the reply scan itself fails (`ENABLE_RESPONSE_PII_REDACTION`), `FAIL_CLOSED` answers a whole
+  reply with `HTTP 502` and ends a stream with an error event. Text the stream sent before the failure
+  stays with the client. `/v1/guard/rehydrate/stream` answers `HTTP 500`. Under `FAIL_OPEN` the text
+  goes out not scanned, and a WARNING is logged.
+- Under `FAIL_CLOSED`, when restoring the caller's values in the last held text of a stream fails after
+  the provider's stream has ended, the connection to the client breaks, with no error event.
 - The variable names of a Responses `prompt` object are sent as written; their values are scanned.
 - UTF-16 text without a byte order mark, sent as a base64 file, is not recognised as text, so a value
   in it is not found, whatever its file name.
