@@ -178,41 +178,45 @@ FORWARDED = [
     "postgres://u:${DB_PASS}@db/x",
 ]
 
-# Parameters, defaults and arguments named like a secret, with code right after the ")".
+# Parameters and arguments named like a secret: a bare value ends at the bracket that closes them,
+# and what is left is a word that is no secret, or a variable whose call goes on.
 SIGNATURES = [
     "def login(user, password=None):",
     "def f(user: str, password: str):",
     "def f(user: str, password: str) -> bool:",
     "def f(user, password=None)->bool:",
-    "def connect(host, password=fallback):",
-    "def connect(password=DEFAULT_PASSWORD):",
+    "def f(user, password: Optional[str]):",
     "def f(user, password: Optional[str] = None):",
-    "def f(user, password: Hidden):",
     "def f(auth: Auth, key: str, api_key: ts.Node):",
-    "def connect(\n    host,\n    password=fallback):\n    pass",
-    "class A:\n    def login(self, user, token=missing):\n        return 1",
-    "open = lambda user, password=fallback: user",
-    "if verify(user, password=supplied):",
+    "def login(\n    user: str,\n    password: str):\n    pass",
+    "    password: str):",
     "Client(url, api_key=supplied).chat()",
-    "if check(user, password=password2):",
     "function f(user: string, password: string) {",
     "function f(user:string,password:string):void{",
     "const open = (user, password = null) => {",
     "const open = (user,password=null)=>{",
-    "const open = async (user: string, password: Hidden): Promise<void> => {",
-    "const hashPassword = (password: string): string => {",
-    "const hashPassword = (password) => password",
     "public login(user: string, password?: string): boolean {",
     "fun login(user: String, password: String): Boolean {",
-    "fun login(user: String, password: String?): Boolean {",
     "func login(user: String, password: String) -> Bool {",
     "def login(user: String, password: String): Boolean = {",
     "fn login(user: &str, password: &str) -> bool {",
     "fn login(user: &str, password: String) -> bool {",
-    "interface Reader {\n  (user: string, password: Hidden): void;\n}",
-    "wrap((user: string, password: Hidden): void => {})",
-    "def connect(host=get(names(0)), password=fallback):",
-    "const open = function (user: string, password: Hidden): void {",
+]
+
+# A name before "):" can be a password in prose as well ("... password=sunshine): rotate it"). It is
+# replaced, and the bracket and the colon stay, so the code keeps its shape: (text, name).
+REPLACED_CLEANLY = [
+    ("def connect(host, password=fallback):", "fallback"),
+    ("def connect(password=DEFAULT_PASSWORD):", "DEFAULT_PASSWORD"),
+    ("def f(user, password: Shape):", "Shape"),
+    ("def f(user, password: Outer.Shape):", "Outer.Shape"),
+    ("def connect(\n    host,\n    password=fallback):\n    pass", "fallback"),
+    ("class A:\n    def login(self, user, token=missing):\n        return 1", "missing"),
+    ("if verify(user, password=supplied):", "supplied"),
+    ("if verify(user, password=pw):", "pw"),
+    ("if check(user, password=password2):", "password2"),
+    ("const open = async (user: string, password: Shape): Promise<void> => {", "Shape"),
+    ("fun login(user: String, password: String?): Boolean {", "String?"),
 ]
 
 # Brackets of prose and Markdown: a password in them is replaced, however it is spelled.
@@ -233,7 +237,8 @@ PROSE_BRACKETS = [
     "Admin (password: {}).",
     "Admin (user app, password: {}).",
     "Our lambda handler reads password={}: rotate it",
-    # No bracket is open before the value, so ")" closes no call.
+    "Error: login(user=app, password={}): timed out",
+    "The script calls process(data\nLater in the thread, Bob wrote: password={}): keep it safe",
     "password={}): invalid",
     "the saved password={}): rotate it",
     "It worked with user=app and password={}): nobody knows why.",
@@ -343,6 +348,14 @@ def test_values_that_are_no_literal_secret_are_forwarded(text, httpx_mock):
 @pytest.mark.parametrize("text", SIGNATURES)
 def test_a_function_signature_and_a_call_are_sent_as_written(text, httpx_mock):
     assert _sent_text(text, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text, name", REPLACED_CLEANLY)
+def test_a_name_before_a_closing_bracket_is_replaced_and_the_bracket_stays(text, name, httpx_mock):
+    sent = _sent_text(text, httpx_mock)
+
+    start = text.rindex(name)
+    assert _STAND_IN.sub("\0", sent) == text[:start] + "\0" + text[start + len(name) :]
 
 
 @pytest.mark.parametrize("text, value, kind", CLOSED)

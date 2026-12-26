@@ -1203,68 +1203,33 @@ def _line_ends(text: str, index: int) -> bool:
     return index == len(text) or text[index] in "\r\n#" or text.startswith(("//", "\\n", "\\r"), index)
 
 
-# A name, then the bracket that closes the arguments or parameters before it, then code: "None):",
-# "string):void{", "api_key).chat". And the start of an arrow function: "(password:", "(user,".
-_NAME_THEN_CLOSED = re.compile(r"([A-Za-z_$][\w$.]*\??)[\]}]*\)(?!\w)(.*)")
-_ARROW_PARAMETERS = re.compile(r"\([A-Za-z_$][A-Za-z_$?]*[:,)]*")
-_CALL_MAX_CHARS = 1024
-_CALL_MAX_BRACKETS = 16
-_WORDS_BEFORE_PARENTHESIS = frozenset({"async", "def", "function"})
-# The parameters of a lambda up to a default: "user, password=" in "lambda user, password=None: ...".
-_LAMBDA_PARAMETERS = re.compile(r"(?:[^\s,():]+, ?)*[\w.]+=")
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+_CHAINED_CALL = re.compile(r"\.[A-Za-z_]\w*\(")
 
 
-def _closes_a_call(text: str, start: int) -> bool:
-    """Whether the ")" after the value at `start` closes the arguments of a call or the parameters
-    of a function: its "(" touches a name ("connect("), or stands after an operator or a word of code
-    ("= (user, ...", "function ("). Any other "(" after a space is prose or Markdown ("**staging**
-    (user app, ..."). With no open "(" in the text just before, it closes nothing: "password=...): x"."""
-    floor = max(0, start - _CALL_MAX_CHARS)
-    opened, closed = text.rfind("(", floor, start), text.rfind(")", floor, start)
-    depth = 0
-    for _ in range(_CALL_MAX_BRACKETS):
-        if opened < 0:
-            return False
-        if closed > opened:
-            depth, closed = depth + 1, text.rfind(")", floor, closed)
-        elif depth:
-            depth, opened = depth - 1, text.rfind("(", floor, opened)
-        else:
-            break
-    else:
-        return False
-    if opened and (text[opened - 1].isalnum() or text[opened - 1] in "_$>])?!"):
+def _own_end(value: str, follows: str) -> int:
+    """Where a bare value ends: at a closing bracket that has no opener inside the value and has the
+    end or the punctuation of code after it ("None):", "None)->", "key_name).chat("), else at its
+    end. A closing bracket before any other character is one of the value ("ab)cd9"). `follows`: the
+    character after the value."""
+    for index, character in enumerate(value):
+        opener = _CLOSERS.get(character)
+        if opener and value.count(character, 0, index + 1) > value.count(opener, 0, index):
+            rest = value[index:].lstrip(")]}")
+            in_code = not rest or rest[0] in ":.,;{" or (rest in ("=", "-") and follows == ">")
+            return index if index and in_code else len(value)
+    return len(value)
+
+
+def _is_no_secret_before_a_bracket(value: str, kind: str, code: bool, rest: str) -> bool:
+    """Whether what is left of a bare value before a closing bracket is one of the words that are no
+    secret ("None", "str"), a call, a type with parameters or a dotted name of code, or a variable
+    whose call goes on ("Client(api_key=key_name).chat()")."""
+    if value.lower() in _NOT_A_SECRET_VALUE or _is_code_call(value):
         return True
-    before = text[max(0, opened - 16) : opened].rstrip()
-    if before.endswith(("=", "(", "{", "=>")):
+    if _is_dotted_name(value) and _is_code_reference(value, kind, False):
         return True
-    return bool(before) and before.split()[-1] in _WORDS_BEFORE_PARENTHESIS
-
-
-def _starts_an_arrow_function(text: str, value: str, end: int) -> bool:
-    """"(password:" and "(user," after "hashPassword = "; "(password)" only when "=>" follows on the line."""
-    if _ARROW_PARAMETERS.fullmatch(value) is None:
-        return False
-    return value[-1] in ":," and ")" not in value or "=>" in text[end : end + 128].partition("\n")[0]
-
-
-def _without_code_after_it(text: str, start: int, value: str, kind: str) -> Optional[str]:
-    """The bare `value` at `start` without the "):" that follows it, or None when it is a variable, a
-    default or a type at the end of a call or a signature ("def f(user, password=None):")."""
-    closed = _NAME_THEN_CLOSED.match(value)
-    if closed is None:
-        if value[-1] == ":" and _is_identifier(value[:-1]):
-            before = text[max(0, start - 256) : start].rpartition("lambda ")
-            if before[1] and _LAMBDA_PARAMETERS.fullmatch(before[2]):
-                return None
-        return value
-    name, rest = closed.groups()
-    numbered = name[-1:].isdigit() and name[:-1] in ("password", "secret", "token")  # "password2"
-    if numbered or not any(character.isdigit() for character in name):
-        if _closes_a_call(text, start):
-            return None
-    still = rest == ":" and _labeled_value(name, kind, quoted=False, code=False, colon=False, line_ends=True)
-    return name if still else value
+    return code and _is_identifier(value) and _CHAINED_CALL.match(rest) is not None
 
 
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
@@ -1359,16 +1324,16 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     if value_end is None or value_end <= value_start:
         return None, end
     value = text[value_start:value_end]
-    if not quote and not flag:
-        bare = _without_code_after_it(text, value_start, value, kind)
-        if bare is None or (code and _starts_an_arrow_function(text, value, value_end)):
-            return None, end
-        if bare != value:  # a literal, "(password: ...):"
-            value, value_end, code, colon = bare, value_start + len(bare), False, False
+    own_end = len(value) if quote or flag or not any(closer in value for closer in _CLOSERS) else _own_end(value, text[value_end : value_end + 1])
+    rest = value[own_end:].lstrip(")]}")
+    if own_end < len(value) and _is_no_secret_before_a_bracket(value[:own_end], kind, code, rest):
+        return None, end
     line_ends = bool(quote) or _line_ends(text, value_end)
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
         return None, end
+    if own_end < len(value) and not any(character.isalnum() for character in rest):
+        value_end = value_start + own_end  # the bracket and the ":" after it stay as written
     return (value_start, value_end, kind), value_end
 
 
