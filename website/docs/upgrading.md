@@ -117,3 +117,9 @@ Full notes: [1.14.0, check the policies file](releases/1.14.0.md#check-the-polic
 - From 1.14.x nothing else is needed.
 
 Full notes: [1.15.0](releases/1.15.0.md#upgrade).
+
+## 1.16.0
+
+1.16.0 is not released yet.
+
+Full notes: [1.16.0](releases/1.16.0.md#upgrade).
