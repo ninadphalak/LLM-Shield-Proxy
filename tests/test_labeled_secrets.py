@@ -284,6 +284,22 @@ def _sent_text(text: str, httpx_mock) -> str:
     return _sent({"messages": [{"role": "user", "content": text}]}, httpx_mock)["messages"][0]["content"]
 
 
+CODE_AFTER_A_NAME = [
+    "const hashPassword = (password: string): string => {",
+    "const hashPassword = async (password: string): Promise<string> => {",
+    "export const verifyToken=(token:string)=>{",
+    "const handlers={verifyToken:(token)=>{}}",
+    "  onChangePassword: (value: string) => void,",
+    "const verifyToken = await loadToken();",
+    "const verifyToken = new TokenVerifier(options);",
+    "const getApiKey = isProd ? readKey : askKey;",
+    "const getApiKey = `${prefix}-key`;",
+    'self.password = (password or "").strip()',
+    "lambda user, password=None: user",
+    "function login(user:string,password:string):void{",
+]
+
+
 def _found(text: str) -> list[tuple[str, str]]:
     return [(span[2], span[3]) for span in pii_engine.detect_spans(text, metered=False)]
 
@@ -426,6 +442,61 @@ def test_the_closing_bracket_only_makes_a_span_shorter(monkeypatch):
                 assert any(text.startswith(word, start) and text[start + len(word)] in ")]}" for word in words), text
                 left += 1
     assert shorter and left
+
+
+# A bare value that is one of these texts, whole, is syntax of code. Written out here, not taken from the rule.
+CODE_TEXTS = [
+    "(password:", "(value:", "(token?:", "(...args:", "(password", "(token", "(string",
+    "(token:string)=", "(token)=", "(key,value)=", "({token:a})=", "()=",
+    *(word + ":" for word in FIXED_WORDS), "string):void{", "string):void", "str):bool", "string):Promise",
+]
+# Near to them, and a password can be written so: replaced as before.
+NEAR_CODE = [
+    "(hunt" "er2pass)", "(hunt" "er2pass", "(sunshine", "(sunshine)", "([sunshine", "lambda:", "(x9K:", "(x9K!mQ2vL", "(my-pass:", "([x9Kq", "([]x!9Kq",
+    "(hunt" "er2)=", "(blue)=x", "(a)(b)=", "lambda2:", "sunshine:", "none:x9", "None:x9Kq", "str:", "string):hunt" "er2",
+    "string):sunshine", "None):token", "string):void{x9", "x(password:", "async1!", "hunt" "er2:", "\U0001f511(a:", "(\U0001f511:",
+]
+
+
+def test_only_the_listed_code_texts_are_left_alone(monkeypatch):
+    """Against the reading without the rule: every value is found at the same place, except when its own
+    text is one of the listed ones, and nothing new is found."""
+    from llm_shield_proxy.engines import pii_engine as engine
+
+    texts = [
+        context.format(label + separator + value + follower)
+        for label in [*GRID_LABELS, "hashPassword", "verifyToken", "getApiKey"]
+        for separator in GRID_SEPARATORS
+        for value in CODE_TEXTS + NEAR_CODE + GRID_VALUES
+        for follower in ["", " x", ">{", "> x", ";", ", b", " = 1", "\nx", ")", "):"]
+        for context in ["{}", "name(a=1, {}", "const f = {}", "the box (user app, {}", "f = lambda a, {}", "--{}"]
+    ]
+    now = [engine._labeled_secrets(text) for text in texts]
+    monkeypatch.setattr(engine, "_is_code_syntax", lambda value, follows: False)
+    before = [engine._labeled_secrets(text) for text in texts]
+
+    left = set()
+    for text, old, new in zip(texts, before, now, strict=True):
+        assert set(new) <= set(old), text
+        for start, end, _kind in set(old) - set(new):
+            assert text[start:end] in CODE_TEXTS, text
+            assert not text[start:end].endswith("=") or text[end] == ">", text
+            left.add(text[start:end])
+    assert {"(password:", "(...args:", "(token:string)=", "None:", "string):void{"} <= left
+
+
+@pytest.mark.parametrize("text", CODE_AFTER_A_NAME)
+def test_code_after_a_name_that_ends_in_a_label_word_is_sent_as_written(text, httpx_mock):
+    assert _sent_text(text, httpx_mock) == text
+
+
+ODD_VALUES = ["", "(", "()", "([{", "(" * 100_000, "(:", "\0", "(\0:", "(\ud83d:", "(\U0001f511:"]
+
+
+@pytest.mark.parametrize("value", ODD_VALUES, ids=lambda value: ascii(value[:9]))
+def test_an_odd_value_raises_nothing(value):
+    for text in (f"password={value}", f"password={value}=>", f"password = {value} x"):
+        pii_engine.detect_spans(text, metered=False)
 
 
 @pytest.mark.parametrize("first", ["hunt" "er2pass", "None"])
@@ -635,7 +706,7 @@ def test_a_labeled_value_in_a_tool_call_id_is_sent_as_written(httpx_mock):
     "unit",
     ["password=", "password=a.b7;", "a_token=b", "password: x ", 'password="', "password='a ", "--password ", "\\npassword=a",
      "token=" + "a" * 300 + " ", "key" * 30 + "=x ", "Authorization: Bearer ",
-     "password=abc): ", "(x password=ab1c): "],
+     "password=abc): ", "(x password=ab1c): ", "password=(", "password=(a: ", "password=(" + "a" * 250 + ")=>"],
     ids=repr,
 )
 def test_a_megabyte_of_label_pieces_is_scanned_in_linear_time(unit):

@@ -1212,6 +1212,25 @@ _PLAIN_TYPES = frozenset(
     {"str", "string", "String", "int", "bool", "boolean", "bytes", "any", "Any", "object", "number", "SecretStr"}
 )
 _METHOD_CALL = re.compile(r"\.[A-Za-z_]\w*\(")
+# The whole texts of a bare value that are syntax of code and no secret ("hashPassword = (password:
+# string) =>"). Only the value is read, never the text around it, and each shape is matched whole. The
+# names hold no digit and no other sign, so "(x9K:" and "(hunter2)" are replaced as before.
+_CODE_SYNTAX = re.compile(
+    r"\((?:\.\.\.)?[A-Za-z_$]+\??:"  # the first parameter, before its type: "(password:", "(...args:"
+    r"|\([A-Za-z_$:,|?.\[\]{}]*\)=>"  # the parameters of an arrow function: "(token:string)=>"
+    # A default or a type, and the ":" of a lambda or the type of the result: "None:", "string):void{".
+    rf"|(?:{'|'.join(sorted(_NO_VALUE_WORDS))}):"
+    rf"|(?:{'|'.join(sorted(_PLAIN_TYPES))})\):(?:{'|'.join(sorted(_PLAIN_TYPES | _NO_VALUE_WORDS))}|void|never|Promise)\{{?"
+)
+
+
+def _is_code_syntax(value: str, follows: str) -> bool:
+    """Whether the whole text of a bare value is a shape of _CODE_SYNTAX, or "(" and one of the words
+    that are no secret ("(password or default)"). `follows`: the character after the value; the ">"
+    of "=>" ends a bare value."""
+    if value[0] == "(" and value[1:].lower() in _NOT_A_SECRET_VALUE:
+        return True
+    return _CODE_SYNTAX.fullmatch(value + ">" if follows == ">" and value[-1] == "=" else value) is not None
 
 
 def _own_end(value: str, follows: str) -> int:
@@ -1324,6 +1343,8 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
         return None, end
+    if not quote and not flag and _is_code_syntax(value, text[value_end : value_end + 1]):
+        return None, value_end
     # Whether it is a secret is decided above on the whole value. Here the span only gets shorter, by
     # punctuation ("):") and one method name (").chat("), or what is left is one of the fixed words.
     # With more after the bracket the whole stays replaced: ").set(token=..." holds a second value.
