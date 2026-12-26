@@ -1,9 +1,11 @@
 """Unit tests for Server-Sent Events (SSE) streaming rehydration and buffer boundaries."""
 
+import json
+
 import pytest
 
 from llm_shield_proxy.engines.vault import Vault
-from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, rehydrate_sse_stream
+from llm_shield_proxy.streaming.streaming import CanaryTripped, SSERehydrationBuffer, rehydrate_sse_stream
 
 
 def test_sse_buffer_split_tag_handling():
@@ -571,3 +573,38 @@ async def test_a_flushed_anthropic_tail_is_its_own_sse_event():
                 continue
             # Every payload must be a JSON document on its own.
             stdlib_json.loads(data_line[6:])
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_no_values_gets_its_stream_as_sent(monkeypatch):
+    searches = []
+    search = Vault.tail_hold_length
+    monkeypatch.setattr(Vault, "tail_hold_length", lambda self, text: searches.append(text) or search(self, text))
+    pieces = ["Dear [", "PERSON_1", "], see \\", "u00", "41 or [EMA", "IL_1", "] and Maya", "ns!", "[a](https://x.example/", ")"]
+    events = [
+        f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': piece}}]}, separators=(',', ':'))}\n\n"
+        for piece in pieces
+    ]
+
+    async def raw():
+        for event in [*events, "data: [DONE]\n\n"]:
+            yield event.encode()
+
+    assert await _collect_stream(raw(), Vault()) == "".join(events) + "data: [DONE]\n\n"
+    assert searches == []
+
+
+def test_a_value_the_session_gains_during_a_stream_is_held_and_restored():
+    vault = Vault(synthetic=False)
+    window = SSERehydrationBuffer(vault)
+    assert window.process_delta_text("First [EMA") == "First [EMA"
+    assert vault.get_or_create_token("ann@example.org", "EMAIL") == "[EMAIL_1]"
+    assert window.process_delta_text("; write to [EMA") == "; write to "
+    assert window.process_delta_text("IL_1] today") == "ann@example.org today"
+
+
+def test_a_session_with_no_values_still_holds_the_start_of_the_canary():
+    window = SSERehydrationBuffer(Vault(), canary="CANARY-123456")
+    assert window.process_delta_text("text CANARY-12") == "text "
+    with pytest.raises(CanaryTripped):
+        window.process_delta_text("3456")

@@ -81,3 +81,42 @@ def test_no_module_of_the_package_imports_another_json_library():
 def test_a_text_reads_back_as_python_reads_it():
     text = json.dumps({"k": ["\U0001f600", "\\ud800", 1.5, -3, "x" * 5000]})
     assert jsonio.loads(text) == jsonio.loads(text.encode()) == json.loads(text)
+
+
+def _as_decode_reads_it(data):
+    """The reading rules of `jsonio.loads`, written with `JSONDecoder.decode` alone."""
+    text = data if isinstance(data, str) else str(data, "utf-8")
+    text.encode("utf-8")
+    value = jsonio._DECODER.decode(text)
+    if "\\ud" in text or "\\uD" in text:
+        jsonio.dumps(value)
+    if jsonio._too_deep(value):
+        raise ValueError("too deep")
+    return value
+
+
+ODD_VALUES = [
+    "1", "-0", "1.0", "1e3", "1e999", "NaN", "Infinity", "-Infinity", "123456789012345678901234567890", "9" * 5000,
+    "true", "null", '""', '"\u00e9"', '"\\u00e9"', '"\\ud83d\\ude00"', '"\\ud800"', '"\\uDC00"', '"\ud800"', '"\\\\ud800"',
+    '"\x01"', '{"a":1,"a":2}', '{"a":{"b":1,"b":[]},"a":0}', "{}", "[]", "[1,]", '{"a":1,}', '{"a"}', "{", "[", "]", "",
+    "[" * 1023 + "]" * 1023, "[" * 1024 + "]" * 1024, "[" * 1025 + "]" * 1025, "[" * 511 + "]" * 511, "[" * 512 + "]" * 512,
+    '{"a":' * 1100 + "1" + "}" * 1100,
+]
+
+
+@pytest.mark.parametrize("around", ["{}", "[{}]", '{{"k":{}}}', '[{{"k":[{}]}}]'])
+@pytest.mark.parametrize("before, after", [("", ""), (" ", ""), ("", " \t\r\n"), ("\n", "\n"), ("\ufeff", ""), ("", "\ufeff"), ("", " 1"), ("", "{}"), ("", "\x0b"), ("", "\u00a0"), ("\u00a0", ""), ("", "\x00")])
+def test_every_text_is_read_as_the_decoder_reads_it(around, before, after):
+    for odd in ODD_VALUES:
+        text = before + around.format(odd) + after
+        texts = [text] if "\ud800" in text else [text, text.encode()]
+        for data in texts:
+            try:
+                expected = repr(_as_decode_reads_it(data))
+            except (ValueError, TypeError, RecursionError) as exc:
+                with pytest.raises(jsonio.JSONDecodeError) as caught:
+                    jsonio.loads(data)
+                if isinstance(exc, jsonio.JSONDecodeError):
+                    assert (caught.value.msg, caught.value.pos) == (exc.msg, exc.pos)
+            else:
+                assert repr(jsonio.loads(data)) == expected

@@ -873,6 +873,8 @@ class SSERehydrationBuffer:
     def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
         """`restored` after the text held before it, with its images checked as in a whole reply,
         up to an image that is not finished. That one is held, up to MAX_HELD_IMAGE characters."""
+        if not self._mark and not self._image and "!" not in restored:
+            return restored  # no image starts or goes on here
         text, start = self.vault.check_images(self._mark + self._image + restored)
         if is_final:
             start = len(text)
@@ -918,7 +920,9 @@ class SSERehydrationBuffer:
         # per-token loop below is kept for other vault types.
         tail_hold = getattr(self.vault, "tail_hold_length", None)
         if tail_hold is not None:
-            max_k, token_to_original = tail_hold(text), None
+            if token_to_original is None or token_to_original:  # an empty vault has no stand-in to wait for
+                max_k = tail_hold(text)
+            token_to_original = None
         if token_to_original:
             for token in token_to_original:
                 # Check prefix lengths up to min(len(text), len(token) - 1)
