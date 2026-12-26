@@ -66,13 +66,13 @@ def _sent(text: str) -> str:
 
 
 @pytest.mark.parametrize("text", LISTS)
-@pytest.mark.parametrize("password", PASSWORDS)
-def test_a_password_with_digits_in_a_settings_list_is_replaced_and_restored(text, password):
-    before, after = text.format(password).split(password)
+@pytest.mark.parametrize("value", PASSWORDS)
+def test_a_password_with_digits_in_a_settings_list_is_replaced_and_restored(text, value):
+    before, after = text.format(value).split(value)
 
-    sent = _sent(text.format(password))
+    sent = _sent(text.format(value))
 
-    assert password not in sent
+    assert value not in sent
     assert before in sent and sent.endswith(after)
 
 
