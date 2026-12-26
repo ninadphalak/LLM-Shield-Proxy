@@ -30,7 +30,7 @@ def test_the_findings_do_not_grow_with_the_number_of_values(unit, lengths):
     start = text.index("\n" + unit * 20) + 1 if lengths == 1 else len(text) // 2
     text = text[start:]
 
-    found = engine._with_repeats(text, [span for span in spans if text.startswith(span[3])])
+    found = list(engine._repeats(text, [span for span in spans if text.startswith(span[3])])())
 
     assert len(found) <= len(text) + lengths
 
@@ -114,7 +114,7 @@ def test_what_is_replaced_is_what_all_repeats_together_give(few, monkeypatch):
             if at >= 0:
                 spans.append((at, at + len(value), rng.choice(["PASSWORD", "SECRET_KEY", "PHONE"]), value))
         expected = engine._resolve_overlaps(text, _every_repeat(text, spans), False)
-        assert engine._resolve_overlaps(text, engine._with_repeats(text, list(spans)), False) == expected
+        assert engine._resolve_overlaps(text, list(spans), False, engine._repeats(text, spans)()) == expected
 
 
 def test_adding_a_value_reads_only_the_values_that_start_with_it():
