@@ -1,8 +1,11 @@
 # The local name model with one worker: idle threads that spin, or sleep
 
 Speed and processor time of the proxy with one worker and its local name model on, with
-`ONNX_ALLOW_SPINNING=true` (the default with one worker) and `false`. One machine, 28 December 2026.
-The default is not changed here.
+`ONNX_ALLOW_SPINNING=true` (the default with one worker at the time) and `false`. One machine, 28 December 2026.
+
+**Note, 28 December 2026:** the default was changed after these measurements. The idle threads now sleep at
+once with one worker too, and `ONNX_ALLOW_SPINNING=true` brings spinning back. The tables were measured before
+the change, with the setting given by hand in both directions.
 
 | File | What it is |
 | :--- | :--- |
@@ -14,7 +17,7 @@ The default is not changed here.
 | `table.py` | The tables below, from the raw file. |
 | `results/` | The raw output, as it was written. |
 
-**The stub is corrected.** `../cell.py` sends the reply in two packets, and the second one waited about
+**The stub is corrected.** At the time of these runs `../cell.py` sent the reply in two packets, and the second one waited about
 40 ms for an acknowledgement on a lone request with one worker. All numbers here use `stub.py`.
 
 ## Results

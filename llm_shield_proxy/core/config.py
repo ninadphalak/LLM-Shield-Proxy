@@ -1193,8 +1193,10 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "Whether the idle threads of the local name model (ONNX_MODEL_PATH) keep processor cores "
-            "busy for a short time after each text, waiting for the next one, before they sleep. Unset: yes with one worker process, no when the "
-            "llm-shield-proxy command starts more than one. Read at start-up."
+            "busy for a short time after each text, waiting for the next one, before they sleep. Unset "
+            "or false: they sleep at once, with one worker and with several. Set true for one worker "
+            "with spare CPUs that mostly gets one request at a time, when the lowest latency of a "
+            "lone request matters. Read at start-up."
         ),
     )
     NER_PLUGIN_URL: Optional[str] = Field(

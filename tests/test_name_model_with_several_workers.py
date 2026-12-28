@@ -1,14 +1,12 @@
-"""With several worker processes, the idle threads of the local name model do not spin."""
+"""The idle threads of the local name model sleep at once, unless ONNX_ALLOW_SPINNING is true."""
 
-import os
 import sys
 import types
 
 import pytest
 
 from llm_shield_proxy.api import cli
-from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines import onnx_names
+from llm_shield_proxy.core.config import Settings, settings
 
 NO_SPINNING = {"session.intra_op.allow_spinning": "0"}
 
@@ -37,36 +35,17 @@ def _config_entries(monkeypatch, tmp_path):
     return given[0]
 
 
-@pytest.mark.parametrize(
-    "workers,setting,entries",
-    [
-        (None, None, None),  # not started by the command, as `uvicorn llm_shield_proxy.api.main:app`
-        ("1", None, None),
-        ("2", None, NO_SPINNING),
-        ("4", True, None),
-        ("1", False, NO_SPINNING),
-    ],
-)
-def test_the_threads_spin_only_with_one_worker_unless_the_setting_says_otherwise(
-    monkeypatch, tmp_path, workers, setting, entries
-):
-    monkeypatch.delenv(onnx_names.WORKER_PROCESSES, raising=False)
-    if workers:
-        monkeypatch.setenv(onnx_names.WORKER_PROCESSES, workers)
+@pytest.mark.parametrize("workers", ["1", "4"])
+@pytest.mark.parametrize("setting,entries", [(None, NO_SPINNING), (False, NO_SPINNING), (True, None)])
+def test_the_threads_spin_only_when_the_setting_says_so(monkeypatch, tmp_path, workers, setting, entries):
     monkeypatch.setattr(settings, "ONNX_ALLOW_SPINNING", setting)
-    assert _config_entries(monkeypatch, tmp_path) == entries
-
-
-@pytest.mark.parametrize(
-    "setting,argv,workers",
-    [(1, [], "1"), (3, [], "3"), (1, ["--workers", "4"], "4"), (4, ["--workers", "1"], "1"), (4, ["--reload"], "1")],
-)
-def test_the_command_tells_the_workers_how_many_there_are(monkeypatch, setting, argv, workers):
-    seen = []
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *_a, **_k: seen.append(os.environ.get(onnx_names.WORKER_PROCESSES)))
+    given = []
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *_a, **_k: given.append(_config_entries(monkeypatch, tmp_path)))
     monkeypatch.setattr(settings, "STARTUP_URL_CHECK", "warn")
-    monkeypatch.setattr(settings, "WORKERS", setting)
-    monkeypatch.setattr(sys, "argv", ["llm-shield-proxy", *argv])
+    monkeypatch.setattr(sys, "argv", ["llm-shield-proxy", "--workers", workers])
     cli.main()
-    assert seen == [workers]
-    assert onnx_names.WORKER_PROCESSES not in os.environ
+    assert given == [entries]
+
+
+def test_the_setting_is_unset_by_default():
+    assert Settings.model_fields["ONNX_ALLOW_SPINNING"].default is None
