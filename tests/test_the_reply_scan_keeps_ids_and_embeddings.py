@@ -228,6 +228,45 @@ def test_a_random_key_the_model_wrote_in_that_shape_is_scanned(reply_with, name)
         assert CALL not in json.dumps(walk(DECODED[name](reply_with(CALL))))
 
 
+# Blocks that hold an id in a provider's reply, here in an object that is no provider's.
+BLOCKS: Dict[str, Callable[[str], Any]] = {
+    "web_search_tool_result": lambda v: {"type": "web_search_tool_result", "tool_use_id": v},
+    "function_call": lambda v: {"type": "function_call", "call_id": v},
+    "tool message": lambda v: {"role": "tool", "tool_call_id": v},
+    "file_citation": lambda v: {"type": "file_citation", "file_id": v, "file_citation": {"file_id": v}},
+    "image_file": lambda v: {"type": "image_file", "image_file": {"file_id": v}},
+    "toolUse": lambda v: {"toolUse": {"toolUseId": v}, "caller": {"tool_id": v}},
+    "encrypted_index": lambda v: {"type": "web_search_result_location", "encrypted_index": v},
+}
+CONTAINERS = (
+    "content", "citations", "annotations", "results", "attachments", "output", "data", "item", "part", "content_block",
+    "delta", "message", "citation", "annotation", "caller", "toolUse", "text", "file_citation", "file_path",
+    "image_file", "step_details", "message_creation", "response",
+)
+PARENTS: Dict[str, Callable[[str, Any], Any]] = {
+    "no type": lambda key, held: {key: held},
+    "unknown type": lambda key, held: {"type": "note", key: held},
+    "only a role": lambda key, held: {"role": "assistant", key: held},
+    "a tool's result": lambda key, held: {"type": "message", "content": [{"type": "mcp_tool_result", key: held}]},
+    "decoded tool output": lambda key, held: {"object": "response", "output": [{"type": "mcp_call", "output": {key: held}}]},
+    "an agent's data": lambda key, held: {"artifacts": [{"parts": [{"kind": "data", "data": {key: held}}]}]},
+    # A provider's kind counts only where everything above it is the provider's too.
+    "a known type deeper down": lambda key, held: {"report": {"type": "message", "content": [{"type": "text", key: held}]}},
+}
+
+
+@pytest.mark.parametrize("block", BLOCKS.values(), ids=BLOCKS)
+@pytest.mark.parametrize("parent", PARENTS.values(), ids=PARENTS)
+def test_a_container_of_an_object_that_is_no_providers_is_scanned(block, parent):
+    for key in CONTAINERS:
+        if key == "caller" and parent is PARENTS["a tool's result"]:
+            continue  # there the provider itself says which call made this one
+        for value, private in ((CALL, CALL), VALUES["api key"], VALUES["e-mail"]):
+            for held in ([block(value)], block(value)):
+                for walk in WALKS.values():
+                    assert private not in json.dumps(walk(parent(key, held))), key
+
+
 @fields
 @kept
 def test_an_id_with_a_uuid_comes_back_as_sent(reply_with, walk):

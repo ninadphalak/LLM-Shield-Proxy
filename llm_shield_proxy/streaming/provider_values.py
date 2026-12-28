@@ -36,13 +36,40 @@ class Where(NamedTuple):
 Place = Optional[Where]
 ROOT: Place = Where()
 
-# The keys under which a provider puts a list, and an object, of its own structure. `choices` is not
-# here: the ids of a chat reply are named `id`, which is never scanned, and its `content` can be an object.
-_LISTS = frozenset({"content", "citations", "annotations", "results", "attachments"})
-_OBJECTS = frozenset({
-    "item", "part", "content_block", "delta", "message", "citation", "annotation", "caller", "toolUse", "text",
-    "file_citation", "file_path", "image_file", "step_details", "message_creation",
+# Where a provider puts its own structure: a key, and the kinds of the objects that hold a list (or an
+# object) of it there. `choices` is not here: the ids of a chat reply are named `id`, which is never
+# scanned, and its `content` can be an object. Nor is the `content` of a tool's result, which the tool wrote.
+_LISTS: Dict[str, FrozenSet[str]] = {
+    "output": frozenset({"response", "response.compaction"}),
+    "content": frozenset({"message", "thread.message", "code_execution_result", "bash_code_execution_result"}),
+    "annotations": frozenset({"output_text"}),
+    "citations": frozenset({"text"}),
+    "results": frozenset({"file_search_call"}),
+    "attachments": frozenset({"thread.message"}),
+}
+_OBJECTS: Dict[str, FrozenSet[str]] = {
+    "item": frozenset({"response.output_item.added", "response.output_item.done"}),
+    "part": frozenset({"response.content_part.added", "response.content_part.done"}),
+    "annotation": frozenset({"response.output_text.annotation.added"}),
+    "content_block": frozenset({"content_block_start"}),
+    "delta": frozenset({"content_block_delta", "thread.message.delta"}),
+    "citation": frozenset({"citations_delta"}),
+    "caller": frozenset({"tool_use", "server_tool_use"}),  # and every `*tool_result`
+    "content": frozenset({"code_execution_tool_result", "bash_code_execution_tool_result"}),
+    "text": frozenset({"text"}),  # Assistants, and the five below
+    "file_citation": frozenset({"file_citation"}),
+    "file_path": frozenset({"file_path"}),
+    "image_file": frozenset({"image_file"}),
+    "step_details": frozenset({"thread.run.step"}),
+    "message_creation": frozenset({"message_creation"}),
+}
+# The same for objects that do not say what they are: known by where they are, (kind of the holder, key).
+_UNNAMED_LISTS = frozenset({
+    ("", "message", "content"),  # Bedrock Converse
+    ("thread.message.delta", "delta", "content"),
+    ("text", "text", "annotations"),  # Assistants
 })
+_UNNAMED_OBJECTS = frozenset({("", "output", "message"), ("", "content", "toolUse")})  # Bedrock Converse
 
 # The end of the path the client called; a base URL or a provider may put a prefix before it.
 _ROUTE = re.compile(r"(?:.*/)?(?:(embeddings)|images/(?:generations|edits|variations))/?", re.DOTALL)
@@ -111,16 +138,17 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
     value, kind, is_top = node.get(key), _kind(node), not place.key
     if isinstance(value, list):
         known = (
-            key in _LISTS
-            or (key == "data" and is_top and (place.route or "has_more" in node or isinstance(node.get("object"), str)))
-            or (key == "output" and node.get("object") in ("response", "response.compaction"))
+            kind in _LISTS.get(key, _NONE)
+            or (not kind and (place.kind, place.key, key) in _UNNAMED_LISTS)
+            or (key == "data" and is_top and (kind == "list" or bool(place.route) or "has_more" in node))
         )
     elif isinstance(value, dict):
         known = (
-            key in _OBJECTS
-            or (key == "response" and kind.startswith("response."))
-            or (key == "content" and kind.endswith("tool_result"))
-            or (key == "output" and is_top and isinstance(value.get("message"), dict))  # Bedrock Converse
+            kind in _OBJECTS.get(key, _NONE)
+            or (not kind and (place.kind, place.key, key) in _UNNAMED_OBJECTS)
+            or (key == "caller" and kind.endswith("tool_result"))
+            or (key == "response" and is_top and kind.startswith("response."))
+            or (key == "output" and is_top and not kind and isinstance(value.get("message"), dict))
         )
     else:
         known = False
